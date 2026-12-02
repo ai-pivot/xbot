@@ -10,6 +10,8 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"os"
+	"strings"
 
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
@@ -17,6 +19,12 @@ import (
 // init registers a filtered SSE decoder that skips comment lines (starting with ":")
 // and empty data events. This reduces noise in SSE stream processing.
 func init() {
+	// 2026-12-02：可用 XBOT_DISABLE_SSE_FILTER=1 回退到 SDK 默认 decoder。
+	// 排查 R3（sglext 在独立的尾事件里）时发现自定义 decoder 可能丢事件，
+	// 保留开关以便二分定位。
+	if strings.TrimSpace(os.Getenv("XBOT_DISABLE_SSE_FILTER")) == "1" {
+		return
+	}
 	for _, contentType := range []string{
 		"text/event-stream",
 		"text/event-stream; charset=utf-8",

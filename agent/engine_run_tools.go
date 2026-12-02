@@ -533,6 +533,10 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		if len(s.iterTokenLogprobs) > 0 {
 			snap.TokenLogprobs = s.iterTokenLogprobs
 		}
+		// 2026-12-02：R3——写入本轮 expert 路由快照
+		if s.iterRoutedExperts != "" {
+			snap.RoutedExperts = s.iterRoutedExperts
+		}
 		// Per-iteration stream timing: the most recent LLM call's StreamStats.
 		// snapshotCompletedIteration runs right after callLLM → StreamStats
 		// belongs to the iteration being snapshotted.

@@ -545,6 +545,15 @@ type IterationSnapshot struct {
 	// 读取方：训练数据构建/RL 训练直接从这里取 old_logprobs，
 	// 因为 tool 结果是多轮交错的，token 级概率必须按轮对齐。
 	TokenLogprobs []llm.TokenLogprob `json:"token_logprobs,omitempty"`
+	// RoutedExperts 是本轮生成时每个 token 的 expert 路由决策快照
+	// （2026-12-02，**Rollout Routing Replay / R3** 用）。
+	//
+	// base64 编码的 int32 数组（SGLang 约定），解码：
+	//   np.frombuffer(pybase64.b64decode(s), dtype=np.int32)
+	// 训练时 replay 这些 experts，避免参数更新导致 routing 漂移、
+	// 使 old_logprob 与当前策略不一致。
+	// 需要服务端 --enable-return-routed-experts + 客户端 XBOT_LLM_ROUTED_EXPERTS=1。
+	RoutedExperts string `json:"routed_experts,omitempty"`
 	// SubAgents spawned in this iteration, frozen at the iteration boundary.
 	// Background subagents outlive the iteration — their LIVE progress stops at	// the boundary (the callback drops once the run moves on), and this frozen
 	// tree is what renders "in the original iteration" on reload/live history.

@@ -23,6 +23,7 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
@@ -42,6 +43,8 @@ type OpenAILLM struct {
 	// logprobs/topLogprobs：逐 token 对数概率采集开关（2026-12-02，GRPO/RL 用）
 	logprobs    bool
 	topLogprobs int
+	// returnRoutedExperts 开启后请求带 return_routed_experts（R3 / Rollout Routing Replay）
+	returnRoutedExperts bool
 
 	// maxTokensUpgrade tracks models that reject the legacy max_tokens param
 	// and need the newer max_completion_tokens. Learned at runtime via 400 errors.
@@ -131,6 +134,15 @@ func NewOpenAILLM(cfg OpenAIConfig) *OpenAILLM {
 	//   XBOT_LLM_TOP_LOGPROBS=K   → 额外返回 top-K 候选（0/未设 = 不要）
 	// 显式配置（cfg.Logprobs）与 env 是"或"关系：任一为真即开启。
 	// 开启后请求会带宽 logprobs 字段；关闭时请求与响应均完全不变。
+	// 2026-12-02：R3（Rollout Routing Replay）开关。
+	//   XBOT_LLM_ROUTED_EXPERTS=1 → 请求带 return_routed_experts，
+	//   响应里的 base64 int32 路由快照存进 LLMResponse.RoutedExperts。
+	// 需要服务端启动时带 --enable-return-routed-experts，否则服务端忽略该字段。
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LLM_ROUTED_EXPERTS"))); v == "1" || v == "true" {
+		o.returnRoutedExperts = true
+		log.Info("[LLM] routed-experts capture ENABLED (R3, via env XBOT_LLM_ROUTED_EXPERTS)")
+	}
+
 	if !o.logprobs {
 		if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LLM_LOGPROBS"))); v == "1" || v == "true" {
 			o.logprobs = true
@@ -165,6 +177,9 @@ func NewOpenAILLM(cfg OpenAIConfig) *OpenAILLM {
 			},
 		}),
 	}
+	// 2026-12-02：R3——`return_routed_experts` **不用 client 级 WithJSONSet**：
+	// 实测 client 级与请求级同时设置会让 SDK 的响应解析丢字段（chunk.ExtraFields
+	// 恒空）。改为在每次请求的 opts 里显式注入（见 GenerateStream / Generate）。
 
 	// Strip Go SDK fingerprint headers — TypeScript clients (opencode, cursor)
 	// never send these. Options run AFTER requestconfig sets defaults, so
@@ -691,6 +706,34 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 	return p
 }
 
+// extractRoutedExperts 从响应对象的未知字段里取出 SGLang 扩展的
+// `sglext.routed_experts`（R3 / Rollout Routing Replay 用）。
+//
+// 2026-12-02 新增。
+//
+// 为什么要走 ExtraFields：`sglext` 是 SGLang 的私有扩展，openai-go SDK 不认识，
+// 它会把这层未知字段原样收进 `ExtraFields map[string]respjson.Field`。
+//
+// 返回 base64 字符串（SGLang 约定：base64(int32 little-endian array)）；
+// 未开启/无数据时返回空串。
+func extractRoutedExperts(extra map[string]respjson.Field) string {
+	f, ok := extra["sglext"]
+	if !ok {
+		return ""
+	}
+	raw := f.Raw()
+	if raw == "" || raw == "null" {
+		return ""
+	}
+	var ext struct {
+		RoutedExperts string `json:"routed_experts"`
+	}
+	if err := json.Unmarshal([]byte(raw), &ext); err != nil {
+		return ""
+	}
+	return ext.RoutedExperts
+}
+
 // isMaxTokensParamError checks if a 400 error is caused by the wrong
 // max_tokens / max_completion_tokens parameter choice.
 // Returns:
@@ -909,6 +952,10 @@ func (o *OpenAILLM) Generate(ctx context.Context, model string, messages []ChatM
 
 	// 构建 thinking mode 相关的 request options
 	opts := o.buildThinkingOptions(thinkingMode, model)
+	// 2026-12-02：R3 字段逐请求注入（client 级 WithJSONSet 不会自动带到调用上）
+	if o.returnRoutedExperts {
+		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
+	}
 	if len(opts) > 0 {
 		log.Ctx(ctx).Debugf("[LLM] Thinking mode options: %v", thinkingMode)
 	}
@@ -954,6 +1001,12 @@ func (o *OpenAILLM) Generate(ctx context.Context, model string, messages []ChatM
 		choice := completion.Choices[0]
 		resp.Content = choice.Message.Content
 		resp.FinishReason = FinishReason(choice.FinishReason)
+		// 2026-12-02：R3——取服务端回传的 expert 路由快照（base64 int32）。
+		// 注意：SGLang 的 `sglext` 挂在**响应顶层**（ChatCompletionResponse.sglext，
+		// 见 serving_chat.py 的 `sglext=response_sglext`），不在 choice 里。
+		if o.returnRoutedExperts {
+			resp.RoutedExperts = extractRoutedExperts(completion.JSON.ExtraFields)
+		}
 
 		// 提取 reasoning_content（DeepSeek/OpenAI reasoning 模型）
 		resp.ReasoningContent = extractReasoningContent(choice.Message)
@@ -1124,6 +1177,17 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 
 func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string, opts []option.RequestOption) (*ssestream.Stream[openai.ChatCompletionChunk], error) {
 	params := o.buildParams(ctx, model, messages, tools, thinkingMode, true)
+	// 2026-12-02：R3 字段必须**逐请求**注入。client 级别的 WithJSONSet 不会
+	// 自动带到 NewStreaming 的每次调用上（实测请求体里缺失 → 服务端不返回
+	// sglext，chunk.ExtraFields 恒空）。
+	if o.returnRoutedExperts {
+		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
+	}
+	// 2026-12-02：SSE 必须禁用传输压缩。Go 的 http.Client 默认发
+	// `Accept-Encoding: gzip` 并**自动解压**，对 SSE 会引入缓冲/截断
+	// （实测：同一请求体，curl 收到 21 个 chunk 且末尾有 sglext，
+	//  xbot 只收到 5 个 chunk 且无 sglext）。强制 identity 关闭压缩。
+	opts = append(opts, option.WithHeader("Accept-Encoding", "identity"))
 	stream := o.client.Chat.Completions.NewStreaming(ctx, params, opts...)
 	if err := stream.Err(); err != nil {
 		if verdict := isMaxTokensParamError(err); verdict != "" {
@@ -1228,6 +1292,22 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 				"provider": "openai",
 				"ttft":     firstChunkTime.Sub(startTime).String(),
 			}).Debug("[LLM] First chunk received")
+		}
+
+		// 2026-12-02：R3——服务端回传的 expert 路由快照（base64 int32）。
+		// ⚠️ 必须在 **chunk 级**提取，不能放进 `for _, choice := range
+		// chunk.Choices` 里：SGLang 把 sglext 放在 **choices 为空**的独立
+		// chunk 中（实测序列：`#19 choices=1 finish=stop` → `#20 choices=0
+		// sglext=...` → `#21 choices=0 usage`）。放进循环内会永远取不到。
+		// 流式下服务端可能在多个 chunk 重复给出累计值，消费方取最后一个非空。
+		if o.returnRoutedExperts {
+			if re := extractRoutedExperts(chunk.JSON.ExtraFields); re != "" {
+				select {
+				case eventChan <- StreamEvent{Type: EventRoutedExperts, RoutedExperts: re}:
+				case <-ctx.Done():
+					return
+				}
+			}
 		}
 
 		for _, choice := range chunk.Choices {

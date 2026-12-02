@@ -134,6 +134,10 @@ type runState struct {
 	// snapshotCompletedIteration 读取后写进 IterationSnapshot → session.json。
 	// 只有 LLM 客户端开启了 logprobs 才非空。
 	iterTokenLogprobs []llm.TokenLogprob
+	// iterRoutedExperts 累积**当前 iteration** 的 expert 路由快照（base64）。
+	// R3（Rollout Routing Replay）用；语义与 iterTokenLogprobs 一致：
+	// 每轮 LLM 调用覆盖，beginIteration 清零，snapshot 时写进快照。
+	iterRoutedExperts string
 
 	// Progress
 	progressLines      []string
@@ -630,6 +634,7 @@ func (s *runState) beginIteration(i int) {
 	s.iterCachedTokens = 0
 	// 2026-12-02：同上，当前 iteration 的 token logprob 也按轮清零（GRPO/RL 用）
 	s.iterTokenLogprobs = nil
+	s.iterRoutedExperts = ""
 	// refreshStructuredTodos writes structuredProgress.Todos/Goal — same
 	// race window as above (called under progressMu; the function itself
 	// never takes progressMu, so no re-entrancy).
@@ -921,6 +926,11 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
 		if len(response.TokenLogprobs) > 0 {
 			s.iterTokenLogprobs = append(s.iterTokenLogprobs, response.TokenLogprobs...)
+
+			// 2026-12-02：R3 路由快照（每轮一个完整值，覆盖语义）
+			if response.RoutedExperts != "" {
+				s.iterRoutedExperts = response.RoutedExperts
+			}
 		}
 		// Only record token data when Usage is present. When a stream is
 		// cancelled mid-flight, the API hasn't sent usage events yet and
@@ -1106,6 +1116,11 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
 		if len(response.TokenLogprobs) > 0 {
 			s.iterTokenLogprobs = append(s.iterTokenLogprobs, response.TokenLogprobs...)
+
+			// 2026-12-02：R3 路由快照（每轮一个完整值，覆盖语义）
+			if response.RoutedExperts != "" {
+				s.iterRoutedExperts = response.RoutedExperts
+			}
 		}
 		if response.Usage.PromptTokens > 0 {
 			s.tokenTracker.RecordLLMCall(response.Usage.PromptTokens, response.Usage.CompletionTokens)

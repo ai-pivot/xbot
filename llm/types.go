@@ -386,6 +386,20 @@ type LLMResponse struct {
 	// TokenLogprobs 是本次生成**逐 token** 的对数概率（2026-12-02 新增，GRPO/RL 用）。
 	// 仅在开启 llm.logprobs 时非空。
 	TokenLogprobs []TokenLogprob `json:"token_logprobs,omitempty"`
+	// RoutedExperts 是 **Rollout Routing Replay（R3）** 所需的路由快照
+	// （2026-12-02 新增）。
+	//
+	// MoE 模型在 rollout 时每个 token 选择 top-k experts；训练时参数更新会让
+	// 同一 token 路由到不同 experts，导致 old_logprob 与当前策略不一致、
+	// 重要性比值失真。R3 的做法是把 rollout 期的路由决策记录下来，
+	// 训练时 replay 同一组 experts。
+	//
+	// 格式：SGLang 返回 **base64 编码的 int32 数组**
+	// （解码：np.frombuffer(pybase64.b64decode(s), dtype=np.int32)），
+	// 形状为 [num_tokens, num_layers, topk]（按层优先展平）。
+	// 需要服务端 `--enable-return-routed-experts` 且请求带
+	// `return_routed_experts: true`；未开启时为空串。
+	RoutedExperts string `json:"routed_experts,omitempty"`
 }
 
 // TokenCand 是某位置上的候选 token 及其对数概率（
@@ -434,8 +448,12 @@ const (
 	// EventTokenLogprob：单个生成 token 的对数概率（2026-12-02，GRPO/RL 用）。
 	// 只在 llm.logprobs=true 时产生；每个 token 一条，按生成顺序到达。
 	EventTokenLogprob StreamEventType = "token_logprob"
-	EventDone         StreamEventType = "done"  // 完成
-	EventError        StreamEventType = "error" // 错误
+	// EventRoutedExperts：服务端回传的 expert 路由快照（2026-12-02，R3 用）。
+	// 内容为 base64(int32) —— SGLang 在每个 chunk 里可能重复给出累计值，
+	// 消费方取**最后一个非空**即可。
+	EventRoutedExperts StreamEventType = "routed_experts"
+	EventDone          StreamEventType = "done"  // 完成
+	EventError         StreamEventType = "error" // 错误
 )
 
 // ToolCallDelta 工具调用增量
@@ -461,8 +479,10 @@ type StreamEvent struct {
 	Usage         *TokenUsage    `json:"usage,omitempty"`     // Token 统计
 	// TokenLogprob 单个生成 token 的对数概率（EventTokenLogprob 时填充）
 	TokenLogprob *TokenLogprob `json:"token_logprob,omitempty"`
-	FinishReason FinishReason  `json:"finish_reason,omitempty"` // 结束原因
-	Error        string        `json:"error,omitempty"`         // 错误信息
+	// RoutedExperts 是 expert 路由快照（EventRoutedExperts 时填充，base64 int32）
+	RoutedExperts string       `json:"routed_experts,omitempty"`
+	FinishReason  FinishReason `json:"finish_reason,omitempty"` // 结束原因
+	Error         string       `json:"error,omitempty"`         // 错误信息
 }
 
 // ToolParam 工具参数定义
