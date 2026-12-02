@@ -117,7 +117,11 @@ func TestStructuredAnswer_CancelReceiptCarriesCardContext(t *testing.T) {
 	_ = cardID
 }
 
-// 回答：回执必须带问题正文与用户所选 option 的 **label**（不是内部 id）。
+// 回答：回执必须带**卡片原文**、问题正文与用户所选 option 的 **label**（不是内部 id）。
+//
+// 2026-12-02 用户实测补强：当时 agent 收到的注入内容只有
+// `📨 [用户回答了你的问题] correlation=ask-…` + 一句选项标签 —— 原问题完全丢失。
+// 回执是注入正文的唯一上下文来源，所以「原消息正文」必须在这里守住。
 func TestStructuredAnswer_AnswerReceiptCarriesQuestionAndOptionLabel(t *testing.T) {
 	ag, bs := newNoticeAgent(t)
 	cb := buildWebCallbacks(&config.Config{}, ag, nil)
@@ -140,6 +144,10 @@ func TestStructuredAnswer_AnswerReceiptCarriesQuestionAndOptionLabel(t *testing.
 	}
 	if !strings.Contains(body, "目标主机选哪台") {
 		t.Fatalf("answer receipt lost the question text: %q", body)
+	}
+	// 原消息正文（卡片 Content）必须在：否则模型不知道这句「1102」是在回答什么。
+	if !strings.Contains(body, "需要你拍板目标主机") {
+		t.Fatalf("answer receipt lost the original card body: %q", body)
 	}
 }
 

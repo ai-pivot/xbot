@@ -3173,14 +3173,8 @@ func (s *runState) injectQueuedUserMessage(ctx context.Context, iteration int, m
 func (s *runState) injectStructuredNotice(ctx context.Context, iteration int, n *tools.StructuredNotice) error {
 	toolName := "structured_message"
 	toolID := fmt.Sprintf("structured_%d_%d", iteration, time.Now().UnixNano())
-	label := "结构化消息（" + n.Kind + "）"
-	switch n.Kind {
-	case "answer":
-		label = "用户回答了你的问题"
-	case "decision":
-		label = "用户已批复"
-	}
-	content := fmt.Sprintf("📨 [%s]%s\n\n%s", label, correlationSuffix(n.CorrelationID), n.Content)
+	label := structuredNoticeLabel(n.Kind)
+	content := structuredNoticeContent(n)
 
 	err := s.injectSyntheticToolPair(ctx, iteration,
 		toolName, toolID,
@@ -3191,19 +3185,49 @@ func (s *runState) injectStructuredNotice(ctx context.Context, iteration int, n 
 	)
 	if err == nil {
 		log.Ctx(ctx).WithFields(log.Fields{
-			"kind":        n.Kind,
-			"content_len": len(n.Content),
-			"iteration":   iteration,
+			"kind":           n.Kind,
+			"correlation_id": n.CorrelationID,
+			"content_len":    len(n.Content),
+			"iteration":      iteration,
 		}).Info("Injected structured message at iteration boundary")
 	}
 	return err
 }
 
-func correlationSuffix(id string) string {
-	if id == "" {
-		return ""
+// structuredNoticeLabel 是工具进度/前端 pill 上显示的短标题。
+func structuredNoticeLabel(kind string) string {
+	switch kind {
+	case "answer":
+		return "用户回答了你的问题"
+	case "decision":
+		return "用户已批复"
 	}
-	return " correlation=" + id
+	return "结构化消息（" + kind + "）"
+}
+
+// structuredNoticeHeader 是注入正文的标题行（模型可见）。
+//
+// 模型看到的是一段独立的工具结果：除了正文，它只有这一行能判断「这是对什么的回应」。
+// 所以标题必须点明「下面是原问题/原卡片」——正文由 serverapp.userNoticeResolutionText
+// 生成，内含卡片原文、问题与用户所选 label。
+func structuredNoticeHeader(kind string) string {
+	switch kind {
+	case "answer":
+		return "用户回答了你的问题（下面是原问题与用户所选答案，以此为准）"
+	case "decision":
+		return "用户已批复（下面是原卡片与批复结论，以此为准）"
+	}
+	return "结构化消息（" + kind + "）"
+}
+
+// structuredNoticeContent 渲染注入给模型的回执正文。
+//
+// ⛔ 绝不出现 `correlation=ask-…` 这类内部 id：模型没有别的信息去解释它，
+// 只会把它当成噪声（2026-12-02 用户实测：agent 收到的消息里只有
+// `📨 [用户回答了你的问题] correlation=ask-…` + 一句选项标签，完全不知道在答哪张卡）。
+// 可追溯性靠日志里的 correlation_id 字段，不靠模型上下文。
+func structuredNoticeContent(n *tools.StructuredNotice) string {
+	return fmt.Sprintf("📨 [%s]\n\n%s", structuredNoticeHeader(n.Kind), n.Content)
 }
 
 // (buildMaxIterOutput removed with max_iterations: the main loop has no iteration cap.)

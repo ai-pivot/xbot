@@ -121,6 +121,18 @@ parent_chat_id = "web-4/court.shoufu:main"        ← 孙代理的 parent 带 '/
 - 同理 `SendToInteractiveSession` 的 **exact** 分支：旧代码内存 miss 就报
   "no longer exists"，重启后必红；现在也先 `ensureInteractiveSession` 再判。
 
+**缺陷 4（注入文本，2026-12-02）**：agent 在收件箱交互后收到的注入内容是
+`📨 [用户回答了你的问题] correlation=ask-db27…` + 一句选项标签 —— ① `correlation=`
+是内部 id，模型没有信息去解释，只会当噪声；② 正文没有原问题，模型不知道在答什么。
+**契约**：`agent/engine_run.go` 的 `structuredNoticeContent` 渲染模型可见正文，
+**绝不放 correlation id**（可追溯性只进日志字段 `correlation_id`），标题必须点明
+「下面是原问题/原卡片」（`structuredNoticeHeader`）；正文由回执生成器
+`userNoticeResolutionText` 提供，必须含卡片原文 + 问题 + 所选 label —— 两条都在，
+模型才能独立读懂「谁问了什么、用户选了什么」。
+守护：`agent/structured_notice_render_test.go`（注入内容不含 correlation、含原问题全文与所选 label；
+变异自证：把 id 加回去即红）+ `serverapp/inbox_interaction_receipt_test.go`
+（回答回执保留卡片原文）。
+
 ## 6. 取消 ≠ 暂停（`waitingUser` 不复位）
 
 `agent/agent.go`（`isWaitingUserPause`）、`agent/engine_run.go`（`runState.runCancelled`）
@@ -153,6 +165,7 @@ parent_chat_id = "web-4/court.shoufu:main"        ← 孙代理的 parent 带 '/
 | `serverapp/structured_decision_reroute_test.go` | decision 重定向 + 御前自发的卡不重定向 |
 | `serverapp/inbox_interaction_receipt_test.go` | answer 回执带卡片上下文 + answer 按 origin 回流 |
 | `serverapp/answer_text_test.go` | `answerSelections` label/问题/回退 + 取消回执不是裸词 |
+| `agent/structured_notice_render_test.go` | 注入回执不含 correlation id、含原问题全文与所选 label（变异自证） |
 | `agent/structured_interactive_delivery_test.go` | 结构化回执以子代理身份执行 / 死会话不回落主 Agent |
 | `agent/structured_interactive_revive_test.go` | **有 DB 记录必须复活** + 父身份推导（含孙代理）+ 不回落主 Agent |
 | `tools/send_message_origin_fallback_test.go` | 队列路径 / CallerSessionKey / 主会话仍用 root / CLI 路径不误判 |
