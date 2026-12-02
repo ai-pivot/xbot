@@ -128,6 +128,12 @@ type runState struct {
 	iterInputTokens  int64
 	iterOutputTokens int64
 	iterCachedTokens int64
+	// iterTokenLogprobs 累积**当前 iteration** 生成的全部 token logprob
+	// （2026-12-02，GRPO/RL 用）。
+	// 语义与 iterOutputTokens 一致：每轮 LLM 调用 append，beginIteration 清零；
+	// snapshotCompletedIteration 读取后写进 IterationSnapshot → session.json。
+	// 只有 LLM 客户端开启了 logprobs 才非空。
+	iterTokenLogprobs []llm.TokenLogprob
 
 	// Progress
 	progressLines      []string
@@ -622,6 +628,8 @@ func (s *runState) beginIteration(i int) {
 	s.iterInputTokens = 0
 	s.iterOutputTokens = 0
 	s.iterCachedTokens = 0
+	// 2026-12-02：同上，当前 iteration 的 token logprob 也按轮清零（GRPO/RL 用）
+	s.iterTokenLogprobs = nil
 	// refreshStructuredTodos writes structuredProgress.Todos/Goal — same
 	// race window as above (called under progressMu; the function itself
 	// never takes progressMu, so no re-entrancy).
@@ -909,6 +917,11 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 
 	s.localLLMCalls++
 	if response != nil {
+		// 2026-12-02：累积本次 LLM 调用的逐 token logprob（GRPO/RL 用）。
+		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
+		if len(response.TokenLogprobs) > 0 {
+			s.iterTokenLogprobs = append(s.iterTokenLogprobs, response.TokenLogprobs...)
+		}
 		// Only record token data when Usage is present. When a stream is
 		// cancelled mid-flight, the API hasn't sent usage events yet and
 		// Usage is zero-valued. Recording 0 would: (a) overwrite the
@@ -1089,6 +1102,11 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, s.llmMessages(iteration), toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
 	s.localLLMCalls++
 	if response != nil {
+		// 2026-12-02：累积本次 LLM 调用的逐 token logprob（GRPO/RL 用）。
+		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
+		if len(response.TokenLogprobs) > 0 {
+			s.iterTokenLogprobs = append(s.iterTokenLogprobs, response.TokenLogprobs...)
+		}
 		if response.Usage.PromptTokens > 0 {
 			s.tokenTracker.RecordLLMCall(response.Usage.PromptTokens, response.Usage.CompletionTokens)
 			s.localCachedTokens += int(response.Usage.CacheHitTokens)
@@ -1451,7 +1469,10 @@ func (s *runState) recordAssistantMsg(ctx context.Context, response *llm.LLMResp
 		// 消息一起回传（下一迭代 / 下一轮都要原样重放）。
 		ReasoningItems: response.ReasoningItems,
 		ToolCalls:      response.ToolCalls,
-		TurnID:         s.cfg.TurnID,
+		// 2026-12-02：逐 token logprob 快照（GRPO/RL 训练的 old_logprobs）。
+		// 仅在 llm.logprobs 开启时非空；关闭时为 nil，不影响上下文构造。
+		TokenLogprobs: response.TokenLogprobs,
+		TurnID:        s.cfg.TurnID,
 	}
 	s.messages = s.syncMessages(append(s.messages, assistantMsg))
 

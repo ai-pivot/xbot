@@ -540,9 +540,13 @@ type IterationSnapshot struct {
 	// model-subscription integration: the model never travels alone —
 	// per-iteration usage aggregation is keyed by (subscription, model)).
 	SubscriptionID string `json:"subscription_id,omitempty"`
+	// TokenLogprobs 是本轮生成**逐 token** 的对数概率快照（2026-12-02，GRPO/RL 用）。
+	// 只在 LLM 客户端开启 logprobs 时非空；omitempty 保证默认导出格式不变。
+	// 读取方：训练数据构建/RL 训练直接从这里取 old_logprobs，
+	// 因为 tool 结果是多轮交错的，token 级概率必须按轮对齐。
+	TokenLogprobs []llm.TokenLogprob `json:"token_logprobs,omitempty"`
 	// SubAgents spawned in this iteration, frozen at the iteration boundary.
-	// Background subagents outlive the iteration — their LIVE progress stops at
-	// the boundary (the callback drops once the run moves on), and this frozen
+	// Background subagents outlive the iteration — their LIVE progress stops at	// the boundary (the callback drops once the run moves on), and this frozen
 	// tree is what renders "in the original iteration" on reload/live history.
 	SubAgents []protocol.SubAgentInfo `json:"sub_agents,omitempty"`
 }

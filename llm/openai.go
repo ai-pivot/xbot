@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,9 @@ type OpenAILLM struct {
 	onModelsLoadError func(error)       // callback after models load fails
 	modelsLoaded      bool              // true after first ListModels() triggers async fetch
 	mm                *MultimodalConfig // per-model vision config (manual switch; nil = off)
+	// logprobs/topLogprobs：逐 token 对数概率采集开关（2026-12-02，GRPO/RL 用）
+	logprobs    bool
+	topLogprobs int
 
 	// maxTokensUpgrade tracks models that reject the legacy max_tokens param
 	// and need the newer max_completion_tokens. Learned at runtime via 400 errors.
@@ -78,6 +82,14 @@ type OpenAIConfig struct {
 	// built-in model-name whitelist). nil = vision off + no resolver: image
 	// references in user messages degrade to text placeholders.
 	Multimodal *MultimodalConfig
+
+	// Logprobs 开启逐 token 对数概率采集（2026-12-02，GRPO/RL 训练用）。
+	// 默认 false —— 关闭时请求不带宽 logprobs 字段、session.json 也不多任何内容，
+	// 对现有评测/前端零影响。
+	Logprobs bool
+	// TopLogprobs 是每个位置额外返回的候选数量（0 = 只要所选 token 的 logprob）。
+	// 仅在 Logprobs=true 时生效；OpenAI 语义上限 20。
+	TopLogprobs int
 }
 
 // defaultMaxTokens 默认最大生成 token 数
@@ -110,6 +122,28 @@ func NewOpenAILLM(cfg OpenAIConfig) *OpenAILLM {
 		onModelsLoaded:    cfg.OnModelsLoaded,
 		onModelsLoadError: cfg.OnModelsLoadError,
 		mm:                cfg.Multimodal,
+		logprobs:          cfg.Logprobs,
+		topLogprobs:       cfg.TopLogprobs,
+	}
+
+	// 2026-12-02：环境变量开关（供 bench / RL rollout 场景使用，不需改 config.json）。
+	//   XBOT_LLM_LOGPROBS=1       → 采集逐 token logprob
+	//   XBOT_LLM_TOP_LOGPROBS=K   → 额外返回 top-K 候选（0/未设 = 不要）
+	// 显式配置（cfg.Logprobs）与 env 是"或"关系：任一为真即开启。
+	// 开启后请求会带宽 logprobs 字段；关闭时请求与响应均完全不变。
+	if !o.logprobs {
+		if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LLM_LOGPROBS"))); v == "1" || v == "true" {
+			o.logprobs = true
+			if k := strings.TrimSpace(os.Getenv("XBOT_LLM_TOP_LOGPROBS")); k != "" {
+				if n, err := strconv.Atoi(k); err == nil {
+					o.topLogprobs = n
+				}
+			}
+			log.WithFields(log.Fields{
+				"logprobs":     o.logprobs,
+				"top_logprobs": o.topLogprobs,
+			}).Info("[LLM] token logprob collection ENABLED (via env XBOT_LLM_LOGPROBS)")
+		}
 	}
 
 	// When both BaseURL and APIKey are empty, the client is a placeholder
@@ -633,6 +667,19 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 
 	if len(tools) > 0 {
 		p.Tools = toOpenAITools(tools)
+	}
+	// 2026-12-02：逐 token logprob 采集（GRPO/RL 训练用）。
+	// 默认关闭；开启后服务端会为每个生成 token 返回 logprob（+top-K 候选）。
+	// ⚠️ 只用 chat_completions 路径；Responses API 走另一条实现（未接）。
+	if o.logprobs {
+		p.Logprobs = param.NewOpt(true)
+		if o.topLogprobs > 0 {
+			k := o.topLogprobs
+			if k > 20 {
+				k = 20 // OpenAI 语义上限
+			}
+			p.TopLogprobs = param.NewOpt(int64(k))
+		}
 	}
 	// Only set StreamOptions for streaming requests — some providers
 	// (e.g. DeepSeek) reject stream_options when stream=false.
@@ -1207,6 +1254,37 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 				}:
 				case <-ctx.Done():
 					return
+				}
+			}
+
+			// 2026-12-02：逐 token logprob（GRPO/RL 训练需要 old_logprobs）。
+			// 只在 llm.logprobs=true 时服务端才会下发；关闭时 Content 为空，
+			// 本分支不执行，行为与改动前完全一致。
+			// 注意：SDK 里 choice.Logprobs 是值类型（非指针），不能与 nil 比较。
+			if o.logprobs && len(choice.Logprobs.Content) > 0 {
+				for _, tl := range choice.Logprobs.Content {
+					ev := &TokenLogprob{
+						Token:   tl.Token,
+						Bytes:   tl.Bytes,
+						Logprob: tl.Logprob,
+					}
+					if n := len(tl.TopLogprobs); n > 0 {
+						ev.TopLogprobs = make([]TokenCand, 0, n)
+						for _, c := range tl.TopLogprobs {
+							ev.TopLogprobs = append(ev.TopLogprobs, TokenCand{
+								Token:   c.Token,
+								Logprob: c.Logprob,
+							})
+						}
+					}
+					select {
+					case eventChan <- StreamEvent{
+						Type:         EventTokenLogprob,
+						TokenLogprob: ev,
+					}:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 

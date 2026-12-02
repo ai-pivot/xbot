@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -527,6 +528,11 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// per-iteration records carry the owning subscription for (sub, model)
 		// usage aggregation.
 		snap.SubscriptionID = s.cfg.SubID
+		// 2026-12-02：把本轮累积的逐 token logprob 写进快照（GRPO/RL 用）。
+		// 空切片保持 nil，omitempty 保证默认导出格式不变。
+		if len(s.iterTokenLogprobs) > 0 {
+			snap.TokenLogprobs = s.iterTokenLogprobs
+		}
 		// Per-iteration stream timing: the most recent LLM call's StreamStats.
 		// snapshotCompletedIteration runs right after callLLM → StreamStats
 		// belongs to the iteration being snapshotted.
@@ -535,6 +541,22 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			snap.TokensPerSec = s.structuredProgress.StreamStats.TokensPerSec
 			snap.TotalMs = s.structuredProgress.StreamStats.TotalMs
 			snap.TPOTMs = s.structuredProgress.StreamStats.TPOTMs
+		}
+		// 2026-12-02：RL/GRPO 数据落盘。
+		//
+		// 为什么在这里而不是导出阶段：iteration snapshot 是**唯一**持有逐 token
+		// logprob 的地方；DB 的 iteration_history 表没有该列，session 导出会丢。
+		// 设置 XBOT_RL_DUMP=<file> 后，每完成一轮就把该轮快照 append 成一行 JSON。
+		// 关闭时（默认）此分支不走，行为与改动前完全一致。
+		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" {
+			if data, mErr := json.Marshal(snap); mErr == nil {
+				if f, fErr := os.OpenFile(rlPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
+					_, _ = f.Write(append(data, '\n'))
+					_ = f.Close()
+				} else {
+					log.WithError(fErr).WithField("path", rlPath).Warn("[RL] open dump file failed")
+				}
+			}
 		}
 		// Freeze this iteration's SubAgent tree into the snapshot. Background
 		// subagents stop reporting into the LIVE progress once the run moves

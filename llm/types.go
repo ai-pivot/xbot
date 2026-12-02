@@ -34,8 +34,14 @@ type ChatMessage struct {
 	ToolName       string          `json:"tool_name,omitempty"`      // 如果是 tool 消息，记录工具名称
 	ToolArguments  string          `json:"tool_arguments,omitempty"` // 如果是 tool 消息，记录工具调用参数
 	ToolCalls      []ToolCall      `json:"tool_calls,omitempty"`     // 如果是 assistant 消息且有工具调用
-	Detail         string          `json:"-"`                        // 工具结果详情（如 diff），不参与 LLM 上下文，仅持久化和前端展示
-	Timestamp      time.Time       `json:"-"`                        // 消息时间戳，不参与 LLM 上下文
+	// Detail 是工具结果详情（如 diff），不参与 LLM 上下文，仅持久化和前端展示
+	Detail string `json:"-"`
+	// TokenLogprobs 是本条 assistant 消息**生成时**逐 token 的对数概率快照
+	// （2026-12-02 新增，为 GRPO/RL 训练提供 old_logprobs）。
+	// 只在 llm.logprobs=true 时填充；默认关闭 → 空切片，序列化时省略，
+	// 因此对现有评测/前端零影响。
+	TokenLogprobs []TokenLogprob `json:"token_logprobs,omitempty"`
+	Timestamp     time.Time      `json:"-"` // 消息时间戳，不参与 LLM 上下文
 	// Iteration 是【合成/注入工具对】的**归属迭代号**（引擎在注入时刻写入 ——
 	// injectSyntheticToolPair 的 iteration 入参，与 live 渲染、Fix A 落库同一来源）。
 	// 它是「注入时刻 → 迭代号」映射的**权威记录**：读取路径直接用它定位，不再用
@@ -377,6 +383,33 @@ type LLMResponse struct {
 	FinishReason   FinishReason    `json:"finish_reason"`          // 结束原因
 	Usage          TokenUsage      `json:"usage"`                  // token 使用统计
 	StreamStats    *StreamStats    `json:"stream_stats,omitempty"` // 流式时间统计
+	// TokenLogprobs 是本次生成**逐 token** 的对数概率（2026-12-02 新增，GRPO/RL 用）。
+	// 仅在开启 llm.logprobs 时非空。
+	TokenLogprobs []TokenLogprob `json:"token_logprobs,omitempty"`
+}
+
+// TokenCand 是某位置上的候选 token 及其对数概率（
+// 对应 OpenAI `top_logprobs` 的单项）。
+type TokenCand struct {
+	Token   string  `json:"token"`
+	Logprob float64 `json:"logprob"`
+}
+
+// TokenLogprob 描述一个**生成** token 的对数概率。
+//
+// 2026-12-02 为 GRPO/RL 训练新增：策略梯度需要"模型采样时"的 old_logprobs
+// 来计算重要性比值，而 xbot 原先完全不采集 logprob（全树零命中）。
+//
+// 字段口径：
+//   - Token：可见 token 文本（可能含前导空格，OpenAI 语义）
+//   - Bytes：UTF-8 字节序列；SGLang **不返回 token_id**，用 bytes 可精确重建
+//   - Logprob：该 token 的对数概率（自然对数）
+//   - TopLogprobs：top-K 候选（用于 KL 估计 / 熵估计）
+type TokenLogprob struct {
+	Token       string      `json:"token"`
+	Bytes       []int64     `json:"bytes,omitempty"`
+	Logprob     float64     `json:"logprob"`
+	TopLogprobs []TokenCand `json:"top_logprobs,omitempty"`
 }
 
 // HasToolCalls 检查是否有工具调用。
@@ -398,8 +431,11 @@ const (
 	EventReasoningItem StreamEventType = "reasoning_item"
 	EventToolCall      StreamEventType = "tool_call" // 工具调用增量
 	EventUsage         StreamEventType = "usage"     // Token 统计
-	EventDone          StreamEventType = "done"      // 完成
-	EventError         StreamEventType = "error"     // 错误
+	// EventTokenLogprob：单个生成 token 的对数概率（2026-12-02，GRPO/RL 用）。
+	// 只在 llm.logprobs=true 时产生；每个 token 一条，按生成顺序到达。
+	EventTokenLogprob StreamEventType = "token_logprob"
+	EventDone         StreamEventType = "done"  // 完成
+	EventError        StreamEventType = "error" // 错误
 )
 
 // ToolCallDelta 工具调用增量
@@ -421,10 +457,12 @@ type StreamEvent struct {
 	// ReasoningItem 在 Responses API 的 reasoning item 完成时一次性给出（不是增量）：
 	// 携带 id / encrypted_content / summary / content，必须原样回传。
 	ReasoningItem *ReasoningItem `json:"reasoning_item,omitempty"`
-	ToolCall      *ToolCallDelta `json:"tool_call,omitempty"`     // 工具调用增量
-	Usage         *TokenUsage    `json:"usage,omitempty"`         // Token 统计
-	FinishReason  FinishReason   `json:"finish_reason,omitempty"` // 结束原因
-	Error         string         `json:"error,omitempty"`         // 错误信息
+	ToolCall      *ToolCallDelta `json:"tool_call,omitempty"` // 工具调用增量
+	Usage         *TokenUsage    `json:"usage,omitempty"`     // Token 统计
+	// TokenLogprob 单个生成 token 的对数概率（EventTokenLogprob 时填充）
+	TokenLogprob *TokenLogprob `json:"token_logprob,omitempty"`
+	FinishReason FinishReason  `json:"finish_reason,omitempty"` // 结束原因
+	Error        string        `json:"error,omitempty"`         // 错误信息
 }
 
 // ToolParam 工具参数定义

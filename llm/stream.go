@@ -123,8 +123,13 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 	var firstChunkAt time.Time
 	var lastChunkAt time.Time
 	var chunkCount int64 // all chunk types: content + reasoning + tool_call
+	// 2026-12-02：逐 token logprob 累积（GRPO/RL 用；默认不产生事件 ⇒ 保持 nil）
+	var tokenLogprobs []TokenLogprob
 
 	finalizeStats := func() {
+		// 2026-12-02：把累积的 token logprob 挂到响应上（GRPO/RL 用）。
+		// 无论是否收到 chunk 都赋值（nil 时等于不改动）。
+		resp.TokenLogprobs = tokenLogprobs
 		if firstChunkAt.IsZero() {
 			return // no chunks received
 		}
@@ -255,6 +260,11 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 			case EventContent:
 				content.WriteString(ev.Content)
 				safeCallback(ctx, onContent, content.String())
+			case EventTokenLogprob:
+				// 2026-12-02：逐 token logprob（GRPO/RL 训练用）。
+				if ev.TokenLogprob != nil {
+					tokenLogprobs = append(tokenLogprobs, *ev.TokenLogprob)
+				}
 			case EventReasoningContent:
 				reasoningContent.WriteString(ev.ReasoningContent)
 				safeCallback(ctx, onReasoning, reasoningContent.String())

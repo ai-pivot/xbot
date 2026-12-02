@@ -967,6 +967,7 @@ func writeCLIUsageTo(w io.Writer) {
 		"  --export-session <file>  Export current session (full history) to JSON and exit",
 		"  --import-session <file>  Import session JSON before running (combine with --ephemeral for bench)",
 		"  --export-after <file>    Export session JSON after task completes (bench: no re-run needed)",
+		"  --export-rl <file>       Export RL/GRPO training data (per-token logprobs) after task completes",
 		"  --token <token>     Token for remote server",
 		"  --workspace <path>  Override workspace",
 		"  --sidebar-width N   Set sidebar width (16-40, default 20)",
@@ -1007,6 +1008,12 @@ func cliEarlyExitFlag(args []string, stdout io.Writer) (handled bool, code int) 
 	}
 	return false, 0
 }
+
+// cliExportRLPath 是 --export-rl 的目标路径（包级：由参数解析写入，
+// 在 executeNonInteractive 的收尾阶段读取）。
+//
+// 2026-12-02 新增，供 GRPO/RL 训练数据导出。
+var cliExportRLPath string
 
 func main() {
 	// CJK width: ensureCJKWidth is now a no-op (see comment above).
@@ -1157,6 +1164,14 @@ func main() {
 		case "--export-after":
 			if len(os.Args) > i+1 {
 				flagExportAfter = os.Args[i+1]
+				i++
+			}
+		case "--export-rl":
+			// 2026-12-02：RL/GRPO 训练数据导出（含逐 token logprob）。
+			// 与 --export-after 的区别：那个走 ExportedSession（镜像 DB 表，不含 logprob），
+			// 这个直接从 agent 的内存迭代快照导出，是唯一能拿到完整 token 级概率的路径。
+			if len(os.Args) > i+1 {
+				cliExportRLPath = os.Args[i+1]
 				i++
 			}
 		case "--thinking-mode":
@@ -2430,6 +2445,16 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		}
 		fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
 	}
+
+	// 2026-12-02：RL/GRPO 数据导出（含逐 token logprob）。
+	// 同样在内存 DB / agent 状态还活着时执行。
+	if cliExportRLPath != "" {
+		if err := doExportRL(app, cliExportRLPath, "cli", absWorkDir); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "Exported RL data to %s\n", cliExportRLPath)
+	}
 }
 
 // doImportSession reads a portable session JSON file and imports its messages
@@ -2466,6 +2491,78 @@ func doExportSession(app *cliApp, file, channel, chatID string) error {
 	}
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		return fmt.Errorf("write export file %s: %w", file, err)
+	}
+	return nil
+}
+
+// doExportRL exports RL/GRPO training data for the just-finished run.
+//
+// 2026-12-02 新增。
+//
+// 为什么不用 --export-after：
+//
+//	ExportedSession.Iterations 镜像自 iteration_history 表，而该表没有 token
+//	logprob 列 —— 一旦落库就丢。**内存里的 IterationSnapshot 才有完整数据**。
+//
+// 输出格式（JSONL，一行一个 run）：
+//
+//	{
+//	  "chat_id": "...",
+//	  "model": "...",
+//	  "created_at": "...",
+//	  "iterations": [
+//	    {"iteration":1, "content":"...", "reasoning":"...", "tools":"[...]",
+//	     "tokens":123, "ttft_ms":2580, "total_ms":3127,
+//	     "token_logprobs":[{"token":"We","bytes":[87,101],"logprob":-0.8147,
+//	                        "top_logprobs":[{"token":"</think>","logprob":-0.69}]}, ...]}
+//	  ],
+//	  "reward": null,        // 由 verifier 回填（harbor 侧 0/1）
+//	  "meta": {"task":"...", "groups":null}
+//	}
+//
+// 训练侧约定：
+//
+//	· prompt = 该轮之前累积的 messages（用同一 tokenizer 重建）
+//	· response = token_logprobs 的 token 序列（含 reasoning+content+tool_calls 的
+//	  全部生成 token，按生成顺序）
+//	· old_logprobs = token_logprobs[].logprob
+//	· reward 由外部（harbor verifier）按 trial 回填，实现轨迹级优势归一化。
+func doExportRL(app *cliApp, file, channel, chatID string) error {
+	var snaps []agent.IterationSnapshot
+	var key string
+	if app.localAg != nil {
+		var ok bool
+		snaps, key, ok = app.localAg.LatestIterationSnapshots()
+		if !ok {
+			return fmt.Errorf("no oneshot session found to export (--export-rl requires --local -p)")
+		}
+	} else {
+		return fmt.Errorf("--export-rl requires in-process agent (use --local)")
+	}
+	_ = key // 仅用于诊断；输出里用 chat_id 标识
+
+	total := 0
+	for _, s := range snaps {
+		total += len(s.TokenLogprobs)
+	}
+	rec := map[string]any{
+		"chat_id":    chatID,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+		"iterations": snaps,
+		"reward":     nil, // 由 verifier 回填
+		"meta": map[string]any{
+			"task":             chatID,
+			"source":           "xbot-cli --export-rl",
+			"iterations":       len(snaps),
+			"token_logprobs_n": total,
+		},
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal rl record: %w", err)
+	}
+	if err := os.WriteFile(file, append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write rl export %s: %w", file, err)
 	}
 	return nil
 }
