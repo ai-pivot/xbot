@@ -405,7 +405,11 @@ type LLMResponse struct {
 // TokenCand 是某位置上的候选 token 及其对数概率（
 // 对应 OpenAI `top_logprobs` 的单项）。
 type TokenCand struct {
-	Token   string  `json:"token"`
+	Token string `json:"token"`
+	// TokenID 是**引擎直发**的真实 vocab id（SGLang 扩展字段）。
+	// 不从 token 文本/bytes 反推：同一显示文本对应多个 id（实测 '½' → 23951 与 124），
+	// 反推不双射，会给 RL/GRPO 训练注入错误的 token 序列。
+	TokenID int64   `json:"token_id,omitempty"`
 	Logprob float64 `json:"logprob"`
 }
 
@@ -420,7 +424,11 @@ type TokenCand struct {
 //   - Logprob：该 token 的对数概率（自然对数）
 //   - TopLogprobs：top-K 候选（用于 KL 估计 / 熵估计）
 type TokenLogprob struct {
-	Token       string      `json:"token"`
+	Token string `json:"token"`
+	// TokenID 是**引擎直发**的真实 vocab id（SGLang 扩展字段 `token_id`）。
+	// OpenAI 标准 schema 没有它，但反推不成立（同一文本对应多个 id），
+	// 而 RL/GRPO 训练需要精确 token 序列 ⇒ 必须原样保留服务端给的值。
+	TokenID     int64       `json:"token_id,omitempty"`
 	Bytes       []int64     `json:"bytes,omitempty"`
 	Logprob     float64     `json:"logprob"`
 	TopLogprobs []TokenCand `json:"top_logprobs,omitempty"`

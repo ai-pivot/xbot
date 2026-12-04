@@ -1355,13 +1355,29 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 						Bytes:   tl.Bytes,
 						Logprob: tl.Logprob,
 					}
+					// 2026-12-04：token_id 由引擎直发（SGLang 扩展字段，OpenAI
+					// schema 无）。**不做任何反推** —— 同一显示文本可对应多个
+					// vocab id，从 token/bytes 还原会静默给出错误序列。
+					// 注意：ExtraFields 里的 Field.Valid() 恒为 false（SDK 只把它当
+					// "未在 schema 中声明的字段"容器），但 Raw() 有真实值 ⇒ 直接解析。
+					if f, ok := tl.JSON.ExtraFields["token_id"]; ok {
+						if id, err := strconv.ParseInt(strings.TrimSpace(f.Raw()), 10, 64); err == nil {
+							ev.TokenID = id
+						}
+					}
 					if n := len(tl.TopLogprobs); n > 0 {
 						ev.TopLogprobs = make([]TokenCand, 0, n)
 						for _, c := range tl.TopLogprobs {
-							ev.TopLogprobs = append(ev.TopLogprobs, TokenCand{
+							cand := TokenCand{
 								Token:   c.Token,
 								Logprob: c.Logprob,
-							})
+							}
+							if f, ok := c.JSON.ExtraFields["token_id"]; ok {
+								if id, err := strconv.ParseInt(strings.TrimSpace(f.Raw()), 10, 64); err == nil {
+									cand.TokenID = id
+								}
+							}
+							ev.TopLogprobs = append(ev.TopLogprobs, cand)
 						}
 					}
 					select {
