@@ -1190,6 +1190,10 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 	if o.returnRoutedExperts {
 		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
 	}
+	// 2026-12-04：请求引擎返回 prompt 的**真实 token id**（引擎侧 tokenize 结果）。
+	// RL/GRPO 训练拼 prompt 必须用它 —— 用 messages 重新 tokenize 一旦模板/特殊
+	// token 不一致，整条样本的 token 序列就错位。
+	opts = append(opts, option.WithJSONSet("return_prompt_token_ids", true))
 	// 2026-12-02：SSE 必须禁用传输压缩。Go 的 http.Client 默认发
 	// `Accept-Encoding: gzip` 并**自动解压**，对 SSE 会引入缓冲/截断
 	// （实测：同一请求体，curl 收到 21 个 chunk 且末尾有 sglext，
@@ -1311,6 +1315,25 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 			if re := extractRoutedExperts(chunk.JSON.ExtraFields); re != "" {
 				select {
 				case eventChan <- StreamEvent{Type: EventRoutedExperts, RoutedExperts: re}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+
+		// 2026-12-04：prompt 的真实 token id（`return_prompt_token_ids=true`）。
+		// ⚠️ 必须在 **chunk 级**提取：引擎把它放在 `choices=[]` 的独立 chunk 里
+		// （与 sglext 同一个坑），放进 choice 循环会永远取不到。
+		// RL/GRPO 拼 prompt 必须用它 —— 拿 messages 重新 tokenize 会因模板/特殊
+		// token 不一致而整条错位。
+		if f, ok := chunk.JSON.ExtraFields["prompt_token_ids"]; ok {
+			var pids []int64
+			if json.Unmarshal([]byte(f.Raw()), &pids) == nil && len(pids) > 0 {
+				select {
+				case eventChan <- StreamEvent{
+					Type:           EventPromptTokenIDs,
+					PromptTokenIDs: pids,
+				}:
 				case <-ctx.Done():
 					return
 				}

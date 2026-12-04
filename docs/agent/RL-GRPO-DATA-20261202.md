@@ -12,6 +12,9 @@
 | token_id 来源 | 没有；训练侧用 bytes 反推 | **引擎直发**（SGLang `logprobs.content[].token_id`，Pydantic `ChatCompletionTokenLogprob`/`TopLogprob` 已加字段），xbot 原样透传 |
 | 体积（实测） | 8 个迭代 23.7 MB | 只保留 id + logprob；文本仅 `XBOT_RL_DUMP_TEXT=1` 时写 |
 | 副作用 | — | `session.xbtp` / `iteration_history` 仍是 rich 格式（UI 需要 token/bytes） |
+| 文件组织 | 单个 `rl.jsonl` | **一个 trace 一个文件**：`rl-trace1.jsonl` / `rl-trace2.jsonl`… 每次上下文压缩（compaction）后 trace+1，压缩前后的 token 序列不混在一个文件里 |
+| 自包含性 | 需配 `session.xbtp` 拼 prompt | 每行带 `prompt_messages`（trace 首行全量）/ `new_messages`（后续增量）+ **`prompt_token_ids_b64`**（引擎直发的 prompt token id）+ token 数据 ⇒ **单文件即可训练**，不再需要 xbtp |
+| GRPO 完备性 | 缺 prompt token ids / finish_reason | 新增 `prompt_token_ids_b64`（引擎 tokenize，禁止重 tokenize）、`finish_reason`、`max_tokens` |
 
 守护测试：`agent/rl_dump_test.go`（列式布局 + little-endian + 行主序展平 + 空迭代）、
 `llm/token_id_test.go`（ExtraFields 解析，零反推）。
@@ -106,6 +109,16 @@ harbor run -d terminal-bench/terminal-bench-cpu-only \
 }
 ```
 
+**文件组织（一个 trace 一个文件）**：
+`XBOT_RL_DUMP=/path/rl.jsonl` 会写出 `/path/rl-trace1.jsonl`、`/path/rl-trace2.jsonl`…
+每次 `compaction`（自动上下文压缩或手动 `/compress`）后 trace 号 +1，因为压缩会把
+历史替换成摘要 ⇒ **token 序列断代**，前后属于不同 trace，混在一个文件里训练侧无法区分。
+每行的 `trace` 字段标明归属；`prompt_messages` 是**本轮实际发给 LLM 的完整消息**，
+所以文件内每行都能独立构成一条样本（不再依赖 `session.xbtp`）。
+
+> 限制（诚实标注）：`rlTraceIdx` 存在 runState 里 —— `-p`/单 Run 场景下的 auto compaction
+> 分段是准确的；交互模式跨 Run 的手动 `/compress` 目前不会持久化 trace 号（会续写 trace1）。
+
 **为什么改成二进制**：旧格式是每 token 一个 dict
 （`{"token":…,"bytes":[…],"logprob":…,"top_logprobs":[{…}×32]}`），
 key 名逐 token 重复、top32 还带 32 份 token 文本 —— 实测 **8 个迭代 23.7 MB**。
@@ -121,6 +134,11 @@ token 文本默认不落盘（训练只需要 id + logprob）。
 | `top_token_ids_b64` | int32 LE × tokens×top_k | 行主序展平：第 i 行是第 i 个 token 的候选 id |
 | `top_logprobs_b64` | float32 LE × tokens×top_k | 同上，候选 logprob |
 | `token_texts` | []string（可选） | 逐 token 文本，仅 `XBOT_RL_DUMP_TEXT=1` 时写 |
+| `prompt_token_ids_b64` | int32 LE × N | **本轮 prompt 的真实 token id（引擎直发）**。训练侧必须用它拼 prompt，禁止拿 messages 重新 tokenize（模板/特殊 token 不一致会整条错位） |
+| `prompt_messages` | []ChatMessage | 仅该 trace **第一行**：本轮实际发送的完整 messages |
+| `new_messages` | []ChatMessage | 后续行的增量（assistant + tool 结果）；按行累积可重建完整历史 |
+| `finish_reason` | string | stop/length/tool_calls/abort —— 判断样本是否被 max_tokens 截断 |
+| `max_tokens` | int | 请求时下发的输出上限 |
 
 **长度契约**：`len(token_ids_b64)/4 == len(logprobs_b64)/4 == tokens`；
 `len(top_token_ids_b64)/4 == tokens × top_k`。
@@ -160,6 +178,13 @@ for rec in map(json.loads, open("rl.jsonl")):
         continue                      # 无 logprob 的迭代（如纯工具回包）
     ids, old_logprobs, top_ids, top_lps = decode_arrays(rec)
     # ids 就是**权威 token 序列**（引擎直发），不要用文本重新 tokenize
+```
+
+**拼 prompt 必须用引擎直发的 id**：
+```python
+pids = np.frombuffer(base64.b64decode(rec["prompt_token_ids_b64"]), dtype="<i4").astype(np.int64)
+# 直接拼：input_ids = pids（或 前缀拼接）；OLD_LOGPROBS 对应 rec["logprobs_b64"]
+# ⛔ 禁止 tokenizer.encode(prompt_messages) 重新 tokenize —— 模板/特殊 token 不一致会错位
 ```
 
 **对齐纪律（必须）**：

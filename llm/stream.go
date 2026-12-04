@@ -127,12 +127,15 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 	var tokenLogprobs []TokenLogprob
 	// 2026-12-02：R3 路由快照（base64）；流式下取最后一个非空值
 	var routedExperts string
+	var promptTokenIDs []int64
 
 	finalizeStats := func() {
 		// 2026-12-02：把累积的 token logprob 挂到响应上（GRPO/RL 用）。
 		// 无论是否收到 chunk 都赋值（nil 时等于不改动）。
 		resp.TokenLogprobs = tokenLogprobs
 		resp.RoutedExperts = routedExperts
+		// 2026-12-04：prompt 的真实 token id（引擎直发，RL/GRPO 拼 prompt 必需）
+		resp.PromptTokenIDs = promptTokenIDs
 		if firstChunkAt.IsZero() {
 			return // no chunks received
 		}
@@ -267,6 +270,12 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 				// 2026-12-02：R3——取最后一个非空的路由快照
 				if ev.RoutedExperts != "" {
 					routedExperts = ev.RoutedExperts
+				}
+			case EventPromptTokenIDs:
+				// 2026-12-04：prompt 的真实 token id（引擎直发）。同一次请求只发一次，
+				// 但重试/多 choice 时可能重复 —— 取最后一个非空。
+				if len(ev.PromptTokenIDs) > 0 {
+					promptTokenIDs = ev.PromptTokenIDs
 				}
 			case EventTokenLogprob:
 				// 2026-12-02：逐 token logprob（GRPO/RL 训练用）。

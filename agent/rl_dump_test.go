@@ -68,7 +68,7 @@ func TestRLDumpRecordBinaryLayout(t *testing.T) {
 		},
 	}
 
-	rec := buildRLDumpRecord(snap, false)
+	rec := buildRLDumpRecord(snap, 1, nil, nil, 0, "", 0, false)
 
 	ids := decodeInt32(t, rec.TokenIDsB64)
 	if len(ids) != 2 || ids[0] != 128822 || ids[1] != 129000 {
@@ -100,7 +100,7 @@ func TestRLDumpRecordBinaryLayout(t *testing.T) {
 	}
 
 	// withText=true 必须带上文本，供人工核对。
-	rec2 := buildRLDumpRecord(snap, true)
+	rec2 := buildRLDumpRecord(snap, 1, nil, nil, 0, "", 0, true)
 	if len(rec2.TokenTexts) != 2 || rec2.TokenTexts[0] != "A" {
 		t.Fatalf("withText 时 token_texts = %v，期望 [A B]", rec2.TokenTexts)
 	}
@@ -108,7 +108,7 @@ func TestRLDumpRecordBinaryLayout(t *testing.T) {
 
 // TestRLDumpRecordEmptyTokens 守护「没有 logprobs 的迭代」不产出畸形 blob。
 func TestRLDumpRecordEmptyTokens(t *testing.T) {
-	rec := buildRLDumpRecord(IterationSnapshot{Iteration: 1}, false)
+	rec := buildRLDumpRecord(IterationSnapshot{Iteration: 1}, 1, nil, nil, 0, "", 0, false)
 	if rec.TokenIDsB64 != "" || rec.LogprobsB64 != "" || rec.TopK != 0 {
 		t.Fatalf("空迭代不应有 token 数据，得到 %+v", rec)
 	}

@@ -400,6 +400,8 @@ type LLMResponse struct {
 	// 需要服务端 `--enable-return-routed-experts` 且请求带
 	// `return_routed_experts: true`；未开启时为空串。
 	RoutedExperts string `json:"routed_experts,omitempty"`
+	// PromptTokenIDs 是本次请求 prompt 的真实 token id（引擎直发）。
+	PromptTokenIDs []int64 `json:"prompt_token_ids,omitempty"`
 }
 
 // TokenCand 是某位置上的候选 token 及其对数概率（
@@ -451,8 +453,11 @@ const (
 	// EventReasoningItem：Responses API 的 reasoning item 完成（携带 id/encrypted_content/
 	// summary/content。不是增量，一次性给出；上层需原样回传）。
 	EventReasoningItem StreamEventType = "reasoning_item"
-	EventToolCall      StreamEventType = "tool_call" // 工具调用增量
-	EventUsage         StreamEventType = "usage"     // Token 统计
+	// EventPromptTokenIDs 携带 prompt 的**真实 token id**（引擎侧 tokenize 结果）。
+	// 2026-12-04：RL/GRPO 训练拼 prompt 必须用它，不能拿 messages 重新 tokenize。
+	EventPromptTokenIDs StreamEventType = "prompt_token_ids"
+	EventToolCall       StreamEventType = "tool_call" // 工具调用增量
+	EventUsage          StreamEventType = "usage"     // Token 统计
 	// EventTokenLogprob：单个生成 token 的对数概率（2026-12-02，GRPO/RL 用）。
 	// 只在 llm.logprobs=true 时产生；每个 token 一条，按生成顺序到达。
 	EventTokenLogprob StreamEventType = "token_logprob"
@@ -488,9 +493,11 @@ type StreamEvent struct {
 	// TokenLogprob 单个生成 token 的对数概率（EventTokenLogprob 时填充）
 	TokenLogprob *TokenLogprob `json:"token_logprob,omitempty"`
 	// RoutedExperts 是 expert 路由快照（EventRoutedExperts 时填充，base64 int32）
-	RoutedExperts string       `json:"routed_experts,omitempty"`
-	FinishReason  FinishReason `json:"finish_reason,omitempty"` // 结束原因
-	Error         string       `json:"error,omitempty"`         // 错误信息
+	RoutedExperts string `json:"routed_experts,omitempty"`
+	// PromptTokenIDs 是 prompt 的真实 token id（EventPromptTokenIDs 时填充，引擎直发）
+	PromptTokenIDs []int64      `json:"prompt_token_ids,omitempty"`
+	FinishReason   FinishReason `json:"finish_reason,omitempty"` // 结束原因
+	Error          string       `json:"error,omitempty"`         // 错误信息
 }
 
 // ToolParam 工具参数定义

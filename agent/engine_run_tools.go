@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -499,7 +500,18 @@ func (s *runState) executeSubAgentOps(ctx context.Context, ops []toolCallEntry, 
 // 数据来源约束：token_id 必须是**引擎直发**的真实 vocab id。从 token 文本或
 // bytes 反推不成立（同一文本对应多个 vocab id，实测 '½' → 23951 与 124）。
 type rlDumpRecord struct {
-	Iteration     int                     `json:"iteration"`
+	Iteration int `json:"iteration"`
+	// Trace 是上下文压缩分段的序号（1 起）。一个 trace 一个文件：
+	// 每发生一次 compaction，dump 目标切到 <stem>-trace<N>.jsonl。
+	Trace int `json:"trace,omitempty"`
+	// PromptMessages 只在**该 trace 的第一行**写：本轮实际发给 LLM 的完整消息快照。
+	// 后续行只写 NewMessages（相对上一行的增量）—— 每行都带完整 prompt 时体积是
+	// O(n²)（实测 18 行 451 MB，prompt 50 MB/行）。按行累积即可重建完整对话，
+	// 所以「一个 trace 一个文件」仍然自包含。
+	PromptMessages []llm.ChatMessage `json:"prompt_messages,omitempty"`
+	// NewMessages 是相对上一条 dump 行**新增**的消息（assistant + tool 结果）。
+	// 消费方：首行 msgs = rec.prompt_messages；后续 msgs += rec.new_messages。
+	NewMessages   []llm.ChatMessage       `json:"new_messages,omitempty"`
 	Reasoning     string                  `json:"reasoning,omitempty"`
 	Content       string                  `json:"content,omitempty"`
 	Tools         []IterationToolSnapshot `json:"tools,omitempty"`
@@ -512,6 +524,11 @@ type rlDumpRecord struct {
 	CachedTokens  int64                   `json:"cached_tokens,omitempty"`
 	Model         string                  `json:"model,omitempty"`
 	RoutedExperts string                  `json:"routed_experts,omitempty"`
+	// FinishReason 本轮 LLM 调用的结束原因（stop/length/tool_calls/abort）。
+	// GRPO 需要它判断样本是否被 max_tokens 截断（截断样本的 advantage 不可信）。
+	FinishReason string `json:"finish_reason,omitempty"`
+	// MaxTokens 是请求时下发的输出上限，训练侧复现采样需要。
+	MaxTokens int64 `json:"max_tokens,omitempty"`
 
 	// 列式 + 二进制：数值一律 base64(little-endian) blob，不用 JSON 文本数字。
 	//   token_ids_b64        int32 × Tokens
@@ -519,11 +536,15 @@ type rlDumpRecord struct {
 	//   top_token_ids_b64    int32 × (Tokens × TopK)
 	//   top_logprobs_b64     float32 × (Tokens × TopK)
 	// 训练侧：np.frombuffer(base64.b64decode(s), dtype="<i4"/"<f4")
-	TokenIDsB64    string `json:"token_ids_b64,omitempty"`
-	LogprobsB64    string `json:"logprobs_b64,omitempty"`
-	TopK           int    `json:"top_k,omitempty"`
-	TopTokenIDsB64 string `json:"top_token_ids_b64,omitempty"`
-	TopLogprobsB64 string `json:"top_logprobs_b64,omitempty"`
+	// PromptTokenIDsB64 是**本轮 prompt 的真实 token id**（int32 LE，引擎直发）。
+	// 训练侧直接 np.frombuffer 即可，不需要用 messages 重新 tokenize
+	// （模板/特殊 token 不一致会让整条样本错位）。
+	PromptTokenIDsB64 string `json:"prompt_token_ids_b64,omitempty"`
+	TokenIDsB64       string `json:"token_ids_b64,omitempty"`
+	LogprobsB64       string `json:"logprobs_b64,omitempty"`
+	TopK              int    `json:"top_k,omitempty"`
+	TopTokenIDsB64    string `json:"top_token_ids_b64,omitempty"`
+	TopLogprobsB64    string `json:"top_logprobs_b64,omitempty"`
 	// 可选：逐 token 文本（仅 XBOT_RL_DUMP_TEXT=1 时写，供人工核对）。
 	TokenTexts []string `json:"token_texts,omitempty"`
 }
@@ -548,10 +569,33 @@ func encodeFloat32B64(vals []float64) string {
 	return base64.StdEncoding.EncodeToString(buf)
 }
 
+// rlTracePath 由 XBOT_RL_DUMP 的基础路径派生出「一个 trace 一个文件」的路径：
+//
+//	/path/rl.jsonl + trace=1  →  /path/rl-trace1.jsonl
+//	/path/rl.jsonl + trace=2  →  /path/rl-trace2.jsonl
+//
+// 每次上下文压缩（compaction）后 trace 号 +1，后续迭代写进新文件 ——
+// 压缩前后的 token 序列属于不同 trace，混在一个文件里训练侧无法区分。
+func rlTracePath(base string, trace int) string {
+	if trace <= 0 {
+		trace = 1
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	return fmt.Sprintf("%s-trace%d%s", stem, trace, ext)
+}
+
 // buildRLDumpRecord 把一轮快照压成列式记录（纯函数，便于单测）。
-func buildRLDumpRecord(snap IterationSnapshot, withText bool) rlDumpRecord {
+// prevDumped 是该 trace 内**已经 dump 过的消息条数**（0 = 本 trace 还没输出过行）。
+// 只有 prevDumped==0（首行）才写完整快照，否则写增量 —— 每行都带完整 prompt 时
+// 体积是 O(n²)（实测 18 行 451 MB / prompt 50 MB 每行）。
+func buildRLDumpRecord(snap IterationSnapshot, trace int, prompt []llm.ChatMessage, promptIDs []int64, prevDumped int, finishReason string, maxTokens int64, withText bool) rlDumpRecord {
+	if trace <= 0 {
+		trace = 1 // 首个 trace（尚未发生 compaction）
+	}
 	rec := rlDumpRecord{
 		Iteration:     snap.Iteration,
+		Trace:         trace,
 		Reasoning:     snap.Reasoning,
 		Content:       snap.Content,
 		Tools:         snap.Tools,
@@ -565,6 +609,22 @@ func buildRLDumpRecord(snap IterationSnapshot, withText bool) rlDumpRecord {
 		Model:         snap.Model,
 		RoutedExperts: snap.RoutedExperts,
 	}
+	// 首行写完整快照；后续行只写新增消息（messages 在同一 trace 内只追加）。
+	if prevDumped <= 0 || prevDumped > len(prompt) {
+		rec.PromptMessages = prompt
+	} else {
+		rec.NewMessages = prompt[prevDumped:]
+	}
+	if len(promptIDs) > 0 {
+		rec.PromptTokenIDsB64 = encodeInt32B64(promptIDs)
+	}
+	rec.FinishReason = finishReason
+	rec.MaxTokens = maxTokens
+	return fillRLTokenArrays(rec, snap, withText)
+}
+
+// fillRLTokenArrays 把逐 token logprob 压成列式二进制数组。
+func fillRLTokenArrays(rec rlDumpRecord, snap IterationSnapshot, withText bool) rlDumpRecord {
 	n := len(snap.TokenLogprobs)
 	if n == 0 {
 		return rec
@@ -687,11 +747,22 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			// key 重复），top32 还把每个候选的 token 文本一起写进去 —— 实测 8 个迭代
 			// 就 23.7 MB。训练只需要 token_id + logprob：id 由引擎直发（不可反推），
 			// 文本是给人看的。
-			rec := buildRLDumpRecord(snap, os.Getenv("XBOT_RL_DUMP_TEXT") == "1")
+			prevDumped := 0
+			if s.rlDumpedTrace == s.rlTraceIdx {
+				prevDumped = s.rlDumpedMsgs
+			}
+			rec := buildRLDumpRecord(
+				snap, s.rlTraceIdx, s.iterPromptMessages, s.iterPromptTokenIDs,
+				prevDumped, s.iterFinishReason, 0,
+				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
+			)
 			if data, mErr := json.Marshal(rec); mErr == nil {
-				if f, fErr := os.OpenFile(rlPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
+				outPath := rlTracePath(rlPath, s.rlTraceIdx)
+				if f, fErr := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
 					_, _ = f.Write(append(data, '\n'))
 					_ = f.Close()
+					s.rlDumpedMsgs = len(s.iterPromptMessages)
+					s.rlDumpedTrace = s.rlTraceIdx
 				} else {
 					log.WithError(fErr).WithField("path", rlPath).Warn("[RL] open dump file failed")
 				}

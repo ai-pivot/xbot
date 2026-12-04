@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,6 +139,23 @@ type runState struct {
 	// R3（Rollout Routing Replay）用；语义与 iterTokenLogprobs 一致：
 	// 每轮 LLM 调用覆盖，beginIteration 清零，snapshot 时写进快照。
 	iterRoutedExperts string
+	// iterPromptMessages 是**本轮实际发给 LLM 的完整消息**（含 system/tool 结果/
+	// reminder），在 callLLM 发送前捕获。2026-12-04：RL dump 要求**单文件自包含**
+	// —— 每行带上 prompt，训练侧无需再对照 session.xbtp（那份是 JSON 且不含
+	// 逐 token logprob）。语义与 iterTokenLogprobs 一致：每轮覆盖、beginIteration 清零。
+	iterPromptMessages []llm.ChatMessage
+	// iterPromptTokenIDs 是本轮 prompt 的**真实 token id**（引擎直发，见 llm.PromptTokenIDs）。
+	// RL dump 直接落盘，训练侧不需要重新 tokenize。
+	iterPromptTokenIDs []int64
+	// iterFinishReason 本轮 LLM 调用的结束原因（stop/length/tool_calls/abort）。
+	iterFinishReason string
+	// rlTraceIdx 是 RL dump 的 trace 序号（1 起）。每次上下文压缩（compaction）
+	// 结束后 +1 —— 「一个 trace 一个文件」（见 rlTracePath）。
+	rlTraceIdx int
+	// rlDumpedMsgs / rlDumpedTrace 记录 dump 进度：同一 trace 内已写过多少条消息、
+	// 当前 trace 号。用于把 prompt 写成「首行全量 + 后续增量」，避免 O(n²) 体积。
+	rlDumpedMsgs  int
+	rlDumpedTrace int
 
 	// Progress
 	progressLines      []string
@@ -635,6 +653,9 @@ func (s *runState) beginIteration(i int) {
 	// 2026-12-02：同上，当前 iteration 的 token logprob 也按轮清零（GRPO/RL 用）
 	s.iterTokenLogprobs = nil
 	s.iterRoutedExperts = ""
+	s.iterPromptMessages = nil
+	s.iterPromptTokenIDs = nil
+	s.iterFinishReason = ""
 	// refreshStructuredTodos writes structuredProgress.Todos/Goal — same
 	// race window as above (called under progressMu; the function itself
 	// never takes progressMu, so no re-entrancy).
@@ -918,10 +939,20 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 		s.cfg.ResetStreamTiming()
 	}
 
-	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, s.llmMessages(iteration), toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
+	promptMessages := s.llmMessages(iteration)
+	// RL dump 自包含：记下本轮实际发送的 prompt（见 iterPromptMessages 注释）。
+	// 拷贝一层：s.messages 之后还会 append（工具结果），共享底层数组会让快照漂移。
+	s.iterPromptMessages = append([]llm.ChatMessage(nil), promptMessages...)
+	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, promptMessages, toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
 
 	s.localLLMCalls++
 	if response != nil {
+		if len(response.PromptTokenIDs) > 0 {
+			s.iterPromptTokenIDs = response.PromptTokenIDs
+		}
+		if response.FinishReason != "" {
+			s.iterFinishReason = string(response.FinishReason)
+		}
 		// 2026-12-02：累积本次 LLM 调用的逐 token logprob（GRPO/RL 用）。
 		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
 		if len(response.TokenLogprobs) > 0 {
@@ -2066,6 +2097,15 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 		"new_tokens":          postCompressTokens,
 		"summary_only_tokens": pipelineResult.NewTokenCount,
 	}).Info("Auto context compaction completed")
+
+	// 2026-12-04：压缩后 token 序列断代 ⇒ RL dump 切到下一个 trace 文件
+	// （「一个 trace 一个文件」）。trace 号从 1 起，首轮之前就是 1。
+	if os.Getenv("XBOT_RL_DUMP") != "" {
+		s.rlTraceIdx++
+		// 新 trace 的首行必须是完整 prompt 快照 —— 重置增量游标。
+		s.rlDumpedMsgs = 0
+		log.Ctx(ctx).WithField("trace", s.rlTraceIdx).Info("[RL] dump 切换到新 trace 文件")
+	}
 
 	GlobalMetrics.CompressEvents.Add(1)
 	GlobalMetrics.CompressTokensIn.Add(int64(oldTokenCount))
