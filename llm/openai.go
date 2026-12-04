@@ -91,9 +91,16 @@ type OpenAIConfig struct {
 	// 对现有评测/前端零影响。
 	Logprobs bool
 	// TopLogprobs 是每个位置额外返回的候选数量（0 = 只要所选 token 的 logprob）。
-	// 仅在 Logprobs=true 时生效；OpenAI 语义上限 20。
+	// 仅在 Logprobs=true 时生效。
+	// ⚠️ OpenAI 规范上限是 20，但 SGLang 实测支持 ≥32（训练做 KL/熵估计需要更深的
+	// top-K，20 个候选不足以覆盖长尾）。因此这里**不按 OpenAI 规范裁剪**，
+	// 只用一个防荒谬值的安全上界 maxTopLogprobs。
 	TopLogprobs int
 }
+
+// maxTopLogprobs 是 top_logprobs 的安全上界（防止把荒谬值直接发给服务端）。
+// 取 64：覆盖 SGLang 实测能力，同时远离"内存爆炸"的量级。
+const maxTopLogprobs = 64
 
 // defaultMaxTokens 默认最大生成 token 数
 // Keep in sync with config.DefaultMaxOutputTokens.
@@ -690,8 +697,8 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 		p.Logprobs = param.NewOpt(true)
 		if o.topLogprobs > 0 {
 			k := o.topLogprobs
-			if k > 20 {
-				k = 20 // OpenAI 语义上限
+			if k > maxTopLogprobs {
+				k = maxTopLogprobs // 安全上界，防止荒谬值发给服务端
 			}
 			p.TopLogprobs = param.NewOpt(int64(k))
 		}

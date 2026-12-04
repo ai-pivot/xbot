@@ -30,6 +30,17 @@ GRPO 需要的是「**模型采样当时**的 old_logprobs」来计算重要性�
 | `protocol/session_export.go` | `ExportedMessage` 加 `TokenLogprobs`，`FromChatMessage`/`ToChatMessage` 双向保留 |
 | `cmd/xbot-cli/main.go` | 新增 `--export-rl <file>` flag 与 `doExportRL` |
 
+> **2026-12-04 修复**：`--export-rl` 原实现依赖 `LatestIterationSnapshots()`，
+> 而后者只扫 `interactiveSubAgents` 里 key 含 `oneshot-*` 的**SubAgent** 会话。
+> `xbot-cli --local -p` 走的是统一 RPC/channel 路径（`executeNonInteractive` →
+> `client.SendInbound`），**不会创建 oneshot 会话** ⇒ `--export-rl` 在 `-p` 模式下
+> 必然报 `no oneshot session found to export`。
+> **修法**：改为从 `XBOT_RL_DUMP` 落盘的 dump 包装（`buildRLExport`）——
+> dump 是 iteration snapshot 的单一权威落盘位置，`-p` 模式下由
+> `executeNonInteractive` 动态 `os.Setenv("XBOT_RL_DUMP", <file>.dump)` 开启，
+> 跑完包装成 GRPO 格式并清理临时 dump。
+> 守护测试：`cmd/xbot-cli/rl_export_test.go`（3 例：正常包装 / 空 dump 报错 / 坏行跳过并计数）。
+
 **默认全部关闭**：不设环境变量 / flag 时，请求不带 logprobs 字段、
 session.json 不多任何内容，行为与改动前**逐字节一致**。
 
@@ -38,7 +49,7 @@ session.json 不多任何内容，行为与改动前**逐字节一致**。
 ### 3.1 最小用法（验证）
 ```bash
 export XBOT_LLM_LOGPROBS=1        # 开启 token logprob 采集
-export XBOT_LLM_TOP_LOGPROBS=2    # 可选：额外返回 top-2 候选（0-20）
+export XBOT_LLM_TOP_LOGPROBS=2    # 可选：额外返回 top-K 候选（安全上界 64，不按 OpenAI 规范的 20 裁剪）
 export XBOT_RL_DUMP=/tmp/rl.jsonl # 每轮快照 append 一行 JSON
 
 xbot-cli --local --ephemeral \
@@ -85,6 +96,14 @@ harbor run -d terminal-bench/terminal-bench-cpu-only \
 **关键语义**：`token_logprobs` 是**该轮完整生成序列**
 （reasoning + 可见文本 + 工具调用的 JSON 编码，按生成顺序），
 长度与 `tokens` 严格相等（实测 42=42 / 13=13 / 3=3）。
+
+> **2026-12-04 更正（实测发现）**：`tokens` 与 `len(token_logprobs)` 在部分迭代会差 1
+> （实测 17 vs 16）。差的**不是** logprob —— 末 token `<｜end▁of▁sentence｜>` 的
+> `logprob` 与 `top_logprobs` 都完整存在；偏差来自 SGLang 的
+> `usage.completion_tokens` 与实际返回的逐 token 条目数不一致。
+> **契约：开启 logprob 采集时 `tokens` 以 `len(token_logprobs)` 为权威**
+> （`engine_run_tools.go` 快照构造处覆盖），保证训练侧自洽。
+> 守护测试：`llm/toplogprobs_test.go`、`cmd/xbot-cli/rl_export_test.go`。
 
 ## 四、训练侧怎么用（引擎无关部分）
 
