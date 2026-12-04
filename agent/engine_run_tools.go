@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -484,6 +487,123 @@ func (s *runState) executeSubAgentOps(ctx context.Context, ops []toolCallEntry, 
 // (engine_run.go) also writes the final (content-only) iteration via
 // writeIterationHistory. No other code path writes iteration_history — not
 // handleRunOutput, not handleCancelledRun. Detail JSON is no longer written.
+// rlDumpRecord 是 `XBOT_RL_DUMP` 的**列式紧凑**记录（2026-12-04）。
+//
+// 为什么不用 `json.Marshal(IterationSnapshot)`：TokenLogprobs 是每 token 一个
+// 结构体，序列化后 token/bytes/logprob/top_logprobs 四个 key 名逐 token 重复，
+// 且 top32 的每个候选都带 token 文本 —— 实测 8 个迭代 23.7 MB。列式后：
+//   - token_ids / logprobs 各是长度 = tokens 的数组；
+//   - top_token_ids / top_logprobs 是 tokens × K 的二维数组；
+//   - token 文本默认不写（训练只用 id + logprob），`XBOT_RL_DUMP_TEXT=1` 才写。
+//
+// 数据来源约束：token_id 必须是**引擎直发**的真实 vocab id。从 token 文本或
+// bytes 反推不成立（同一文本对应多个 vocab id，实测 '½' → 23951 与 124）。
+type rlDumpRecord struct {
+	Iteration     int                     `json:"iteration"`
+	Reasoning     string                  `json:"reasoning,omitempty"`
+	Content       string                  `json:"content,omitempty"`
+	Tools         []IterationToolSnapshot `json:"tools,omitempty"`
+	Tokens        int64                   `json:"tokens,omitempty"`
+	TTFTMs        int64                   `json:"ttft_ms,omitempty"`
+	TokensPerSec  int64                   `json:"tokens_per_sec,omitempty"`
+	TotalMs       int64                   `json:"total_ms,omitempty"`
+	TPOTMs        int64                   `json:"tpot_ms,omitempty"`
+	InputTokens   int64                   `json:"input_tokens,omitempty"`
+	CachedTokens  int64                   `json:"cached_tokens,omitempty"`
+	Model         string                  `json:"model,omitempty"`
+	RoutedExperts string                  `json:"routed_experts,omitempty"`
+
+	// 列式 + 二进制：数值一律 base64(little-endian) blob，不用 JSON 文本数字。
+	//   token_ids_b64        int32 × Tokens
+	//   logprobs_b64         float32 × Tokens
+	//   top_token_ids_b64    int32 × (Tokens × TopK)
+	//   top_logprobs_b64     float32 × (Tokens × TopK)
+	// 训练侧：np.frombuffer(base64.b64decode(s), dtype="<i4"/"<f4")
+	TokenIDsB64    string `json:"token_ids_b64,omitempty"`
+	LogprobsB64    string `json:"logprobs_b64,omitempty"`
+	TopK           int    `json:"top_k,omitempty"`
+	TopTokenIDsB64 string `json:"top_token_ids_b64,omitempty"`
+	TopLogprobsB64 string `json:"top_logprobs_b64,omitempty"`
+	// 可选：逐 token 文本（仅 XBOT_RL_DUMP_TEXT=1 时写，供人工核对）。
+	TokenTexts []string `json:"token_texts,omitempty"`
+}
+
+// encodeInt32B64 把 int64 数组压成 base64(little-endian int32) blob。
+// token id 上界是 vocab size（129280 < 2^31），int64→int32 无损。
+func encodeInt32B64(vals []int64) string {
+	buf := make([]byte, len(vals)*4)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*4:], uint32(int32(v)))
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// encodeFloat32B64 把 float64 数组压成 base64(little-endian float32) blob。
+// 引擎侧 logprob 本身就是 float32 精度传播，float64→float32 不引入额外损失。
+func encodeFloat32B64(vals []float64) string {
+	buf := make([]byte, len(vals)*4)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(float32(v)))
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// buildRLDumpRecord 把一轮快照压成列式记录（纯函数，便于单测）。
+func buildRLDumpRecord(snap IterationSnapshot, withText bool) rlDumpRecord {
+	rec := rlDumpRecord{
+		Iteration:     snap.Iteration,
+		Reasoning:     snap.Reasoning,
+		Content:       snap.Content,
+		Tools:         snap.Tools,
+		Tokens:        snap.Tokens,
+		TTFTMs:        snap.TTFTMs,
+		TokensPerSec:  snap.TokensPerSec,
+		TotalMs:       snap.TotalMs,
+		TPOTMs:        snap.TPOTMs,
+		InputTokens:   snap.InputTokens,
+		CachedTokens:  snap.CachedTokens,
+		Model:         snap.Model,
+		RoutedExperts: snap.RoutedExperts,
+	}
+	n := len(snap.TokenLogprobs)
+	if n == 0 {
+		return rec
+	}
+	ids := make([]int64, n)
+	lps := make([]float64, n)
+	k := 0
+	for _, t := range snap.TokenLogprobs {
+		if len(t.TopLogprobs) > k {
+			k = len(t.TopLogprobs)
+		}
+	}
+	topIDs := make([]int64, n*k)
+	topLps := make([]float64, n*k)
+	if withText {
+		rec.TokenTexts = make([]string, n)
+	}
+	for i, t := range snap.TokenLogprobs {
+		ids[i] = t.TokenID
+		lps[i] = t.Logprob
+		if withText {
+			rec.TokenTexts[i] = t.Token
+		}
+		for j, c := range t.TopLogprobs {
+			topIDs[i*k+j] = c.TokenID
+			topLps[i*k+j] = c.Logprob
+		}
+	}
+	rec.TokenIDsB64 = encodeInt32B64(ids)
+	rec.LogprobsB64 = encodeFloat32B64(lps)
+	if k > 0 {
+		rec.TopK = k
+		rec.TopTokenIDsB64 = encodeInt32B64(topIDs)
+		rec.TopLogprobsB64 = encodeFloat32B64(topLps)
+	}
+	return rec
+}
+
+// snapshotCompletedIteration 在完成一轮后冻结该轮快照。
 func (s *runState) snapshotCompletedIteration(iteration int) {
 	// M2 锁覆盖：写段（Active→Completed 合并）与 snap 构造读段（Content/
 	// ReasoningContent/CompletedTools/StreamStats/subAgentNodes）都与后台
@@ -562,7 +682,13 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// 设置 XBOT_RL_DUMP=<file> 后，每完成一轮就把该轮快照 append 成一行 JSON。
 		// 关闭时（默认）此分支不走，行为与改动前完全一致。
 		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" {
-			if data, mErr := json.Marshal(snap); mErr == nil {
+			// 2026-12-04：**列式紧凑存储**。原实现直接 marshal 整个 IterationSnapshot，
+			// TokenLogprobs 是每 token 一个 dict（token/bytes/logprob/top_logprobs 四个
+			// key 重复），top32 还把每个候选的 token 文本一起写进去 —— 实测 8 个迭代
+			// 就 23.7 MB。训练只需要 token_id + logprob：id 由引擎直发（不可反推），
+			// 文本是给人看的。
+			rec := buildRLDumpRecord(snap, os.Getenv("XBOT_RL_DUMP_TEXT") == "1")
+			if data, mErr := json.Marshal(rec); mErr == nil {
 				if f, fErr := os.OpenFile(rlPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
 					_, _ = f.Write(append(data, '\n'))
 					_ = f.Close()

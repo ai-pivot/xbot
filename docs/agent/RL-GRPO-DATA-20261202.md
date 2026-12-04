@@ -4,6 +4,18 @@
 > 「逐 token logprob + 工具调用 + 奖励占位」的完整训练样本，直接交给 GRPO 训练器。
 > 引擎侧（训练端）尚未支持，本改造只覆盖 rollout 与数据导出。
 
+## 〇、2026-12-04 变更（列式二进制 + 引擎直发 token_id）
+
+| 项 | 旧 | 新 |
+|---|---|---|
+| token 表示 | 每 token 一个 dict（token/bytes/logprob/top_logprobs），top32 带 32 份文本 | 列式：`token_ids_b64` / `logprobs_b64` / `top_k` / `top_token_ids_b64` / `top_logprobs_b64`（int32 / float32 little-endian） |
+| token_id 来源 | 没有；训练侧用 bytes 反推 | **引擎直发**（SGLang `logprobs.content[].token_id`，Pydantic `ChatCompletionTokenLogprob`/`TopLogprob` 已加字段），xbot 原样透传 |
+| 体积（实测） | 8 个迭代 23.7 MB | 只保留 id + logprob；文本仅 `XBOT_RL_DUMP_TEXT=1` 时写 |
+| 副作用 | — | `session.xbtp` / `iteration_history` 仍是 rich 格式（UI 需要 token/bytes） |
+
+守护测试：`agent/rl_dump_test.go`（列式布局 + little-endian + 行主序展平 + 空迭代）、
+`llm/token_id_test.go`（ExtraFields 解析，零反推）。
+
 ## 一、为什么需要改（问题陈述）
 
 原 xbot **完全不采集 logprob**（全树 `grep -i logprob` 零命中）。
@@ -72,30 +84,51 @@ harbor run -d terminal-bench/terminal-bench-cpu-only \
 - `-n 5` = 5 个 trial 并发
 - 每个 container 内 `/logs/agent/rl.jsonl` 独立，落到各自的 trial 目录
 
-### 3.3 产物格式（JSONL，一行一轮）
+### 3.3 产物格式（JSONL，一行一轮；数值列式 + 二进制，2026-12-04 起）
+
 ```json
 {
   "iteration": 1,
   "content": "可见回复文本",
   "reasoning": "思维链",
-  "tools": [{"name":"Shell","args":"{\"command\":\"echo hello\"}","detail":"hello\n", "...": "..."}],
+  "tools": [{"name":"Shell","args":"{\"command\":\"echo hello\"}","detail":"hello\n"}],
   "tokens": 42,
   "input_tokens": 1200,
   "ttft_ms": 850, "total_ms": 3127, "tpot_ms": 6, "tokens_per_sec": 157,
   "model": "base",
-  "token_logprobs": [
-    {"token": "</think>", "bytes": [60,47,116,104,105,110,107,62],
-     "logprob": -0.0542,
-     "top_logprobs":[{"token":"</think>","logprob":-0.0542},
-                     {"token":"The","logprob":-2.91}]},
-    {"token": "<", "bytes": [60], "logprob": 0.0, "top_logprobs": [...]}
-  ]
+
+  "token_ids_b64":     "…base64(int32 LE × tokens)…",
+  "logprobs_b64":      "…base64(float32 LE × tokens)…",
+  "top_k": 32,
+  "top_token_ids_b64": "…base64(int32 LE × tokens×top_k，行主序)…",
+  "top_logprobs_b64":  "…base64(float32 LE × tokens×top_k，行主序)…",
+  "token_texts": ["</think>", "<", "｜", "DSML", "｜", "…"]   // 仅 XBOT_RL_DUMP_TEXT=1
 }
 ```
 
-**关键语义**：`token_logprobs` 是**该轮完整生成序列**
-（reasoning + 可见文本 + 工具调用的 JSON 编码，按生成顺序），
-长度与 `tokens` 严格相等（实测 42=42 / 13=13 / 3=3）。
+**为什么改成二进制**：旧格式是每 token 一个 dict
+（`{"token":…,"bytes":[…],"logprob":…,"top_logprobs":[{…}×32]}`），
+key 名逐 token 重复、top32 还带 32 份 token 文本 —— 实测 **8 个迭代 23.7 MB**。
+列式 + int32/float32 后，数值体积只由 `tokens × (1 + top_k)` 决定，
+token 文本默认不落盘（训练只需要 id + logprob）。
+
+**字段语义（契约）**：
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `token_ids_b64` | int32 LE × tokens | **引擎直发**的真实 vocab id（不可从文本/bytes 反推——同一文本对应多个 id，实测 `'½'` → 23951 与 124） |
+| `logprobs_b64` | float32 LE × tokens | 采样时该 token 的对数概率（old_logprob） |
+| `top_k` | int | 本次请求的 top_logprobs 宽度；`0` 表示没有候选 |
+| `top_token_ids_b64` | int32 LE × tokens×top_k | 行主序展平：第 i 行是第 i 个 token 的候选 id |
+| `top_logprobs_b64` | float32 LE × tokens×top_k | 同上，候选 logprob |
+| `token_texts` | []string（可选） | 逐 token 文本，仅 `XBOT_RL_DUMP_TEXT=1` 时写 |
+
+**长度契约**：`len(token_ids_b64)/4 == len(logprobs_b64)/4 == tokens`；
+`len(top_token_ids_b64)/4 == tokens × top_k`。
+`tokens` 以**实际返回的逐 token 条目数**为权威（旧文档里提到的 usage 偏差按此覆盖）。
+
+> 旧的 `token_logprobs`（rich，每 token 一个 dict）**仍然存在**于
+> `session.xbtp` 导出与 `iteration_history` 表（UI 要显示 token/bytes），
+> 只有 `XBOT_RL_DUMP` 的训练侧文件改成了列式二进制。
 
 > **2026-12-04 更正（实测发现）**：`tokens` 与 `len(token_logprobs)` 在部分迭代会差 1
 > （实测 17 vs 16）。差的**不是** logprob —— 末 token `<｜end▁of▁sentence｜>` 的
@@ -107,24 +140,35 @@ harbor run -d terminal-bench/terminal-bench-cpu-only \
 
 ## 四、训练侧怎么用（引擎无关部分）
 
-### 4.1 构造 GRPO 样本
+### 4.1 构造 GRPO 样本（列式二进制，直接 np.frombuffer）
 ```python
-# 每轮 → 一条训练样本
-for snap in iteration_records:
-    # 1) 完整生成序列（这是 model 采样出的 action）
-    response_tokens = [t["token"] for t in snap["token_logprobs"]]
-    old_logprobs   = [t["logprob"] for t in snap["token_logprobs"]]
+import base64, json, numpy as np
 
-    # 2) prompt = 该轮之前的消息历史（用同一 tokenizer 重建，
-    #    token 对齐用 bytes 校验：tokenizer.encode(tok) == t["bytes"]）
-    prompt = build_prompt_from_history(...)
+def decode_arrays(rec):
+    ids  = np.frombuffer(base64.b64decode(rec["token_ids_b64"]), dtype="<i4").astype(np.int64)
+    lps  = np.frombuffer(base64.b64decode(rec["logprobs_b64"]), dtype="<f4")
+    k    = rec.get("top_k") or 0
+    tops = (np.frombuffer(base64.b64decode(rec["top_token_ids_b64"]), dtype="<i4")
+            .astype(np.int64).reshape(-1, k) if k else None)
+    topl = (np.frombuffer(base64.b64decode(rec["top_logprobs_b64"]), dtype="<f4")
+            .reshape(-1, k) if k else None)
+    assert len(ids) == len(lps) == rec["tokens"]
+    return ids, lps, tops, topl
 
-    # 3) 轨迹级 reward 由 verifier 回填（0/1），
-    #    group 内归一化 → advantage
+for rec in map(json.loads, open("rl.jsonl")):
+    if not rec.get("token_ids_b64"):
+        continue                      # 无 logprob 的迭代（如纯工具回包）
+    ids, old_logprobs, top_ids, top_lps = decode_arrays(rec)
+    # ids 就是**权威 token 序列**（引擎直发），不要用文本重新 tokenize
 ```
-**对齐校验（必须做）**：对每个 token 检查
-`tokenizer.encode(token) == bytes`；不一致的 token 用 bytes 重建。
-若某轮不一致率 > 1%，说明 tokenizer 与服务端不匹配，该轮样本应丢弃。
+
+**对齐纪律（必须）**：
+- `token_ids_b64` 缺失的行（旧数据 / 未开 logprob）**必须丢弃**，
+  严禁退回「用 token 文本反推 id」—— 同一文本对应多个 vocab id
+  （实测 `'½'` → 23951 与 124），反推会给训练注入错误序列；
+- 只校验长度契约 `len(ids) == rec["tokens"]` 与
+  `len(top_ids) == tokens × top_k`；语义抽查用
+  `tokenizer.decode(ids, skip_special_tokens=False)` 对比 `content + reasoning`。
 
 ### 4.2 reward 回填
 - `XBOT_RL_DUMP` 不含 reward（agent 不知道判分结果）；
@@ -148,7 +192,11 @@ for snap in iteration_records:
 1.
 **引擎侧没有 GRPO**：本改造只产出数据，训练器需要外部支持（mint 侧确认）。
 2.
-**没有 token_id**：SGLang 不返回；用 `bytes` 重建，训练侧需做一次 encode 校验。
+**token_id 已改为引擎直发（2026-12-04 更正本条）**：此前"没有 token_id，用 bytes 重建"
+的做法**已废弃** —— 反推不成立（同一显示文本对应多个 vocab id，实测 `'½'` → 23951 与 124，
+bytes 法整体命中率仅 99.45%）。现在 SGLang 在 `logprobs.content` 的每一项（含
+`top_logprobs` 子项）直发 `token_id`；xbot 原样透传到 `rl.jsonl` 的 `token_ids_b64`
+（int32 LE）与 `top_token_ids_b64`。**任何一步都不允许反推。**
 3.
 **reasoning_content 的 token 归属**：当前 `token_logprobs` 是**该轮完整流**
 （含 reasoning），但 `IterationSnapshot.reasoning` 只存文本。
@@ -158,7 +206,8 @@ for snap in iteration_records:
 **padding/alignment**：同一 group 内不同 rollout 长度不同，需训练侧自行 padding 并
 维护 attention mask（标准做法）。
 5.
-**未落 DB**：`token_logprobs` 只在内存快照 + `XBOT_RL_DUMP` 文件里；
+**未落 DB**：rich 格式的 `token_logprobs`（token/bytes/logprob）只在内存快照 + `session.xbtp`
+里；训练用的列式二进制（`token_ids_b64` 等）**只写 `XBOT_RL_DUMP` 文件**；
 `session.json` 的 `iterations[]` 镜像 DB 表，**仍不含该字段**（避免 schema 迁移）。
 
 ---
@@ -196,7 +245,9 @@ GRPO 的重要性比值失真、训练发散。R3 的做法是**把 rollout 期�
 
 **产物示例**（`XBOT_RL_DUMP` 一行）：
 ```json
-{"iteration":1,"tokens":42,"token_logprobs":[...],
+{"iteration":1,"tokens":42,
+ "token_ids_b64":"…int32 LE…","logprobs_b64":"…float32 LE…","top_k":32,
+ "top_token_ids_b64":"…","top_logprobs_b64":"…",
  "routed_experts":"AAAAAQAC...base64..."}
 ```
 训练侧：`np.frombuffer(b64decode(x), dtype=np.int32).reshape(ntok, nlayer, topk)`
