@@ -83,6 +83,10 @@ type ExportedMessage struct {
 	ToolCalls  []ExportedToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string             `json:"tool_call_id,omitempty"`
 	Name       string             `json:"name,omitempty"` // tool role: function name
+	// TokenLogprobs 是 assistant 消息**生成时**逐 token 的对数概率。
+	// 2026-12-02 新增，供 GRPO/RL 训练直接读取 old_logprobs。
+	// 仅当 llm.logprobs 开启时存在；其余情况 omitempty 保证旧文件格式不变。
+	TokenLogprobs []llm.TokenLogprob `json:"token_logprobs,omitempty"`
 }
 
 // ExportedContentPart represents a multimodal content part.
@@ -177,6 +181,10 @@ func (m ExportedMessage) ToChatMessage() llm.ChatMessage {
 	if m.Detail != "" {
 		msg.Detail = m.Detail
 	}
+	// 2026-12-02：恢复逐 token logprob（导出→导入往返一致）
+	if len(m.TokenLogprobs) > 0 {
+		msg.TokenLogprobs = m.TokenLogprobs
+	}
 	return msg
 }
 
@@ -188,6 +196,8 @@ func FromChatMessage(msg llm.ChatMessage) ExportedMessage {
 		Detail:     msg.Detail,
 		ToolCallID: msg.ToolCallID,
 		Name:       msg.ToolName,
+		// 2026-12-02：逐 token logprob（GRPO/RL 用）
+		TokenLogprobs: msg.TokenLogprobs,
 	}
 	// Content is always a string in xbot.
 	cm.Content, _ = json.Marshal(msg.Content)

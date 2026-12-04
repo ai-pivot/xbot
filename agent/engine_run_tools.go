@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -517,6 +518,15 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// iteration_history rows had tokens=0 since v58). Same semantics as
 		// iterInputTokens below.
 		snap.Tokens = s.iterOutputTokens
+		// 2026-12-04：logprob 采集开启时，以 token_logprobs 的**实际长度**为权威
+		// token 数。原因：SGLang 的 usage.completion_tokens 与实际返回的
+		// token_logprobs 条数会差 1（实测轮次 43=43 但另一轮 17 vs 16，
+		// 差的那条并不缺失 logprob —— 末 token `<｜end▁of▁sentence｜>` 的
+		// logprob 与 top-K 都完整）。训练侧要的是「有多少条逐 token 概率」，
+		// 因此开启采集时用 len(TokenLogprobs) 覆盖，保证导出自洽。
+		if n := len(s.iterTokenLogprobs); n > 0 {
+			snap.Tokens = int64(n)
+		}
 		// Per-iteration LLM usage (v59): prompt + cache-hit tokens of this
 		// iteration's LLM call(s), accumulated in callLLM and reset at
 		// beginIteration. Persisted to iteration_history for usage aggregation.
@@ -527,6 +537,15 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// per-iteration records carry the owning subscription for (sub, model)
 		// usage aggregation.
 		snap.SubscriptionID = s.cfg.SubID
+		// 2026-12-02：把本轮累积的逐 token logprob 写进快照（GRPO/RL 用）。
+		// 空切片保持 nil，omitempty 保证默认导出格式不变。
+		if len(s.iterTokenLogprobs) > 0 {
+			snap.TokenLogprobs = s.iterTokenLogprobs
+		}
+		// 2026-12-02：R3——写入本轮 expert 路由快照
+		if s.iterRoutedExperts != "" {
+			snap.RoutedExperts = s.iterRoutedExperts
+		}
 		// Per-iteration stream timing: the most recent LLM call's StreamStats.
 		// snapshotCompletedIteration runs right after callLLM → StreamStats
 		// belongs to the iteration being snapshotted.
@@ -535,6 +554,22 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			snap.TokensPerSec = s.structuredProgress.StreamStats.TokensPerSec
 			snap.TotalMs = s.structuredProgress.StreamStats.TotalMs
 			snap.TPOTMs = s.structuredProgress.StreamStats.TPOTMs
+		}
+		// 2026-12-02：RL/GRPO 数据落盘。
+		//
+		// 为什么在这里而不是导出阶段：iteration snapshot 是**唯一**持有逐 token
+		// logprob 的地方；DB 的 iteration_history 表没有该列，session 导出会丢。
+		// 设置 XBOT_RL_DUMP=<file> 后，每完成一轮就把该轮快照 append 成一行 JSON。
+		// 关闭时（默认）此分支不走，行为与改动前完全一致。
+		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" {
+			if data, mErr := json.Marshal(snap); mErr == nil {
+				if f, fErr := os.OpenFile(rlPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
+					_, _ = f.Write(append(data, '\n'))
+					_ = f.Close()
+				} else {
+					log.WithError(fErr).WithField("path", rlPath).Warn("[RL] open dump file failed")
+				}
+			}
 		}
 		// Freeze this iteration's SubAgent tree into the snapshot. Background
 		// subagents stop reporting into the LIVE progress once the run moves

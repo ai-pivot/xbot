@@ -967,6 +967,7 @@ func writeCLIUsageTo(w io.Writer) {
 		"  --export-session <file>  Export current session (full history) to JSON and exit",
 		"  --import-session <file>  Import session JSON before running (combine with --ephemeral for bench)",
 		"  --export-after <file>    Export session JSON after task completes (bench: no re-run needed)",
+		"  --export-rl <file>       Export RL/GRPO training data (per-token logprobs) after task completes",
 		"  --token <token>     Token for remote server",
 		"  --workspace <path>  Override workspace",
 		"  --sidebar-width N   Set sidebar width (16-40, default 20)",
@@ -1007,6 +1008,12 @@ func cliEarlyExitFlag(args []string, stdout io.Writer) (handled bool, code int) 
 	}
 	return false, 0
 }
+
+// cliExportRLPath 是 --export-rl 的目标路径（包级：由参数解析写入，
+// 在 executeNonInteractive 的收尾阶段读取）。
+//
+// 2026-12-02 新增，供 GRPO/RL 训练数据导出。
+var cliExportRLPath string
 
 func main() {
 	// CJK width: ensureCJKWidth is now a no-op (see comment above).
@@ -1159,6 +1166,14 @@ func main() {
 				flagExportAfter = os.Args[i+1]
 				i++
 			}
+		case "--export-rl":
+			// 2026-12-02：RL/GRPO 训练数据导出（含逐 token logprob）。
+			// 与 --export-after 的区别：那个走 ExportedSession（镜像 DB 表，不含 logprob），
+			// 这个直接从 agent 的内存迭代快照导出，是唯一能拿到完整 token 级概率的路径。
+			if len(os.Args) > i+1 {
+				cliExportRLPath = os.Args[i+1]
+				i++
+			}
 		case "--thinking-mode":
 			if len(os.Args) > i+1 {
 				flagThinkingMode = os.Args[i+1]
@@ -1291,7 +1306,7 @@ func main() {
 
 	// 非交互模式
 	if prompt != "" {
-		executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, flagThinkingMode)
+		executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode)
 		return
 	}
 
@@ -2349,9 +2364,26 @@ func seedThinkingModeToSettings(app *cliApp) {
 // 用于 bench：加载既定上下文后跑单轮 prompt）。
 // exportAfter 非空时，任务完成后自动把会话历史导出到该文件（bench 跑完
 // 直接拿历史，无需重跑导出命令；ephemeral 内存 DB 在进程内导出即可）。
-func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, thinkingModeOverride string) {
+func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride string) {
 	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride) // non-interactive always uses local backend
 	defer app.Close()
+
+	// 2026-12-04：`--export-rl` 在 -p 模式下靠 XBOT_RL_DUMP 落盘（iteration snapshot
+	// 是唯一持有逐 token logprob 的地方），跑完再包装成 GRPO 格式。
+	// 旧实现走 LatestIterationSnapshots（只认 SubAgent 的 oneshot-* 会话），
+	// 在 -p 模式下必然为空 ⇒ --export-rl 永远失败，故改为本条单数据源路径。
+	if exportRL != "" {
+		rlDump := exportRL + ".dump"
+		if err := os.Remove(rlDump); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "export_rl: 清理旧 dump 失败: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.Setenv("XBOT_RL_DUMP", rlDump); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl: 设置 XBOT_RL_DUMP 失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = os.Remove(rlDump) }()
+	}
 
 	absWorkDir, _ := filepath.Abs(app.workDir)
 
@@ -2430,6 +2462,17 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		}
 		fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
 	}
+
+	// 2026-12-02：RL/GRPO 数据导出（含逐 token logprob）。
+	// 2026-12-04 修复：改为从 XBOT_RL_DUMP 落盘的 dump 包装（-p 模式无 oneshot 会话）。
+	// 同样在内存 DB / agent 状态还活着时执行。
+	if exportRL != "" {
+		if err := doExportRL(app, exportRL, "cli", absWorkDir); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "Exported RL data to %s\n", exportRL)
+	}
 }
 
 // doImportSession reads a portable session JSON file and imports its messages
@@ -2466,6 +2509,112 @@ func doExportSession(app *cliApp, file, channel, chatID string) error {
 	}
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		return fmt.Errorf("write export file %s: %w", file, err)
+	}
+	return nil
+}
+
+// doExportRL exports RL/GRPO training data for the just-finished run.
+//
+// 2026-12-02 新增。
+//
+// 为什么不用 --export-after：
+//
+//	ExportedSession.Iterations 镜像自 iteration_history 表，而该表没有 token
+//	logprob 列 —— 一旦落库就丢。**内存里的 IterationSnapshot 才有完整数据**。
+//
+// 输出格式（JSONL，一行一个 run）：
+//
+//	{
+//	  "chat_id": "...",
+//	  "model": "...",
+//	  "created_at": "...",
+//	  "iterations": [
+//	    {"iteration":1, "content":"...", "reasoning":"...", "tools":"[...]",
+//	     "tokens":123, "ttft_ms":2580, "total_ms":3127,
+//	     "token_logprobs":[{"token":"We","bytes":[87,101],"logprob":-0.8147,
+//	                        "top_logprobs":[{"token":"</think>","logprob":-0.69}]}, ...]}
+//	  ],
+//	  "reward": null,        // 由 verifier 回填（harbor 侧 0/1）
+//	  "meta": {"task":"...", "groups":null}
+//	}
+//
+// 训练侧约定：
+//
+//	· prompt = 该轮之前累积的 messages（用同一 tokenizer 重建）
+//	· response = token_logprobs 的 token 序列（含 reasoning+content+tool_calls 的
+//	  全部生成 token，按生成顺序）
+//	· old_logprobs = token_logprobs[].logprob
+//	· reward 由外部（harbor verifier）按 trial 回填，实现轨迹级优势归一化。
+//
+// buildRLExport 把 RL dump（每行一个 IterationSnapshot JSON，由 XBOT_RL_DUMP 产出）
+// 包装成 GRPO 训练样本格式。
+//
+// 为什么改成从 dump 构造：`xbot-cli --local -p` 的执行路径是统一的 RPC/channel
+// 调用（executeNonInteractive → app.client.SendInbound），**不会创建 oneshot-* 会话**；
+// 而 oneshot-* 只存在于 SubAgent 路径（engine_wire.go）。因此旧实现
+// （LatestIterationSnapshots）在 -p 模式下必然返回 false —— `--export-rl` 永远失败。
+//
+// dump 是 iteration snapshot 落盘的唯一位置（DB 的 iteration_history 没有
+// token_logprobs 列），所以它是单一权威数据源。
+func buildRLExport(chatID string, dump []byte) ([]byte, error) {
+	var iterations []json.RawMessage
+	skipped := 0
+	for _, line := range strings.Split(string(dump), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !json.Valid([]byte(line)) {
+			skipped++
+			continue
+		}
+		iterations = append(iterations, json.RawMessage(line))
+	}
+	if len(iterations) == 0 {
+		return nil, fmt.Errorf("rl dump 中没有任何有效 iteration（skipped=%d）", skipped)
+	}
+
+	// 统计 token_logprobs 总数（供训练侧核对覆盖率）
+	totalLP := 0
+	for _, raw := range iterations {
+		var s struct {
+			TokenLogprobs []json.RawMessage `json:"token_logprobs"`
+		}
+		if err := json.Unmarshal(raw, &s); err == nil {
+			totalLP += len(s.TokenLogprobs)
+		}
+	}
+
+	rec := map[string]any{
+		"chat_id":    chatID,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+		"iterations": iterations,
+		"reward":     nil, // 由 verifier 回填
+		"meta": map[string]any{
+			"task":             chatID,
+			"source":           "xbot-cli --export-rl",
+			"iterations":       len(iterations),
+			"token_logprobs_n": totalLP,
+			"skipped_lines":    skipped,
+		},
+	}
+	return json.Marshal(rec)
+}
+
+func doExportRL(app *cliApp, file, channel, chatID string) error {
+	_ = channel
+	_ = app // dump 由 XBOT_RL_DUMP 落盘，无需从 agent 内存读取（见 buildRLExport 注释）
+	dumpPath := file + ".dump"
+	dump, err := os.ReadFile(dumpPath)
+	if err != nil {
+		return fmt.Errorf("read rl dump %s: %w (XBOT_RL_DUMP 未生效？)", dumpPath, err)
+	}
+	out, err := buildRLExport(chatID, dump)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, append(out, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write rl export %s: %w", file, err)
 	}
 	return nil
 }

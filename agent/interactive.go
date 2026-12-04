@@ -4027,3 +4027,97 @@ func (a *Agent) GetSessionMessages(channel, chatID, roleName, instance string) (
 
 	return formatAgentSessionMessages(ia), true
 }
+
+// GetIterationSnapshots returns the in-memory iteration snapshots of a
+// (sub)agent session — including, when logprob collection was enabled, the
+// per-iteration `TokenLogprobs`.
+//
+// 2026-12-02 新增（GRPO/RL 数据导出用）：
+// session.json 的 `iterations[]` 走的是 ExportedIteration（镜像 iteration_history
+// 表），而该表不存 token logprob —— 落库即丢。本方法直接读内存快照，
+// 是唯一能拿到完整 token 级概率的路径。
+//
+// 返回的切片是浅拷贝（快照本身是值类型，但 Tools/TokenLogprobs 是切片 →
+// 调用方只读即可；导出场景不会并发修改）。
+func (a *Agent) GetIterationSnapshots(channel, chatID, roleName, instance string) ([]IterationSnapshot, bool) {
+	key := interactiveKey(channel, chatID, roleName, instance)
+	val, ok := a.interactiveSubAgents.Load(key)
+	if !ok {
+		return nil, false
+	}
+	ia, ok := val.(*interactiveAgent)
+	if !ok || ia == nil {
+		return nil, false
+	}
+
+	ia.mu.Lock()
+	defer ia.mu.Unlock()
+
+	out := make([]IterationSnapshot, len(ia.iterationHistory))
+	copy(out, ia.iterationHistory)
+	return out, true
+}
+
+// LatestIterationSnapshots returns the iteration snapshots of the most
+// recently created interactive (sub)agent session, plus its key.
+//
+// 2026-12-02 新增（GRPO/RL 导出用）：
+// `xbot-cli --local -p` 每跑一次都会建一个 instance 名带时间戳的 oneshot 会话
+// （`oneshot-<role>-<unixnano>`），调用方无法预知名字。本方法按创建时间取最新的
+// 那一个（snapshot 里已含逐轮 TokenLogprobs），供 --export-rl 使用。
+func (a *Agent) LatestIterationSnapshots() ([]IterationSnapshot, string, bool) {
+	var best []IterationSnapshot
+	var bestKey string
+	var bestNano int64
+	a.interactiveSubAgents.Range(func(k, v any) bool {
+		ia, ok := v.(*interactiveAgent)
+		if !ok || ia == nil {
+			return true
+		}
+		key, _ := k.(string)
+		// 只认 oneshot-* （bench/RL 的一次性执行会话）
+		if !strings.Contains(key, "oneshot-") {
+			return true
+		}
+		ia.mu.Lock()
+		n := len(ia.iterationHistory)
+		var last IterationSnapshot
+		if n > 0 {
+			last = ia.iterationHistory[n-1]
+		}
+		ia.mu.Unlock()
+		// 用最后一轮的 turn/iteration 无法比较新旧，改用 key 里的 unixnano
+		nano := parseOneshotNano(key)
+		if nano > bestNano {
+			bestNano = nano
+			bestKey = key
+			ia.mu.Lock()
+			best = make([]IterationSnapshot, len(ia.iterationHistory))
+			copy(best, ia.iterationHistory)
+			ia.mu.Unlock()
+			_ = last
+		}
+		return true
+	})
+	if best == nil {
+		return nil, "", false
+	}
+	return best, bestKey, true
+}
+
+// parseOneshotNano extracts the unixnano suffix from a key like
+// `cli:/path#xbot:oneshot-explore-1733123456789012345`.
+func parseOneshotNano(key string) int64 {
+	idx := strings.LastIndex(key, "-")
+	if idx < 0 || idx == len(key)-1 {
+		return 0
+	}
+	var n int64
+	for _, c := range key[idx+1:] {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n
+}
