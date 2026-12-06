@@ -771,7 +771,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   onPickFilesRef.current = onPickFiles
 
   return (
-    <div className="bg-bg-primary px-3 pb-3 pt-1.5 sm:px-4">
+    <div className="bg-bg-primary px-3 pb-3 pt-1 sm:px-5">
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
       {addingGoal && (
         <div className="mx-1 mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5">
@@ -822,20 +822,30 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* Floating Composer card — elevated rounded container with focus aura */}
+      {/* Floating Composer card — Antigravity levitating graphite deck with specular filament */}
       <div
         className={cn(
-          'relative rounded-2xl border bg-bg-elevated/95 px-3.5 py-2.5 shadow-[var(--shadow-composer)] backdrop-blur-md transition-[border-color,box-shadow] duration-200',
+          'relative rounded-[20px] border bg-bg-elevated/92 px-3.5 py-2 shadow-[var(--shadow-composer)] backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
           goalMode
             ? 'border-accent/55 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
             : interruptMode
               ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
                 ? 'border-accent/65 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
-                : 'border-border hover:border-border-strong',
+                : 'border-border-strong/75 hover:border-border-strong',
           dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-8 top-0 h-px transition-opacity duration-200"
+          style={{
+            background:
+              focused || goalMode || busy
+                ? 'linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 65%, transparent) 50%, transparent 100%)'
+                : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.1) 50%, transparent 100%)',
+          }}
+        />
         {/* File drag-over hint — files dropped on the editor auto-upload as attachments */}
         {dragOverFiles && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-bg-primary/80 backdrop-blur-xs">
@@ -927,7 +937,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         </div>
 
         {/* Bottom row: attach button (left) + goal toggle + send/cancel button (right) */}
-        <div className="mt-2 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle pt-2">
+        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle/80 pt-1.5">
           <div className="flex items-center gap-1">
             <input
               ref={fileRef}
@@ -946,7 +956,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.attach')}
               disabled={uploading || submitting}
               onClick={() => fileRef.current?.click()}
-              className={cn('size-9 rounded-xl text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary', uploading && 'opacity-40')}
+              className={cn('size-8 rounded-lg text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary', uploading && 'opacity-40')}
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </Button>
@@ -960,7 +970,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.goalModeAria')}
               onClick={() => setGoalMode((v) => !v)}
               className={cn(
-                'size-9 rounded-xl transition-all',
+                'size-8 rounded-lg transition-all',
                 goalMode
                   ? 'bg-accent/15 text-accent ring-1 ring-accent/40'
                   : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
@@ -978,7 +988,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 aria-label={interruptMode ? t('agent.switchToQueueMode') : t('agent.switchToInterjectMode')}
                 onClick={() => onInterruptModeChange(!interruptMode)}
                 className={cn(
-                  'flex size-9 shrink-0 items-center justify-center rounded-xl transition-all',
+                  'flex size-8 shrink-0 items-center justify-center rounded-lg transition-all',
                   interruptMode
                     ? 'bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/40 shadow-[0_0_10px_rgba(139,92,246,0.28)] dark:text-violet-400'
                     : 'bg-indigo-500/10 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400',
@@ -1012,7 +1022,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 disabled={cancelling}
                 onClick={onCancel}
                 className={cn(
-                  'size-9 shrink-0 rounded-xl bg-destructive text-destructive-foreground shadow-[var(--shadow-sm)] transition-all duration-150 hover:bg-destructive/90 active:scale-95',
+                  'size-8 shrink-0 rounded-xl bg-destructive text-destructive-foreground shadow-[var(--shadow-sm)] transition-all duration-150 hover:bg-destructive/90 active:scale-95',
                   !cancelling && 'composer-stop-pulse',
                   cancelling && 'opacity-40',
                 )}
@@ -1026,8 +1036,17 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={canSend && busy ? (interruptMode ? t('agent.interjectSend') : t('agent.queuedSend')) : busy ? t('common.cancel') : goalMode ? t('agent.setAsGoal') : t('agent.send')}
               disabled={sendDisabled}
               onClick={canSend || !busy ? submit : onCancel}
+              style={
+                !busy && !interruptMode && !sendDisabled
+                  ? {
+                      background:
+                        'linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white) 0%, var(--accent) 100%)',
+                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--shadow-sm)',
+                    }
+                  : undefined
+              }
               className={cn(
-                'size-9 shrink-0 rounded-xl shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
+                'size-8 shrink-0 rounded-xl shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
                 canSend || !busy
                   ? goalMode
                     ? 'bg-accent text-accent-foreground'

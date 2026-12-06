@@ -1269,6 +1269,9 @@ const zhCN = {
     groupSessions: '会话',
     splitHint: '右侧分屏打开',
     empty: '无匹配文件或命令',
+    replayBoot: '重播启动动画',
+    bootTagline: 'ZERO-G AGENTIC WORKSPACE · READY',
+    heroBadge: 'ANTIGRAVITY WORKSPACE',
   },
 }
 

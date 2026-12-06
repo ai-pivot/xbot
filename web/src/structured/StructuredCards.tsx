@@ -122,16 +122,16 @@ function RowMeta({ message, state }: { message: StructuredMessage; state?: strin
       <time
         dateTime={message.created_at}
         data-testid="row-time"
-        className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400"
+        className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
       >
         {formatClock(message.created_at)}
       </time>
       <KindBadge kind={message.kind} />
-      <span className="min-w-0 truncate text-slate-600 dark:text-slate-300">
+      <span className="min-w-0 truncate text-text-secondary">
         {formatSender(message)}
       </span>
       {state ? (
-        <span className="ml-auto shrink-0 rounded-full bg-black/[0.06] px-2 py-0.5 text-[12px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+        <span className="ml-auto shrink-0 rounded-full border border-border-subtle bg-bg-tertiary/70 px-2 py-0.5 text-[11px] font-medium text-text-secondary">
           {state}
         </span>
       ) : null}
@@ -192,7 +192,7 @@ function AskContextBlock({ text, questions }: { text: string; questions: AskQues
       <div
         ref={ref}
         data-testid="ask-user-context-text"
-        className={`break-words text-[13px] leading-relaxed text-slate-700 dark:text-slate-200 ${
+        className={`break-words text-[13px] leading-relaxed text-text-primary ${
           expanded ? '' : 'line-clamp-6'
         }`}
       >
@@ -262,15 +262,14 @@ function CardShell({
   testId: string
 }) {
   const palette = {
-    amber: 'border-amber-400/40 bg-amber-50/80 dark:border-amber-500/30 dark:bg-amber-950/30',
-    violet: 'border-violet-400/40 bg-violet-50/80 dark:border-violet-500/30 dark:bg-violet-950/30',
-    emerald:
-      'border-emerald-400/40 bg-emerald-50/80 dark:border-emerald-500/30 dark:bg-emerald-950/30',
+    amber: 'border-amber-500/25 border-l-2 border-l-amber-400/80 bg-bg-secondary/75',
+    violet: 'border-violet-500/25 border-l-2 border-l-violet-400/80 bg-bg-secondary/75',
+    emerald: 'border-emerald-500/25 border-l-2 border-l-emerald-400/80 bg-bg-secondary/75',
   }[tone]
   return (
     <section
       data-testid={testId}
-      className={`rounded-xl border ${palette} px-3.5 py-2.5 shadow-sm backdrop-blur`}
+      className={`rounded-xl border ${palette} px-3.5 py-2.5 shadow-[var(--shadow-sm)] backdrop-blur-md`}
     >
       <RowMeta message={message} state={state} />
       <div className="mt-2">{children}</div>
@@ -284,22 +283,22 @@ export function CompactRow({ message }: { message: StructuredMessage }) {
   return (
     <div
       data-testid={`${message.kind}-row`}
-      className="flex h-[34px] items-center gap-2 rounded-md px-2 text-[13px] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+      className="flex h-[34px] items-center gap-2 rounded-lg px-2 text-[13px] transition-colors hover:bg-bg-tertiary/55"
     >
       <time
         dateTime={message.created_at}
         data-testid="row-time"
-        className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400"
+        className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
       >
         {formatClock(message.created_at)}
       </time>
       <KindBadge kind={message.kind} />
-      <span className="max-w-[128px] shrink-0 truncate text-slate-600 dark:text-slate-300">
+      <span className="max-w-[128px] shrink-0 truncate text-text-secondary">
         {formatSender(message)}
       </span>
       <span
         data-testid="row-summary"
-        className="min-w-0 flex-1 truncate text-slate-800 dark:text-slate-100"
+        className="min-w-0 flex-1 truncate text-text-primary"
         title={summary}
       >
         {summary}
@@ -427,8 +426,8 @@ export function AskUserCard({
                       key={opt.id}
                       className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition ${
                         active
-                          ? 'border-amber-500 bg-amber-100/80 dark:bg-amber-900/40'
-                          : 'border-transparent bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10'
+                          ? 'border-amber-500/50 bg-amber-500/15 text-text-primary'
+                          : 'border-border-subtle bg-bg-primary/50 hover:border-border hover:bg-bg-tertiary/60'
                       } ${done ? 'cursor-not-allowed opacity-60' : ''}`}
                     >
                       <input
@@ -478,7 +477,7 @@ export function AskUserCard({
           data-testid="ask-user-submit"
           disabled={done || submitting}
           onClick={() => void submit()}
-          className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+          className="cursor-pointer rounded-lg border border-amber-500/45 bg-amber-500/18 px-3 py-1 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-500/28 disabled:opacity-50 dark:text-amber-300"
         >
           {submitting ? '提交中…' : '提交'}
         </button>
@@ -488,7 +487,7 @@ export function AskUserCard({
             data-testid="ask-user-cancel"
             disabled={done || submitting}
             onClick={() => void cancel()}
-            className="rounded-lg border border-amber-500/50 px-3 py-1 text-xs font-medium disabled:opacity-50"
+            className="cursor-pointer rounded-lg border border-border-subtle bg-bg-tertiary/60 px-3 py-1 text-xs font-medium text-text-secondary transition-colors hover:border-border hover:text-text-primary disabled:opacity-50"
           >
             取消
           </button>
@@ -546,7 +545,7 @@ export function ReportCard({
                 type="button"
                 data-testid="report-evidence-link"
                 onClick={(e) => workspace.openFile(ev.path, { split: e.metaKey || e.ctrlKey })}
-                className="group inline-flex min-w-0 cursor-pointer items-center gap-1 rounded bg-black/10 px-1.5 py-px text-left text-slate-700 transition-colors hover:bg-violet-500/15 hover:text-violet-700 dark:bg-white/10 dark:text-slate-200 dark:hover:text-violet-300"
+                className="group inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-tertiary/65 px-1.5 py-px text-left text-text-secondary transition-colors hover:border-violet-400/50 hover:bg-violet-500/15 hover:text-violet-700 dark:hover:text-violet-300"
               >
                 <code className="break-all font-mono">{ev.path}</code>
                 <ExternalLink className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100" />
@@ -588,7 +587,7 @@ export function ReportCard({
               data-testid="report-approve"
               disabled={submitting}
               onClick={() => void act('approve')}
-              className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-300"
             >
               准
             </button>
@@ -597,7 +596,7 @@ export function ReportCard({
               data-testid="report-reject"
               disabled={submitting}
               onClick={() => void act('reject')}
-              className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-500/25 disabled:opacity-50 dark:text-red-300"
             >
               驳
             </button>
@@ -606,7 +605,7 @@ export function ReportCard({
               data-testid="report-modify"
               disabled={submitting}
               onClick={() => (modifyOpen ? void act('modify') : setModifyOpen(true))}
-              className="rounded-lg border border-violet-500/50 px-3 py-1 text-xs font-semibold disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-violet-500/40 bg-violet-500/12 px-3 py-1 text-xs font-semibold text-violet-700 transition-colors hover:bg-violet-500/22 disabled:opacity-50 dark:text-violet-300"
             >
               改
             </button>

@@ -66,6 +66,7 @@ import { openAgentSessionTab } from '@/lib/sessionTabs'
 import type { SettingsCategory } from '@/components/settings/SettingsDialog'
 import { UpdateReminder } from '@/components/UpdateReminder'
 import { CommandPalette, type PaletteMode } from '@/components/workspace/CommandPalette'
+import { WorkspaceBootSequence } from '@/components/workspace/WorkspaceBootSequence'
 
 // 内置面板（core.*）注册——模块级幂等调用（同 id 覆盖，与
 // registerBuiltinLayoutItems 在 App.tsx 模块级注册的模式一致）。
@@ -113,6 +114,7 @@ export function AppShell() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('all')
+  const [bootReplayNonce, setBootReplayNonce] = useState(0)
   // 命令路由指定的设置分类（xbot://settings.open?section=llm）。
   const [settingsSection, setSettingsSection] = useState<SettingsCategory | undefined>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -198,6 +200,12 @@ export function AppShell() {
             setPaletteMode('files')
             setPaletteOpen(true)
           },
+        },
+        {
+          id: 'workspace.replayBoot',
+          titleKey: 'palette.replayBoot',
+          category: 'navigation',
+          handler: () => setBootReplayNonce((n) => n + 1),
         },
       ]),
     [sessionStore, tabManager, isMobile],
@@ -472,9 +480,9 @@ export function AppShell() {
       </RightSidebarControlContext.Provider>
       </div>
 
-      {/* 全局底栏：连接状态 + chips + TopRail + InfoBar + Badges + SW 更新 + 设置 */}
-      <RightSidebarControlContext.Provider value={rightSidebarControl}><div className="relative z-10 flex h-10 min-w-0 shrink-0 items-center gap-2 border-t border-border-subtle px-3 text-xs backdrop-blur-md" style={{ background: 'var(--surface-glass)' }}>
-            {/* 左：连接状态（VS Code 远程连接风格：色点+文本，含会话名） */}
+      {/* 全局底栏：28px 精密工作室状态栏 */}
+      <RightSidebarControlContext.Provider value={rightSidebarControl}><div className="relative z-10 flex h-7 min-w-0 shrink-0 items-center gap-2 border-t border-border-subtle px-2.5 text-[11px] backdrop-blur-md" style={{ background: 'var(--surface-glass)' }}>
+            {/* 左：连接状态（VS Code 远程连接风格：色点+文本） */}
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={connected ? t('layout.connected') : t('layout.connecting')}>
               <span
                 className={
@@ -483,7 +491,7 @@ export function AppShell() {
                     : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_8px_0_rgba(245,158,11,0.65)]'
                 }
               />
-              <span className="text-[11px] font-medium text-text-muted">{connected ? t('layout.connected') : t('layout.connecting')}</span>
+              <span className="text-[10.5px] font-medium text-text-muted">{connected ? t('layout.connected') : t('layout.connecting')}</span>
             </span>
             <UpdateReminder onOpenSettings={() => {
               setSettingsSection('about')
@@ -503,18 +511,18 @@ export function AppShell() {
                 setPaletteMode('all')
                 setPaletteOpen(true)
               }}
-              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/75 px-2 py-1 text-[11px] text-text-secondary transition-spring hover:border-border hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
             >
-              <Search className="size-3 text-accent" />
+              <Search className="size-2.5 text-accent" />
               <span className="hidden sm:inline">{t('palette.trigger')}</span>
-              <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9.5px] text-text-muted">⌘K</kbd>
+              <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">⌘K</kbd>
             </button>
             <button
               type="button"
               aria-label={t('layout.openSettings')}
               title={t('settings.title')}
               onClick={() => setSettingsOpen(true)}
-              className="flex shrink-0 items-center rounded-lg p-1.5 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              className="flex shrink-0 items-center rounded-md p-1 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
             >
               <Settings className="size-3.5" />
             </button>
@@ -539,6 +547,7 @@ export function AppShell() {
         onModeChange={setPaletteMode}
         tabManager={tabManager}
       />
+      <WorkspaceBootSequence replayNonce={bootReplayNonce} />
       </div>
     </PanelDockProvider>
     </WorkspaceActionsContext.Provider>

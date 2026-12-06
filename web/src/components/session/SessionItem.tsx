@@ -189,26 +189,25 @@ export function SessionItem({
         }
       }}
       className={cn(
-        'group relative flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-spring active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        'group relative flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-spring active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
         active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
       style={{
         ...(isSubAgent ? { marginLeft: `${depth}rem` } : {}),
-        // 布局 v2：active 会话 = 柔和微光底 + 左侧精致指示条 + 细腻内框线；
-        // 非会话项常态带透明左条，避免选中时布局跳动。
+        // 布局 v2 / Antigravity Obsidian：active 会话 = 悬浮石墨胶囊 + 微弱顶部反光 + 克制强调色边框；
         ...(active && !multiSelectMode
           ? {
               background:
-                'linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent) 0%, color-mix(in srgb, var(--accent) 5%, transparent) 100%)',
-              borderLeft: '2.5px solid var(--accent)',
-              boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 1px 2px rgba(0, 0, 0, 0.06)',
+                'color-mix(in srgb, var(--bg-tertiary) 88%, var(--accent) 12%)',
+              boxShadow:
+                'inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border-strong)), var(--shadow-sm)',
             }
-          : { borderLeft: '2.5px solid transparent' }),
+          : undefined),
         ...(unread && !isSubAgent && !active ? {
-          backgroundColor: 'color-mix(in srgb, var(--accent) 9%, transparent)',
-          boxShadow: 'inset 2.5px 0 var(--accent), inset 0 0 12px -8px var(--accent)',
+          backgroundColor: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+          boxShadow: 'inset 2px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent)',
         } : {}),
       }}
     >
@@ -239,14 +238,19 @@ export function SessionItem({
       ) : session.synthetic ? (
         <GitBranch className="size-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
       ) : (
-        /* Other statuses: static colored dot（运行中加呼吸光晕——未来感） */
+        /* Other statuses: static colored dot（active idle / running 带微弱星光晕） */
         <span
           className={`size-2 shrink-0 rounded-full ${session.status === 'running' ? 'animate-pulse' : ''}`}
           style={{
-            backgroundColor: STATUS_COLOR[session.status],
+            backgroundColor:
+              active && !multiSelectMode && session.status === 'idle'
+                ? 'var(--accent)'
+                : STATUS_COLOR[session.status],
             ...(session.status === 'running'
               ? { boxShadow: `0 0 8px 0 ${STATUS_COLOR[session.status]}` }
-              : {}),
+              : active && !multiSelectMode && session.status === 'idle'
+                ? { boxShadow: '0 0 6px 0 color-mix(in srgb, var(--accent) 60%, transparent)' }
+                : {}),
           }}
           title={t(`session.status.${session.status === 'waiting_input' ? 'waiting' : session.status}`)}
           aria-hidden

@@ -193,7 +193,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     // wired later — status-bar style at the BOTTOM, VSCode-like).
     expect(main!.children.length).toBeGreaterThanOrEqual(1)
     const dockview = main!.children[0]
-    const railRow = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center') as HTMLElement
+    const railRow = document.querySelector('.flex.h-7.min-w-0.shrink-0.items-center') as HTMLElement
     // railRow 已上面赋值
     // Top header bar (☰ + 连接点 + 会话名 / TopRail / 环 + ⚙).
     // header 已删——功能统一到底栏
@@ -211,15 +211,15 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     // always-rendered gotcha is untouched): height = 1.5rem + bottom
     // safe-area inset, top border (sits below the workspace).
     // InfoBar removed from bottom bar
-    // InfoBar 已移除——底栏仍是固定高度 h-10
-    expect(railRow.className).toContain('h-10')
+    // InfoBar 已移除——底栏仍是固定高度 h-7（28px 工作室状态栏）
+    expect(railRow.className).toContain('h-7')
   })
 
   it('bottom bar renders (no InfoBar, SWUpdateButton + Badges only)', () => {
     renderWithProviders(<AppShell />)
-    const railRow = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center') as HTMLElement
+    const railRow = document.querySelector('.flex.h-7.min-w-0.shrink-0.items-center') as HTMLElement
     expect(railRow).toBeTruthy()
-    expect(railRow.className).toContain('h-10')
+    expect(railRow.className).toContain('h-7')
   })
 
   it('layout v5 header: no model pill / think pill, no status_bar_right container', () => {
@@ -249,7 +249,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
 
   it('keeps the connection indicator in sync with connection changes', () => {
     renderWithProviders(<AppShell />)
-    const status = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center span[title]') as HTMLElement
+    const status = document.querySelector('.flex.h-7.min-w-0.shrink-0.items-center span[title]') as HTMLElement
     expect(status.title).toMatch(/已连接|Connected/)
     expect(status.firstElementChild?.className).toContain('bg-emerald-500')
 

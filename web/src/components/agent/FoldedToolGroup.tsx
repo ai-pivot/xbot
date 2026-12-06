@@ -226,7 +226,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
     ? `1px solid color-mix(in srgb, ${errColor} 45%, transparent)`
     : (isSyn || killed)
       ? `1px dashed color-mix(in srgb, ${isSyn ? hue : 'var(--text-muted)'} 38%, transparent)`
-      : '1px solid var(--border)'
+      : '1px solid var(--border-subtle)'
   // ⚠️ 底色一律**不透明**：此前失败/假工具把颜色 mix 到 `transparent` ⇒ 真的半透明（能看到背景），
   // 与成功态（`--bg-secondary` 不透明）在同一排里**透明度不一致**（用户 2026-09-15 指出：失败像半透明）。
   const bg = failed

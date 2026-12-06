@@ -42,6 +42,7 @@ const ALLOWED_NON_I18N = new Set<string>([
   // 命令 id（commands.execute('…') / AppShell 的命令表），不是语言键。
   'session.new',
   'settings.open',
+  'workspace.replayBoot',
 ])
 
 function at(dict: unknown, path: string): unknown {

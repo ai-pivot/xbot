@@ -26,7 +26,8 @@ import {
   rowSignature,
 } from './rowHeightMemory'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Bug, ChevronRight, Code2, Layers, Loader2, Sparkles, Terminal } from 'lucide-react'
+import { Bug, ChevronRight, Code2, Layers, Loader2, Terminal } from 'lucide-react'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 
 import { MessageItem } from './MessageItem'
 import { MessageUserNav } from './MessageUserNav'
@@ -1803,30 +1804,36 @@ export const MessageList = memo(function MessageList({
         )}
         {rows.length === 0 && !loading && !error && (
           <div className="relative flex min-h-full items-center justify-center overflow-hidden px-4 py-10 sm:px-6 sm:py-14">
-            {/* Ambient radial glow — pure CSS, ultra-subtle, non-intrusive */}
+            {/* Coordinate dot grid & Ambient radial glow — pure CSS, compositor-only */}
+            <div aria-hidden="true" className="xbot-dot-grid pointer-events-none absolute inset-0" />
             <div
               aria-hidden
               className="welcome-ambient-glow pointer-events-none absolute -top-24 left-1/2 h-[340px] w-[620px] max-w-[95vw] -translate-x-1/2 rounded-full blur-3xl"
             />
             <div className="relative z-10 w-full max-w-2xl text-center">
-              {/* Brand emblem */}
+              {/* Zero-G Antigravity Brand Emblem Pedestal */}
               <div
-                className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl border border-accent/25 shadow-[var(--shadow-md)]"
+                className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-border-strong/70 bg-bg-elevated/85 shadow-[var(--shadow-elevated)] backdrop-blur-xl"
                 style={{
-                  background:
-                    'linear-gradient(145deg, color-mix(in srgb, var(--accent) 18%, var(--bg-elevated)) 0%, color-mix(in srgb, var(--accent) 6%, var(--bg-secondary)) 100%)',
+                  boxShadow:
+                    'inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-elevated)',
                 }}
               >
-                <Sparkles className="size-5 text-accent" />
+                <AntigravityGlyph size="lg" animated />
               </div>
-              <h2 className="text-xl font-semibold tracking-tight text-text-primary sm:text-2xl">
+              <div className="mb-2.5 flex justify-center">
+                <span className="rounded-full border border-accent/25 bg-accent/8 px-2.5 py-0.5 font-mono text-[10px] tracking-[0.16em] text-accent">
+                  {t('palette.heroBadge')}
+                </span>
+              </div>
+              <h2 className="text-xl font-semibold tracking-[-0.025em] text-text-primary sm:text-2xl">
                 {t('agent.welcomeTitle')}
               </h2>
               <p className="mt-1.5 text-xs text-text-muted sm:text-[13px]">
                 {t('agent.welcomeHint')}
               </p>
 
-              {/* Quick-start prompt cards */}
+              {/* Quick-start prompt cards — sculpted obsidian glass tiles */}
               <div className="mt-6 grid grid-cols-1 gap-2.5 text-left sm:grid-cols-2">
                 {[
                   {
@@ -1872,7 +1879,7 @@ export const MessageList = memo(function MessageList({
                         insertIntoChat(card.prompt)
                         void commands.execute('input.focus')
                       }}
-                      className="group flex items-start gap-3 rounded-xl border border-border-subtle bg-bg-secondary/65 p-3.5 text-left shadow-[var(--shadow-sm)] transition-spring hover:-translate-y-0.5 hover:border-accent/35 hover:bg-bg-secondary hover:shadow-[var(--shadow-md)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      className="group flex items-start gap-3 rounded-xl border border-border-subtle bg-bg-secondary/60 p-3.5 text-left shadow-[var(--shadow-sm)] backdrop-blur-sm transition-spring hover:-translate-y-0.5 hover:border-accent/35 hover:bg-bg-elevated/85 hover:shadow-[var(--shadow-md)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     >
                       <span
                         className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border"

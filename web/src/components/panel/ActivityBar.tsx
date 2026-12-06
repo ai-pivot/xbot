@@ -14,6 +14,7 @@
 import { useMemo, type ReactNode } from 'react'
 
 import { usePanelDock } from './PanelLayout'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { pluginIcon } from '@/plugin-runtime/pluginIcons'
 import { useI18n } from '@/providers/i18n'
 
@@ -64,6 +65,14 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
       className="flex h-full w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r py-2 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-glass)' }}
     >
+      <div
+        aria-hidden="true"
+        className="mb-1 flex size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-bg-tertiary/45 shadow-[var(--shadow-sm)]"
+        style={{ boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06), var(--shadow-sm)' }}
+      >
+        <AntigravityGlyph size="sm" animated={false} />
+      </div>
+      <div aria-hidden="true" className="mb-1 h-px w-5 shrink-0 bg-border-subtle" />
       {items.map((it) => {
         const Icon = pluginIcon(it.icon)
         const isActive = soloId === it.id
@@ -95,7 +104,7 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
               isActive
                 ? {
                     background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
-                    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 14px -4px color-mix(in srgb, var(--accent) 45%, transparent)',
+                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), 0 0 14px -4px color-mix(in srgb, var(--accent) 45%, transparent)',
                   }
                 : undefined
             }

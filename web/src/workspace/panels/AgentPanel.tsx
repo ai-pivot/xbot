@@ -13,7 +13,6 @@
  *   - SubAgent tabs are fixed to their parent chat + role/instance params.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useChatMessages, type Attachments } from '@/hooks/useChatMessages'
@@ -32,6 +31,7 @@ import { sendStartsTurn } from '@/lib/sendTurn'
 import type { QueueItemPayload } from '@/types/shared'
 
 import { ContextRing } from '@/components/agent/ContextRing'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { ToolSessionContext } from '@/components/agent/ToolSessionContext'
 import { RegionActionsContext, type IterationsLoadedEvent, type RegionActions } from '@/components/agent/RegionActionsContext'
 import { MessageInput } from '@/components/agent/MessageInput'
@@ -1172,10 +1172,10 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       {(showLoadingScreen || switchSplash) && (
         <div
           data-testid="session-loading-screen"
-          className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-bg-primary text-text-muted"
+          className="xbot-dot-grid absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-bg-primary text-text-muted"
         >
-          <Loader2 className="size-5 animate-spin" />
-          <span className="text-xs">正在加载…</span>
+          <AntigravityGlyph size="md" animated />
+          <span className="font-mono text-[11px] tracking-wider text-text-muted">正在加载…</span>
         </div>
       )}
     </MessageAnnotationsProvider>

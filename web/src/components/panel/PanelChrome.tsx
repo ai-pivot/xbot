@@ -111,7 +111,7 @@ export function PanelChrome({
           展开的会话面板被文字点击收掉后，左栏只剩一片黑，看起来像坏了）。折叠只有
           一个显式控件：⌄ 按钮（+ 左侧图标栏点击激活项 = 收起整栏）。 */}
       <header
-        className={`group/header flex h-9 shrink-0 select-none items-center gap-2 px-3 transition-colors hover:bg-bg-tertiary/30 ${!collapsed ? 'border-b border-border-subtle' : ''}`}
+        className={`group/header flex h-9 shrink-0 select-none items-center gap-2 bg-bg-secondary/90 px-3 transition-colors hover:bg-bg-tertiary/30 ${!collapsed ? 'border-b border-border-subtle' : ''}`}
       >
         {createElement(pluginIcon(icon), { className: 'size-3.5 shrink-0', style: { color: 'var(--text-muted)' } })}
         <span data-testid="panel-title" className="min-w-0 truncate text-xs font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
@@ -152,7 +152,7 @@ export function PanelChrome({
           （useState/useEffect/订阅不卸载），展开时恢复（git-fancy 的 commit
           accordion 展开、技能面板的子项展开等不再丢失）。 */}
       <div
-        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 ${!collapsed ? 'border-t border-border/25 bg-bg-secondary/25' : ''}`}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1.5"
         style={{
           display: collapsed ? 'none' : undefined,
         }}

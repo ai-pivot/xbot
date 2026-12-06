@@ -1273,6 +1273,9 @@ const ja: Translations = {
     groupSessions: 'セッション',
     splitHint: '右に分割して開く',
     empty: '一致するファイルまたはコマンドがありません',
+    replayBoot: '起動アニメーションを再生',
+    bootTagline: 'ZERO-G AGENTIC WORKSPACE · READY',
+    heroBadge: 'ANTIGRAVITY WORKSPACE',
   },
 }
 

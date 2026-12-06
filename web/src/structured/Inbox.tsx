@@ -199,9 +199,9 @@ export function Inbox({
       data-testid="inbox"
       tabIndex={-1}
       onKeyDown={handleKeyDown}
-      className="flex min-h-0 w-full shrink-0 basis-[45%] flex-col border-t border-border bg-bg-secondary outline-none md:h-full md:basis-auto md:w-[340px] md:border-l md:border-t-0"
+      className="flex min-h-0 w-full shrink-0 basis-[45%] flex-col border-t border-border-subtle bg-bg-secondary/90 outline-none md:h-full md:basis-auto md:w-[340px] md:border-l md:border-t-0"
     >
-      <header className="space-y-1 border-b border-border px-3 py-2">
+      <header className="space-y-1 border-b border-border-subtle px-3 py-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold text-text-primary">收件箱</span>
@@ -293,7 +293,7 @@ export function Inbox({
                       setExpanded((cur) => (cur === m.message_id ? null : m.message_id))
                     }}
                     className={cn(
-                      'w-full rounded-lg border border-kind-ask-user/30 bg-bg-primary px-2.5 py-2 text-left transition-all hover:bg-bg-tertiary',
+                      'w-full rounded-xl border border-border-subtle bg-bg-primary/75 px-2.5 py-2 text-left transition-all hover:border-border hover:bg-bg-tertiary/75',
                       railClass,
                       isFocused &&
                         'ring-1 ring-accent/70 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_25%,transparent)]',

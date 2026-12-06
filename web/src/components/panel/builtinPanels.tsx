@@ -153,15 +153,17 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
           onClick={() => setNewOpen(true)}
           title={t('session.newSession')}
           className={cn(
-            'flex min-w-10 items-center justify-center overflow-hidden rounded-xl py-1.5 text-xs font-medium text-accent-foreground shadow-[var(--shadow-sm)] transition-[flex-grow,filter,transform] duration-200 ease-out hover:brightness-110 active:scale-[0.985]',
+            'group/new flex min-w-9 items-center justify-center overflow-hidden rounded-lg border border-border-strong/80 bg-bg-tertiary/70 py-1.5 text-xs font-medium text-text-primary shadow-[var(--shadow-sm)] transition-[flex-grow,border-color,background-color,transform] duration-200 ease-out hover:border-accent/45 hover:bg-bg-tertiary active:scale-[0.985]',
             searchOpen ? 'grow-0' : 'grow',
           )}
           style={{
-            background: 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, white) 0%, var(--accent) 100%)',
             flexBasis: 0,
+            boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--shadow-sm)',
           }}
         >
-          <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+          <span className="flex size-4 shrink-0 items-center justify-center rounded bg-accent/15 text-accent transition-colors group-hover/new:bg-accent/25">
+            <svg className="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+          </span>
           {/* 标签用 max-width 收到 0（不是 flex-shrink——那只会缩到"刚好填满"，
               图标被挤到左边缘不居中）；间距放在被裁切的内层 margin 上，随收起
               一起消失，图标才真正居中。 */}

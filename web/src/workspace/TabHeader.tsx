@@ -71,10 +71,10 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
       <TouchContextMenuTrigger asChild>
         <div
           className={cn(
-            'group relative flex h-[31px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
-            'rounded-lg border px-2.5 text-[12.5px] transition-all duration-150',
+            'group relative flex h-[30px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
+            'rounded-lg border px-2.5 text-[12px] transition-all duration-150',
             isActive
-              ? 'border-border bg-bg-primary font-medium text-text-primary shadow-[var(--shadow-sm)]'
+              ? 'border-border-strong/70 bg-bg-elevated/95 font-medium text-text-primary shadow-[var(--shadow-sm)]'
               : 'border-transparent bg-transparent text-text-muted hover:bg-bg-tertiary/55 hover:text-text-secondary',
           )}
           title={fullTitle}
@@ -107,8 +107,8 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
               aria-hidden
               className="pointer-events-none absolute inset-x-3 -bottom-px h-[2px] rounded-full transition-opacity duration-200"
               style={{
-                background: 'color-mix(in srgb, var(--accent) 88%, transparent)',
-                boxShadow: '0 0 8px color-mix(in srgb, var(--accent) 45%, transparent)',
+                background: 'color-mix(in srgb, var(--accent) 90%, transparent)',
+                boxShadow: '0 0 10px color-mix(in srgb, var(--accent) 55%, transparent)',
               }}
             />
           )}

@@ -297,14 +297,15 @@ export const UserMessage = memo(function UserMessage({
             isTouch ? 'select-none [-webkit-touch-callout:none]' : '',
             isNotification
               ? 'border border-border bg-bg-secondary text-text-muted'
-              : 'border border-accent/20 text-text-primary',
+              : 'border border-border-strong/75 text-text-primary',
           )}
           style={
             isNotification
               ? undefined
               : {
                   background:
-                    'linear-gradient(135deg, color-mix(in srgb, var(--accent) 15%, var(--bg-secondary)) 0%, color-mix(in srgb, var(--accent) 8%, var(--bg-secondary)) 100%)',
+                    'linear-gradient(180deg, color-mix(in srgb, var(--bg-tertiary) 90%, var(--accent) 10%) 0%, color-mix(in srgb, var(--bg-secondary) 95%, var(--accent) 5%) 100%)',
+                  boxShadow: 'var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
                 }
           }
         >

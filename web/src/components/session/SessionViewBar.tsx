@@ -40,8 +40,10 @@ export function SessionViewBar({ groupKeys, className }: SessionViewBarProps) {
 
   return (
     <div
-      className={cn('flex shrink-0 items-center gap-0.5 px-2 py-1', className)}
-      style={{ borderBottom: '1px solid var(--border)' }}
+      className={cn(
+        'mx-2.5 my-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-primary/65 p-0.5',
+        className,
+      )}
       data-testid="session-view-bar"
     >
       {SESSION_CATEGORIES.map((c) => {
@@ -53,11 +55,12 @@ export function SessionViewBar({ groupKeys, className }: SessionViewBarProps) {
             onClick={() => store.setCategory(c)}
             aria-pressed={active}
             data-testid={`session-category-${c}`}
-            className="min-w-0 flex-1 truncate rounded px-2 py-1 text-[11px] font-medium transition-colors"
-            style={{
-              backgroundColor: active ? 'var(--bg-tertiary)' : 'transparent',
-              color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-            }}
+            className={cn(
+              'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+              active
+                ? 'bg-bg-elevated text-text-primary shadow-[var(--shadow-sm)]'
+                : 'text-text-muted hover:text-text-secondary',
+            )}
           >
             {labelForCategory(c, t)}
           </button>
@@ -70,8 +73,7 @@ export function SessionViewBar({ groupKeys, className }: SessionViewBarProps) {
           title={toggleLabel}
           aria-label={toggleLabel}
           data-testid="session-collapse-all"
-          className="flex size-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-bg-tertiary/60"
-          style={{ color: 'var(--text-secondary)' }}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-tertiary/60 hover:text-text-primary"
         >
           {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
         </button>

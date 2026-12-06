@@ -98,7 +98,7 @@ export function DiffPanel({ params, api }: PanelProps) {
   if (!params.original && !params.modified) {
     return (
       <div className="flex h-full flex-col bg-bg-primary">
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-bg-secondary/75 px-3">
           <span className="min-w-0 truncate font-mono text-xs text-text-primary">{params.title || params.diffPath}</span>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-sm text-text-muted">
@@ -111,7 +111,7 @@ export function DiffPanel({ params, api }: PanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-primary">
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-bg-secondary/75 px-3">
         <span className="min-w-0 truncate font-mono text-xs text-text-primary">{params.title || params.diffPath}</span>
         {params.diffScope && (
           <span className="shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-text-muted">

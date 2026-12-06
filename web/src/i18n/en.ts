@@ -1275,6 +1275,9 @@ const en: Translations = {
     groupSessions: 'Sessions',
     splitHint: 'Split Right',
     empty: 'No matching files or commands',
+    replayBoot: 'Replay Launch Sequence',
+    bootTagline: 'ZERO-G AGENTIC WORKSPACE · READY',
+    heroBadge: 'ANTIGRAVITY WORKSPACE',
   },
 }
 
