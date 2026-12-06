@@ -144,7 +144,8 @@ export function FilePanel({ params, api }: PanelProps) {
   }, [editorId, isImage, fileName, setContent, api])
 
   // 初始定位与高亮（initialLine / initialHighlight / revealNonce）：
-  // 等待内容加载完成 AND Monaco 实例已挂载；已挂载面板被再次跳转到新行号时同样重新触发。
+  // 等待内容加载完成 AND Monaco 实例已挂载；已挂载面板被再次跳转到新行号或
+  // Dockview moveTo / 0px 挂载延后完成布局时均重新居中高亮目标行。
   useEffect(() => {
     if (loading || !editorRef.current || !monacoRef.current) return
     const hasTarget = Boolean(
@@ -159,12 +160,6 @@ export function FilePanel({ params, api }: PanelProps) {
     const startLine = params.initialHighlight?.startLine ?? params.initialLine ?? 1
     const endLine = params.initialHighlight?.endLine ?? startLine
     const focusLine = params.initialLine && params.initialLine > 0 ? params.initialLine : startLine
-    if (endLine > startLine) {
-      ed.revealLinesInCenter(startLine, endLine)
-    } else {
-      ed.revealLineInCenter(focusLine)
-    }
-    ed.setPosition({ lineNumber: focusLine, column: 1 })
 
     const col = decorationsRef.current ?? ed.createDecorationsCollection([])
     decorationsRef.current = col
@@ -174,6 +169,54 @@ export function FilePanel({ params, api }: PanelProps) {
         options: { isWholeLine: true, className: 'plugin-line-highlight xbot-line-spotlight' },
       },
     ])
+
+    const revealTarget = () => {
+      ed.setPosition({ lineNumber: focusLine, column: 1 })
+      if (endLine > startLine) {
+        ed.revealLinesInCenter(startLine, endLine)
+      } else {
+        ed.revealLineInCenter(focusLine)
+      }
+    }
+
+    const syncDomLayout = (): boolean => {
+      const node = ed.getDomNode?.()
+      if (node && node.clientWidth > 0 && node.clientHeight > 0) {
+        ed.layout?.({ width: node.clientWidth, height: node.clientHeight })
+      }
+      return (ed.getLayoutInfo?.()?.height ?? 1) > 0
+    }
+
+    let settled = syncDomLayout()
+    revealTarget()
+
+    let layoutSub: { dispose: () => void } | null = null
+    if (!settled && ed.onDidLayoutChange) {
+      layoutSub = ed.onDidLayoutChange((info) => {
+        if (info.height > 0) {
+          settled = true
+          revealTarget()
+          layoutSub?.dispose()
+          layoutSub = null
+        }
+      })
+    }
+    const rafId = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => {
+          if (syncDomLayout()) settled = true
+          revealTarget()
+        })
+      : null
+
+    return () => {
+      layoutSub?.dispose()
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
+      if (!settled && initialAppliedRef.current === mark) {
+        initialAppliedRef.current = null
+      }
+    }
   }, [loading, filePath, editorMountTick, params.initialLine, params.initialHighlight, params.revealNonce])
 
   // Image files are preview-only and have no text content.

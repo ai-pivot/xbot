@@ -27,6 +27,7 @@ import {
   type GroupPanelPartInitParameters,
   type IContentRenderer,
   type ITabRenderer,
+  type PanelUpdateEvent,
   type TabPartInitParameters,
 } from 'dockview'
 import { createRoot, type Root } from 'react-dom/client'
@@ -339,8 +340,14 @@ export class ReactContentRenderer implements IContentRenderer {
     this.render()
   }
 
-  /** Re-render on params update (dockview calls update() → we re-render). */
-  update(): void {
+  /** Re-render on params update (dockview creates a new params object on update()). */
+  update(event: PanelUpdateEvent): void {
+    if (this.params && event?.params) {
+      this.params = {
+        ...this.params,
+        params: event.params as GroupPanelPartInitParameters['params'],
+      }
+    }
     this.render()
   }
 
@@ -439,7 +446,13 @@ class ReactTabRenderer implements ITabRenderer {
     this.render(this.isActive())
   }
 
-  update(): void {
+  update(event: PanelUpdateEvent): void {
+    if (this.params && event?.params) {
+      this.params = {
+        ...this.params,
+        params: event.params as TabPartInitParameters['params'],
+      }
+    }
     this.render(this.isActive())
   }
 
