@@ -321,10 +321,10 @@ export const DiffView = memo(function DiffView({ diff, maxHeight = 320 }: DiffVi
           workspace.openFile(f.path, { line: lineNum, split })
         }
         return (
-          <div key={fi} className="min-w-max">
-            {/* File header: click path to open file; action chips open / split / Monaco diff */}
+          <div key={fi}>
+            {/* File header: sticky inside scrollport width so +N/−M & Open/Split/Diff actions never clip on long diff lines */}
             <div
-              className="sticky top-0 z-[1] flex items-center gap-2 px-2 py-1"
+              className="sticky left-0 top-0 z-[1] flex items-center gap-2 px-2 py-1"
               style={{ backgroundColor: 'var(--bg-secondary)', borderBottom: '1px solid var(--border)' }}
             >
               {f.path ? (
@@ -403,20 +403,22 @@ export const DiffView = memo(function DiffView({ diff, maxHeight = 320 }: DiffVi
                 </span>
               )}
             </div>
-            {f.lines.map((line, li) => (
-              <DiffLineRow
-                key={li}
-                line={line}
-                onJumpLine={f.path ? jump : undefined}
-                jumpTitle={t('agent.tool.openFile')}
-              />
-            ))}
+            <div className="min-w-max">
+              {f.lines.map((line, li) => (
+                <DiffLineRow
+                  key={li}
+                  line={line}
+                  onJumpLine={f.path ? jump : undefined}
+                  jumpTitle={t('agent.tool.openFile')}
+                />
+              ))}
+            </div>
           </div>
         )
       })}
       {files.length > 1 && (
         <div
-          className="sticky bottom-0 flex items-center gap-2 px-2 py-0.5 font-mono text-[10px]"
+          className="sticky bottom-0 left-0 flex items-center gap-2 px-2 py-0.5 font-mono text-[10px]"
           style={{ backgroundColor: 'var(--bg-secondary)', borderTop: '1px solid var(--border)' }}
         >
           <span className="text-text-muted">{files.length} files</span>

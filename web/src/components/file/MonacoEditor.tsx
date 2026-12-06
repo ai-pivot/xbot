@@ -384,6 +384,7 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
           automaticLayout: true,
           readOnly: true,
           renderSideBySide,
+          useInlineViewWhenSpaceIsLimited: false,
           renderOverviewRuler: false,
           fixedOverflowWidgets: true,
           diffWordWrap: 'off',

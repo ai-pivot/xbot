@@ -29,7 +29,7 @@ import { openAgentSessionTab } from '@/lib/sessionTabs'
 import { cn } from '@/lib/utils'
 import { useCwd } from '@/providers/CwdProvider'
 import { useI18n } from '@/providers/i18n'
-import { parseFileDeepLink, useWorkspaceActions } from '@/workspace/workspaceActions'
+import { detectInlineFileLink, useWorkspaceActions } from '@/workspace/workspaceActions'
 
 export type PaletteMode = 'all' | 'files'
 
@@ -219,10 +219,10 @@ export function CommandPalette({
       for (const rf of remoteFiles) {
         addFileItem(rf.path, rf.name)
       }
-      // 如果用户输入了直接路径（如 src/foo.ts:12）但尚未出现在树/搜索结果中，提供直达项
+      // 如果用户输入了真实文件路径（含扩展名如 src/foo.ts:12）但尚未出现在树/搜索结果中，提供直达项
       if (parsed.text) {
-        const direct = parseFileDeepLink(parsed.text, cwd.cwd)
-        if (direct && (direct.filePath.includes('/') || parsed.line !== undefined) && !seenPaths.has(direct.filePath)) {
+        const direct = detectInlineFileLink(query.trim())
+        if (direct && !seenPaths.has(direct.filePath)) {
           addFileItem(direct.filePath, undefined, direct.filePath)
         }
       }
@@ -293,6 +293,7 @@ export function CommandPalette({
     return scored.slice(0, 40).map((x) => x.item)
   }, [
     open,
+    query,
     parsed.text,
     parsed.line,
     parsed.endLine,
