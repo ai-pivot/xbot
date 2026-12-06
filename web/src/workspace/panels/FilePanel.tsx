@@ -170,12 +170,14 @@ export function FilePanel({ params, api }: PanelProps) {
       },
     ])
 
+    const immediateScroll =
+      (monaco.editor?.ScrollType?.Immediate ?? 1) as monacoNs.editor.ScrollType
     const revealTarget = () => {
       ed.setPosition({ lineNumber: focusLine, column: 1 })
       if (endLine > startLine) {
-        ed.revealLinesInCenter(startLine, endLine)
+        ed.revealLinesInCenter(startLine, endLine, immediateScroll)
       } else {
-        ed.revealLineInCenter(focusLine)
+        ed.revealLineInCenter(focusLine, immediateScroll)
       }
     }
 

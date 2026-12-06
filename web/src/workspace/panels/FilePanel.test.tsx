@@ -99,7 +99,10 @@ describe('FilePanel', () => {
         },
         createDecorationsCollection: () => ({ set: decorationsSet }),
       },
-      monaco: { Range: FakeRange },
+      monaco: {
+        Range: FakeRange,
+        editor: { ScrollType: { Smooth: 0, Immediate: 1 } },
+      },
     }
 
     try {
@@ -121,7 +124,7 @@ describe('FilePanel', () => {
       )
 
       expect(setPosition).toHaveBeenCalledWith({ lineNumber: 88, column: 1 })
-      expect(revealLineInCenter).toHaveBeenCalledWith(88)
+      expect(revealLineInCenter).toHaveBeenCalledWith(88, 1)
       expect(layoutListener).not.toBeNull()
 
       revealLineInCenter.mockClear()
@@ -132,7 +135,7 @@ describe('FilePanel', () => {
       })
 
       expect(setPosition).toHaveBeenCalledWith({ lineNumber: 88, column: 1 })
-      expect(revealLineInCenter).toHaveBeenCalledWith(88)
+      expect(revealLineInCenter).toHaveBeenCalledWith(88, 1)
 
       revealLineInCenter.mockClear()
       rerender(
@@ -153,7 +156,7 @@ describe('FilePanel', () => {
       )
 
       expect(setPosition).toHaveBeenCalledWith({ lineNumber: 142, column: 1 })
-      expect(revealLineInCenter).toHaveBeenCalledWith(142)
+      expect(revealLineInCenter).toHaveBeenCalledWith(142, 1)
       expect(decorationsSet).toHaveBeenCalled()
     } finally {
       editorMountState.current = null
