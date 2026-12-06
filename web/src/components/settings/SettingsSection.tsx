@@ -28,7 +28,7 @@ export function SettingsSection({ title, description, actions, children }: Setti
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col gap-2.5 rounded-xl border border-border bg-bg-secondary px-4 py-4"
+      className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-bg-secondary/65 px-4 py-4 shadow-[var(--shadow-sm)]"
     >
       <header className="flex min-w-0 items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">

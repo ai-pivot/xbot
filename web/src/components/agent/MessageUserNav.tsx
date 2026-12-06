@@ -154,10 +154,10 @@ export const MessageUserNav = memo(function MessageUserNav({
         title="用户消息导航"
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          'flex size-8 items-center justify-center rounded-md border border-border/50 bg-bg-secondary/80 backdrop-blur transition-all',
+          'flex size-8 items-center justify-center rounded-xl border border-border bg-bg-elevated/85 shadow-[var(--shadow-sm)] backdrop-blur-md transition-all',
           panelOpen
-            ? 'bg-accent/10 text-accent opacity-100'
-            : 'opacity-40 hover:bg-accent/10 hover:text-accent hover:opacity-100',
+            ? 'border-accent/40 bg-accent/12 text-accent opacity-100'
+            : 'opacity-45 hover:border-border-strong hover:bg-bg-elevated hover:text-accent hover:opacity-100',
         )}
       >
         <ListTree className="size-4" />
@@ -167,7 +167,7 @@ export const MessageUserNav = memo(function MessageUserNav({
         <div
           ref={panelRef}
           data-testid="message-user-nav-panel"
-          className="absolute right-0 top-10 z-20 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-none border border-border bg-bg-elevated p-1.5 shadow-lg"
+          className="absolute right-0 top-10 z-20 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl border border-border bg-bg-elevated/95 p-1.5 shadow-[var(--shadow-elevated)] backdrop-blur-xl"
           onMouseEnter={cancelHide}
         >
           {previewTurns.map((turn) => (
@@ -186,8 +186,8 @@ export const MessageUserNav = memo(function MessageUserNav({
                 setHovered(false)
               }}
               className={cn(
-                'block w-full rounded-none px-2 py-1.5 text-left',
-                activeSeq === turn.seq ? 'bg-accent/10' : 'hover:bg-bg-tertiary',
+                'block w-full rounded-xl px-2.5 py-2 text-left transition-colors',
+                activeSeq === turn.seq ? 'bg-accent/12' : 'hover:bg-bg-tertiary/70',
               )}
             >
               <div className="flex items-baseline gap-1.5">

@@ -95,7 +95,6 @@ export function PanelChrome({
   // 浮窗皮肤已删除（2026-09-20 用户要求：删掉悬浮窗口）。
   const shellStyle: CSSProperties = {
     background: 'var(--bg-secondary)',
-    boxShadow: 'inset 0 0 0 1px var(--border)',
     ...style,
   }
 
@@ -103,7 +102,7 @@ export function PanelChrome({
     <section
       data-panel-id={id}
       data-dock-item={id}
-      className="relative flex min-h-0 flex-col overflow-hidden shadow-[inset_0_-1px_0_0_rgba(255,255,255,0.055)]"
+      className="relative flex min-h-0 flex-col overflow-hidden border-b border-border-subtle"
       style={shellStyle}
     >
       {/* 标题栏 h-8。floating：整体可拖动（按钮豁免）；docked：grip 拖动。
@@ -113,12 +112,12 @@ export function PanelChrome({
           展开的会话面板被文字点击收掉后，左栏只剩一片黑，看起来像坏了）。折叠只有
           一个显式控件：⌄ 按钮（+ 左侧图标栏点击激活项 = 收起整栏）。 */}
       <header
-        className={`group/header flex h-9 shrink-0 select-none items-center gap-1.5 border-l-2 border-l-transparent px-2 transition-spring hover:border-l-app-accent/60 hover:bg-bg-tertiary/30 ${!collapsed ? 'bg-bg-tertiary/15' : ''}`}
+        className={`group/header flex h-9 shrink-0 select-none items-center gap-2 px-3 transition-colors hover:bg-bg-tertiary/30 ${!collapsed ? 'border-b border-border-subtle' : ''}`}
       >
         {/* eslint-disable-next-line react-hooks/static-components -- pluginIcon
             返回 lucide 映射表中的稳定图标组件引用（无状态），规则误报。 */}
         <Icon className="size-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-        <span data-testid="panel-title" className="min-w-0 truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+        <span data-testid="panel-title" className="min-w-0 truncate text-xs font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
           {title}
         </span>
         {sub ? <span className="shrink-0 font-mono text-[9.5px] text-text-muted">{sub}</span> : null}

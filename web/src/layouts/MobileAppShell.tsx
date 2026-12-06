@@ -368,11 +368,11 @@ export function MobileAppShell() {
           {/* relative（定位元素）必须保留在 header/main/nav 上：壁纸层是
               absolute z-0 定位元素，CSS 层叠规则下 z-0 定位元素画在普通流
               元素之上——无 relative 的内容会被壁纸完全遮挡。 */}
-          <header className="relative flex shrink-0 items-center gap-0.5 border-b border-border bg-bg-secondary pr-1" style={{ paddingTop: 'var(--safe-area-top)', height: 'calc(3rem + var(--safe-area-top))' }}>
+          <header className="relative flex shrink-0 items-center gap-0.5 border-b border-border-subtle pr-1.5 backdrop-blur-md" style={{ background: 'var(--surface-glass)', paddingTop: 'var(--safe-area-top)', height: 'calc(3rem + var(--safe-area-top))' }}>
             <Button type="button" variant="ghost" size="icon" aria-label={headerNavLabel} onClick={handleHeaderNav}>
               {view === 'agent' && !subAgentView ? <Menu className="size-5" /> : <ArrowLeft className="size-5" />}
             </Button>
-            <div className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{headerTitle}</div>
+            <div className="min-w-0 flex-1 truncate px-1 text-[15px] font-semibold tracking-tight">{headerTitle}</div>
             <PluginPanelContainer container="status_bar_right" />
             {topBarItems.map((item) => renderTopBarItem(item, {
               view,

@@ -20,6 +20,6 @@ export interface ThemeContextValue {
   setMdTheme: (id: MarkdownThemeId) => void
 }
 
-export const DEFAULT_ACCENT_COLOR = '#3388BB'
+export const DEFAULT_ACCENT_COLOR = '#4C9BE8'
 export const THEME_STORAGE_KEY = 'xbot-theme'
 export const ACCENT_STORAGE_KEY = 'xbot-accent'

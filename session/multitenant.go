@@ -626,6 +626,12 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 	if err != nil {
 		return nil, fmt.Errorf("open session store for tenant %d: %w", tenantID, err)
 	}
+	var sessionDB *sqlite.DB
+	if m.db != nil {
+		if sdb, sdbErr := m.sessionDB(tenantID); sdbErr == nil {
+			sessionDB = sdb
+		}
+	}
 	// tenants 注册表（主库）：CWD / preview。后端无关（SQLite 主库 / PG 共享库）。
 	tenantStore := m.store.Tenant()
 
@@ -635,6 +641,7 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 		channel:      channel,
 		chatID:       chatID,
 		sessionStore: sessionStore, // 会话数据（SQLite 会话库 / PG 共享连接）
+		sessionDB:    sessionDB,    // SQLite 会话库句柄（仅用于历史缓存 O(1) 探针）
 		tenantStore:  tenantStore,  // 主库（tenants 注册表：CWD/preview）
 		memorySvc:    m.getMemoryStore(),
 		memory:       memProvider,
@@ -1433,6 +1440,9 @@ func (m *MultiTenantSession) RewindHistory(channel, chatID string, historyID int
 	target, turnIdx, promptTokens, err := svc.RewindToHistoryID(tenantID, historyID)
 	if err != nil {
 		return llm.ChatMessage{}, 0, err
+	}
+	if sess, ok := m.GetSession(channel, chatID); ok {
+		sess.invalidateHistoryCache()
 	}
 	// tenant_state 恢复（主库，尽力而为）：截断后剩余历史的最后一条用户消息的
 	// context_tokens。失败只 Warn —— 水位是派生缓存（GetLastContextTokens 从会话库

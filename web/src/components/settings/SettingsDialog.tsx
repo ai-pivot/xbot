@@ -149,20 +149,20 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
         }}
         // 居中弹窗：w-[min(92vw,56rem)]（92vw 视口宽 ≤ 56rem/896px）。
         // 全部 tab 统一宽度（切换 tab 零宽度跳变）；LLM 控制台重内容面板
-        // 需 576px 内容区。rounded-none 直角 + bg-bg-elevated 不透明。
+        // 需 ≥576px 内容区。rounded-2xl 柔和圆角 + bg-bg-elevated 高阶浮层阴影。
         // max-h 80vh 视口适配（小屏竖滚）。
-        className="flex h-[70vh] max-h-[80vh] w-[min(92vw,56rem)] max-w-full flex-col gap-0 rounded-none border border-border bg-bg-elevated p-0 shadow-2xl ring-1 ring-white/10 sm:max-w-[56rem]"
+        className="flex h-[74vh] max-h-[82vh] w-[min(92vw,56rem)] max-w-full flex-col gap-0 overflow-hidden rounded-2xl border border-border bg-bg-elevated p-0 shadow-[var(--shadow-elevated)] sm:max-w-[56rem]"
       >
-        <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle>{t('settings.title')}</DialogTitle>
+        <DialogHeader className="border-b border-border-subtle bg-bg-secondary/50 px-5 py-4">
+          <DialogTitle className="text-base font-semibold tracking-tight">{t('settings.title')}</DialogTitle>
           <DialogDescription className="sr-only">{t('settings.title')}</DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          {/* Left nav — 手机（<sm）：顶部横向滚动 tab 条（w-36 侧栏会占掉 38% 屏宽，
-              375px 视口下内容区仅剩 230px，LLM 控制台 header 等重内容溢出屏幕）；
+          {/* Left nav — 手机（<sm）：顶部横向滚动 tab 条（w-40 侧栏会占掉 40% 屏宽，
+              375px 视口下内容区仅剩 220px，LLM 控制台 header 等重内容溢出屏幕）；
               桌面（≥sm）：竖直侧栏不变 */}
-          <nav className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-border bg-bg-secondary p-2 sm:min-h-0 sm:w-36 sm:flex-col sm:gap-0.5 sm:shrink sm:overflow-y-auto sm:border-r sm:border-b-0">
+          <nav className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-border-subtle bg-bg-secondary/60 p-2 sm:min-h-0 sm:w-40 sm:flex-col sm:gap-0.5 sm:shrink sm:overflow-y-auto sm:border-r sm:border-b-0">
             {nav.map(({ key, labelKey }) => (
               <button
                 key={key}
@@ -170,10 +170,10 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
                 aria-current={active === key}
                 onClick={() => setSelected(key)}
                 className={cn(
-                  'shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm transition-colors sm:whitespace-normal',
+                  'shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] transition-all sm:whitespace-normal',
                   active === key
-                    ? 'bg-accent/14 font-medium text-accent'
-                    : 'text-text-muted hover:bg-bg-tertiary hover:text-text-primary',
+                    ? 'bg-accent/14 font-medium text-accent shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_22%,transparent)]'
+                    : 'text-text-muted hover:bg-bg-tertiary/70 hover:text-text-primary',
                 )}
               >
                 {t(`settings.${labelKey}`)}

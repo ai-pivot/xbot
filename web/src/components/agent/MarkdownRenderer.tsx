@@ -122,15 +122,14 @@ function CopyButton({ getText }: { getText: () => string }) {
     <button
       type="button"
       aria-label="Copy code"
+      title={copied ? "Copied" : "Copy code"}
       onClick={onClick}
       className={cn(
-        "absolute right-2 top-2 flex size-7 items-center justify-center rounded-md transition-opacity hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none",
-        isTouch ? "opacity-60" : "opacity-0 group-hover/code:opacity-100",
+        "absolute right-2 top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-transparent transition-all hover:border-border hover:bg-bg-tertiary/80 hover:text-text-primary active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+        copied ? "opacity-100 text-success" : isTouch ? "opacity-70" : "opacity-0 group-hover/code:opacity-100",
       )}
       style={{
-        backgroundColor:
-          "color-mix(in srgb, var(--md-code-bg) 80%, var(--md-code-border))",
-        color: "var(--md-code-lang-text)",
+        color: copied ? "var(--success)" : "var(--md-code-lang-text)",
       }}
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -218,7 +217,7 @@ const CodeBlock = memo(function CodeBlock({
   if (isInline) {
     return (
       <code
-        className="rounded px-1.5 py-0.5 font-mono text-[0.85em]"
+        className="rounded-md border border-border-subtle px-1.5 py-0.5 font-mono text-[0.84em]"
         style={{
           backgroundColor: "var(--md-inline-code-bg)",
           color: "var(--md-inline-code-text)",
@@ -231,16 +230,10 @@ const CodeBlock = memo(function CodeBlock({
   }
 
   return (
-    <div
-      className="group/code relative my-2 overflow-hidden rounded-md"
-      style={{
-        border: "1px solid var(--md-code-border)",
-        backgroundColor: "var(--md-code-bg)",
-      }}
-    >
+    <div className="md-code-block group/code relative my-2.5 overflow-hidden rounded-xl">
       {lang && (
         <span
-          className="absolute left-3 top-2 z-10 select-none font-mono text-[11px] uppercase"
+          className="absolute left-3 top-[7px] z-10 select-none rounded-md bg-bg-tertiary/70 px-1.5 py-0.5 font-mono text-[10.5px] font-medium uppercase tracking-wider"
           style={{ color: "var(--md-code-lang-text)" }}
         >
           {lang}
@@ -249,7 +242,7 @@ const CodeBlock = memo(function CodeBlock({
       <CopyButton getText={() => text} />
       <pre
         className={cn(
-          "p-3 pt-7 text-[13px] leading-relaxed",
+          "px-3.5 pb-3.5 pt-11 text-[13px] leading-[1.65]",
           wordWrap
             ? "whitespace-pre-wrap break-words"
             : "overflow-x-auto whitespace-pre",

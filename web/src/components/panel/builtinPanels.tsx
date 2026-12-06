@@ -151,10 +151,13 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
           onClick={() => setNewOpen(true)}
           title={t('session.newSession')}
           className={cn(
-            'flex min-w-10 items-center justify-center overflow-hidden rounded-lg py-1.5 text-[11.5px] font-medium text-text-primary transition-[flex-grow] duration-200 ease-out hover:opacity-90',
+            'flex min-w-10 items-center justify-center overflow-hidden rounded-xl py-1.5 text-xs font-medium text-accent-foreground shadow-[var(--shadow-sm)] transition-[flex-grow,filter,transform] duration-200 ease-out hover:brightness-110 active:scale-[0.985]',
             searchOpen ? 'grow-0' : 'grow',
           )}
-          style={{ background: 'var(--accent)', flexBasis: 0 }}
+          style={{
+            background: 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, white) 0%, var(--accent) 100%)',
+            flexBasis: 0,
+          }}
         >
           <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
           {/* 标签用 max-width 收到 0（不是 flex-shrink——那只会缩到"刚好填满"，

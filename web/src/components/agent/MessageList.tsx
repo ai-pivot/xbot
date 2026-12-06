@@ -26,7 +26,7 @@ import {
   rowSignature,
 } from './rowHeightMemory'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight, Loader2, Sparkles } from 'lucide-react'
+import { Bug, ChevronRight, Code2, Layers, Loader2, Sparkles, Terminal } from 'lucide-react'
 
 import { MessageItem } from './MessageItem'
 import { MessageUserNav } from './MessageUserNav'
@@ -36,6 +36,7 @@ import { PrependAnchorContext } from './PrependAnchorContext'
 import { bindTurnIDs, orderMessageRows } from './messageOrder'
 import { useI18n } from '@/providers/i18n'
 import { commands } from '@/lib/commandRouter'
+import { insertIntoChat } from '@/lib/chatInputBridge'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
 
@@ -1753,18 +1754,109 @@ export const MessageList = memo(function MessageList({
           </div>
         )}
         {rows.length === 0 && !loading && !error && (
-          <div className="flex min-h-full items-center justify-center px-6 py-16">
-            <div className="max-w-md text-center">
-              <Sparkles className="mx-auto mb-3 size-7 text-accent" />
-              <div className="mb-1 text-sm font-medium text-text-primary">{t('agent.welcomeTitle')}</div>
-              <div className="mb-4 text-xs text-text-muted">{t('agent.welcomeHint')}</div>
-              {/* 每一步都是可点击的 —— 直接唤起对应面板（commandRouter）。 */}
-              <div className="mx-auto flex max-w-sm flex-col gap-2 text-left text-xs text-text-secondary">
+          <div className="relative flex min-h-full items-center justify-center overflow-hidden px-4 py-10 sm:px-6 sm:py-14">
+            {/* Ambient radial glow — pure CSS, ultra-subtle, non-intrusive */}
+            <div
+              aria-hidden
+              className="welcome-ambient-glow pointer-events-none absolute -top-24 left-1/2 h-[340px] w-[620px] max-w-[95vw] -translate-x-1/2 rounded-full blur-3xl"
+            />
+            <div className="relative z-10 w-full max-w-2xl text-center">
+              {/* Brand emblem */}
+              <div
+                className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl border border-accent/25 shadow-[var(--shadow-md)]"
+                style={{
+                  background:
+                    'linear-gradient(145deg, color-mix(in srgb, var(--accent) 18%, var(--bg-elevated)) 0%, color-mix(in srgb, var(--accent) 6%, var(--bg-secondary)) 100%)',
+                }}
+              >
+                <Sparkles className="size-5 text-accent" />
+              </div>
+              <h2 className="text-xl font-semibold tracking-tight text-text-primary sm:text-2xl">
+                {t('agent.welcomeTitle')}
+              </h2>
+              <p className="mt-1.5 text-xs text-text-muted sm:text-[13px]">
+                {t('agent.welcomeHint')}
+              </p>
+
+              {/* Quick-start prompt cards */}
+              <div className="mt-6 grid grid-cols-1 gap-2.5 text-left sm:grid-cols-2">
+                {[
+                  {
+                    id: 'review',
+                    icon: Code2,
+                    title: t('agent.welcomeCardReviewTitle'),
+                    desc: t('agent.welcomeCardReviewDesc'),
+                    prompt: t('agent.welcomeCardReviewPrompt'),
+                    tint: 'var(--accent)',
+                  },
+                  {
+                    id: 'arch',
+                    icon: Layers,
+                    title: t('agent.welcomeCardArchTitle'),
+                    desc: t('agent.welcomeCardArchDesc'),
+                    prompt: t('agent.welcomeCardArchPrompt'),
+                    tint: 'var(--kind-ask-user)',
+                  },
+                  {
+                    id: 'debug',
+                    icon: Bug,
+                    title: t('agent.welcomeCardDebugTitle'),
+                    desc: t('agent.welcomeCardDebugDesc'),
+                    prompt: t('agent.welcomeCardDebugPrompt'),
+                    tint: 'var(--kind-decision)',
+                  },
+                  {
+                    id: 'auto',
+                    icon: Terminal,
+                    title: t('agent.welcomeCardAutoTitle'),
+                    desc: t('agent.welcomeCardAutoDesc'),
+                    prompt: t('agent.welcomeCardAutoPrompt'),
+                    tint: 'var(--kind-answer)',
+                  },
+                ].map((card) => {
+                  const Icon = card.icon
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-testid={`welcome-prompt-${card.id}`}
+                      onClick={() => {
+                        insertIntoChat(card.prompt)
+                        void commands.execute('input.focus')
+                      }}
+                      className="group flex items-start gap-3 rounded-xl border border-border-subtle bg-bg-secondary/65 p-3.5 text-left shadow-[var(--shadow-sm)] transition-spring hover:-translate-y-0.5 hover:border-accent/35 hover:bg-bg-secondary hover:shadow-[var(--shadow-md)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      <span
+                        className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border"
+                        style={{
+                          background: `color-mix(in srgb, ${card.tint} 12%, transparent)`,
+                          borderColor: `color-mix(in srgb, ${card.tint} 22%, transparent)`,
+                          color: card.tint,
+                        }}
+                      >
+                        <Icon className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-text-primary">
+                          <span className="truncate">{card.title}</span>
+                          <ChevronRight className="size-3.5 shrink-0 text-text-muted opacity-0 transition-all duration-150 group-hover:translate-x-0.5 group-hover:opacity-100" />
+                        </span>
+                        <span className="mt-0.5 block line-clamp-2 text-[11.5px] leading-relaxed text-text-muted">
+                          {card.desc}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {/* Onboarding quick actions — preserved with commandRouter wiring */}
+              <div className="mx-auto mt-5 flex max-w-xl flex-col gap-1.5 text-left text-xs text-text-secondary">
                 <button
                   type="button"
                   data-testid="welcome-step-configure"
                   onClick={() => void commands.execute('settings.open', { section: 'llm' })}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
+                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
                 >
                   <span className="min-w-0 flex-1">{t('agent.welcomeStep1')}</span>
                   <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
@@ -1773,7 +1865,7 @@ export const MessageList = memo(function MessageList({
                   type="button"
                   data-testid="welcome-step-session"
                   onClick={() => void commands.execute('session.new')}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
+                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
                 >
                   <span className="min-w-0 flex-1">{t('agent.welcomeStep2')}</span>
                   <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
@@ -1782,11 +1874,27 @@ export const MessageList = memo(function MessageList({
                   type="button"
                   data-testid="welcome-step-chat"
                   onClick={() => void commands.execute('input.focus')}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
+                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
                 >
                   <span className="min-w-0 flex-1">{t('agent.welcomeStep3')}</span>
                   <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
                 </button>
+              </div>
+
+              {/* Minimal keyboard shortcut hints */}
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-text-muted">
+                <span className="inline-flex items-center gap-1.5">
+                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">Alt+N</kbd>
+                  <span>{t('agent.welcomeShortcutNew')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">Ctrl+Enter</kbd>
+                  <span>{t('agent.welcomeShortcutSend')}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">/</kbd>
+                  <span>{t('agent.welcomeShortcutCommands')}</span>
+                </span>
               </div>
             </div>
           </div>

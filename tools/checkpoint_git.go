@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,6 +182,48 @@ func (s *CheckpointStore) TurnDiff(fromTurn, toTurn int) (string, error) {
 		return "", fmt.Errorf("git diff turns %d..%d: %w", fromTurn, toTurn, err)
 	}
 	return string(out), nil
+}
+
+// CapturedTurns returns the sorted, deduplicated list of turn indices that have
+// a git-shadow workspace snapshot recorded in turns.jsonl.
+func (s *CheckpointStore) CapturedTurns() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	turns, err := s.readTurnsLocked()
+	if err != nil || len(turns) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(turns))
+	out := make([]int, 0, len(turns))
+	for _, rec := range turns {
+		if _, ok := seen[rec.TurnIdx]; ok {
+			continue
+		}
+		seen[rec.TurnIdx] = struct{}{}
+		out = append(out, rec.TurnIdx)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// LatestTurnIdx returns the highest turn index captured in the git-shadow
+// checkpoint store, or -1 if no turns have been captured.
+func (s *CheckpointStore) LatestTurnIdx() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	turns, err := s.readTurnsLocked()
+	if err != nil || len(turns) == 0 {
+		return -1
+	}
+	latest := turns[0].TurnIdx
+	for _, rec := range turns[1:] {
+		if rec.TurnIdx > latest {
+			latest = rec.TurnIdx
+		}
+	}
+	return latest
 }
 
 // rewindGitLocked attempts to rewind the workspace using git-shadow snapshots.

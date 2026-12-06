@@ -149,9 +149,9 @@
  * Light theme (default :root).
  */
 :root {
-  /* ── Spec semantic palette (light) ── */
-  --accent: #3388bb;
-  --accent-hover: #2a7aa8;
+  /* ── Spec semantic palette (light — Porcelain / soft-paper hierarchy) ── */
+  --accent: #4c9be8;
+  --accent-hover: #3583d1;
   --accent-foreground: #ffffff;
 
   /* bg-*-src：主题原始色（glass 效果的引用源）。glass 激活时 JS inline 覆盖
@@ -159,24 +159,25 @@
    * 的 src 值经 CSS 级联自动重算，glass 不需要 JS 重新读色（原实现读
    * getComputedStyle 时机早于 ThemeProvider 的 class 更新（子组件 effect 先
    * 于父组件），读到旧主题色 → 切主题后色调反转）。 */
-  --bg-primary-src: #ffffff;
-  --bg-secondary-src: #f3f3f3;
-  --bg-tertiary-src: #e4e4e4;
+  --bg-primary-src: #fbfcfd;
+  --bg-secondary-src: #f3f5f8;
+  --bg-tertiary-src: #e8ecf2;
   --bg-primary: var(--bg-primary-src);
   --bg-secondary: var(--bg-secondary-src);
   --bg-tertiary: var(--bg-tertiary-src);
-  --bg-elevated: var(--bg-secondary-src);
-  --border: #e0e0e0;
+  --bg-elevated: #ffffff;
+  --bg-hover: color-mix(in srgb, var(--bg-tertiary) 75%, transparent);
+  --border: rgba(15, 23, 42, 0.09);
   /* 卡片级别更淡的描边（通信视图卡片：1px border-subtle，不能像表格线那么重）*/
-  --border-subtle: #e6e8eb;
-  --text-primary: #1e1e1e;
-  --text-secondary: #6b6b6b;
-  --text-muted: #999999;
-  --foreground-3: #bbbbbb;
+  --border-subtle: rgba(15, 23, 42, 0.055);
+  --text-primary: #141923;
+  --text-secondary: #536075;
+  --text-muted: #8492a6;
+  --foreground-3: #b0bac9;
 
-  --status-running: #3388bb;
+  --status-running: #4c9be8;
   --status-waiting: #e6a700;
-  --status-idle: #6b6b6b;
+  --status-idle: #6b7280;
   --status-error: #d1242f;
   --success: #059669;
   --warning: #d97706;
@@ -202,10 +203,18 @@
   --kind-event: #94a3b8;
   --kind-text: #64748b;
 
-  --border-strong: #cccccc;
+  --border-strong: rgba(15, 23, 42, 0.16);
 
-  --editor-bg: #ffffff;
-  --editor-gutter: #f0f0f0;
+  --editor-bg: #f7f9fc;
+  --editor-gutter: #eff2f6;
+
+  /* Semantic elevation, glass surface & focus ring tokens (light) */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.025);
+  --shadow-md: 0 6px 16px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+  --shadow-elevated: 0 20px 48px -12px rgba(15, 23, 42, 0.16), 0 4px 14px -4px rgba(15, 23, 42, 0.06);
+  --shadow-composer: 0 8px 28px -8px rgba(15, 23, 42, 0.09), 0 2px 8px -2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --surface-glass: color-mix(in srgb, var(--bg-secondary) 84%, transparent);
+  --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 
   /* Diff viewer line tints (Spec 6 §3.5). Green/red at low alpha so they
    * read as backgrounds over the editor surface in light theme. */
@@ -283,29 +292,31 @@
   --sidebar-ring: var(--accent);
 }
 
-/* Dark theme — <html class="dark"> */
+/* Dark theme — <html class="dark"> (Obsidian / Linear micro-cool charcoal hierarchy) */
 .dark {
-  /* 深色 accent 提亮一档（uiux-shadcn §2.4：dark 模式 accent 提亮保对比）*/
-  --accent: #4499cc;
-  --accent-hover: #55aae0;
+  /* 深色 accent：高质感科技蓝（同时仍完全响应 ThemeProvider 动态注入的自定义强调色）*/
+  --accent: #4c9be8;
+  --accent-hover: #64aef2;
   --accent-foreground: #ffffff;
 
   /* dark 主题只覆盖 src 原色（glass 的 color-mix 引用 var(--bg-*-src) 经 CSS
    * 级联自动重算——主题切换零 JS 参与，无竞态）。 */
-  --bg-primary-src: #1e1e1e;
-  --bg-secondary-src: #252526;
-  --bg-tertiary-src: #2d2d2d;
-  --border: #3c3c3c;
-  --border-subtle: #333333;
-  --text-primary: #cccccc;
-  --text-secondary: #858585;
-  --text-muted: #6b6b6b;
-  --foreground-3: #4f4f4f;
+  --bg-primary-src: #0d1015;
+  --bg-secondary-src: #131720;
+  --bg-tertiary-src: #1b212e;
+  --bg-elevated: #171c27;
+  --bg-hover: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --text-primary: #eceff4;
+  --text-secondary: #94a0b8;
+  --text-muted: #647089;
+  --foreground-3: #434d63;
 
-  --status-running: #3388bb;
-  --status-waiting: #e6a700;
-  --status-idle: #858585;
-  --status-error: #f48771;
+  --status-running: #4c9be8;
+  --status-waiting: #eab308;
+  --status-idle: #647089;
+  --status-error: #f87171;
 
   /* 会话/部门状态色（dark）：同色相提亮，深底上仍然可区分。 */
   --lane-idle: #9ca3af;
@@ -325,10 +336,18 @@
   --success: #34d399;
   --warning: #fbbf24;
 
-  --border-strong: #555555;
+  --border-strong: rgba(255, 255, 255, 0.15);
 
-  --editor-bg: #1e1e1e;
-  --editor-gutter: #1e1e1e;
+  --editor-bg: #0f131a;
+  --editor-gutter: #0f131a;
+
+  /* Semantic elevation, glass surface & focus ring tokens (dark) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --shadow-md: 0 8px 20px -4px rgba(0, 0, 0, 0.45), 0 2px 6px -2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-elevated: 0 24px 56px -12px rgba(0, 0, 0, 0.7), 0 6px 18px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-composer: 0 12px 34px -8px rgba(0, 0, 0, 0.58), 0 2px 10px -2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --surface-glass: color-mix(in srgb, var(--bg-secondary) 78%, transparent);
+  --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 
   /* Dark-theme diff tints: slightly higher alpha so they stay visible on the
    * dark editor surface (VSCode uses ~rgba(155,185,85,.2)/rgba(255,0,0,.2)). */
@@ -441,6 +460,7 @@
   --color-bg-primary: var(--bg-primary);
   --color-bg-secondary: var(--bg-secondary);
   --color-bg-tertiary: var(--bg-tertiary);
+  --color-bg-hover: var(--bg-hover);
   --color-text-primary: var(--text-primary);
   --color-text-secondary: var(--text-secondary);
   --color-text-muted: var(--text-muted);
@@ -464,6 +484,7 @@
   --color-lane-done: var(--lane-done);
   --color-lane-left: var(--lane-left);
   --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
   --color-editor-bg: var(--editor-bg);
   --color-editor-gutter: var(--editor-gutter);
 
@@ -504,31 +525,39 @@
     background-color: var(--background);
     color: var(--foreground);
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display',
-      'SF Pro Text', 'Helvetica Neue', 'Inter', 'Noto Sans SC', 'PingFang SC',
+      'SF Pro Text', 'Inter', 'Helvetica Neue', 'Noto Sans SC', 'PingFang SC',
       sans-serif;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-variant-numeric: tabular-nums;
   }
 
-  /* ── Global scrollbar — VSCode style: thin, borderless, semi-transparent ── */
+  /* ── Global scrollbar — ultra-thin, near-invisible at rest, gentle reveal on hover ── */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(128, 128, 128, 0.35) transparent;
+    scrollbar-color: rgba(130, 142, 164, 0.16) transparent;
+  }
+  *:hover {
+    scrollbar-color: rgba(130, 142, 164, 0.34) transparent;
   }
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 6px;
+    height: 6px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background-color: rgba(128, 128, 128, 0.35);
-    border-radius: 5px;
-    border: 2px solid transparent;
+    background-color: rgba(130, 142, 164, 0.14);
+    border-radius: 9999px;
+    border: 1px solid transparent;
     background-clip: content-box;
+    transition: background-color 150ms ease;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(128, 128, 128, 0.6);
+    background-color: rgba(130, 142, 164, 0.44);
   }
   ::-webkit-scrollbar-corner {
     background: transparent;
@@ -599,14 +628,15 @@
 .markdown-body > :last-child { margin-bottom: 0; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
   font-weight: 600;
-  line-height: 1.3;
-  margin: 1em 0 0.5em;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  margin: 1.05em 0 0.5em;
   color: var(--md-heading);
 }
-.markdown-body h1 { font-size: 1.4em; }
-.markdown-body h2 { font-size: 1.25em; }
-.markdown-body h3 { font-size: 1.1em; }
-.markdown-body h4 { font-size: 1em; }
+.markdown-body h1 { font-size: 1.38em; }
+.markdown-body h2 { font-size: 1.22em; }
+.markdown-body h3 { font-size: 1.08em; }
+.markdown-body h4 { font-size: 0.98em; }
 .markdown-body p { margin: 0.5em 0; }
 .markdown-body ul, .markdown-body ol { margin: 0.5em 0; padding-left: 1.5em; list-style-position: outside; }
 .markdown-body ul { list-style-type: disc; }
@@ -615,7 +645,7 @@
  * ⇒ 行外 marker（list-style-position: outside）会被 Blink 裁掉，
  *   症状=用户消息里 `1.` `2.` 消失（DOM 里 <ol><li> 完好）。
  * ⇒ marker 改行内（inside）：不参与裁剪，长内容横滚仍生效。 */
-.markdown-body li { margin: 0.2em 0; list-style-position: inside; }
+.markdown-body li { margin: 0.22em 0; list-style-position: inside; }
 /* 松散列表（源 markdown 列表项与嵌套内容/段落之间有空行 ⇒ <li><p>…</p><ul>…</ul>）：
  * 上面的 inside marker 是【行内盒】，而 li 的第一个子元素是【块级】<p> ⇒ marker 被
  * 单独放进 li 的第一行 ⇒ 编号独占一行、正文掉到下一行（2026-09-18 用户截图证据）。
@@ -623,26 +653,34 @@
  * 行内盒不吃 margin ⇒ 一并去掉首段 margin，避免视觉空档。 */
 .markdown-body li > p { display: inline; margin: 0; }
 .markdown-body blockquote {
-  border-left: 3px solid var(--md-blockquote-border);
-  margin: 0.5em 0;
-  padding: 0 0.75em;
+  border-left: 2.5px solid color-mix(in srgb, var(--md-blockquote-border) 72%, transparent);
+  margin: 0.6em 0;
+  padding: 0.45em 0.9em;
   color: var(--md-blockquote-text);
-  background: var(--md-blockquote-bg);
-  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--md-blockquote-bg) 75%, transparent);
+  border-radius: 0 8px 8px 0;
 }
 .markdown-body table {
   border-collapse: collapse;
   margin: 0.75em 0;
   display: block;
   overflow-x: auto;
+  border-radius: 8px;
 }
 .markdown-body th, .markdown-body td {
   border: 1px solid var(--md-table-border);
-  padding: 0.35em 0.6em;
+  padding: 0.45em 0.75em;
   text-align: left;
 }
-.markdown-body th { background: var(--md-table-header-bg); font-weight: 600; }
-.markdown-body hr { border: 0; border-top: 1px solid var(--md-border); margin: 1em 0; }
+.markdown-body th {
+  background: var(--md-table-header-bg);
+  font-weight: 600;
+  font-size: 0.92em;
+}
+.markdown-body tbody tr:hover {
+  background: color-mix(in srgb, var(--bg-tertiary) 35%, transparent);
+}
+.markdown-body hr { border: 0; border-top: 1px solid var(--md-border); margin: 1.15em 0; }
 /* KaTeX 公式与其它"不可换行"的行内内容**绝不允许**溢出消息容器。
  * 2026-09-16 用户报告（手机 + 电脑都中招）：粘贴含 $…$ 的 shell 脚本被 remark-math
  * 当公式解析，而 KaTeX 行内公式是**定宽不可换行**的盒子（katex.css: .katex{white-space:nowrap}），
@@ -676,15 +714,30 @@
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-tertiary);
   --dv-draggable-tabs-active-tab-color: var(--text-primary);
   --dv-draggable-tabs-inactive-tab-color: var(--text-secondary);
-  /* Override VS theme's default 20px tab height to match our 35px TabHeader */
-  --dv-tabs-and-actions-container-height: 35px;
+  --dv-separator-border: var(--border-subtle);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  /* Refined tab bar height with breathing room for elevated tab pills */
+  --dv-tabs-and-actions-container-height: 38px;
   --dv-tabs-and-actions-container-font-size: 13px;
 }
 
-/* Remove VS theme decorative borders — replaces fragile inline style approach */
+/* Subtle separator and airy padding for dockview tab strip */
 .dockview-theme-vs .dv-tabs-and-actions-container {
-  border-bottom: 1px solid var(--border) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
   background-color: var(--bg-secondary) !important;
+  padding: 3px 6px !important;
+  gap: 3px !important;
+  align-items: center !important;
+}
+
+.dockview-theme-vs .dv-tabs-container {
+  gap: 3px !important;
+  align-items: center !important;
+}
+
+.dockview-theme-vs .dv-sash {
+  transition: background-color 150ms ease;
 }
 
 /* VSCode-style: tabs sit flush in the tab bar, no extra decoration */
@@ -1562,4 +1615,61 @@
 
 @media (prefers-reduced-motion: reduce) {
   .feed-item-in { animation: none; }
+  .welcome-ambient-glow,
+  .composer-stop-pulse { animation: none !important; }
+}
+
+/* ── Ambient welcome & auth aura (pure CSS, ultra-subtle, non-intrusive) ─── */
+@keyframes ambientBreath {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50%      { opacity: 1;    transform: scale(1.04); }
+}
+
+.welcome-ambient-glow {
+  background:
+    radial-gradient(
+      ellipse 60% 50% at 50% 0%,
+      color-mix(in srgb, var(--accent) 16%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 5%, transparent) 45%,
+      transparent 75%
+    ),
+    radial-gradient(
+      circle at 28% 22%,
+      color-mix(in srgb, var(--kind-ask-user) 8%, transparent) 0%,
+      transparent 55%
+    ),
+    radial-gradient(
+      circle at 74% 18%,
+      color-mix(in srgb, var(--kind-command) 7%, transparent) 0%,
+      transparent 55%
+    );
+  animation: ambientBreath 9s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+/* ── Stop-generation gentle pulse ring ───────────────────────────────────── */
+@keyframes composerStopPulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--destructive) 42%, transparent); }
+  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--destructive) 0%, transparent); }
+}
+
+.composer-stop-pulse {
+  animation: composerStopPulse 1.8s ease-in-out infinite;
+}
+
+/* ── Refined Markdown Code Block chrome (zero text-node changes) ─────────── */
+.md-code-block {
+  border: 1px solid var(--md-code-border);
+  background-color: var(--md-code-bg);
+  box-shadow: var(--shadow-sm);
+}
+
+.md-code-block::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 34px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--bg-tertiary) 42%, transparent);
+  border-bottom: 1px solid var(--border-subtle);
 }

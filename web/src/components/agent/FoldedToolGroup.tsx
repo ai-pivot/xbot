@@ -47,10 +47,10 @@ const PILL_INLINE_HEAD = 7
 // `min-w-0 flex-1` 让它占据剩余宽度（pills 才能在其中 wrap），chip 与它同行。
 const ROW_ROW_CLASS = 'flex min-w-0 flex-1 flex-wrap items-center gap-2 px-0.5 py-1 text-xs'
 
-/** 浮层样式（设计稿 1:1）：固定深色玻璃底 + 大阴影；宽 430px、内部滚动。
+/** 浮层样式：通透毛玻璃浮层 + 高阶阴影 + 细腻边框；宽 430px、内部滚动。
  *  覆盖 ui/popover 默认的 w-72/rounded-md/bg-popover/p-4/shadow-md。 */
 const POPOVER_CLASS =
-  'w-[430px] max-w-[calc(100vw-2rem)] max-h-[min(60vh,480px)] overflow-y-auto rounded-xl border-border bg-bg-secondary p-2 text-text-primary shadow-2xl backdrop-blur-md'
+  'w-[430px] max-w-[calc(100vw-2rem)] max-h-[min(60vh,480px)] overflow-y-auto rounded-2xl border border-border-strong/60 bg-bg-elevated/95 p-3 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-xl'
 
 interface FoldedToolGroupProps {
   tools: WebToolProgress[]
@@ -249,7 +249,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
       // 规范规定百分比 max-width 对 indefinite 包含块**按 none 处理** ⇒ `calc(50% - 8px)` 完全失效，
       // 只剩 15rem=240px 生效 ⇒ 手机 362px 行宽下 240×2+gap > 362 ⇒ **每个 pill 独占一行**
       // （2026-09-15 用户真机截图 + E2E 实测：4 个 pill 占 4 行）。上限见 wrapper（那里包含块=行宽，definite）。
-      className="tool-pill inline-flex h-[22px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1 pr-2 text-[11px] leading-[22px] font-medium"
+      className="tool-pill inline-flex h-[24px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1.5 pr-2.5 text-[11px] leading-[24px] font-medium shadow-[var(--shadow-sm)] transition-[transform,box-shadow,border-color,background-color] duration-150 hover:-translate-y-[0.5px] hover:shadow-[var(--shadow-md)]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
       {/* 左 3px 色条：**每个** pill 都有（失败=红实条 / 终止=灰虚线 / 其余=分类色）——
@@ -361,15 +361,15 @@ function ToolPopoverDetail({
   const gate = useIterationDetailGate(toolsFolded === true, iterationNumber)
   // 头部（标题/状态/工具名/耗时）：全部来自**轻字段** ⇒ 浮层打开瞬间即可渲染。
   const header = (
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2 border-b border-border-subtle pb-2 text-xs">
       {running
         ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: color, animation: 'pulse-blue 1.2s infinite' }} />
         : failed
           ? <X className="shrink-0" size={11} strokeWidth={3} style={{ color }} />
           : <Check className="shrink-0" size={11} strokeWidth={3} style={{ color }} />}
-      <span data-tool-name={tool.name} className="shrink-0 text-[11.5px] font-medium" style={{ color }}>{shownName}</span>
+      <span data-tool-name={tool.name} className="shrink-0 text-[11.5px] font-semibold" style={{ color }}>{shownName}</span>
       {subject && (
-        <code className="truncate rounded bg-bg-tertiary/60 px-1 py-0.5 font-mono text-[10px] text-text-muted">
+        <code className="truncate rounded-md bg-bg-tertiary/70 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
           {subject}
         </code>
       )}
@@ -387,8 +387,8 @@ function ToolPopoverDetail({
       {tool.summary && tool.summary !== tool.detail ? <p className="text-[11.5px] leading-relaxed text-text-secondary"><AnsiText text={tool.summary} /></p> : null}
       {tool.args ? (
         <div>
-          <div className="mb-1 text-[9px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
-          <div className="max-h-[150px] overflow-y-auto rounded-md border border-border">
+          <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
+          <div className="max-h-[150px] overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/65">
             <ArgsView args={tool.args} />
           </div>
         </div>
@@ -590,7 +590,7 @@ function OverflowPillsMenu({
       toolName="__overflow__"
       content={<ToolPopoverContent tools={hidden} toolsFolded={toolsFolded} iterationNumber={iterationNumber} />}
     >
-      <span className="inline-flex shrink-0 cursor-pointer items-center rounded-full bg-bg-hover px-2 py-0.5 text-[11px] font-medium text-text-muted transition-opacity hover:opacity-85">
+      <span className="inline-flex h-[24px] shrink-0 cursor-pointer items-center rounded-full border border-border bg-bg-secondary px-2.5 text-[11px] font-medium text-text-secondary shadow-[var(--shadow-sm)] transition-all duration-150 hover:-translate-y-[0.5px] hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary hover:shadow-[var(--shadow-md)]">
         {i18n.t('agent.tool.overflowBadge', { count: hidden.length, defaultValue: `+${hidden.length}` }) as string}
       </span>
     </LazyPillPopover>

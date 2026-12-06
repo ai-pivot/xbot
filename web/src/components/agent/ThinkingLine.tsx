@@ -46,10 +46,10 @@ export const ThinkingLine = memo(function ThinkingLine({
         type="button"
         data-testid="thinking-line"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-fit max-w-full items-center gap-1 rounded-lg px-1 py-0.5 text-left text-[10px]"
+        className="flex w-fit max-w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left text-[11px] transition-colors hover:bg-bg-tertiary/55 hover:text-text-secondary"
         style={{ color: 'var(--text-muted)' }}
       >
-        <Brain className="shrink-0" size={10} />
+        <Brain className="shrink-0" size={11} />
         <span className="min-w-0 truncate text-left">{label}</span>
       </button>
       <AnimatedCollapse open={open} lazy unmountOnClose>

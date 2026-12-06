@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"xbot/bus"
 	"xbot/channel"
 	"xbot/channel/feishu"
+	"xbot/internal/textutil"
 	log "xbot/logger"
 	"xbot/plugin"
+	"xbot/tools"
 	"xbot/version"
 )
 
@@ -598,6 +601,7 @@ func registerBuiltinCommands(r *CommandRegistry) {
 	// Session info & export
 	r.Register(&infoCmd{}, CommandInfo{Usage: "/info", Description: "查看当前会话信息"})
 	r.Register(&exportCmd{}, CommandInfo{Usage: "/export [native|openai|codex]", Description: "导出当前会话"})
+	r.Register(&diffCmd{}, CommandInfo{Usage: "/diff [list | <turn> | <from> <to>]", Description: "查看工作区 Checkpoint Diff"})
 }
 
 // --- /info ---
@@ -627,6 +631,142 @@ func (c *exportCmd) Concurrent() bool { return false } // needs UserContext (onl
 
 func (c *exportCmd) Execute(ctx context.Context, a *Agent, msg bus.InboundMessage) (*channel.OutboundMsg, error) {
 	return a.handleExportSession(ctx, msg)
+}
+
+// --- /diff ---
+
+const maxDiffOutputBytes = 12000
+
+type diffCmd struct{}
+
+func (c *diffCmd) Name() string      { return "/diff" }
+func (c *diffCmd) Aliases() []string { return nil }
+func (c *diffCmd) Match(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return lower == "/diff" || strings.HasPrefix(lower, "/diff ")
+}
+func (c *diffCmd) Concurrent() bool { return true } // read-only checkpoint query
+
+func (c *diffCmd) Execute(_ context.Context, a *Agent, msg bus.InboundMessage) (*channel.OutboundMsg, error) {
+	reply := func(content string) (*channel.OutboundMsg, error) {
+		return &channel.OutboundMsg{
+			Channel: msg.Channel,
+			ChatID:  msg.ChatID,
+			Content: content,
+		}, nil
+	}
+
+	var store *tools.CheckpointStore
+	if a != nil {
+		key := qualifyChatID(msg.Channel, msg.ChatID)
+		if raw, ok := a.checkpointStores.Load(key); ok {
+			store, _ = raw.(*tools.CheckpointStore)
+		}
+	}
+	if store == nil {
+		return reply("📭 当前会话暂无可用的工作区 Checkpoint 快照（仅在本地模式执行对话轮次后自动捕获）。")
+	}
+
+	fields := strings.Fields(strings.TrimSpace(msg.Content))
+	var args []string
+	if len(fields) > 1 {
+		args = fields[1:]
+	}
+
+	// /diff list
+	if len(args) == 1 && strings.ToLower(args[0]) == "list" {
+		turns := store.CapturedTurns()
+		if len(turns) == 0 {
+			return reply("📭 当前会话尚未记录任何工作区 Checkpoint 轮次。")
+		}
+		latest := turns[len(turns)-1]
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "📋 当前会话已记录的 Checkpoint 轮次（共 %d 个）：\n", len(turns))
+		for _, turn := range turns {
+			if turn == latest {
+				fmt.Fprintf(&sb, "- Turn %d（最新）\n", turn)
+			} else {
+				fmt.Fprintf(&sb, "- Turn %d\n", turn)
+			}
+		}
+		sb.WriteString("\n💡 用法：`/diff` 查看最新轮次到当前变更，`/diff <turn>` 查看指定轮次到当前变更，`/diff <from> <to>` 查看两轮之间变更。")
+		return reply(sb.String())
+	}
+
+	var fromTurn, toTurn int
+	var header string
+	switch len(args) {
+	case 0:
+		latest := store.LatestTurnIdx()
+		if latest < 0 {
+			return reply("📭 当前会话尚未记录任何工作区 Checkpoint 轮次。")
+		}
+		fromTurn = latest
+		toTurn = -1
+		header = fmt.Sprintf("📝 工作区 Diff（Turn %d → 当前工作区）", fromTurn)
+	case 1:
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 0 {
+			return reply(diffUsageText())
+		}
+		fromTurn = n
+		toTurn = -1
+		header = fmt.Sprintf("📝 工作区 Diff（Turn %d → 当前工作区）", fromTurn)
+	case 2:
+		fromN, err1 := strconv.Atoi(args[0])
+		toN, err2 := strconv.Atoi(args[1])
+		if err1 != nil || err2 != nil || fromN < 0 || toN < 0 {
+			return reply(diffUsageText())
+		}
+		fromTurn = fromN
+		toTurn = toN
+		header = fmt.Sprintf("📝 工作区 Diff（Turn %d → Turn %d）", fromTurn, toTurn)
+	default:
+		return reply(diffUsageText())
+	}
+
+	diffOut, err := store.TurnDiff(fromTurn, toTurn)
+	if err != nil {
+		turns := store.CapturedTurns()
+		if len(turns) > 0 {
+			parts := make([]string, len(turns))
+			for i, t := range turns {
+				parts[i] = strconv.Itoa(t)
+			}
+			return reply(fmt.Sprintf("⚠️ 获取 diff 失败：%v\n可用轮次：%s（使用 `/diff list` 查看）", err, strings.Join(parts, ", ")))
+		}
+		return reply(fmt.Sprintf("⚠️ 获取 diff 失败：%v", err))
+	}
+
+	trimmedDiff := strings.TrimRight(diffOut, "\n")
+	if strings.TrimSpace(trimmedDiff) == "" {
+		if toTurn < 0 {
+			return reply(fmt.Sprintf("✨ 自 Turn %d 以来工作区无变更。", fromTurn))
+		}
+		return reply(fmt.Sprintf("✨ Turn %d 到 Turn %d 之间无变更。", fromTurn, toTurn))
+	}
+
+	return reply(formatDiffOutput(header, trimmedDiff, maxDiffOutputBytes))
+}
+
+func diffUsageText() string {
+	return "用法：\n" +
+		"- `/diff` — 查看最近一轮到当前工作区的变更\n" +
+		"- `/diff <turn>` — 查看第 `<turn>` 轮前到当前工作区的变更\n" +
+		"- `/diff <from> <to>` — 查看 `<from>` 轮到 `<to>` 轮之间的变更\n" +
+		"- `/diff list` — 列出所有已记录的 checkpoint 轮次"
+}
+
+func formatDiffOutput(header, diffText string, maxBytes int) string {
+	if maxBytes > 0 && len(diffText) > maxBytes {
+		truncated := textutil.TruncateBytes(diffText, maxBytes)
+		if idx := strings.LastIndexByte(truncated, '\n'); idx > 0 {
+			truncated = truncated[:idx]
+		}
+		return fmt.Sprintf("%s\n```diff\n%s\n```\n⚠️ Diff 过长已截断（展示前 %d / 共 %d 字节）。可使用 `/diff <from> <to>` 缩小对比范围。",
+			header, truncated, len(truncated), len(diffText))
+	}
+	return fmt.Sprintf("%s\n```diff\n%s\n```", header, diffText)
 }
 
 // ---------------------------------------------------------------------------

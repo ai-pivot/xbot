@@ -189,27 +189,26 @@ export function SessionItem({
         }
       }}
       className={cn(
-        'group flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left transition-spring active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
-        active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/60',
+        'group relative flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-spring active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
       style={{
         ...(isSubAgent ? { marginLeft: `${depth}rem` } : {}),
-        // 布局 v2（设计稿 1:1）：active 会话 = accent 14% 底 + accent 左条；
+        // 布局 v2：active 会话 = 柔和微光底 + 左侧精致指示条 + 细腻内框线；
         // 非会话项常态带透明左条，避免选中时布局跳动。
         ...(active && !multiSelectMode
           ? {
-              // 未来感：渐变底（左浓右淡）+ accent 内发光，而非纯色块
               background:
-                'linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, transparent) 0%, color-mix(in srgb, var(--accent) 6%, transparent) 100%)',
-              borderLeft: '2px solid var(--accent)',
-              boxShadow: 'inset 0 0 18px -10px var(--accent)',
+                'linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent) 0%, color-mix(in srgb, var(--accent) 5%, transparent) 100%)',
+              borderLeft: '2.5px solid var(--accent)',
+              boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 1px 2px rgba(0, 0, 0, 0.06)',
             }
-          : { borderLeft: '2px solid transparent' }),
+          : { borderLeft: '2.5px solid transparent' }),
         ...(unread && !isSubAgent && !active ? {
-          backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
-          boxShadow: 'inset 2px 0 var(--accent), inset 0 0 12px -8px var(--accent)',
+          backgroundColor: 'color-mix(in srgb, var(--accent) 9%, transparent)',
+          boxShadow: 'inset 2.5px 0 var(--accent), inset 0 0 12px -8px var(--accent)',
         } : {}),
       }}
     >

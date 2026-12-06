@@ -232,6 +232,7 @@ func DefaultRegistry(memoryProvider string) *Registry {
 	r := NewRegistry()
 	// 基础文件/系统操作工具
 	r.RegisterCore(&ShellTool{})
+	r.RegisterCore(&TerminalTool{})
 	r.RegisterCore(&CdTool{})
 	r.RegisterCore(&GlobTool{})
 	r.RegisterCore(&GrepTool{})

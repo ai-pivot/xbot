@@ -773,10 +773,10 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   onPickFilesRef.current = onPickFiles
 
   return (
-    <div className="border-t border-border bg-bg-primary px-3 py-2.5">
+    <div className="bg-bg-primary px-3 pb-3 pt-1.5 sm:px-4">
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
       {addingGoal && (
-        <div className="mx-2 mb-1.5 flex items-center gap-2 rounded-md border border-accent/30 bg-accent/5 px-2.5 py-1.5">
+        <div className="mx-1 mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5">
           <Target className="size-3.5 shrink-0 text-accent" />
           <input
             autoFocus
@@ -801,7 +801,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               setGoalDraft('')
               setAddingGoal(false)
             }}
-            className="min-w-0 flex-1 bg-transparent px-1 text-xs text-text-primary outline-none ring-1 ring-accent/40 rounded"
+            className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-xs text-text-primary outline-none ring-1 ring-accent/40"
             placeholder={t('agent.goal.inputPlaceholder')}
           />
           <span className="shrink-0 text-[10px] text-text-muted">{t('agent.goal.enterSaveHint')}</span>
@@ -824,23 +824,23 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* Input container — single rounded box with chips, editor, and inline buttons */}
+      {/* Floating Composer card — elevated rounded container with focus aura */}
       <div
         className={cn(
-          'relative rounded-xl border bg-bg-secondary px-3 py-2 transition-[border-color,box-shadow]',
+          'relative rounded-2xl border bg-bg-elevated/95 px-3.5 py-2.5 shadow-[var(--shadow-composer)] backdrop-blur-md transition-[border-color,box-shadow] duration-200',
           goalMode
-            ? 'border-accent/50 ring-1 ring-accent/20'
+            ? 'border-accent/55 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
             : interruptMode
-              ? 'border-violet-400/60 ring-1 ring-violet-500/30 shadow-[0_0_12px_rgba(139,92,246,0.15)]'
+              ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
-                ? 'border-accent ring-1 ring-accent/30'
-                : 'border-border',
-          dragOverFiles && 'border-accent/70 ring-2 ring-accent/25',
+                ? 'border-accent/65 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
+                : 'border-border hover:border-border-strong',
+          dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
         {/* File drag-over hint — files dropped on the editor auto-upload as attachments */}
         {dragOverFiles && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-bg-primary/75 backdrop-blur-[2px]">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-bg-primary/80 backdrop-blur-xs">
             <span className="flex items-center gap-2 text-sm font-medium text-accent">
               <Paperclip className="size-4" />
               {t('agent.dropToUpload')}
@@ -876,7 +876,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             <AnnotationChip />
             {pending.map((p, i) => (              <span
                 key={`${p.uploadKey}-${i}`}
-                className="inline-flex items-center gap-1 rounded-md bg-bg-tertiary px-2 py-1 text-xs text-text-secondary"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary/75 px-2.5 py-1 text-xs text-text-secondary"
               >
                 {p.uploading
                   ? <Loader2 className="size-3 animate-spin shrink-0" />
@@ -929,7 +929,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         </div>
 
         {/* Bottom row: attach button (left) + goal toggle + send/cancel button (right) */}
-        <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+        <div className="mt-2 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle pt-2">
           <div className="flex items-center gap-1">
             <input
               ref={fileRef}
@@ -948,7 +948,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.attach')}
               disabled={uploading || submitting}
               onClick={() => fileRef.current?.click()}
-              className={cn('size-11 rounded-md', uploading && 'opacity-40')}
+              className={cn('size-9 rounded-xl text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary', uploading && 'opacity-40')}
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </Button>
@@ -962,10 +962,10 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.goalModeAria')}
               onClick={() => setGoalMode((v) => !v)}
               className={cn(
-                'size-11 rounded-md transition-all',
+                'size-9 rounded-xl transition-all',
                 goalMode
-                  ? 'bg-accent/15 text-accent ring-1 ring-accent/40 shadow-[0_0_8px_rgba(var(--accent-rgb),0.3)]'
-                  : 'text-text-muted hover:text-text-primary',
+                  ? 'bg-accent/15 text-accent ring-1 ring-accent/40'
+                  : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
               )}
               title={goalMode ? t('agent.goalModeOn') : t('agent.goalModeOff')}
             >
@@ -980,11 +980,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 aria-label={interruptMode ? t('agent.switchToQueueMode') : t('agent.switchToInterjectMode')}
                 onClick={() => onInterruptModeChange(!interruptMode)}
                 className={cn(
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-all',
+                  'flex size-9 shrink-0 items-center justify-center rounded-xl transition-all',
                   interruptMode
-                    ? 'bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/40 shadow-[0_0_8px_rgba(139,92,246,0.3)] dark:text-violet-400'
+                    ? 'bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/40 shadow-[0_0_10px_rgba(139,92,246,0.28)] dark:text-violet-400'
                     : 'bg-indigo-500/10 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400',
-                  'hover:opacity-80',
+                  'hover:opacity-85',
                 )}
                 title={interruptMode ? t('agent.interjectModeHint') : t('agent.queueModeHint')}
               >
@@ -996,7 +996,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           {/* Send / Cancel button: empty input + busy → Cancel (stop agent);
               has input → Send (queue/interject depending on mode). Single slot,
               no overflow — icon only. */}
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1.5">
             {trailingControls}
             {/* ⛔ 运行中必须有独立、永远可点的「停止」（P0，2026-10-12 用户报告
                 「cancel 之后会话还显示 busy」）。主按钮的 `canSend || !busy` 语义会在
@@ -1014,11 +1014,12 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 disabled={cancelling}
                 onClick={onCancel}
                 className={cn(
-                  'size-11 shrink-0 rounded-md bg-destructive text-destructive-foreground transition-all duration-150 hover:bg-destructive/90 active:scale-95',
+                  'size-9 shrink-0 rounded-xl bg-destructive text-destructive-foreground shadow-[var(--shadow-sm)] transition-all duration-150 hover:bg-destructive/90 active:scale-95',
+                  !cancelling && 'composer-stop-pulse',
                   cancelling && 'opacity-40',
                 )}
               >
-                {cancelling ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-4" />}
+                {cancelling ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-3.5 fill-current" />}
               </Button>
             )}
             <Button
@@ -1028,17 +1029,17 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               disabled={sendDisabled}
               onClick={canSend || !busy ? submit : onCancel}
               className={cn(
-                'size-11 shrink-0 rounded-md transition-all duration-150 active:scale-95',
+                'size-9 shrink-0 rounded-xl shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
                 canSend || !busy
                   ? goalMode
-                    ? 'bg-accent text-accent-foreground shadow-[0_0_12px_rgba(var(--accent-rgb),0.4)]'
+                    ? 'bg-accent text-accent-foreground'
                     : interruptMode
                       ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.4)] dark:bg-violet-500'
                       : busy
-                        ? 'bg-indigo-500/80 text-white shadow-[0_0_8px_rgba(99,102,241,0.3)] dark:bg-indigo-500'
+                        ? 'bg-indigo-500/90 text-white shadow-[0_0_10px_rgba(99,102,241,0.32)] dark:bg-indigo-500'
                         : 'bg-accent text-accent-foreground'
-                  : 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-                sendDisabled && 'opacity-40',
+                  : cn('bg-destructive text-destructive-foreground hover:bg-destructive/90', !cancelling && 'composer-stop-pulse'),
+                sendDisabled && 'opacity-40 shadow-none hover:brightness-100',
               )}
             >
               {(submitting || (cancelling && !canSend && busy)) ? (
@@ -1046,7 +1047,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               ) : canSend || !busy ? (
                 goalMode ? <Target className="size-4" /> : interruptMode ? <Zap className="size-4" /> : busy ? <Mail className="size-4" /> : <Send className="size-4" />
               ) : (
-                <Square className="size-4" />
+                <Square className="size-3.5 fill-current" />
               )}
             </Button>
           </div>

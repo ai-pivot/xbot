@@ -334,6 +334,69 @@ func TestCheckpointGit_TurnDiff(t *testing.T) {
 	}
 }
 
+func TestCheckpointGit_CapturedTurnsAndLatestTurnIdx(t *testing.T) {
+	requireGit(t)
+
+	storeDir := t.TempDir()
+	workDir := t.TempDir()
+	store, err := NewCheckpointStore(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Empty store.
+	if got := store.LatestTurnIdx(); got != -1 {
+		t.Fatalf("empty LatestTurnIdx() = %d, want -1", got)
+	}
+	if got := store.CapturedTurns(); len(got) != 0 {
+		t.Fatalf("empty CapturedTurns() = %v, want empty", got)
+	}
+
+	f := filepath.Join(workDir, "a.txt")
+	os.WriteFile(f, []byte("v1\n"), 0644)
+	if err := store.CaptureTurn(1, workDir); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(f, []byte("v2\n"), 0644)
+	if err := store.CaptureTurn(3, workDir); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(f, []byte("v3\n"), 0644)
+	if err := store.CaptureTurn(2, workDir); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate turn index should be deduplicated.
+	if err := store.CaptureTurn(3, workDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := store.LatestTurnIdx(); got != 3 {
+		t.Fatalf("LatestTurnIdx() = %d, want 3", got)
+	}
+	gotTurns := store.CapturedTurns()
+	wantTurns := []int{1, 2, 3}
+	if len(gotTurns) != len(wantTurns) {
+		t.Fatalf("CapturedTurns() = %v, want %v", gotTurns, wantTurns)
+	}
+	for i := range wantTurns {
+		if gotTurns[i] != wantTurns[i] {
+			t.Fatalf("CapturedTurns()[%d] = %d, want %d (full=%v)", i, gotTurns[i], wantTurns[i], gotTurns)
+		}
+	}
+
+	// Rewind(2) truncates turns >= 2, leaving only turn 1.
+	if _, err := store.Rewind(2); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.LatestTurnIdx(); got != 1 {
+		t.Fatalf("after Rewind(2), LatestTurnIdx() = %d, want 1", got)
+	}
+	if got := store.CapturedTurns(); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("after Rewind(2), CapturedTurns() = %v, want [1]", got)
+	}
+}
+
 func TestCheckpointGit_RewindEarliestGTEAndTruncatesBothLogs(t *testing.T) {
 	requireGit(t)
 

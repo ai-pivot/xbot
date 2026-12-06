@@ -60,8 +60,8 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
     <nav
       data-testid="activity-bar"
       aria-label={t('layout.activityBar')}
-      className="flex h-full w-12 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+      className="flex h-full w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r py-2 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-glass)' }}
     >
       {items.map((it) => {
         const Icon = pluginIcon(it.icon)
@@ -89,18 +89,28 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
               }
               dock.focusPanel(it.id)
             }}
-            className="relative flex size-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-bg-tertiary"
-            style={isActive ? { background: 'color-mix(in srgb, var(--accent) 14%, transparent)' } : undefined}
+            className="group relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-spring hover:bg-bg-tertiary/75 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+            style={
+              isActive
+                ? {
+                    background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                    boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 0 14px -4px color-mix(in srgb, var(--accent) 45%, transparent)',
+                  }
+                : undefined
+            }
           >
-            {/* 激活指示条（VSCode 同款：左边缘竖条） */}
+            {/* 激活指示条（精致 2.5px 圆角左侧指示条） */}
             {isActive ? (
               <span
-                className="absolute left-0 top-1/2 h-5 w-[2px] -translate-y-1/2 rounded-full"
-                style={{ background: 'var(--accent)' }}
+                className="absolute -left-[6px] top-1/2 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full"
+                style={{
+                  background: 'var(--accent)',
+                  boxShadow: '0 0 8px 0 color-mix(in srgb, var(--accent) 65%, transparent)',
+                }}
               />
             ) : null}
             <Icon
-              className="size-[18px]"
+              className="size-[18px] transition-colors duration-150 group-hover:text-text-primary"
               style={{ color: isActive ? 'var(--accent)' : 'var(--text-secondary)' }}
             />
             {it.badge ? (

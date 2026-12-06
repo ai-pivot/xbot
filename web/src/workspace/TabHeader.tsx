@@ -71,11 +71,11 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
       <TouchContextMenuTrigger asChild>
         <div
           className={cn(
-            'group flex h-[35px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
-            'rounded-lg border px-2.5 py-1 text-[13px] transition-colors duration-100',
+            'group relative flex h-[31px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
+            'rounded-lg border px-2.5 text-[12.5px] transition-all duration-150',
             isActive
-              ? 'border-border bg-bg-primary text-text-primary'
-              : 'border-transparent bg-transparent text-text-muted',
+              ? 'border-border bg-bg-primary font-medium text-text-primary shadow-[var(--shadow-sm)]'
+              : 'border-transparent bg-transparent text-text-muted hover:bg-bg-tertiary/55 hover:text-text-secondary',
           )}
           title={fullTitle}
           role="tab"
@@ -102,17 +102,24 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
             }
           }}
         >
-          <Icon aria-hidden className={cn('size-3.5 shrink-0', isActive ? 'text-accent' : 'text-text-muted')} />
+          {isActive && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-x-3 -bottom-px h-[1.5px] rounded-full"
+              style={{ background: 'color-mix(in srgb, var(--accent) 80%, transparent)' }}
+            />
+          )}
+          <Icon aria-hidden className={cn('size-3.5 shrink-0 transition-colors', isActive ? 'text-accent' : 'text-text-muted group-hover:text-text-secondary')} />
           <span className="min-w-0 flex-1 truncate leading-none">{params.title}</span>
           {params.closable && (
             <button
               type="button"
               aria-label={t('common.close')}
               className={cn(
-                'ml-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-sm text-text-secondary',
-                'transition-[color,background-color,opacity] duration-100 hover:bg-bg-tertiary hover:text-text-primary',
+                'ml-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-md text-text-muted',
+                'transition-[color,background-color,opacity] duration-150 hover:bg-bg-tertiary hover:text-text-primary',
                 'focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
-                isActive || isTouch ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+                isActive || isTouch ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
               )}
               onClick={(e) => {
                 e.stopPropagation()

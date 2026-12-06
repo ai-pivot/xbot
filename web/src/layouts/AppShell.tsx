@@ -354,7 +354,7 @@ export function AppShell() {
 {!sidebarCollapsed && (
         <div
           className="relative flex h-full shrink-0 flex-col overflow-hidden"
-          style={{ width: leftWidth, borderRight: '1px solid var(--border)' }}
+          style={{ width: leftWidth, borderRight: '1px solid var(--border-subtle)' }}
         >
           <PanelDock />
           <div
@@ -362,14 +362,14 @@ export function AppShell() {
             aria-orientation="vertical"
             aria-label="Resize sessions sidebar"
             onPointerDown={onLeftResizeStart}
-            className="absolute right-0 top-0 h-full w-1 cursor-col-resize bg-transparent transition-colors hover:bg-app-accent/40"
+            className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-app-accent/45"
           />
           <button
             type="button"
             aria-label={t('sidebar.toggle')}
             title={t('sidebar.toggle')}
             onClick={() => setSidebarCollapsed((v) => !v)}
-            className="group absolute right-0 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-bg-elevated text-text-muted opacity-0 transition-opacity hover:bg-bg-tertiary"
+            className="group absolute right-0 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-md border border-border bg-bg-elevated text-text-muted opacity-0 shadow-[var(--shadow-sm)] transition-opacity hover:bg-bg-tertiary hover:text-text-primary"
             style={{ right: '-10px' }}
           >
             <PanelLeft className="size-3" />
@@ -388,17 +388,17 @@ export function AppShell() {
       </div>
 
       {/* 全局底栏：连接状态 + chips + TopRail + InfoBar + Badges + SW 更新 + 设置 */}
-      <RightSidebarControlContext.Provider value={rightSidebarControl}><div className="relative z-10 flex h-10 min-w-0 shrink-0 items-center gap-1.5 border-t border-border px-2 text-xs" style={{ background: 'var(--bg-secondary-src)' }}>
+      <RightSidebarControlContext.Provider value={rightSidebarControl}><div className="relative z-10 flex h-10 min-w-0 shrink-0 items-center gap-2 border-t border-border-subtle px-3 text-xs backdrop-blur-md" style={{ background: 'var(--surface-glass)' }}>
             {/* 左：连接状态（VS Code 远程连接风格：色点+文本，含会话名） */}
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={connected ? t('layout.connected') : t('layout.connecting')}>
               <span
                 className={
                   connected
-                    ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_0_rgba(16,185,129,0.55)]'
-                    : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_6px_0_rgba(245,158,11,0.55)]'
+                    ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_8px_0_rgba(16,185,129,0.65)]'
+                    : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_8px_0_rgba(245,158,11,0.65)]'
                 }
               />
-              <span className="text-text-muted">{connected ? t('layout.connected') : t('layout.connecting')}</span>
+              <span className="text-[11px] font-medium text-text-muted">{connected ? t('layout.connected') : t('layout.connecting')}</span>
             </span>
             <UpdateReminder onOpenSettings={() => {
               setSettingsSection('about')
@@ -414,8 +414,7 @@ export function AppShell() {
               aria-label={t('layout.openSettings')}
               title={t('settings.title')}
               onClick={() => setSettingsOpen(true)}
-              className="flex shrink-0 items-center rounded-md p-1.5 transition-spring hover:bg-bg-tertiary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-              style={{ color: 'var(--text-secondary)' }}
+              className="flex shrink-0 items-center rounded-lg p-1.5 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
             >
               <Settings className="size-3.5" />
             </button>

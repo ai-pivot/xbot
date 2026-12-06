@@ -198,7 +198,7 @@ export const UserMessage = memo(function UserMessage({
       <div className="px-1">
         <div className="flex w-full flex-col items-end gap-1">
           <div
-            className="w-full rounded-lg border border-accent bg-bg-secondary px-3 py-2"
+            className="w-full rounded-lg border border-accent/60 bg-bg-elevated px-3.5 py-2 shadow-[var(--shadow-md),var(--ring-accent-soft)]"
             style={{ minHeight: editMinHeight ?? undefined }}
           >
             <textarea
@@ -291,14 +291,22 @@ export const UserMessage = memo(function UserMessage({
             // 气泡再 `max-w-full`（=100% 的父项）也只好跟着 620px ⇒ 手机上左右两端被裁。
             // `anywhere` 才会把软换行机会计入 min-content ⇒ min-content 收缩 ⇒ 整条链正常收敛。
             // （同一个道理的先例：tiptap composer 的 `.ProseMirror.xbot-editor{}` 用 anywhere。）
-            'relative min-w-0 max-w-full wrap-anywhere [&_*]:max-w-full rounded-2xl rounded-br-sm px-3.5 py-2',
+            'relative min-w-0 max-w-full wrap-anywhere [&_*]:max-w-full rounded-2xl rounded-br-md px-4 py-2.5 shadow-[var(--shadow-sm)]',
             // 触屏：禁用原生文本选择与 iOS 长按 callout —— 长按归我们的复制菜单，且原生
             // 蓝色选中控件在虚拟滚动容器里位置不受我们控制（用户 2026-09-16 报告「位置根本不对」）。
             isTouch ? 'select-none [-webkit-touch-callout:none]' : '',
             isNotification
               ? 'border border-border bg-bg-secondary text-text-muted'
-              : 'bg-accent/15 text-text-primary',
+              : 'border border-accent/20 text-text-primary',
           )}
+          style={
+            isNotification
+              ? undefined
+              : {
+                  background:
+                    'linear-gradient(135deg, color-mix(in srgb, var(--accent) 15%, var(--bg-secondary)) 0%, color-mix(in srgb, var(--accent) 8%, var(--bg-secondary)) 100%)',
+                }
+          }
         >
           {isNotification ? (
             /* 系统通知是机器文本（后台任务命令 + 输出），**必须原样呈现**：
@@ -332,7 +340,7 @@ export const UserMessage = memo(function UserMessage({
           )}
         </div>
         </CopyTarget>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 transition-opacity duration-150">
           <Button
             type="button"
             variant="ghost"
@@ -341,8 +349,10 @@ export const UserMessage = memo(function UserMessage({
             title={copied ? t('agent.tool.copied') : t('agent.tool.copy')}
             onClick={handleCopy}
             className={cn(
+              'rounded-lg transition-all',
               // 触屏：常显 + 44px 命中区（hover 不存在，hover 显形的小按钮手机上点不到）。
-              isTouch ? 'h-9 w-9 opacity-100' : 'h-6 w-6 opacity-60 hover:opacity-100',
+              isTouch ? 'h-9 w-9 opacity-100' : 'h-6 w-6 opacity-45 group-hover:opacity-85 hover:opacity-100',
+              copied && 'text-success',
             )}
           >
             {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -356,11 +366,12 @@ export const UserMessage = memo(function UserMessage({
               title={t('agent.editAndRewind')}
               disabled={editDisabled}
               className={cn(
+                'rounded-lg transition-all',
                 // 触屏：常显 + 44px 命中区（hover 不存在，半透明小按钮难命中）。
                 isTouch ? 'h-9 w-9 opacity-100' : 'h-6 w-6',
                 editDisabled
                   ? 'opacity-20 cursor-not-allowed'
-                  : isTouch ? undefined : 'opacity-60 hover:opacity-100',
+                  : isTouch ? undefined : 'opacity-45 group-hover:opacity-85 hover:opacity-100',
               )}
               onClick={handleStartEdit}
             >
