@@ -70,7 +70,7 @@ function contrastForeground(hex: string): string {
     return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
   }
   const lum = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-  return lum > 0.45 ? '#1e1e1e' : '#ffffff'
+  return lum > 0.34 ? '#090a0f' : '#ffffff'
 }
 
 function parseHex(hex: string): { r: number; g: number; b: number; ok: boolean } {
