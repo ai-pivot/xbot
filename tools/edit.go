@@ -3,7 +3,6 @@ package tools
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"math"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"xbot/internal/cmdbuilder"
@@ -89,18 +89,22 @@ func (t *FileCreateTool) Execute(ctx *ToolContext, input string) (*ToolResult, e
 	return t.executeLocal(ctx, *params)
 }
 
-func (t *FileCreateTool) sandboxCreate(ctx *ToolContext, path, content string, rewrite bool) (*ToolResult, error) {
+func (t *FileCreateTool) sandboxCreate(ctx *ToolContext, filePath, content string, rewrite bool) (*ToolResult, error) {
 	if !rewrite {
-		if err := sandboxWriteNewFile(ctx, path, content); err != nil {
+		if err := sandboxWriteNewFile(ctx, filePath, content); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := sandboxWriteFile(ctx, path, content); err != nil {
+		if err := sandboxWriteFile(ctx, filePath, content); err != nil {
 			return nil, err
 		}
 	}
-	summary := fmt.Sprintf("File created successfully: %s", path)
-	return &ToolResult{Summary: summary, Tips: tipFileCreated}, nil
+	summary := fmt.Sprintf("File created successfully: %s", filePath)
+	result := &ToolResult{Summary: summary, Tips: tipFileCreated}
+	if diff := computeUnifiedDiff(filePath, "", content); diff != "" {
+		result.Metadata = map[string]string{"diff": diff}
+	}
+	return result, nil
 }
 
 func (t *FileCreateTool) executeLocal(ctx *ToolContext, params FileCreateParams) (*ToolResult, error) {
@@ -174,7 +178,7 @@ func (t *FileReplaceTool) Description() string {
 Required: path, old_string, new_string
 Optional: replace_all (default false), regex (default false), start_line, end_line
 
-Default behavior: exact string match, replaces first occurrence only.
+Default behavior: exact string match, requires old_string to match uniquely unless replace_all=true.
 When regex=true, old_string is treated as RE2 pattern, new_string supports $1/$2 captures.
 When replace_all=true, replaces all occurrences.
 
@@ -265,7 +269,11 @@ func (t *FileReplaceTool) executeInSandbox(ctx *ToolContext, path string, params
 		return nil, err
 	}
 
-	return &ToolResult{Summary: result, Tips: tipEditCompleted}, nil
+	res := &ToolResult{Summary: result, Tips: tipEditCompleted}
+	if diff := computeUnifiedDiff(path, oldContent, newContent); diff != "" {
+		res.Metadata = map[string]string{"diff": diff}
+	}
+	return res, nil
 }
 
 func (t *FileReplaceTool) executeLocal(ctx *ToolContext, params FileReplaceParams) (*ToolResult, error) {
@@ -377,27 +385,53 @@ func sandboxReadFile(ctx *ToolContext, path string) (string, error) {
 	return content, nil
 }
 
-// sandboxWriteFile 将内容 base64 编码后写入沙箱内文件（彻底避免 shell 转义问题）
-func sandboxWriteFile(ctx *ToolContext, path, content string) error {
-	encoded := base64.StdEncoding.EncodeToString([]byte(content))
-	safePath := strings.ReplaceAll(path, "'", "'\\''")
-	cmd := fmt.Sprintf("echo '%s' | base64 -d > '%s'", encoded, safePath)
-	_, err := RunInSandboxWithShellTimeout(ctx, cmd, EditLocalTimeout)
-	if err != nil {
-		return fmt.Errorf("failed to write file %s: %v", path, err)
+func sandboxEditCtx(ctx *ToolContext) (context.Context, context.CancelFunc, string) {
+	parent := context.Background()
+	userID := ""
+	if ctx != nil {
+		if ctx.Ctx != nil {
+			parent = ctx.Ctx
+		}
+		userID = ctx.OriginUserID
+		if userID == "" {
+			userID = ctx.SenderID
+		}
+	}
+	sctx, cancel := context.WithTimeout(parent, EditLocalTimeout)
+	return sctx, cancel, userID
+}
+
+// sandboxWriteFile 直接通过 Sandbox.WriteFile 写入沙箱文件（避免 echo+base64 超 100KB E2BIG）。
+func sandboxWriteFile(ctx *ToolContext, filePath, content string) error {
+	sctx, cancel, userID := sandboxEditCtx(ctx)
+	defer cancel()
+	dir := path.Dir(filepath.ToSlash(filePath))
+	if dir != "" && dir != "." && dir != "/" {
+		if err := ctx.Sandbox.MkdirAll(sctx, dir, 0o755, userID); err != nil {
+			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		}
+	}
+	if err := ctx.Sandbox.WriteFile(sctx, filePath, []byte(content), 0o644, userID); err != nil {
+		return fmt.Errorf("failed to write file %s: %w", filePath, err)
 	}
 	return nil
 }
 
-// sandboxWriteNewFile 创建新文件并写入内容（含 mkdir -p），通过 base64 避免转义
-func sandboxWriteNewFile(ctx *ToolContext, path, content string) error {
-	encoded := base64.StdEncoding.EncodeToString([]byte(content))
-	safePath := strings.ReplaceAll(path, "'", "'\\''")
-	cmd := fmt.Sprintf("mkdir -p '%s' && echo '%s' | base64 -d > '%s'",
-		strings.ReplaceAll(filepath.Dir(path), "'", "'\\''"), encoded, safePath)
-	_, err := RunInSandboxWithShellTimeout(ctx, cmd, EditLocalTimeout)
-	if err != nil {
-		return fmt.Errorf("failed to create file %s: %v", path, err)
+// sandboxWriteNewFile 创建新文件并写入内容（检查已存在 + mkdir -p），直接走 Sandbox.WriteFile。
+func sandboxWriteNewFile(ctx *ToolContext, filePath, content string) error {
+	sctx, cancel, userID := sandboxEditCtx(ctx)
+	defer cancel()
+	if _, err := ctx.Sandbox.Stat(sctx, filePath, userID); err == nil {
+		return fmt.Errorf("file already exists: %s (use FileReplace to modify existing files, or set rewrite=true to overwrite)", filePath)
+	}
+	dir := path.Dir(filepath.ToSlash(filePath))
+	if dir != "" && dir != "." && dir != "/" {
+		if err := ctx.Sandbox.MkdirAll(sctx, dir, 0o755, userID); err != nil {
+			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		}
+	}
+	if err := ctx.Sandbox.WriteFile(sctx, filePath, []byte(content), 0o644, userID); err != nil {
+		return fmt.Errorf("failed to create file %s: %w", filePath, err)
 	}
 	return nil
 }
@@ -434,6 +468,10 @@ func doReplace(content string, params FileReplaceParams, filePath string) (strin
 		// Fuzzy whitespace fallback: try matching with leading/trailing whitespace stripped per line
 		if actualOld, adjustedNew, ok := fuzzyWhitespaceMatch(rangeText, params.OldString, params.NewString); ok {
 			actualCount := strings.Count(rangeText, actualOld)
+			if actualCount > 1 && !params.ReplaceAll {
+				lineNums := formatOccurrenceLines(prefix, rangeText, actualOld)
+				return "", "", fmt.Errorf("old_string matches %d times in %s (lines %s); provide more surrounding context to make it unique, restrict with start_line/end_line, or set replace_all=true", actualCount, filePath, lineNums)
+			}
 			var newRangeText string
 			var replacedCount int
 			if params.ReplaceAll {
@@ -444,9 +482,6 @@ func doReplace(content string, params FileReplaceParams, filePath string) (strin
 				replacedCount = 1
 			}
 			newContent := prefix + newRangeText + suffix
-			if actualCount > 1 && !params.ReplaceAll {
-				return newContent, fmt.Sprintf("Replaced 1 of %d occurrences (auto-corrected whitespace) in %s. Use replace_all=true to replace all.", actualCount, filePath), nil
-			}
 			// Same infinite-loop guard as the exact-match path: the fuzzy
 			// replacement keeps appending when the (actual) old text survives.
 			if strings.Contains(newContent, actualOld) {
@@ -471,6 +506,11 @@ func doReplace(content string, params FileReplaceParams, filePath string) (strin
 		return "", "", fmt.Errorf("text not found: %q%s", params.OldString, hint)
 	}
 
+	if count > 1 && !params.ReplaceAll {
+		lineNums := formatOccurrenceLines(prefix, rangeText, params.OldString)
+		return "", "", fmt.Errorf("old_string matches %d times in %s (lines %s); provide more surrounding context to make it unique, restrict with start_line/end_line, or set replace_all=true", count, filePath, lineNums)
+	}
+
 	// Normalize indentation in the replacement text so that new lines added
 	// by the LLM follow the same whitespace convention (tab vs space) as the
 	// matched region in the file.
@@ -488,10 +528,6 @@ func doReplace(content string, params FileReplaceParams, filePath string) (strin
 	}
 
 	newContent := prefix + newRangeText + suffix
-
-	if count > 1 && !params.ReplaceAll {
-		return newContent, fmt.Sprintf("Replaced 1 of %d occurrences. Use replace_all=true to replace all.", count), nil
-	}
 
 	// Infinite-loop guard: if old_string still exists in the NEW content, the
 	// replacement is effectively an appending no-op — new_string contains
@@ -589,6 +625,12 @@ func splitContentByLineRange(content string, start, end int) (string, string, st
 
 	if start <= 0 && end <= 0 {
 		return "", content, "", nil
+	}
+	if start <= 0 {
+		start = 1
+	}
+	if end <= 0 {
+		end = totalLines
 	}
 
 	if end > totalLines {
@@ -1032,8 +1074,32 @@ func computeUnifiedDiff(label string, oldContent, newContent string) string {
 	// Cap at 200 lines to avoid bloating metadata
 	lines := strings.Split(result, "\n")
 	if len(lines) > 200 {
+		total := len(lines)
 		lines = lines[:200]
-		lines = append(lines, fmt.Sprintf("... (%d more lines truncated)", len(lines)-200))
+		lines = append(lines, fmt.Sprintf("... (%d more lines truncated)", total-200))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// formatOccurrenceLines returns a comma-separated list of 1-based line numbers
+// where needle occurs within rangeText (adjusted by prefix line offset).
+func formatOccurrenceLines(prefix, rangeText, needle string) string {
+	baseLine := strings.Count(prefix, "\n") + 1
+	var nums []string
+	offset := 0
+	const maxListed = 10
+	for len(nums) < maxListed {
+		idx := strings.Index(rangeText[offset:], needle)
+		if idx < 0 {
+			break
+		}
+		absPos := offset + idx
+		lineNum := baseLine + strings.Count(rangeText[:absPos], "\n")
+		nums = append(nums, strconv.Itoa(lineNum))
+		offset = absPos + len(needle)
+	}
+	if len(nums) == maxListed && strings.Contains(rangeText[offset:], needle) {
+		nums = append(nums, "...")
+	}
+	return strings.Join(nums, ", ")
 }

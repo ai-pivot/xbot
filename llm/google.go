@@ -797,11 +797,11 @@ func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCl
 		}
 		var gr geminiResponse
 		if err := json.Unmarshal([]byte(payload), &gr); err != nil {
-			ch <- StreamEvent{Type: EventError, Error: "gemini stream decode: " + err.Error()}
+			sendStreamEvent(ctx, ch, StreamEvent{Type: EventError, Error: "gemini stream decode: " + err.Error()})
 			return
 		}
 		if gr.Error != nil {
-			ch <- StreamEvent{Type: EventError, Error: gr.Error.Error()}
+			sendStreamEvent(ctx, ch, StreamEvent{Type: EventError, Error: gr.Error.Error()})
 			return
 		}
 		for _, cand := range gr.Candidates {
@@ -814,21 +814,27 @@ func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCl
 					}
 					produced = true
 					callID := geminiCallID(part.FunctionCall, toolIdx)
-					ch <- StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
+					if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
 						Index: toolIdx, ID: callID,
 						Name: part.FunctionCall.Name, Arguments: args, ArgumentsComplete: true,
-					}}
+					}}) {
+						return
+					}
 					if part.ThoughtSignature != "" {
-						ch <- StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
+						if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
 							ID:               geminiToolSigID(callID),
 							EncryptedContent: part.ThoughtSignature,
-						}}
+						}}) {
+							return
+						}
 					}
 					toolIdx++
 				case part.Thought:
 					if part.Text != "" {
 						thoughts = append(thoughts, part.Text)
-						ch <- StreamEvent{Type: EventReasoningContent, ReasoningContent: part.Text}
+						if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventReasoningContent, ReasoningContent: part.Text}) {
+							return
+						}
 					}
 					if part.ThoughtSignature != "" {
 						thoughtSig = part.ThoughtSignature
@@ -836,23 +842,29 @@ func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCl
 				default:
 					if part.Text != "" {
 						produced = true
-						ch <- StreamEvent{Type: EventContent, Content: part.Text}
+						if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventContent, Content: part.Text}) {
+							return
+						}
 					}
 					if part.ThoughtSignature != "" {
-						ch <- StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
+						if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
 							ID:               geminiTextSigID,
 							EncryptedContent: part.ThoughtSignature,
-						}}
+						}}) {
+							return
+						}
 					}
 				}
 			}
 			if cand.FinishReason != "" {
 				if len(thoughts) > 0 || thoughtSig != "" {
-					ch <- StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
+					if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
 						ID:               geminiThoughtSigID,
 						EncryptedContent: thoughtSig,
 						Content:          strings.Join(thoughts, ""),
-					}}
+					}}) {
+						return
+					}
 					thoughts = nil
 					thoughtSig = ""
 				}
@@ -864,9 +876,13 @@ func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCl
 				// usageMetadata 只有 trafficType（全零），零值会把上层计数清零。
 				if um := gr.UsageMetadata; um != nil && um.PromptTokenCount > 0 {
 					u := um.toTokenUsage()
-					ch <- StreamEvent{Type: EventUsage, Usage: &u}
+					if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventUsage, Usage: &u}) {
+						return
+					}
 				}
-				ch <- StreamEvent{Type: EventDone, FinishReason: fin}
+				if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventDone, FinishReason: fin}) {
+					return
+				}
 				sentDone = true
 			}
 		}
@@ -881,28 +897,34 @@ func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCl
 		return
 	}
 	if err := sc.Err(); err != nil {
-		ch <- StreamEvent{Type: EventError, Error: "gemini stream read: " + err.Error()}
+		sendStreamEvent(ctx, ch, StreamEvent{Type: EventError, Error: "gemini stream read: " + err.Error()})
 		return
 	}
 	if !sentDone {
 		// 上游没给 finishReason 就结束了。以前这里直接发 FinishReasonStop，
 		// 等于把"截断/空流"伪装成正常完成 —— 上层（CollectStream）看到
 		// EventDone 就不再报错，前端表现就是"会话自己终止、看不到任何报错"。
-		// 现在：产出了内容才降级为 Stop（并记一条 warn），完全空流必须报错，
-		// 让 retry 机制接手、最终把错误显示给用户。
+		// 现在：产出了内容才降级为 Stop（有 tool call 时保持 ToolCalls 并记一条 warn），
+		// 完全空流必须报错，让 retry 机制接手、最终把错误显示给用户。
 		if produced {
 			if len(thoughts) > 0 || thoughtSig != "" {
-				ch <- StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
+				if !sendStreamEvent(ctx, ch, StreamEvent{Type: EventReasoningItem, ReasoningItem: &ReasoningItem{
 					ID:               geminiThoughtSigID,
 					EncryptedContent: thoughtSig,
 					Content:          strings.Join(thoughts, ""),
-				}}
+				}}) {
+					return
+				}
+			}
+			fin := FinishReasonStop
+			if toolIdx > 0 {
+				fin = FinishReasonToolCalls
 			}
 			log.WithFields(log.Fields{"model": model, "tool_calls": toolIdx}).
 				Warn("[LLM] gemini stream ended without finishReason; treating partial output as complete")
-			ch <- StreamEvent{Type: EventDone, FinishReason: FinishReasonStop}
+			sendStreamEvent(ctx, ch, StreamEvent{Type: EventDone, FinishReason: fin})
 		} else {
-			ch <- StreamEvent{Type: EventError, Error: "gemini stream returned no content and no finishReason (upstream closed the stream; possible quota/safety/network issue)"}
+			sendStreamEvent(ctx, ch, StreamEvent{Type: EventError, Error: "gemini stream returned no content and no finishReason (upstream closed the stream; possible quota/safety/network issue)"})
 		}
 	}
 }

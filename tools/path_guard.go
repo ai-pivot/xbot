@@ -143,26 +143,17 @@ func ResolveWritePath(ctx *ToolContext, inputPath string) (string, error) {
 		return "", fmt.Errorf("resolve path: %w", err)
 	}
 
-	// 检查目标或父目录（处理符号链接）
-	checkPath := candidate
-	if _, err := os.Stat(candidate); err != nil {
-		checkPath = filepath.Dir(candidate)
-	}
-	realCheckPath, err := filepath.EvalSymlinks(checkPath)
-	if err == nil {
-		checkPath = realCheckPath
-	}
-	realRoot, err := filepath.EvalSymlinks(root)
+	// 检查目标或最近存在的祖先目录（处理符号链接与悬空符号链接）
+	realCandidate, err := resolveRealPath(candidate)
 	if err != nil {
-		realRoot = root
+		return "", fmt.Errorf("resolve write path: %w", err)
+	}
+	realRoot, err := resolveRealPath(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace root: %w", err)
 	}
 
-	if !isWithinRoot(checkPath, realRoot) {
-		// Fallback: compare without EvalSymlinks (handles Windows short paths
-		// where intermediate directories don't exist yet)
-		if isWithinRoot(candidate, root) {
-			return candidate, nil
-		}
+	if !isWithinRoot(realCandidate, realRoot) {
 		return "", fmt.Errorf("write path escapes workspace: %s", inputPath)
 	}
 	return candidate, nil
@@ -223,9 +214,9 @@ func ResolveReadPath(ctx *ToolContext, inputPath string) (string, error) {
 		return "", fmt.Errorf("resolve path: %w", err)
 	}
 
-	realCandidate, err := filepath.EvalSymlinks(candidate)
-	if err == nil {
-		candidate = realCandidate
+	realCandidate, err := resolveRealPath(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve read path: %w", err)
 	}
 
 	allowedRoots := []string{root}
@@ -239,21 +230,73 @@ func ResolveReadPath(ctx *ToolContext, inputPath string) (string, error) {
 		if err != nil {
 			continue
 		}
-		realAllowed, err := filepath.EvalSymlinks(absAllowed)
-		if err == nil {
-			absAllowed = realAllowed
+		realAllowed, err := resolveRealPath(absAllowed)
+		if err != nil {
+			realAllowed = absAllowed
 		}
-		if isWithinRoot(candidate, absAllowed) {
-			return candidate, nil
-		}
-		// Fallback: compare without EvalSymlinks (handles Windows short/long
-		// path name mismatches when file doesn't exist yet)
-		if isWithinRoot(candidate, allowed) {
-			return candidate, nil
+		if isWithinRoot(realCandidate, realAllowed) {
+			return realCandidate, nil
 		}
 	}
 
 	return "", fmt.Errorf("read path is outside allowed roots: %s", inputPath)
+}
+
+// resolveRealPath resolves symlinks in p by walking up to the nearest existing
+// ancestor (using os.Lstat so dangling symlinks are detected and resolved via
+// os.Readlink) and rejoining non-existent trailing path components.
+func resolveRealPath(p string) (string, error) {
+	return resolveRealPathDepth(p, 0)
+}
+
+func resolveRealPathDepth(p string, depth int) (string, error) {
+	const maxSymlinkDepth = 40
+	if depth > maxSymlinkDepth {
+		return "", fmt.Errorf("too many levels of symbolic links: %s", p)
+	}
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved, nil
+	}
+
+	cur := clean
+	var tail []string
+	for {
+		fi, err := os.Lstat(cur)
+		if err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				target, rerr := os.Readlink(cur)
+				if rerr != nil {
+					return "", fmt.Errorf("read symlink %s: %w", cur, rerr)
+				}
+				if !filepath.IsAbs(target) {
+					parentReal, perr := resolveRealPathDepth(filepath.Dir(cur), depth+1)
+					if perr != nil {
+						return "", perr
+					}
+					target = filepath.Join(parentReal, target)
+				}
+				resolvedTarget, rerr := resolveRealPathDepth(target, depth+1)
+				if rerr != nil {
+					return "", rerr
+				}
+				parts := append([]string{resolvedTarget}, tail...)
+				return filepath.Clean(filepath.Join(parts...)), nil
+			}
+			resolvedCur, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "", rerr
+			}
+			parts := append([]string{resolvedCur}, tail...)
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+	}
 }
 
 // sandboxBaseDir 返回沙箱内的工作目录前缀。

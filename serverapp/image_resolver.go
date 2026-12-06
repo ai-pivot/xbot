@@ -35,6 +35,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -65,6 +66,8 @@ const (
 	// HTTP fetch limits for reference resolution.
 	resolveHTTPTimeout = 30 * time.Second
 	resolveMaxBody     = 10 << 20 // 10MB download cap (pre-processing)
+	// Local file read limit to prevent OOM when reading unexpectedly huge files.
+	maxLocalFileReadBytes = 50 << 20 // 50MB
 	// LRU budget.
 	imageCacheMaxEntries = 32
 	imageCacheMaxBytes   = 128 << 20 // 128MB
@@ -117,6 +120,12 @@ func NewImageResolver(provider web.OSSProvider, xbotHome string, workspaceRoots 
 		workspaceRoots: roots,
 		http: &http.Client{
 			Timeout: resolveHTTPTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("too many redirects")
+				}
+				return validateImageHTTPURL(req.URL)
+			},
 		},
 		cache: newImageLRU(imageCacheMaxEntries, imageCacheMaxBytes),
 	}
@@ -255,7 +264,10 @@ func (r *webImageResolver) load(ctx context.Context, ref string) ([]byte, string
 			return nil, "", fmt.Errorf("invalid viewimg id")
 		}
 		path := filepath.Join(r.viewDir, id)
-		data, err := os.ReadFile(path)
+		if !isUnderAnyRoot(path, r.viewDir) {
+			return nil, "", fmt.Errorf("viewimg path outside viewDir")
+		}
+		data, err := readFileWithLimit(path, maxLocalFileReadBytes)
 		if err != nil {
 			return nil, "", fmt.Errorf("viewimg read: %w", err)
 		}
@@ -271,7 +283,10 @@ func (r *webImageResolver) load(ctx context.Context, ref string) ([]byte, string
 			return nil, "", fmt.Errorf("invalid viewimg id")
 		}
 		path := filepath.Join(r.viewDir, id)
-		data, err := os.ReadFile(path)
+		if !isUnderAnyRoot(path, r.viewDir) {
+			return nil, "", fmt.Errorf("viewimg path outside viewDir")
+		}
+		data, err := readFileWithLimit(path, maxLocalFileReadBytes)
 		if err != nil {
 			return nil, "", fmt.Errorf("viewimg read: %w", err)
 		}
@@ -298,7 +313,10 @@ func (r *webImageResolver) load(ctx context.Context, ref string) ([]byte, string
 			// 这里直接读盘 —— 与 web 侧 handleLocalUpload/serveLocalFile 同一根目录
 			// （web.LocalUploadRoot ≡ r.uploadDir），两侧不会漂移。
 			abs := filepath.Join(r.uploadDir, filepath.FromSlash(key))
-			data, rerr := os.ReadFile(abs)
+			if !isUnderAnyRoot(abs, r.uploadDir) {
+				return nil, "", fmt.Errorf("upload path outside uploadDir")
+			}
+			data, rerr := readFileWithLimit(abs, maxLocalFileReadBytes)
 			if rerr != nil {
 				return nil, "", fmt.Errorf("read local upload: %w", rerr)
 			}
@@ -319,7 +337,7 @@ func (r *webImageResolver) load(ctx context.Context, ref string) ([]byte, string
 		if !ok {
 			return nil, "", fmt.Errorf("file:// path outside whitelisted roots: %s", ref)
 		}
-		data, err := os.ReadFile(abs)
+		data, err := readFileWithLimit(abs, maxLocalFileReadBytes)
 		if err != nil {
 			return nil, "", fmt.Errorf("read file:// image: %w", err)
 		}
@@ -359,27 +377,113 @@ func (r *webImageResolver) resolveFileRef(ref string) (string, bool) {
 	return abs, true
 }
 
+// readFileWithLimit checks file size via os.Stat before reading and enforces a
+// hard io.LimitReader cap to prevent OOM on oversized or special files.
+func readFileWithLimit(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.IsDir() {
+		return nil, fmt.Errorf("path %s is a directory", path)
+	}
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("file exceeds maximum allowed size (%d > %d bytes)", fi.Size(), maxBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds maximum allowed size (%d bytes)", maxBytes)
+	}
+	return data, nil
+}
+
+// resolveRealPath resolves symlinks in path. If path itself does not yet exist,
+// it resolves the deepest existing ancestor and appends the remaining suffix so
+// symlinked parent directories are still caught.
+func resolveRealPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	// Walk up until we find an existing ancestor to resolve.
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{real}, tail...)
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 func isUnderAnyRoot(path string, roots ...string) bool {
+	realPath := resolveRealPath(path)
 	for _, root := range roots {
 		if root == "" {
 			continue
 		}
-		absRoot, err := filepath.Abs(root)
+		realRoot := resolveRealPath(root)
+		rel, err := filepath.Rel(realRoot, realPath)
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			continue
-		}
-		if rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel)) {
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) {
 			return true
 		}
 	}
 	return false
 }
 
+// validateImageHTTPURL enforces basic SSRF hygiene on image HTTP fetches while
+// preserving localhost / personal LAN image preview workflows.
+func validateImageHTTPURL(u *url.URL) error {
+	if u == nil {
+		return fmt.Errorf("invalid image URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return fmt.Errorf("empty URL host")
+	}
+	// Block cloud instance metadata endpoints (AWS/GCP/Azure/Alibaba link-local).
+	if host == "metadata.google.internal" || host == "metadata.goog" || host == "169.254.169.254" || host == "100.100.100.200" {
+		return fmt.Errorf("blocked metadata host %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return fmt.Errorf("blocked link-local host %q", host)
+		}
+	}
+	return nil
+}
+
 func (r *webImageResolver) httpGet(ctx context.Context, rawURL string) ([]byte, string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("parse image URL: %w", err)
+	}
+	if err := validateImageHTTPURL(parsed); err != nil {
+		return nil, "", fmt.Errorf("fetch image blocked: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("build request: %w", err)

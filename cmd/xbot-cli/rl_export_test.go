@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,51 @@ func TestBuildRLExport_SkipsMalformedLines(t *testing.T) {
 	}
 	if rec.Meta.SkippedLines != 1 {
 		t.Errorf("skipped_lines = %d, 期望 1", rec.Meta.SkippedLines)
+	}
+}
+
+func TestBuildRLExport_ColumnarTokenIDsAndMultiTraceMerge(t *testing.T) {
+	dir := t.TempDir()
+	base := dir + "/out.rl.json.dump"
+	// 3 int32 tokens = 12 bytes => base64 "AQAAAAIAAAADAAAA"
+	trace1 := `{"iteration":1,"trace":1,"token_ids_b64":"AQAAAAIAAAADAAAA"}` + "\n"
+	// 2 int32 tokens = 8 bytes => base64 "BAAAAAUAAAA="
+	trace2 := `{"iteration":2,"trace":2,"token_ids_b64":"BAAAAAUAAAA="}` + "\n"
+	if err := os.WriteFile(dir+"/out.rl.json-trace1.dump", []byte(trace1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/out.rl.json-trace2.dump", []byte(trace2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	merged, err := readRLDumpMerged(base)
+	if err != nil {
+		t.Fatalf("readRLDumpMerged: %v", err)
+	}
+	out, err := buildRLExport("task-col", merged)
+	if err != nil {
+		t.Fatalf("buildRLExport: %v", err)
+	}
+	var rec struct {
+		Iterations []json.RawMessage `json:"iterations"`
+		Meta       struct {
+			Iterations     int `json:"iterations"`
+			TokenLogprobsN int `json:"token_logprobs_n"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(out, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Meta.Iterations != 2 {
+		t.Fatalf("iterations = %d, want 2", rec.Meta.Iterations)
+	}
+	if rec.Meta.TokenLogprobsN != 5 {
+		t.Fatalf("token_logprobs_n = %d, want 5 (3+2)", rec.Meta.TokenLogprobsN)
+	}
+	if err := removeRLDumpFiles(base); err != nil {
+		t.Fatalf("removeRLDumpFiles: %v", err)
+	}
+	if remaining := rlDumpFiles(base); len(remaining) != 0 {
+		t.Fatalf("expected all trace dump files cleaned up, remaining=%v", remaining)
 	}
 }

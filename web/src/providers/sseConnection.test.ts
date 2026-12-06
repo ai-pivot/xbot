@@ -1081,6 +1081,28 @@ describe('SSEConnectionImpl', () => {
     connection.dispose()
   })
 
+  it('registers and dispatches bg_task_output, genui, done, final, and group.message events', () => {
+    const required = ['bg_task_output', 'genui', 'done', 'final', 'group.message'] as const
+    for (const ev of required) {
+      expect(SSE_EVENT_TYPES).toContain(ev)
+    }
+
+    const connection = new SSEConnectionImpl()
+    const received: WSMessage[] = []
+    connection.onMessage((message) => received.push(message))
+    connection.subscribe('chat-a')
+    const source = MockEventSource.instances[0]
+    source.open()
+
+    let seq = 1
+    for (const ev of required) {
+      source.emit(ev, { type: ev, seq: seq++ } as unknown as WSMessage)
+    }
+
+    expect(received.map((m) => m.type)).toEqual([...required])
+    connection.dispose()
+  })
+
   it('resync_required dispatches sessions-resync (sidebar state reconciliation)', () => {
     // Regression: resync_required means events were permanently lost (ring
     // eviction beyond the replay window). useChatMessages reloads THIS

@@ -67,11 +67,14 @@ func (t *ReadTool) Execute(ctx *ToolContext, input string) (*ToolResult, error) 
 		return nil, fmt.Errorf("path is required")
 	}
 
-	// 沙箱模式：在容器内执行 cat 命令
+	// 沙箱模式：在容器内执行读取（支持 Stat 大小保护与分页拉取）
 	if shouldUseSandbox(ctx) {
-		result, err := t.executeInSandbox(ctx, params.Path)
+		result, prePaginated, err := t.executeInSandbox(ctx, params.Path, params.Offset, params.MaxLines)
 		if err != nil {
 			return nil, err
+		}
+		if prePaginated {
+			return result, nil
 		}
 		return applyLineLimit(result, params.MaxLines, params.Offset), nil
 	}
@@ -137,8 +140,9 @@ func applyLineLimit(result *ToolResult, maxLines, offset int) *ToolResult {
 	return result
 }
 
-// executeInSandbox 在沙箱容器内执行 cat 命令
-func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string) (*ToolResult, error) {
+// executeInSandbox 在沙箱容器内读取文件，先检查文件大小避免大文件 cat OOM。
+// 当文件超限且传入 offset/max_lines 时在沙箱侧使用 sed 分页拉取，返回 prePaginated=true。
+func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, maxLines int) (*ToolResult, bool, error) {
 	sandboxBase := sandboxBaseDir(ctx)
 
 	// 将用户输入的路径转换为容器内路径
@@ -162,20 +166,72 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string) (*ToolRes
 		}
 	}
 
+	// Pre-check file size via Sandbox.Stat to prevent OOM from `cat` on huge files.
+	userID := ctx.OriginUserID
+	if userID == "" {
+		userID = ctx.SenderID
+	}
+	parentCtx := context.Background()
+	if ctx != nil && ctx.Ctx != nil {
+		parentCtx = ctx.Ctx
+	}
+	statCtx, statCancel := context.WithTimeout(parentCtx, ReadLocalTimeout)
+	info, statErr := ctx.Sandbox.Stat(statCtx, sandboxPath, userID)
+	statCancel()
+	if statErr == nil && info != nil {
+		if info.IsDir {
+			return nil, false, fmt.Errorf("path is a directory: %s", filePath)
+		}
+		if info.Size > MaxReadFileSize {
+			if offset <= 0 && maxLines <= 0 {
+				return nil, false, fmt.Errorf("file too large (%d bytes, max %d bytes): %s — specify offset and max_lines to read a slice, or use Shell with head/tail", info.Size, MaxReadFileSize, sandboxPath)
+			}
+			startLine := offset
+			if startLine <= 0 {
+				startLine = 1
+			}
+			limit := maxLines
+			if limit <= 0 {
+				limit = 500
+			}
+			endLine := startLine + limit - 1
+			cmd := fmt.Sprintf("sed -n '%d,%dp' '%s'", startLine, endLine, shellEscape(sandboxPath))
+			output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
+			if err != nil {
+				return nil, false, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
+			}
+			if reason := detectBinary(output); reason != "" {
+				return nil, false, binaryFileError(filePath, reason)
+			}
+			if output == "" {
+				return NewResultWithTips(fmt.Sprintf("(offset %d exceeds file length — file has no content from this line)", startLine), "如需修改此文件，优先使用 Edit 工具。"), true, nil
+			}
+			lines := strings.Split(output, "\n")
+			maxLineNum := startLine + len(lines) - 1
+			width := len(fmt.Sprintf("%d", maxLineNum))
+			numbered := make([]string, len(lines))
+			for i, line := range lines {
+				numbered[i] = fmt.Sprintf("%*d\t%s", width, startLine+i, line)
+			}
+			summary := strings.Join(numbered, "\n") + fmt.Sprintf("\n\n... [paginated from large file (%d bytes): lines %d-%d]", info.Size, startLine, maxLineNum)
+			return NewResultWithTips(summary, "如需修改此文件，优先使用 Edit 工具。"), true, nil
+		}
+	}
+
 	// 在容器内执行 cat
 	cmd := fmt.Sprintf("cat '%s'", shellEscape(sandboxPath))
 	output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
+		return nil, false, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
 	}
 
 	// Same binary gate as the local path: `cat` on an ELF/PNG returns raw bytes
 	// whose NULs would otherwise poison the context and the PG write.
 	if reason := detectBinary(output); reason != "" {
-		return nil, binaryFileError(filePath, reason)
+		return nil, false, binaryFileError(filePath, reason)
 	}
 
-	return NewResultWithTips(output, "如需修改此文件，优先使用 Edit 工具。"), nil
+	return NewResultWithTips(output, "如需修改此文件，优先使用 Edit 工具。"), false, nil
 }
 
 // executeLocal 在本地读取文件

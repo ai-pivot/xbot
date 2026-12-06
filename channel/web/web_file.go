@@ -25,7 +25,30 @@ const (
 )
 
 // handleFileUpload handles POST /api/files/upload
+// isActiveWebContentType reports whether contentType (ignoring parameters)
+// can execute scripts in a browser if served inline on the same origin.
+func isActiveWebContentType(contentType string) bool {
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "image/svg+xml":
+		return true
+	default:
+		return false
+	}
+}
+
+// setInlineContentSecurityHeaders enforces nosniff and, for active web content
+// types (HTML/XHTML/SVG), adds Content-Security-Policy: sandbox so browsers can
+// still preview the file without executing same-origin scripts.
+func setInlineContentSecurityHeaders(w http.ResponseWriter, contentType string) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if isActiveWebContentType(contentType) {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+}
+
 func (wc *WebChannel) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	r.Body = http.MaxBytesReader(w, r.Body, maxFileSize+1024)
 
 	if err := r.ParseMultipartForm(maxFileSize); err != nil {
@@ -276,11 +299,12 @@ func (wc *WebChannel) serveLocalFile(w http.ResponseWriter, r *http.Request, key
 	inline := r.URL.Query().Get("inline") == "1"
 	if inline {
 		w.Header().Set("Content-Disposition", "inline")
+		setInlineContentSecurityHeaders(w, mimeType)
 	} else {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(localPath)))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.WriteHeader(http.StatusOK)
 	if _, werr := w.Write(data); werr != nil {

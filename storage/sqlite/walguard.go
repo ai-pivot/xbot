@@ -125,6 +125,7 @@ func applyWALGuardEnv(lookup func(string) (string, bool)) {
 // 也不会在「旧池已关、新池未开」的瞬间写进去。
 type connHolder struct {
 	mu          sync.RWMutex
+	writeMu     sync.Mutex // 进程内按路径共享的写锁：同路径多个 *DB 句柄共用一把写门
 	db          *sql.DB
 	walID       os.FileInfo // 我们打开的那个 <path>-wal（身份，用于 SameFile 比对）
 	shmID       os.FileInfo
@@ -462,17 +463,14 @@ func healForeignWALDeletion(path string, h *connHolder, anomaly string) error {
 		// ⛔ 绝不把 h.db 留成 nil：那会让后续每一个 db.Conn() 调用方在 nil 上
 		// deref panic。换成一个已关闭的哨兵池 —— 所有操作返回 sql.ErrConnDone，
 		// 且下个 tick 仍会重试自愈（h.db != nil 时 get() 正常返回哨兵）。
-		h.mu.Lock()
+		// 注意：上方 :436 已持有 h.mu.Lock()，不可重入加锁。
 		h.db = openBrokenSentinel()
-		h.mu.Unlock()
 		return fmt.Errorf("reopen after foreign WAL loss: %w (holder left with a closed sentinel pool; all queries now fail fast instead of nil-deref, retrying next tick)", err)
 	}
 	walID, shmID := captureWALIdentity(path)
 	if walID == nil {
 		_ = newConn.Close()
-		h.mu.Lock()
 		h.db = openBrokenSentinel()
-		h.mu.Unlock()
 		return fmt.Errorf("reopened pool did not recreate %s-wal (holder left with a closed sentinel pool)", path)
 	}
 	h.db, h.walID, h.shmID = newConn, walID, shmID
@@ -560,9 +558,10 @@ func walCheckpointFull(conn *sql.DB) (busy, logFrames, checkpointed int, err err
 
 // dbLockRefs 返回该路径上 flock 的进程内引用计数（0 = 没有 handle 持锁）。
 func dbLockRefs(path string) int {
+	key := normalizeDBPath(path)
 	dbLocks.mu.Lock()
 	defer dbLocks.mu.Unlock()
-	if e, ok := dbLocks.m[path]; ok {
+	if e, ok := dbLocks.m[key]; ok {
 		return e.refs
 	}
 	return 0

@@ -323,7 +323,7 @@ func (t *GrepTool) executeInSandbox(ctx *ToolContext, pattern, path, include str
 		}
 	}
 
-	grepCmd += fmt.Sprintf(" '%s' '%s'", shellEscape(erePattern), shellEscape(searchDir))
+	grepCmd += fmt.Sprintf(" -- '%s' '%s'", shellEscape(erePattern), shellEscape(searchDir))
 	// 不用 pipefail：head 关闭管道时 grep 收到 SIGPIPE (exit 141)，
 	// pipefail 会将其传播为错误，导致有效结果被丢弃。
 	grepCmd += " | head -200"
@@ -590,7 +590,7 @@ func (t *GrepTool) executeLocal(ctx *ToolContext, pattern, path, include string,
 	resultCh := make(chan searchResult, 1)
 
 	go func() {
-		m, trunc, e := t.doLocalGrep(searchCtx, baseDir, info, re, include, contextLines)
+		m, trunc, e := t.doLocalGrep(searchCtx, ctx, baseDir, info, re, include, contextLines)
 		resultCh <- searchResult{m, trunc, e, searchCtx.Err() == nil}
 	}()
 
@@ -713,10 +713,22 @@ func (t *GrepTool) executeLocal(ctx *ToolContext, pattern, path, include string,
 	}
 }
 
+var grepIgnoredDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	"vendor":       true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"__pycache__":  true,
+	".venv":        true,
+}
+
 // doLocalGrep 在本地文件系统执行实际的 grep 搜索。
-func (t *GrepTool) doLocalGrep(ctx context.Context, baseDir string, info os.FileInfo, re *regexp.Regexp, include string, contextLines int) ([]grepMatch, bool, error) {
+func (t *GrepTool) doLocalGrep(ctx context.Context, toolCtx *ToolContext, baseDir string, info os.FileInfo, re *regexp.Regexp, include string, contextLines int) ([]grepMatch, bool, error) {
 	var matches []grepMatch
 	truncated := false
+	scoped := toolCtx != nil && !isUnrestricted(toolCtx) && (toolCtx.WorkspaceRoot != "" || toolCtx.WorkingDir != "" || len(toolCtx.ReadOnlyRoots) > 0 || toolCtx.SandboxEnabled)
 
 	if !info.IsDir() {
 		// Single file mode
@@ -745,18 +757,19 @@ func (t *GrepTool) doLocalGrep(ctx context.Context, baseDir string, info os.File
 				return nil // skip inaccessible files
 			}
 
-			// Skip hidden directories
-			if d.IsDir() && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-
-			// Skip node_modules
-			if d.IsDir() && d.Name() == "node_modules" {
-				return filepath.SkipDir
-			}
-
+			// Skip hidden and common build/cache directories
 			if d.IsDir() {
+				if walkPath != baseDir && (strings.HasPrefix(d.Name(), ".") || grepIgnoredDirs[d.Name()]) {
+					return filepath.SkipDir
+				}
 				return nil
+			}
+
+			// In scoped mode, verify symlinks do not escape allowed read roots.
+			if scoped && d.Type()&os.ModeSymlink != 0 {
+				if _, rerr := ResolveReadPath(toolCtx, walkPath); rerr != nil {
+					return nil
+				}
 			}
 
 			// Apply include filter

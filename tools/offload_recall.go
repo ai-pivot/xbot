@@ -3,10 +3,14 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"xbot/internal/sessionaddr"
 
 	"xbot/llm"
 )
+
+// validOffloadIDPattern prevents path traversal in offload IDs.
+var validOffloadIDPattern = regexp.MustCompile(`^ol_[a-zA-Z0-9_-]+$`)
 
 // OffloadRecallStore 是 OffloadStore 暴露给 tools 包的接口。
 type OffloadRecallStore interface {
@@ -60,6 +64,9 @@ func (t *OffloadRecallTool) Execute(ctx *ToolContext, args string) (*ToolResult,
 	}
 	if params.ID == "" {
 		return nil, fmt.Errorf("missing required parameter: id")
+	}
+	if !validOffloadIDPattern.MatchString(params.ID) {
+		return nil, fmt.Errorf("invalid offload id format: %q", params.ID)
 	}
 
 	// 默认值填充

@@ -33,6 +33,7 @@ const (
 type FlatMemory struct {
 	tenantID    int64
 	baseDir     string // ~/.xbot/memory/{tenantKey}/
+	fileMu      sync.Mutex
 	toolIndex   []memory.ToolIndexEntry
 	toolIndexMu sync.RWMutex
 }
@@ -202,6 +203,9 @@ func (m *FlatMemory) Memorize(ctx context.Context, input memory.MemorizeInput) (
 		return memory.MemorizeResult{NewLastConsolidated: lastConsolidated, OK: false}, nil
 	}
 
+	m.fileMu.Lock()
+	defer m.fileMu.Unlock()
+
 	// Append to HISTORY.md
 	if args.HistoryEntry != "" {
 		historyPath := filepath.Join(m.baseDir, historyFileName)
@@ -209,22 +213,32 @@ func (m *FlatMemory) Memorize(ctx context.Context, input memory.MemorizeInput) (
 		if err != nil {
 			log.WithError(err).Error("Failed to open HISTORY.md for append")
 		} else {
-			defer f.Close()
 			if _, err := fmt.Fprintf(f, "%s\n", args.HistoryEntry); err != nil {
 				log.WithError(err).Error("Failed to write HISTORY.md entry")
 			}
+			_ = f.Close()
 		}
 	}
 
-	// Write MEMORY.md atomically (tmp + rename to prevent corruption on crash)
+	// Write MEMORY.md atomically using a unique temp file to prevent concurrent rename races.
 	if args.MemoryUpdate != "" && args.MemoryUpdate != strings.TrimSpace(string(currentMemory)) {
 		memoryPath := filepath.Join(m.baseDir, memoryFileName)
-		tmpPath := memoryPath + ".tmp"
-		if err := os.WriteFile(tmpPath, []byte(args.MemoryUpdate), 0o644); err != nil {
-			log.WithError(err).Error("Failed to write MEMORY.md temp file")
-		} else if err := os.Rename(tmpPath, memoryPath); err != nil {
-			log.WithError(err).Error("Failed to rename MEMORY.md temp file")
-			os.Remove(tmpPath) // cleanup temp file
+		tmpFile, err := os.CreateTemp(m.baseDir, memoryFileName+".tmp-*")
+		if err != nil {
+			log.WithError(err).Error("Failed to create MEMORY.md temp file")
+		} else {
+			tmpPath := tmpFile.Name()
+			if _, werr := tmpFile.Write([]byte(args.MemoryUpdate)); werr != nil {
+				_ = tmpFile.Close()
+				_ = os.Remove(tmpPath)
+				log.WithError(werr).Error("Failed to write MEMORY.md temp file")
+			} else if cerr := tmpFile.Close(); cerr != nil {
+				_ = os.Remove(tmpPath)
+				log.WithError(cerr).Error("Failed to close MEMORY.md temp file")
+			} else if rerr := os.Rename(tmpPath, memoryPath); rerr != nil {
+				_ = os.Remove(tmpPath)
+				log.WithError(rerr).Error("Failed to rename MEMORY.md temp file")
+			}
 		}
 	}
 

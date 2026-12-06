@@ -322,6 +322,10 @@ func (wc *WebChannel) cancelWaitDuration() time.Duration {
 }
 
 func (wc *WebChannel) handleCancel(w http.ResponseWriter, r *http.Request) {
+	// Cancel blocks until the active run finishes; clear the server's default
+	// WriteTimeout so a slow tool teardown doesn't prematurely cut the HTTP response.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+
 	var request sessionBody
 	if err := decodeJSONBody(r, &request, true); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")

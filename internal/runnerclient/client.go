@@ -156,7 +156,7 @@ func ReadLoop(conn *websocket.Conn, handler *Handler, writeCh chan<- WriteMsg, w
 		}
 
 		// Fire-and-forget 消息（无需响应）
-		if msg.Type == runnerproto.ProtoStdioWrite {
+		if isFireAndForgetMessage(msg.Type) {
 			go handler.DispatchFireAndForget(msg)
 			continue
 		}
@@ -169,5 +169,14 @@ func ReadLoop(conn *websocket.Conn, handler *Handler, writeCh chan<- WriteMsg, w
 			case <-writeDone:
 			}
 		}()
+	}
+}
+
+func isFireAndForgetMessage(msgType string) bool {
+	switch msgType {
+	case runnerproto.ProtoStdioWrite, runnerproto.ProtoPtyStdin, runnerproto.ProtoPtyResize:
+		return true
+	default:
+		return false
 	}
 }

@@ -101,6 +101,29 @@ var dbLocks = struct {
 	m  map[string]*dbLockEntry
 }{m: make(map[string]*dbLockEntry)}
 
+// normalizeDBPath canonicalizes a SQLite file path for process-wide registry keys
+// (flock table, shared connection pool table) so relative/uncleaned variants of
+// the same file share one lock, one pool, and one writeMu.
+func normalizeDBPath(path string) string {
+	if path == "" || path == ":memory:" {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
+}
+
+// writeMutex returns the process-wide write mutex for this DB's underlying file.
+// All *DB handles opened for the same file share holder.writeMu; :memory: DBs
+// (no shared holder) use their own local writeMu.
+func (db *DB) writeMutex() *sync.Mutex {
+	if db.holder != nil {
+		return &db.holder.writeMu
+	}
+	return &db.writeMu
+}
+
 // acquireDBLock 取得（必要时创建）该路径的进程级独占锁。
 //
 // 为什么不用 SQLite 自己的锁：SQLite 的多进程锁只在**所有参与者都通过 SQLite
@@ -109,15 +132,16 @@ var dbLocks = struct {
 // 全部 malformed，只能从 pre-v75 备份恢复）。flock 是内核级的「同一时刻只有
 // 一个进程持有」，第二个进程在打开数据库之前就被拦住，生产实例不受影响。
 func acquireDBLock(path string) (*os.File, error) {
+	key := normalizeDBPath(path)
 	dbLocks.mu.Lock()
 	defer dbLocks.mu.Unlock()
 
-	if e, ok := dbLocks.m[path]; ok {
+	if e, ok := dbLocks.m[key]; ok {
 		e.refs++
 		return e.f, nil
 	}
 
-	lockPath := path + ".lock"
+	lockPath := key + ".lock"
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open database lock file %s: %w", lockPath, err)
@@ -126,24 +150,25 @@ func acquireDBLock(path string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("database %s is already in use by another xbot process (flock %s: %w) "+
 			"— refusing to open it: two processes sharing one WAL database can corrupt it",
-			path, lockPath, err)
+			key, lockPath, err)
 	}
 	// 记录持锁者 PID，便于排查「谁占着这个库」。
 	_ = f.Truncate(0)
 	if _, werr := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); werr != nil {
 		log.WithError(werr).WithField("path", lockPath).Warn("Failed to record database lock owner pid")
 	}
-	dbLocks.m[path] = &dbLockEntry{f: f, refs: 1}
+	dbLocks.m[key] = &dbLockEntry{f: f, refs: 1}
 	return f, nil
 }
 
 // releaseDBLock 减少引用计数，归零时才真正释放 flock 并关闭锁文件（幂等）。
 // 进程崩溃时 OS 也会释放锁。
 func releaseDBLock(path string) {
+	key := normalizeDBPath(path)
 	dbLocks.mu.Lock()
 	defer dbLocks.mu.Unlock()
 
-	e, ok := dbLocks.m[path]
+	e, ok := dbLocks.m[key]
 	if !ok {
 		return
 	}
@@ -151,7 +176,7 @@ func releaseDBLock(path string) {
 	if e.refs > 0 {
 		return
 	}
-	delete(dbLocks.m, path)
+	delete(dbLocks.m, key)
 	_ = funlock(e.f)
 	_ = e.f.Close()
 }

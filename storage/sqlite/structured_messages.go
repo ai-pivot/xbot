@@ -698,6 +698,10 @@ func (s *SessionService) DeleteStructuredMessages(tenantID int64, ids []int64) (
 	lock.Lock()
 	defer lock.Unlock()
 
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	conn, err := s.conn()
 	if err != nil {
 		return 0, err

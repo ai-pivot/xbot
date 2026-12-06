@@ -9,8 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"xbot/protocol"
 )
 
 // mouseZone represents a clickable region on screen.
@@ -693,24 +691,21 @@ func (m *cliModel) clickApprovalBtn(idx int) (bool, tea.Model, tea.Cmd) {
 	}
 	if idx == 0 {
 		// Approve
-		m.panelState.misc.approvalCh <- protocol.ApprovalResult{Approved: true}
-		m.panelState.misc.approvalReq = nil
-		m.panelState.mode = ""
+		m.resolveApproval(true, "")
 		return true, m, nil
 	}
 	if idx == 1 {
 		// Deny
 		if m.panelState.misc.approvalDenyMode {
 			// Submit deny with reason
-			reason := m.panelState.misc.approvalDenyTA.Value()
-			m.panelState.misc.approvalCh <- protocol.ApprovalResult{Approved: false, DenyReason: reason}
-			m.panelState.misc.approvalReq = nil
-			m.panelState.mode = ""
+			reason := strings.TrimSpace(m.panelState.misc.approvalDenyTA.Value())
+			m.resolveApproval(false, reason)
 			return true, m, nil
 		}
 		m.panelState.misc.approvalDenyMode = true
 		m.panelState.misc.approvalDenyTA.Focus()
 		m.panelState.misc.approvalCursor = 1
+		m.rc.valid = false
 		return true, m, nil
 	}
 	return false, m, nil

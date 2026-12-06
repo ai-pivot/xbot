@@ -37,6 +37,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -391,16 +392,28 @@ var defaultSSHOptions = [][2]string{
 // user's arguments) so they are always parsed as ssh options even when the user
 // wrote the host first (e.g. `ssh user@host -p 2222`). The user's own argument
 // order is preserved verbatim and the script is always the final argv element.
+// forbiddenSSHOptions lists -o options that execute arbitrary local commands
+// and must be rejected when building SSH argv from user input.
+var forbiddenSSHOptions = map[string]bool{
+	"proxycommand":       true,
+	"localcommand":       true,
+	"permitlocalcommand": true,
+}
+
 func buildSSHArgv(sshField, script string) ([]string, error) {
 	parts := strings.Fields(sshField)
 	if len(parts) == 0 {
 		return nil, errors.New(`ssh command is required (e.g. "ssh user@host")`)
 	}
+	baseProg := strings.ToLower(filepath.Base(parts[0]))
+	if baseProg != "ssh" && baseProg != "ssh.exe" {
+		return nil, fmt.Errorf("invalid ssh program %q: executable must be ssh", parts[0])
+	}
 	if script == "" {
 		return nil, errors.New("remote script is required")
 	}
 	// Collect -o option keys the user already supplied (both "-o K=V" and
-	// "-oK=V" spellings).
+	// "-oK=V" spellings) and reject dangerous local-exec options.
 	present := map[string]bool{}
 	for i := 1; i < len(parts); i++ {
 		tok := parts[i]
@@ -415,11 +428,15 @@ func buildSSHArgv(sshField, script string) ([]string, error) {
 			continue
 		}
 		key := kv
-		if idx := strings.IndexByte(kv, '='); idx >= 0 {
+		if idx := strings.IndexAny(kv, "= \t"); idx >= 0 {
 			key = kv[:idx]
 		}
-		if key != "" {
-			present[strings.ToLower(key)] = true
+		lowerKey := strings.ToLower(strings.TrimSpace(key))
+		if forbiddenSSHOptions[lowerKey] {
+			return nil, fmt.Errorf("ssh option %q is not allowed", key)
+		}
+		if lowerKey != "" {
+			present[lowerKey] = true
 		}
 	}
 	argv := make([]string, 0, len(parts)+2*len(defaultSSHOptions)+1)

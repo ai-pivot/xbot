@@ -68,28 +68,81 @@ func (t *ShareFileTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		return nil, fmt.Errorf("path is required")
 	}
 
-	// Resolve to absolute path (relative to working dir).
-	p := params.Path
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(ctx.WorkingDir, p)
-	}
-
-	// Path guard: the agent can only share files it can read. The sandbox
-	// already enforces read access; here we just check the file exists.
-	if _, err := os.Stat(p); err != nil {
-		return nil, fmt.Errorf("file not accessible: %w", err)
-	}
-
-	url, err := t.sharer.ShareFile(p, params.Name)
-	if err != nil {
-		return nil, fmt.Errorf("share file: %w", err)
-	}
-
 	displayName := params.Name
-	if displayName == "" {
-		displayName = filepath.Base(p)
+	var url string
+	var origPath string
+
+	if shouldUseSandbox(ctx) {
+		resolved, err := ResolveReadPath(ctx, params.Path)
+		if err != nil {
+			return nil, fmt.Errorf("file not accessible: %w", err)
+		}
+		origPath = resolved
+		if displayName == "" {
+			displayName = filepath.Base(resolved)
+		}
+
+		userID := ctx.OriginUserID
+		if userID == "" {
+			userID = ctx.SenderID
+		}
+		sandboxCtx, cancel := SandboxCtx()
+		defer cancel()
+
+		if st, serr := ctx.Sandbox.Stat(sandboxCtx, resolved, userID); serr == nil {
+			if st.IsDir {
+				return nil, fmt.Errorf("path is a directory: %s", params.Path)
+			}
+			if st.Size > maxDownloadSize {
+				return nil, fmt.Errorf("file exceeds maximum allowed size (100MB)")
+			}
+		}
+
+		data, err := ctx.Sandbox.ReadFile(sandboxCtx, resolved, userID)
+		if err != nil {
+			return nil, fmt.Errorf("file not accessible in sandbox: %w", err)
+		}
+		if len(data) > maxDownloadSize {
+			return nil, fmt.Errorf("file exceeds maximum allowed size (100MB)")
+		}
+
+		tmpFile, err := os.CreateTemp("", "xbot-share-*"+filepath.Ext(resolved))
+		if err != nil {
+			return nil, fmt.Errorf("create temp file for share: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		defer os.Remove(tmpPath)
+		if _, err := tmpFile.Write(data); err != nil {
+			tmpFile.Close()
+			return nil, fmt.Errorf("write temp file for share: %w", err)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return nil, fmt.Errorf("close temp file for share: %w", err)
+		}
+
+		url, err = t.sharer.ShareFile(tmpPath, displayName)
+		if err != nil {
+			return nil, fmt.Errorf("share file: %w", err)
+		}
+	} else {
+		p, err := ResolveReadPath(ctx, params.Path)
+		if err != nil {
+			return nil, fmt.Errorf("file not accessible: %w", err)
+		}
+		origPath = p
+		if _, err := os.Stat(p); err != nil {
+			return nil, fmt.Errorf("file not accessible: %w", err)
+		}
+		if displayName == "" {
+			displayName = filepath.Base(p)
+		}
+		url, err = t.sharer.ShareFile(p, params.Name)
+		if err != nil {
+			return nil, fmt.Errorf("share file: %w", err)
+		}
 	}
-	ext := strings.ToLower(filepath.Ext(p))
+
+	ext := strings.ToLower(filepath.Ext(origPath))
 	isImg := isImageExt(ext)
 
 	var md string

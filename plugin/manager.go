@@ -1352,17 +1352,19 @@ func extractZip(zipPath, destDir string) error {
 	}
 	defer r.Close()
 
-	// zip bomb guard: limit file count and per-file decompressed size. The
-	// upload path already caps the compressed archive at 32 MiB, but a
+	// zip bomb guard: limit file count, per-file, and total decompressed size.
+	// The upload path already caps the compressed archive at 32 MiB, but a
 	// high-ratio zip bomb inflates to TBs on extraction.
 	const (
 		maxExtractFileCount = 2000
 		maxExtractFileSize  = 100 << 20 // 100 MiB per file
+		maxExtractTotalSize = 500 << 20 // 500 MiB total across archive
 	)
 	if len(r.File) > maxExtractFileCount {
 		return fmt.Errorf("zip contains too many files: %d (max %d)", len(r.File), maxExtractFileCount)
 	}
 
+	var totalExtracted int64
 	destRoot := filepath.Clean(destDir) + string(os.PathSeparator)
 	for _, f := range r.File {
 		destPath := filepath.Join(destDir, f.Name)
@@ -1387,22 +1389,58 @@ func extractZip(zipPath, destDir string) error {
 			rc.Close()
 			return err
 		}
-		if _, err := io.Copy(out, io.LimitReader(rc, maxExtractFileSize)); err != nil {
+		remainingTotal := int64(maxExtractTotalSize) - totalExtracted
+		if remainingTotal <= 0 {
+			out.Close()
+			rc.Close()
+			return fmt.Errorf("zip exceeds max total decompressed size %d", maxExtractTotalSize)
+		}
+		limit := int64(maxExtractFileSize)
+		if remainingTotal < limit {
+			limit = remainingTotal
+		}
+		n, err := io.Copy(out, io.LimitReader(rc, limit))
+		if err != nil {
 			out.Close()
 			rc.Close()
 			return err
 		}
-		// Detect truncation: if the reader still holds data beyond the limit,
-		// the file exceeded maxExtractFileSize.
-		if remaining, _ := io.Copy(io.Discard, rc); remaining > 0 {
+		totalExtracted += n
+		// Detect truncation using CopyN(..., 1) instead of unbounded io.Copy(Discard)
+		// so a zip bomb cannot exhaust CPU decompressing gigabytes.
+		if extra, _ := io.CopyN(io.Discard, rc, 1); extra > 0 {
 			out.Close()
 			rc.Close()
+			if totalExtracted >= int64(maxExtractTotalSize) {
+				return fmt.Errorf("zip exceeds max total decompressed size %d", maxExtractTotalSize)
+			}
 			return fmt.Errorf("file %s exceeds max decompressed size %d", f.Name, maxExtractFileSize)
 		}
 		out.Close()
 		rc.Close()
 	}
 	return nil
+}
+
+// markPluginError marks an active plugin entry as StateError after a runtime
+// failure (e.g. a timed-out or cancelled stdio plugin process that was killed).
+func (pm *PluginManager) markPluginError(pluginID string, err error) {
+	if pm == nil || pluginID == "" {
+		return
+	}
+	pm.mu.RLock()
+	entry, ok := pm.entries[pluginID]
+	pm.mu.RUnlock()
+	if !ok || entry == nil {
+		return
+	}
+	entry.stateMu.Lock()
+	if entry.State == StateActive {
+		entry.State = StateError
+		entry.lastError = err
+		entry.lastErrorAt = time.Now()
+	}
+	entry.stateMu.Unlock()
 }
 
 // locatePluginDir finds the directory containing plugin.json inside a freshly
@@ -1472,7 +1510,9 @@ func (pm *PluginManager) UninstallPlugin(ctx context.Context, pluginID string) e
 		if err2 != nil {
 			realHome = pm.xbotHome
 		}
-		if strings.HasPrefix(realDir, realHome) {
+		realDir = filepath.Clean(realDir)
+		realHome = filepath.Clean(realHome)
+		if realDir != realHome && strings.HasPrefix(realDir, realHome+string(filepath.Separator)) {
 			if err := os.RemoveAll(pluginDir); err != nil {
 				log.WithField("plugin", pluginID).WithField("dir", pluginDir).
 					Warn("Failed to remove plugin directory: ", err)

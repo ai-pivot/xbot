@@ -126,8 +126,8 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log full URL for debugging
-	log.WithField("url", r.URL.String()).Info("OAuth callback received")
+	// Log callback path only (never log raw query string containing code/state)
+	log.WithField("path", r.URL.Path).Info("OAuth callback received")
 
 	query := r.URL.Query()
 	state := query.Get("state")

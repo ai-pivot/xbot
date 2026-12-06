@@ -53,6 +53,11 @@ export const SSE_EVENT_TYPES = [
   'runner_status',
   'sync_progress',
   'resync_required',
+  'bg_task_output',
+  'genui',
+  'done',
+  'final',
+  'group.message',
   'heartbeat',
   // 插件热重载/卸载 - 后端经 SSE 广播 web_plugin_init / web_plugin_deactivate /
   // web_plugin_event / web_plugin_push / web_plugin_rpc。⚠️ 必须进白名单，否则

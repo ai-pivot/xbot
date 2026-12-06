@@ -188,25 +188,39 @@ func jaccardSimilarity(a, b map[string]struct{}) float64 {
 // BM25 分不清「近乎重复」和「矛盾更新」（"cluster at X" → "moved to Y"），
 // 后者必须继续走 supersede 链而不是被拒。
 func (m *XbotMemory) findDuplicateMemory(entry LongTermMemory) int64 {
-	// IncludeSuperseded: 去重要看**全部**行（含被 supersede 的）——否则一条刚被
-	// 更新的旧行查不到，重复内容会再插一遍。Scope 由后端忽略（v80 实现里
-	// ListAgentLongTermMemories 只按 user_id 过滤），这里保留字段仅为可读性。
-	q := agentmem.Query{UserID: m.scopeArg(), Limit: 500, Scope: "global", IncludeSuperseded: true}
+	// Only compare against ACTIVE (non-superseded) rows so superseded historical
+	// entries never block legitimate updates or cause false duplicate rejections.
+	q := agentmem.Query{UserID: m.scopeArg(), Limit: 500, IncludeSuperseded: false}
 	rows, err := m.store.ListAgentLongTermMemories(context.Background(), q)
 	if err != nil {
 		return 0
 	}
 	norm := normalizeForDedup(entry.Content)
 	tokens := tokenSetForDedup(entry.Content)
-	// 同 source_session 的 session-scope 行也参与（与 BM25 dedup 的可见性一致）
-	if entry.SourceSession != "" {
-		sq := agentmem.Query{UserID: m.scopeArg(), Limit: 200, Scope: "session", IncludeSuperseded: true}
-		if extra, err := m.store.ListAgentLongTermMemories(context.Background(), sq); err == nil {
-			rows = append(rows, extra...)
-		}
+	entryScope := entry.Scope
+	if entryScope == "" {
+		entryScope = "global"
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	for _, r := range rows {
+		if r.SupersededBy != 0 {
+			continue
+		}
+		rowScope := r.Scope
+		if rowScope == "" {
+			rowScope = "global"
+		}
+		// Scope/session isolation:
+		// - global rows participate in dedup for both global and session writes;
+		// - session rows only compete within the SAME source_session (so session A
+		//   never suppresses session B, and session drafts don't block unrelated globals).
+		if rowScope == "session" {
+			if entry.SourceSession == "" || r.SourceSession != entry.SourceSession {
+				continue
+			}
+		} else if entryScope == "session" && rowScope != "global" {
+			continue
+		}
 		if norm != "" && norm == normalizeForDedup(r.Content) {
 			return r.ID
 		}
@@ -285,6 +299,7 @@ func (m *XbotMemory) ProposeMemory(ctx context.Context, entry LongTermMemory) (p
 
 // ConfirmProposal 是二段式写入的第二步：取出 proposal → 再查重 → 落库。
 func (m *XbotMemory) ConfirmProposal(ctx context.Context, proposalID int64) (int64, error) {
+	now := time.Now()
 	proposalStore.Lock()
 	p, ok := proposalStore.m[proposalID]
 	if ok {
@@ -293,7 +308,7 @@ func (m *XbotMemory) ConfirmProposal(ctx context.Context, proposalID int64) (int
 	proposalStore.dropExpired()
 	proposalStore.Unlock()
 
-	if !ok {
+	if !ok || now.Sub(p.CreatedAt) > proposalTTL {
 		return 0, fmt.Errorf("proposal %d not found or expired (TTL %s)", proposalID, proposalTTL)
 	}
 	// confirm 阶段重查（proposal 与 confirm 之间可能已有同内容落库）

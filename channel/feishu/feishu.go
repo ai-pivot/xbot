@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"xbot/bus"
+	"xbot/config"
 	"xbot/internal/ctxkeys"
 	log "xbot/logger"
 	"xbot/prompt"
@@ -150,6 +151,8 @@ type FeishuChannel struct {
 	client      *lark.Client
 	wsClient    *larkws.Client
 	running     atomic.Bool
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 	mu          sync.Mutex
 	botOpenID   string
 	botName     atomic.Value         // 机器人名称，用于引用消息中标识自己（存储 string）
@@ -269,6 +272,7 @@ func NewFeishuChannel(cfg FeishuConfig, msgBus *bus.MessageBus) *FeishuChannel {
 	return &FeishuChannel{
 		config:            cfg,
 		msgBus:            msgBus,
+		stopCh:            make(chan struct{}),
 		processedIDs:      make(map[string]struct{}),
 		maxProcessed:      1000,
 		userNameCache:     make(map[string]string),
@@ -388,12 +392,46 @@ func (f *FeishuChannel) Start() error {
 
 // Stop 停止飞书渠道
 func (f *FeishuChannel) Stop() {
+	f.stopOnce.Do(func() {
+		if f.stopCh != nil {
+			close(f.stopCh)
+		}
+	})
 	if !f.running.CompareAndSwap(true, false) {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	log.Info("Feishu bot stopped")
+}
+
+const feishuInboundSendTimeout = 5 * time.Second
+
+// sendInbound pushes an inbound message onto msgBus.Inbound with context,
+// channel-stop, and timeout guards so Feishu callback goroutines never wedge
+// indefinitely during shutdown or bus backpressure.
+func (f *FeishuChannel) sendInbound(ctx context.Context, msg bus.InboundMessage) bool {
+	if f.msgBus == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(feishuInboundSendTimeout)
+	defer timer.Stop()
+	select {
+	case f.msgBus.Inbound <- msg:
+		return true
+	case <-ctx.Done():
+		log.WithError(ctx.Err()).WithField("chat_id", msg.ChatID).Warn("Feishu: dropped inbound message (context cancelled)")
+		return false
+	case <-f.stopCh:
+		log.WithField("chat_id", msg.ChatID).Warn("Feishu: dropped inbound message (channel stopped)")
+		return false
+	case <-timer.C:
+		log.WithField("chat_id", msg.ChatID).Warn("Feishu: dropped inbound message (inbound bus full, timed out)")
+		return false
+	}
 }
 
 // getUserName 通过 Contact API 获取用户姓名，带内存缓存
@@ -772,6 +810,204 @@ var imageExtensions = map[string]bool{
 // mdLinkRe 匹配 markdown 链接语法 [name](path)，但不匹配图片 ![alt](path)
 var mdLinkRe = regexp.MustCompile(`(?:^|[^!])\[([^\]]+)\]\(([^)]+)\)`)
 
+const (
+	// maxFeishuLocalFileSize caps outbound local file uploads (Feishu im/v1/files limit is 30MB).
+	maxFeishuLocalFileSize = 30 << 20
+	// maxFeishuLocalImageSize caps outbound local image uploads (Feishu im/v1/images limit is 10MB).
+	maxFeishuLocalImageSize = 10 << 20
+)
+
+// isPathWithin reports whether target is equal to or strictly inside root.
+func isPathWithin(target, root string) bool {
+	if root == "" {
+		return false
+	}
+	cleanTarget := filepath.Clean(target)
+	cleanRoot := filepath.Clean(root)
+	if cleanTarget == cleanRoot {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(cleanRoot, sep) {
+		cleanRoot += sep
+	}
+	return strings.HasPrefix(cleanTarget, cleanRoot)
+}
+
+func resolveDirReal(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real)
+	}
+	return filepath.Clean(abs)
+}
+
+// isSensitiveHostPath checks whether a symlink-resolved path points to
+// sensitive host credentials, system pseudo-filesystems, or xbot's own
+// config/database files.
+func isSensitiveHostPath(resolved string) bool {
+	clean := filepath.Clean(resolved)
+	slash := filepath.ToSlash(clean)
+
+	// Block system pseudo-filesystems and sensitive system files.
+	for _, blocked := range []string{
+		"/proc",
+		"/sys",
+		"/dev",
+		"/etc/shadow",
+		"/etc/gshadow",
+		"/etc/passwd",
+		"/etc/sudoers",
+		"/etc/sudoers.d",
+		"/etc/master.passwd",
+		"/etc/ssh",
+		"/root/.ssh",
+	} {
+		if slash == blocked || strings.HasPrefix(slash, blocked+"/") {
+			return true
+		}
+	}
+
+	// Block common credential directories anywhere in the path.
+	for _, seg := range []string{"/.ssh/", "/.gnupg/", "/.aws/", "/.kube/"} {
+		if strings.Contains(slash+"/", seg) {
+			return true
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		realHome := resolveDirReal(home)
+		for _, rel := range []string{".netrc", ".git-credentials", ".npmrc", ".pypirc"} {
+			if clean == filepath.Join(realHome, rel) {
+				return true
+			}
+		}
+	}
+
+	// Block xbot's own config, DB, sessions, and backups under XBOT_HOME (~/.xbot),
+	// allowing only explicit upload/workspace/tmp subdirectories.
+	if xbotHome := resolveDirReal(config.XbotHome()); xbotHome != "" && isPathWithin(clean, xbotHome) {
+		allowedSubdirs := []string{
+			resolveDirReal(web.LocalUploadRoot(xbotHome)),
+			resolveDirReal(filepath.Join(xbotHome, "workspace")),
+			resolveDirReal(filepath.Join(xbotHome, "tmp")),
+		}
+		allowed := false
+		for _, sub := range allowedSubdirs {
+			if sub != "" && isPathWithin(clean, sub) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedLocalUploadRoots returns the canonical directories from which Feishu
+// outbound markdown links/images may upload local files.
+func allowedLocalUploadRoots(chatID string) []string {
+	var roots []string
+	seen := make(map[string]struct{})
+	addRoot := func(dir string) {
+		r := resolveDirReal(dir)
+		if r == "" {
+			return
+		}
+		if _, ok := seen[r]; ok {
+			return
+		}
+		seen[r] = struct{}{}
+		roots = append(roots, r)
+	}
+
+	addRoot(os.TempDir())
+	addRoot("/tmp")
+
+	if xbotHome := config.XbotHome(); xbotHome != "" {
+		addRoot(web.LocalUploadRoot(xbotHome))
+		addRoot(filepath.Join(xbotHome, "workspace"))
+		addRoot(filepath.Join(xbotHome, "tmp"))
+	}
+
+	homeDir, _ := os.UserHomeDir()
+	realHome := resolveDirReal(homeDir)
+	realXbotHome := resolveDirReal(config.XbotHome())
+
+	isSafeWorkspaceRoot := func(dir string) bool {
+		r := resolveDirReal(dir)
+		if r == "" || r == string(filepath.Separator) || r == realHome || (realXbotHome != "" && r == realXbotHome) {
+			return false
+		}
+		return true
+	}
+
+	if sb := tools.GetSandbox(); sb != nil {
+		if chatID != "" {
+			if ws := sb.Workspace(chatID); isSafeWorkspaceRoot(ws) {
+				addRoot(ws)
+			}
+		}
+		if ws := sb.Workspace(""); isSafeWorkspaceRoot(ws) {
+			addRoot(ws)
+		}
+	}
+
+	if wd, err := os.Getwd(); err == nil && isSafeWorkspaceRoot(wd) {
+		addRoot(wd)
+	}
+
+	return roots
+}
+
+// validateLocalUploadPath verifies rawPath is a regular, size-bounded,
+// non-sensitive file inside an allowed workspace/upload/temp directory after
+// symlink resolution.
+func validateLocalUploadPath(rawPath, chatID string, maxSize int64) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("abs path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return "", fmt.Errorf("eval symlinks: %w", err)
+	}
+	resolved = filepath.Clean(resolved)
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("stat: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file")
+	}
+	if maxSize > 0 && info.Size() > maxSize {
+		return "", fmt.Errorf("file size %d exceeds limit %d", info.Size(), maxSize)
+	}
+	if isSensitiveHostPath(resolved) {
+		return "", fmt.Errorf("blocked sensitive host path")
+	}
+
+	for _, root := range allowedLocalUploadRoots(chatID) {
+		if isPathWithin(resolved, root) {
+			return resolved, nil
+		}
+	}
+	return "", fmt.Errorf("path outside allowed upload directories")
+}
+
 // extractAndSendLocalFiles 从 markdown 中提取本地文件链接（非图片），上传并发送文件消息，从内容中移除该链接
 func (f *FeishuChannel) extractAndSendLocalFiles(chatID, content string) string {
 	return mdLinkRe.ReplaceAllStringFunc(content, func(match string) string {
@@ -798,18 +1034,20 @@ func (f *FeishuChannel) extractAndSendLocalFiles(chatID, content string) string 
 			return match
 		}
 
-		// 检查文件是否存在
-		if _, err := os.Stat(linkPath); err != nil {
+		// 安全校验：解析 symlink，限制合法目录、拦截敏感路径并限制体积
+		safePath, err := validateLocalUploadPath(linkPath, chatID, maxFeishuLocalFileSize)
+		if err != nil {
+			log.WithError(err).WithField("path", linkPath).Warn("Blocked or skipped local file upload")
 			return match
 		}
 
 		// 上传并发送文件
-		if err := f.sendFile(chatID, linkPath); err != nil {
-			log.WithError(err).WithField("path", linkPath).Warn("Failed to send local file")
+		if err := f.sendFile(chatID, safePath); err != nil {
+			log.WithError(err).WithField("path", safePath).Warn("Failed to send local file")
 			return match
 		}
 
-		log.WithField("path", linkPath).Debug("Sent local file from markdown link")
+		log.WithField("path", safePath).Debug("Sent local file from markdown link")
 
 		// 替换链接为纯文本提示
 		return prefix + "📎 " + subs[1]
@@ -1280,7 +1518,7 @@ func (f *FeishuChannel) onMessage(ctx context.Context, event *larkim.P2MessageRe
 		}
 	}
 
-	f.msgBus.Inbound <- bus.InboundMessage{
+	f.sendInbound(ctx, bus.InboundMessage{
 		Channel:    "feishu",
 		SenderID:   senderID,
 		SenderName: senderName,
@@ -1290,7 +1528,7 @@ func (f *FeishuChannel) onMessage(ctx context.Context, event *larkim.P2MessageRe
 		Time:       msgTime,
 		Metadata:   metadata,
 		RequestID:  requestID,
-	}
+	})
 
 	return nil
 }
@@ -2300,7 +2538,7 @@ func (f *FeishuChannel) handleAskUserCardAction(actionData map[string]any, actio
 		f.askUserMu.Unlock()
 
 		log.WithFields(log.Fields{"chat_id": chatID, "sender_id": senderID}).Info("AskUser cancelled via card")
-		f.msgBus.Inbound <- bus.InboundMessage{
+		f.sendInbound(context.Background(), bus.InboundMessage{
 			Channel:   "feishu",
 			SenderID:  senderID,
 			ChatID:    pending.ChatID,
@@ -2310,7 +2548,7 @@ func (f *FeishuChannel) handleAskUserCardAction(actionData map[string]any, actio
 			RequestID: log.NewRequestID(),
 			From:      bus.NewIMAddress("feishu", senderID),
 			To:        bus.NewIMAddress("feishu", pending.ChatID),
-		}
+		})
 		return f.buildAskUserAnsweredCard(pending, map[int]string{}, "Cancelled", "grey"), true
 	}
 
@@ -2322,7 +2560,7 @@ func (f *FeishuChannel) handleAskUserCardAction(actionData map[string]any, actio
 
 		log.WithFields(log.Fields{"chat_id": chatID, "sender_id": senderID}).Info("AskUser rejected via card")
 		content := fmt.Sprintf("Q: %s\nA: Rejected", pending.Questions[0].Question)
-		f.msgBus.Inbound <- bus.InboundMessage{
+		f.sendInbound(context.Background(), bus.InboundMessage{
 			Channel:    "feishu",
 			SenderID:   senderID,
 			SenderName: "",
@@ -2334,7 +2572,7 @@ func (f *FeishuChannel) handleAskUserCardAction(actionData map[string]any, actio
 			From:       bus.NewIMAddress("feishu", senderID),
 			To:         bus.NewIMAddress("feishu", pending.ChatID),
 			Metadata:   map[string]string{"ask_user_answered": "true"},
-		}
+		})
 		return f.buildAskUserAnsweredCard(pending, map[int]string{0: "Rejected"}, "Rejected", "red"), true
 	}
 
@@ -2434,7 +2672,7 @@ func (f *FeishuChannel) recordAskUserAnswer(askKey string, pending *feishuPendin
 	// Use pending.ChatID (the session's ChatID from the original conversation)
 	// not the card callback's chatID. In P2P chats these differ: the session
 	// uses senderID (open_id) as ChatID, but card callbacks return oc_xxx.
-	f.msgBus.Inbound <- bus.InboundMessage{
+	f.sendInbound(context.Background(), bus.InboundMessage{
 		Channel:    "feishu",
 		SenderID:   senderID,
 		SenderName: "",
@@ -2446,7 +2684,7 @@ func (f *FeishuChannel) recordAskUserAnswer(askKey string, pending *feishuPendin
 		From:       bus.NewIMAddress("feishu", senderID),
 		To:         bus.NewIMAddress("feishu", pending.ChatID),
 		Metadata:   map[string]string{"ask_user_answered": "true"},
-	}
+	})
 
 	// Show answered summary
 	firstAnswer := pending.Answers[0]
@@ -2714,7 +2952,7 @@ func (f *FeishuChannel) handleCardBuilderAction(cardID string, actionData map[st
 		fmt.Fprintf(&sb, "\n- %s: %s", k, v)
 	}
 
-	f.msgBus.Inbound <- bus.InboundMessage{
+	f.sendInbound(context.Background(), bus.InboundMessage{
 		Channel:    f.Name(),
 		SenderID:   senderID,
 		SenderName: f.getUserName(senderID),
@@ -2728,7 +2966,7 @@ func (f *FeishuChannel) handleCardBuilderAction(cardID string, actionData map[st
 			"action_name":   actionName,
 			"response_data": formatMapString(responseData),
 		},
-	}
+	})
 
 	resp := &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{
@@ -2797,7 +3035,7 @@ func (f *FeishuChannel) handleGenericCardAction(actionData map[string]any, actio
 		fmt.Fprintf(&sb, "\n- %s: %s", k, v)
 	}
 
-	f.msgBus.Inbound <- bus.InboundMessage{
+	f.sendInbound(context.Background(), bus.InboundMessage{
 		Channel:    f.Name(),
 		SenderID:   senderID,
 		SenderName: f.getUserName(senderID),
@@ -2810,7 +3048,7 @@ func (f *FeishuChannel) handleGenericCardAction(actionData map[string]any, actio
 			"action_name":   actionName,
 			"response_data": formatMapString(responseData),
 		},
-	}
+	})
 
 	resp := &callback.CardActionTriggerResponse{
 		Toast: &callback.Toast{
@@ -3262,21 +3500,22 @@ func (f *FeishuChannel) replaceLocalImages(content string) string {
 			return match
 		}
 
-		// 检查文件是否存在
-		if _, err := os.Stat(imgPath); err != nil {
-			log.WithField("path", imgPath).Debug("Local image not found, keeping original markdown")
+		// 安全校验：解析 symlink，限制合法目录、拦截敏感路径并限制体积
+		safePath, err := validateLocalUploadPath(imgPath, "", maxFeishuLocalImageSize)
+		if err != nil {
+			log.WithError(err).WithField("path", imgPath).Warn("Blocked or skipped local image upload, keeping original markdown")
 			return match
 		}
 
 		// 上传图片
-		imageKey, err := f.uploadImage(imgPath)
+		imageKey, err := f.uploadImage(safePath)
 		if err != nil {
-			log.WithError(err).WithField("path", imgPath).Warn("Failed to upload local image, keeping original markdown")
+			log.WithError(err).WithField("path", safePath).Warn("Failed to upload local image, keeping original markdown")
 			return match
 		}
 
 		log.WithFields(log.Fields{
-			"path":      imgPath,
+			"path":      safePath,
 			"image_key": imageKey,
 		}).Debug("Replaced local image with image_key")
 
@@ -3775,7 +4014,7 @@ func (f *FeishuChannel) handleCoTStopAction(action *callback.CallBackAction, cha
 
 	// ② 取消 agent turn（与 AskUser cancel 同模式：/cancel 按 channel:chatID 路由）。
 	// r.chatID 是渠道会话键（cotRenderers 的 key），与消息路由同源。
-	f.msgBus.Inbound <- bus.InboundMessage{
+	f.sendInbound(context.Background(), bus.InboundMessage{
 		Channel:   "feishu",
 		SenderID:  senderID,
 		ChatID:    r.chatID,
@@ -3785,7 +4024,7 @@ func (f *FeishuChannel) handleCoTStopAction(action *callback.CallBackAction, cha
 		RequestID: log.NewRequestID(),
 		From:      bus.NewIMAddress("feishu", senderID),
 		To:        bus.NewIMAddress("feishu", r.chatID),
-	}
+	})
 
 	log.WithFields(log.Fields{"chat_id": r.chatID, "sender_id": senderID, "cot_id": cotID}).
 		Info("Feishu: CoT stop — run cancelled via 停止生成 button")

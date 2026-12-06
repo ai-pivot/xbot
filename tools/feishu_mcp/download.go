@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"xbot/llm"
@@ -15,6 +17,8 @@ import (
 
 	log "xbot/logger"
 )
+
+var validFeishuIDPattern = regexp.MustCompile(`^[\w.\-]+$`)
 
 // Package-level HTTP clients to avoid creating new instances per request.
 var (
@@ -65,14 +69,23 @@ func (t *DownloadFileTool) Execute(ctx *tools.ToolContext, input string) (*tools
 	if args.MessageID == "" {
 		return nil, fmt.Errorf("message_id is required")
 	}
+	if !validFeishuIDPattern.MatchString(args.MessageID) || strings.Contains(args.MessageID, "..") {
+		return nil, fmt.Errorf("invalid message_id format")
+	}
 	if args.FileKey == "" {
 		return nil, fmt.Errorf("file_key is required")
+	}
+	if !validFeishuIDPattern.MatchString(args.FileKey) || strings.Contains(args.FileKey, "..") {
+		return nil, fmt.Errorf("invalid file_key format")
 	}
 	if args.OutputPath == "" {
 		return nil, fmt.Errorf("output_path is required")
 	}
 	if args.Type == "" {
 		args.Type = "file"
+	}
+	if args.Type != "file" && args.Type != "image" {
+		return nil, fmt.Errorf("invalid type: %q (must be \"file\" or \"image\")", args.Type)
 	}
 
 	// Resolve output path with sandbox path guard
@@ -104,7 +117,7 @@ func (t *DownloadFileTool) Execute(ctx *tools.ToolContext, input string) (*tools
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		return nil, fmt.Errorf("feishu API error: HTTP %d, body: %s", resp.StatusCode, string(body))
 	}
 

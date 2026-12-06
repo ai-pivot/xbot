@@ -260,6 +260,9 @@ func isPrivateIP(host string) bool {
 // isPrivateIPRaw 检查 IP 地址（IPv4 或 IPv6）是否为私有/内网地址
 // S-03: 新增 IPv6 私有地址检查（loopback、ULA、link-local、IPv4-mapped）
 func isPrivateIPRaw(ip net.IP) bool {
+	if ip.IsUnspecified() { // 0.0.0.0 and ::
+		return true
+	}
 	// IPv4-mapped IPv6 addresses (::ffff:x.x.x.x)
 	if ip4 := ip.To4(); ip4 != nil {
 		return isPrivateIPv4(ip4)
@@ -299,6 +302,10 @@ func isPrivateIPv4(ipv4 net.IP) bool {
 	}
 	// 192.168.0.0/16
 	if ipv4[0] == 192 && ipv4[1] == 168 {
+		return true
+	}
+	// 100.64.0.0/10 (Carrier-Grade NAT / Alibaba Cloud metadata 100.100.100.200)
+	if ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127 {
 		return true
 	}
 	// 169.254.0.0/16 (link-local)

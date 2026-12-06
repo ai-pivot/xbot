@@ -33,7 +33,7 @@ func NewWebFileSharer(provider web.OSSProvider, xbotHome string) tools.FileShare
 }
 
 func (s *webFileSharer) ShareFile(localPath string, displayName string) (string, error) {
-	data, err := os.ReadFile(localPath)
+	data, err := readFileWithLimit(localPath, maxLocalFileReadBytes)
 	if err != nil {
 		return "", fmt.Errorf("read file: %w", err)
 	}

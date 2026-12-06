@@ -81,7 +81,7 @@ type StdioPluginProcess struct {
 	muxMu          sync.Mutex
 	pending        *pendingCall   // at most one in-flight call (request-response protocol)
 	inboundHandler InboundHandler // called for inbound messages
-
+	onStop         func(err error)
 }
 
 // NewStdioRuntime creates a factory for gRPC plugin processes.
@@ -117,6 +117,13 @@ func (g *stdioPlugin) Activate(ctx PluginContext) error {
 	proc, err := startPluginProcess(g.manifest.Entry, g.manifest.Executable, g.manifest.Args, g.dir)
 	if err != nil {
 		return fmt.Errorf("start plugin process: %w", err)
+	}
+	if impl, ok := ctx.(*pluginContextImpl); ok && impl.pm != nil {
+		pm := impl.pm
+		pluginID := g.manifest.ID
+		proc.onStop = func(stopErr error) {
+			pm.markPluginError(pluginID, stopErr)
+		}
 	}
 	g.process = proc
 
@@ -474,6 +481,12 @@ func (p *StdioPluginProcess) Call(ctx context.Context, req *PluginRequest) (*Plu
 	if p == nil {
 		return nil, fmt.Errorf("plugin process not started")
 	}
+	var stopErr error
+	defer func() {
+		if stopErr != nil && p.onStop != nil {
+			p.onStop(stopErr)
+		}
+	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -500,11 +513,13 @@ func (p *StdioPluginProcess) Call(ctx context.Context, req *PluginRequest) (*Plu
 	case <-ctx.Done():
 		p.clearPending()
 		p.stopLocked()
-		return nil, ctx.Err()
+		stopErr = ctx.Err()
+		return nil, stopErr
 	case <-time.After(pluginCallTimeout):
 		p.clearPending()
 		p.stopLocked()
-		return nil, fmt.Errorf("plugin call timeout (%v)", pluginCallTimeout)
+		stopErr = fmt.Errorf("plugin call timeout (%v)", pluginCallTimeout)
+		return nil, stopErr
 	}
 }
 

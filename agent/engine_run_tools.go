@@ -569,6 +569,60 @@ func encodeFloat32B64(vals []float64) string {
 	return base64.StdEncoding.EncodeToString(buf)
 }
 
+// rlDumpFileMu serializes process-wide appends to XBOT_RL_DUMP files so
+// concurrent writes cannot interleave partial JSON lines (>PIPE_BUF).
+var rlDumpFileMu sync.Mutex
+
+// hasTransientReminder reports whether promptMessages differs from the
+// persisted s.messages slice because llmMessages attached a one-turn
+// <system-reminder> (either appended as a synthetic user message or merged
+// into the last user message).
+func hasTransientReminder(promptMessages, baseMessages []llm.ChatMessage) bool {
+	if len(promptMessages) != len(baseMessages) {
+		return true
+	}
+	if n := len(promptMessages); n > 0 && promptMessages[n-1].Content != baseMessages[n-1].Content {
+		return true
+	}
+	return false
+}
+
+// advanceRLTrace increments the RL trace index after compaction/truncation so
+// post-compaction iterations land in a fresh `-traceN` file with a full prompt
+// snapshot on its first line.
+func (s *runState) advanceRLTrace(ctx context.Context) {
+	if os.Getenv("XBOT_RL_DUMP") == "" {
+		return
+	}
+	if s.rlTraceIdx <= 0 {
+		s.rlTraceIdx = 1
+	}
+	s.rlTraceIdx++
+	s.rlDumpedMsgs = 0
+	s.rlPrevHadReminder = false
+	log.Ctx(ctx).WithField("trace", s.rlTraceIdx).Info("[RL] dump 切换到新 trace 文件")
+}
+
+// isMainRLDumpEligible reports whether this run should append to the
+// process-level XBOT_RL_DUMP file. SubAgents, internal compaction runs, and
+// synthetic LLM-error (reqerr) snapshots are excluded so main traces stay
+// strictly single-trajectory and uncorrupted.
+func (s *runState) isMainRLDumpEligible() bool {
+	if s.iterLLMFailed {
+		return false
+	}
+	if s.cfg.DisableSystemReminder {
+		return false
+	}
+	if s.cfg.RootSessionKey != "" {
+		return false
+	}
+	if s.cfg.AgentID != "" && s.cfg.AgentID != "main" {
+		return false
+	}
+	return true
+}
+
 // rlTracePath 由 XBOT_RL_DUMP 的基础路径派生出「一个 trace 一个文件」的路径：
 //
 //	/path/rl.jsonl + trace=1  →  /path/rl-trace1.jsonl
@@ -741,33 +795,6 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// logprob 的地方；DB 的 iteration_history 表没有该列，session 导出会丢。
 		// 设置 XBOT_RL_DUMP=<file> 后，每完成一轮就把该轮快照 append 成一行 JSON。
 		// 关闭时（默认）此分支不走，行为与改动前完全一致。
-		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" {
-			// 2026-12-04：**列式紧凑存储**。原实现直接 marshal 整个 IterationSnapshot，
-			// TokenLogprobs 是每 token 一个 dict（token/bytes/logprob/top_logprobs 四个
-			// key 重复），top32 还把每个候选的 token 文本一起写进去 —— 实测 8 个迭代
-			// 就 23.7 MB。训练只需要 token_id + logprob：id 由引擎直发（不可反推），
-			// 文本是给人看的。
-			prevDumped := 0
-			if s.rlDumpedTrace == s.rlTraceIdx {
-				prevDumped = s.rlDumpedMsgs
-			}
-			rec := buildRLDumpRecord(
-				snap, s.rlTraceIdx, s.iterPromptMessages, s.iterPromptTokenIDs,
-				prevDumped, s.iterFinishReason, 0,
-				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
-			)
-			if data, mErr := json.Marshal(rec); mErr == nil {
-				outPath := rlTracePath(rlPath, s.rlTraceIdx)
-				if f, fErr := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); fErr == nil {
-					_, _ = f.Write(append(data, '\n'))
-					_ = f.Close()
-					s.rlDumpedMsgs = len(s.iterPromptMessages)
-					s.rlDumpedTrace = s.rlTraceIdx
-				} else {
-					log.WithError(fErr).WithField("path", rlPath).Warn("[RL] open dump file failed")
-				}
-			}
-		}
 		// Freeze this iteration's SubAgent tree into the snapshot. Background
 		// subagents stop reporting into the LIVE progress once the run moves
 		// past this iteration (callback drop in execOneTool) — this frozen tree
@@ -776,6 +803,14 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			snap.SubAgents = convertCLISubAgentTree(s.subAgentNodes)
 		}
 		for j, t := range s.structuredProgress.CompletedTools {
+			// 2026-12-04 诊断：CompletedTools 里出现零值 ToolProgress（name/args 空）
+			// 会让 RL dump 的 tools 字段变成空壳 —— 这是「错误字段」，必须找到源头。
+			if t.Name == "" || t.Args == "" {
+				log.WithFields(log.Fields{
+					"idx": j, "name": t.Name, "args_len": len(t.Args),
+					"status": string(t.Status), "detail_len": len(t.Detail),
+				}).Warn("[TOOLPROBE] CompletedTools 零值条目（name/args 空）")
+			}
 			snap.Tools[j] = IterationToolSnapshot{
 				Name:           t.Name,
 				Label:          t.Label,
@@ -792,6 +827,58 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 				ProviderCallID: t.ProviderCallID,
 			}
 		}
+		// 2026-12-04 OOM 修复：逐 token logprob 已经写进 XBOT_RL_DUMP（上面那段），
+		// `iteration_history` 表也**没有这一列**，UI 不需要它 —— 但 iterationSnapshots
+		// 会把这个 snap 永久保存到 Run 结束。实测：max_tokens=131072 的长轮次单轮
+		// 数万 token × top32，每个 TokenCand 的 string 独立分配 ⇒ 单轮 300~600 MB，
+		// 80+ 轮累积到 **50 GB** 触发容器 cgroup OOM（dmesg: `anon-rss:50,133,192kB`
+		// 杀 xbot-cli，容器内存上限 48 GB）。这里落盘后立刻释放。
+		// 2026-12-04 修复：dump 必须在 snap.Tools 填充完成之后执行。
+		// 原顺序是 dump → 填充 Tools ⇒ RL dump 里的 tools 永远是零值（name/args 空），
+		// 这是「错误字段」，不是消费方该补的东西。
+		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" && s.isMainRLDumpEligible() {
+			// 2026-12-04：**列式紧凑存储**。原实现直接 marshal 整个 IterationSnapshot，
+			// TokenLogprobs 是每 token 一个 dict（token/bytes/logprob/top_logprobs 四个
+			// key 重复），top32 还把每个候选的 token 文本一起写进去 —— 实测 8 个迭代
+			// 就 23.7 MB。训练只需要 token_id + logprob：id 由引擎直发（不可反推），
+			// 文本是给人看的。
+			traceIdx := s.rlTraceIdx
+			if traceIdx <= 0 {
+				traceIdx = 1
+			}
+			prevDumped := 0
+			// 只有同一 trace 且上一轮不含瞬态 <system-reminder> 时才输出增量；
+			// 若上一轮含瞬态 reminder，本轮写一次完整 prompt_messages，防止
+			// 切片错位吞掉 assistant 消息或把瞬态 reminder 永久残留在重建上下文中。
+			if s.rlDumpedTrace == traceIdx && !s.rlPrevHadReminder {
+				prevDumped = s.rlDumpedMsgs
+			}
+			rec := buildRLDumpRecord(
+				snap, traceIdx, s.iterPromptMessages, s.iterPromptTokenIDs,
+				prevDumped, s.iterFinishReason, int64(s.cfg.MaxOutputTokens),
+				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
+			)
+			if data, mErr := json.Marshal(rec); mErr == nil {
+				outPath := rlTracePath(rlPath, traceIdx)
+				rlDumpFileMu.Lock()
+				f, fErr := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				if fErr == nil {
+					_, wErr := f.Write(append(data, '\n'))
+					cErr := f.Close()
+					if wErr == nil && cErr == nil {
+						s.rlDumpedMsgs = len(s.iterPromptMessages)
+						s.rlDumpedTrace = traceIdx
+						s.rlPrevHadReminder = s.iterHadReminder
+					} else {
+						log.WithError(wErr).WithField("path", outPath).Warn("[RL] write dump file failed")
+					}
+				} else {
+					log.WithError(fErr).WithField("path", outPath).Warn("[RL] open dump file failed")
+				}
+				rlDumpFileMu.Unlock()
+			}
+		}
+		snap.TokenLogprobs = nil
 		s.iterationSnapshots = append(s.iterationSnapshots, snap)
 		s.progressMu.Unlock()
 		if s.cfg.OnIterationSnapshot != nil {

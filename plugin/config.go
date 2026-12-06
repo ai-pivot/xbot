@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	log "xbot/logger"
@@ -85,6 +86,19 @@ func (s *PluginConfigStore) notifyChange(pluginID string, config map[string]any)
 	}
 }
 
+// validatePluginID ensures pluginID cannot perform path traversal when used
+// as a directory segment under $XBOT_HOME/plugins/<pluginID>.
+func validatePluginID(pluginID string) error {
+	if pluginID == "" || pluginID == "." || pluginID == ".." {
+		return fmt.Errorf("plugin config: invalid plugin ID %q", pluginID)
+	}
+	if strings.Contains(pluginID, "/") || strings.Contains(pluginID, "\\") ||
+		strings.Contains(pluginID, "..") || strings.ContainsRune(pluginID, 0) {
+		return fmt.Errorf("plugin config: invalid plugin ID %q", pluginID)
+	}
+	return nil
+}
+
 // configPath returns the path to the config file for a given plugin.
 func (s *PluginConfigStore) configPath(pluginID string) string {
 	return filepath.Join(s.xbotHome, "plugins", pluginID, "config.json")
@@ -93,6 +107,9 @@ func (s *PluginConfigStore) configPath(pluginID string) string {
 // Load loads the user configuration for the given plugin.
 // Returns an empty map if no config file exists.
 func (s *PluginConfigStore) Load(pluginID string) (map[string]any, error) {
+	if err := validatePluginID(pluginID); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	if cached, ok := s.cache[pluginID]; ok {
 		s.mu.RUnlock()
@@ -124,6 +141,9 @@ func (s *PluginConfigStore) Load(pluginID string) (map[string]any, error) {
 // Save persists the user configuration for the given plugin.
 // Creates parent directories if they don't exist.
 func (s *PluginConfigStore) Save(pluginID string, config map[string]any) error {
+	if err := validatePluginID(pluginID); err != nil {
+		return err
+	}
 	path := s.configPath(pluginID)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("plugin config: failed to create directory: %w", err)
@@ -158,6 +178,9 @@ func (s *PluginConfigStore) Save(pluginID string, config map[string]any) error {
 // Subscribers are notified AFTER the write lock is released — notifyChange
 // takes an RLock, and Go's sync.RWMutex deadlocks if a writer re-enters RLock.
 func (s *PluginConfigStore) Update(pluginID, key string, value any) error {
+	if err := validatePluginID(pluginID); err != nil {
+		return err
+	}
 	s.mu.Lock()
 
 	// Load current config from cache or disk

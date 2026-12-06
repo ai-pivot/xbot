@@ -989,9 +989,21 @@ func (f *FeishuChannel) ensureStreamCard(chatID string) (*feishuStreamCard, bool
 		return nil, false
 	}
 	f.streamCardsMu.Lock()
-	// Another goroutine may have created one meanwhile — keep the first.
+	// Another goroutine may have created one meanwhile — keep the first,
+	// and immediately clean up the duplicate card so the chat does not keep
+	// an orphaned "生成中…" streaming card for 10 minutes.
 	if existing, ok := f.streamCards[chatID]; ok {
 		f.streamCardsMu.Unlock()
+		if err := card.finalize(""); err != nil {
+			log.WithError(err).WithField("card_id", card.cardID).
+				Debug("Feishu: failed to finalize duplicate stream card")
+		}
+		if card.messageID != "" {
+			if err := f.deleteMessage(card.messageID); err != nil {
+				log.WithError(err).WithField("message_id", card.messageID).
+					Debug("Feishu: failed to delete duplicate stream card message")
+			}
+		}
 		return existing, true
 	}
 	f.streamCards[chatID] = card

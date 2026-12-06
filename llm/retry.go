@@ -79,17 +79,16 @@ func NewRetryLLM(inner LLM, cfg RetryConfig) *RetryLLM {
 
 // acquire 获取并发信号量，返回释放函数。
 // 如果 sem 为 nil（不限制并发），返回空操作函数。
-// 注意：返回的 release 函数仅在成功获取信号量后才执行释放，
-// 如果 ctx 已取消，返回空操作函数避免死锁。
-func (r *RetryLLM) acquire(ctx context.Context) func() {
+// 如果 ctx 在等待期间已取消/超时，返回 ctx.Err() 避免绕过并发控制继续发请求。
+func (r *RetryLLM) acquire(ctx context.Context) (func(), error) {
 	if r.sem == nil {
-		return func() {}
+		return func() {}, nil
 	}
 	select {
 	case r.sem <- struct{}{}:
-		return func() { <-r.sem }
+		return func() { <-r.sem }, nil
 	case <-ctx.Done():
-		return func() {} // ctx 已取消，返回空操作避免死锁
+		return func() {}, ctx.Err()
 	}
 }
 
@@ -195,6 +194,27 @@ func isRateLimitError(err error) bool {
 	return false
 }
 
+// ctxAwareTimer implements retry.Timer so backoff sleeps wake immediately when
+// the parent context is cancelled or expires, without short-circuiting attempt #1.
+type ctxAwareTimer struct {
+	ctx context.Context
+}
+
+func (t ctxAwareTimer) After(d time.Duration) <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	go func() {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case now := <-timer.C:
+			ch <- now
+		case <-t.ctx.Done():
+			ch <- time.Now()
+		}
+	}()
+	return ch
+}
+
 // retryOptions 构建通用重试选项
 func (r *RetryLLM) retryOptions(ctx context.Context, label string) []retry.Option {
 	return []retry.Option{
@@ -202,9 +222,14 @@ func (r *RetryLLM) retryOptions(ctx context.Context, label string) []retry.Optio
 		retry.Delay(r.config.Delay),
 		retry.MaxDelay(r.config.MaxDelay),
 		retry.DelayType(retry.CombineDelay(retry.BackOffDelay, retry.RandomDelay)),
-		// 不传 retry.Context(ctx) —— 超时后 ctx 已取消会导致 retry 框架跳过重试
-		// context.Canceled 由 IsRetryableError 处理（返回 false → 不重试）
-		retry.RetryIf(IsRetryableError),
+		retry.WithTimer(ctxAwareTimer{ctx: ctx}),
+		retry.RetryIf(func(err error) bool {
+			// 父 ctx 已取消或超时时停止后续重试，避免空转耗尽退避。
+			if ctx.Err() != nil {
+				return false
+			}
+			return IsRetryableError(err)
+		}),
 		retry.OnRetry(func(n uint, err error) {
 			log.Ctx(ctx).WithFields(log.Fields{
 				"attempt": n + 1,
@@ -266,7 +291,10 @@ func (r *RetryLLM) perAttemptCtx(parent context.Context) (context.Context, conte
 
 // Generate 生成 LLM 响应，失败时按配置重试
 func (r *RetryLLM) Generate(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string) (*LLMResponse, error) {
-	release := r.acquire(ctx)
+	release, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer release()
 	return retry.NewWithData[*LLMResponse](
 		r.retryOptions(ctx, "Retrying request")...,
@@ -291,7 +319,10 @@ func (r *RetryLLM) ListModels() []string {
 // Deprecated: 新代码应使用 GenerateStreamAndCollect，它重试整个 stream 周期
 // （连接+收集），而非仅重试连接建立。
 func (r *RetryLLM) GenerateStream(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string) (<-chan StreamEvent, error) {
-	release := r.acquire(ctx)
+	release, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer release()
 	streaming, ok := r.inner.(StreamingLLM)
 	if !ok {
@@ -312,7 +343,10 @@ func (r *RetryLLM) GenerateStream(ctx context.Context, model string, messages []
 // 重试过程中中间 attempt 的内容可能短暂出现在 UI 中，但最终只有成功 attempt
 // 的完整响应会被返回。
 func (r *RetryLLM) GenerateStreamAndCollect(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string, streamContentFn func(string), streamReasoningFn func(string), streamToolCallFn func([]ToolCallDelta), streamUsageFn func(*TokenUsage)) (*LLMResponse, error) {
-	release := r.acquire(ctx)
+	release, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
 	defer release()
 
 	streaming, ok := r.inner.(StreamingLLM)

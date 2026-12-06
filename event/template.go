@@ -78,10 +78,11 @@ func RenderMessage(tpl string, evt Event) string {
 	if result == "" {
 		return defaultMessage(data)
 	}
-	// Limit output size to prevent template-based DoS (e.g. deeply nested range loops).
-	const maxRenderLen = 4096
-	if len(result) > maxRenderLen {
-		result = result[:maxRenderLen] + "…(truncated)"
+	// Limit output size to prevent template-based DoS (e.g. deeply nested range loops),
+	// truncating on rune boundaries so multi-byte UTF-8 text is never split mid-rune.
+	const maxRenderRunes = 4096
+	if runes := []rune(result); len(runes) > maxRenderRunes {
+		result = string(runes[:maxRenderRunes]) + "…(truncated)"
 	}
 	return result
 }
@@ -91,7 +92,7 @@ func defaultMessage(data templateData) string {
 	return fmt.Sprintf("[Event: %s] %s", data.EventType, summary)
 }
 
-func summarizePayload(payload map[string]any, maxLen int) string {
+func summarizePayload(payload map[string]any, maxRunes int) string {
 	if len(payload) == 0 {
 		return "(empty payload)"
 	}
@@ -100,8 +101,8 @@ func summarizePayload(payload map[string]any, maxLen int) string {
 		return "(payload marshal error)"
 	}
 	s := string(b)
-	if len(s) > maxLen {
-		return s[:maxLen] + "..."
+	if runes := []rune(s); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
 	}
 	return s
 }

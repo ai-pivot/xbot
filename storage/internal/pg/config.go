@@ -2,7 +2,9 @@ package pg
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/jackc/pgx/v5"
@@ -536,15 +538,35 @@ func scanTriggers(rows pgxRows) ([]*event.Trigger, error) {
 
 // ── Sharing ──
 
+func newPGSharedArtifactToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate share token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 func (s *configStore) CreateSharedArtifact(a *sqlite.SharedArtifact) error {
 	ctx := context.Background()
 	if a.Token == "" {
-		a.Token = fmt.Sprintf("share_%d_%d", time.Now().UnixNano(), a.CreatedBy)
+		tok, err := newPGSharedArtifactToken()
+		if err != nil {
+			return err
+		}
+		a.Token = tok
+	}
+	var expiresAt any
+	if a.ExpiresAt != "" {
+		ts, err := time.Parse(time.RFC3339, a.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("invalid expires_at %q: %w", a.ExpiresAt, err)
+		}
+		expiresAt = ts
 	}
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO shared_artifacts (token, plugin_id, content_type, payload, title, created_at, created_by)
-		 VALUES ($1,$2,$3,$4,$5,now(),$6)`,
-		a.Token, a.PluginID, a.ContentType, a.Payload, a.Title, a.CreatedBy)
+		`INSERT INTO shared_artifacts (token, plugin_id, content_type, payload, title, created_at, created_by, expires_at)
+		 VALUES ($1,$2,$3,$4,$5,now(),$6,$7)`,
+		a.Token, a.PluginID, a.ContentType, a.Payload, a.Title, a.CreatedBy, expiresAt)
 	return err
 }
 

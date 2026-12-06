@@ -541,6 +541,12 @@ type WebChannel struct {
 	sessionsMu    sync.RWMutex
 	previewMu     sync.Mutex
 	previewGrants map[string]*previewGrant
+	loginRateMu   sync.Mutex
+	loginFailures map[string][]time.Time
+
+	// Per-session SSE heartbeat live broadcast deduplication
+	heartbeatLiveMu   sync.Mutex
+	heartbeatLiveLast map[string]time.Time
 
 	// store is the backend-agnostic storage layer (SQLite adapter or PG) — the
 	// single handle for user settings, tenants, sessions and web-user auth.
@@ -1062,11 +1068,11 @@ func (wc *WebChannel) Start() error {
 	wc.listener = ln
 
 	wc.server = &http.Server{
-		Addr:         addr,
-		Handler:      CompressionMiddleware(wc.requestTimingMiddleware(wc.securityHeadersMiddleware(mux))),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Addr:              addr,
+		Handler:           CompressionMiddleware(wc.requestTimingMiddleware(wc.securityHeadersMiddleware(mux))),
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	log.WithFields(log.Fields{
@@ -2028,7 +2034,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 			}
 			cancelMeta := map[string]string{bus.MetadataReplyPolicy: bus.ReplyPolicyOptional}
 			withPhysicalChannel(cancelMeta, c.isCLI)
-			wc.msgBus.Inbound <- bus.InboundMessage{
+			wc.sendWSInbound(c, bus.InboundMessage{
 				Channel:    msgChannel,
 				SenderID:   msgSenderID,
 				SenderName: msgSenderName,
@@ -2039,7 +2045,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 				From:       bus.NewIMAddress(msgChannel, msgSenderID),
 				Metadata:   cancelMeta,
-			}
+			})
 			continue
 		case protocol.MsgTypeRPC:
 			// CLI RemoteBackend RPC request — dispatch to server-side handler.
@@ -2220,7 +2226,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 
 			// History persistence is Agent-owned after session operation-gate
 			// admission. A transport must not pre-write queued messages.
-			wc.msgBus.Inbound <- bus.InboundMessage{
+			wc.sendWSInbound(c, bus.InboundMessage{
 				Channel:    msgChannel,
 				SenderID:   msgSenderID,
 				SenderName: msgSenderName,
@@ -2232,7 +2238,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 				From:       bus.NewIMAddress(msgChannel, msgSenderID),
 				Metadata:   metadata,
-			}
+			})
 		case protocol.MsgTypeAskUserResponse:
 			var resp protocol.AskUserResponse
 			if err := json.Unmarshal(raw, &resp); err != nil {
@@ -2261,7 +2267,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				// user's NEXT message.
 				cancelMeta := map[string]string{"ask_user_cancel": "true"}
 				withPhysicalChannel(cancelMeta, c.isCLI)
-				wc.msgBus.Inbound <- bus.InboundMessage{
+				wc.sendWSInbound(c, bus.InboundMessage{
 					Channel:    respChannel,
 					SenderID:   c.userID,
 					SenderName: username,
@@ -2272,7 +2278,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 					RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 					From:       bus.NewIMAddress(respChannel, c.userID),
 					Metadata:   cancelMeta,
-				}
+				})
 			} else {
 				// Format answers as indexed Q/A pairs
 				var parts []string
@@ -2282,7 +2288,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				content := strings.Join(parts, "\n\n")
 				answerMeta := map[string]string{"ask_user_answered": "true"}
 				withPhysicalChannel(answerMeta, c.isCLI)
-				wc.msgBus.Inbound <- bus.InboundMessage{
+				wc.sendWSInbound(c, bus.InboundMessage{
 					Channel:    respChannel,
 					SenderID:   c.userID,
 					SenderName: username,
@@ -2293,13 +2299,42 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 					RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 					From:       bus.NewIMAddress(respChannel, c.userID),
 					Metadata:   answerMeta,
-				}
+				})
 			}
 		default:
 			log.WithField("type", msg.Type).Debug("WS unknown message type")
 		}
 	}
 
+}
+
+const wsInboundSendTimeout = 5 * time.Second
+
+// sendWSInbound pushes a WebSocket-originated inbound message onto msgBus.Inbound
+// with client-disconnect, server-stop, and timeout guards so a full inbound bus
+// never wedges a WS readPump goroutine indefinitely.
+func (wc *WebChannel) sendWSInbound(c *Client, msg bus.InboundMessage) bool {
+	if wc.msgBus == nil {
+		return false
+	}
+	var clientDone <-chan struct{}
+	if c != nil {
+		clientDone = c.done
+	}
+	timer := time.NewTimer(wsInboundSendTimeout)
+	defer timer.Stop()
+	select {
+	case wc.msgBus.Inbound <- msg:
+		return true
+	case <-clientDone:
+		return false
+	case <-wc.stopCh:
+		return false
+	case <-timer.C:
+		log.WithFields(log.Fields{"channel": msg.Channel, "chat_id": msg.ChatID}).
+			Warn("Web WS: dropped inbound message (inbound bus full, timed out)")
+		return false
+	}
 }
 
 // clientRouteAccessChannel maps the remote CLI transport route back to the

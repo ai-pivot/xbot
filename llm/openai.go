@@ -1156,8 +1156,10 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 	// 连接上、限制整个流的时长）；用手动 cancel + timer，首帧到达由 processStream 解除。
 	firstCtx, cancelFirstChunk := context.WithCancel(ctx)
 	var firstChunkArrived atomic.Bool
+	var firstChunkTimedOut atomic.Bool
 	firstTimer := time.AfterFunc(firstChunkTimeout, func() {
 		if !firstChunkArrived.Load() {
+			firstChunkTimedOut.Store(true)
 			log.Ctx(ctx).WithFields(log.Fields{
 				"provider": "openai",
 				"timeout":  firstChunkTimeout.String(),
@@ -1169,7 +1171,13 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 
 	stream, err := o.newStreamingWithRetry(firstCtx, model, messages, tools, thinkingMode, opts)
 	if err != nil {
-		guard.firstChunkArrived() // 停 timer；cancelFirstChunk 释放 ctx 资源
+		guard.firstChunkArrived() // 停 timer
+		guard.cancel()            // 释放 child ctx 注册，避免泄漏
+		if firstChunkTimedOut.Load() && ctx.Err() == nil {
+			// 首帧超时由内部 cancelFirstChunk 触发，不能把 context.Canceled 冒泡给
+			// RetryLLM（IsRetryableError 会把 Canceled 当用户取消而跳过重试）。
+			return nil, fmt.Errorf("openai stream first chunk timeout after %s: %w", firstChunkTimeout, context.DeadlineExceeded)
+		}
 		return nil, fmt.Errorf("openai stream completion: %w", err)
 	}
 
@@ -1191,9 +1199,11 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
 	}
 	// 2026-12-04：请求引擎返回 prompt 的**真实 token id**（引擎侧 tokenize 结果）。
-	// RL/GRPO 训练拼 prompt 必须用它 —— 用 messages 重新 tokenize 一旦模板/特殊
-	// token 不一致，整条样本的 token 序列就错位。
-	opts = append(opts, option.WithJSONSet("return_prompt_token_ids", true))
+	// 仅在启用 RL 采集（logprobs / routed_experts / 显式开关）时发送，避免向
+	// 严格校验未知字段的 OpenAI / Azure / 代理端点发私有字段导致 HTTP 400。
+	if o.logprobs || o.returnRoutedExperts || strings.TrimSpace(os.Getenv("XBOT_LLM_PROMPT_TOKEN_IDS")) == "1" {
+		opts = append(opts, option.WithJSONSet("return_prompt_token_ids", true))
+	}
 	// 2026-12-02：SSE 必须禁用传输压缩。Go 的 http.Client 默认发
 	// `Accept-Encoding: gzip` 并**自动解压**，对 SSE 会引入缓冲/截断
 	// （实测：同一请求体，curl 收到 21 个 chunk 且末尾有 sglext，
@@ -1262,6 +1272,7 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 	var lastUsage *TokenUsage
 	var lastFinishReason FinishReason
 	var hasToolCalls bool // track if any tool call deltas were seen
+	toolCallArgs := make(map[int]*strings.Builder)
 	// hasContent / hasReasoning track whether the provider delivered anything
 	// USEFUL. A stream that yields zero chunks — or only empty deltas — is
 	// indistinguishable from a clean finish once the loop exits (issue #282:
@@ -1373,8 +1384,17 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 			// 注意：SDK 里 choice.Logprobs 是值类型（非指针），不能与 nil 比较。
 			if o.logprobs && len(choice.Logprobs.Content) > 0 {
 				for _, tl := range choice.Logprobs.Content {
+					// 2026-12-04 OOM 根因修复：`strings.Clone` 强制复制。
+					//
+					// openai-go 的 Token 字段是 gjson 解出来的，而 gjson 是**零拷贝**的
+					// （`Result.String()` 对 String 类型返回 `t.Str`，即原始 JSON 字节的
+					// 子串）。⇒ 一个几字节的 Token string 会让**整个 chunk 的原始 JSON**
+					// （单轮 logprobs top32 ≈ 200–320MB）无法释放。80 轮累计 ⇒ 24GB+，
+					// 撞容器 48GB 上限被 OOM kill（dmesg: anon-rss 50GB）。
+					// heap profile 实证：69.6% 落在 gjson.ParseBytes。
+					// Clone 之后每个 string 独立持有自己的副本，chunk raw 可正常回收。
 					ev := &TokenLogprob{
-						Token:   tl.Token,
+						Token:   strings.Clone(tl.Token),
 						Bytes:   tl.Bytes,
 						Logprob: tl.Logprob,
 					}
@@ -1391,8 +1411,10 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 					if n := len(tl.TopLogprobs); n > 0 {
 						ev.TopLogprobs = make([]TokenCand, 0, n)
 						for _, c := range tl.TopLogprobs {
+							// 同上：top_logprobs 的 Token 也是 gjson 子串引用，
+							// 必须 Clone，否则 32 个候选各钉住整个 chunk raw。
 							cand := TokenCand{
-								Token:   c.Token,
+								Token:   strings.Clone(c.Token),
 								Logprob: c.Logprob,
 							}
 							if f, ok := c.JSON.ExtraFields["token_id"]; ok {
@@ -1428,6 +1450,15 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 					}).Debug("[LLM] Tool call started")
 				}
 				hasToolCalls = true
+				if tc.Function.Arguments != "" {
+					idx := int(tc.Index)
+					b := toolCallArgs[idx]
+					if b == nil {
+						b = &strings.Builder{}
+						toolCallArgs[idx] = b
+					}
+					b.WriteString(tc.Function.Arguments)
+				}
 				select {
 				case eventChan <- StreamEvent{
 					Type: EventToolCall,
@@ -1520,12 +1551,20 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 	}
 
 	// Detect stream truncation: the HTTP connection was closed cleanly
-	// (stream.Err() == nil) but no finish_reason was ever received and no
-	// tool calls were seen. This happens when a proxy (xray, Cloudflare, etc.)
-	// silently closes the SSE connection mid-stream. Without this check, the
-	// truncated content is returned as a "successful" response, causing the
-	// caller to treat partial output as complete.
-	if lastFinishReason == "" && !hasToolCalls && chunkCount > 0 {
+	// (stream.Err() == nil) but no finish_reason was ever received.
+	// Also treat incomplete/invalid JSON tool call arguments as truncated when
+	// finish_reason is missing, so mid-tool-call disconnects trigger retry instead
+	// of delivering broken JSON to tool executors.
+	hasTruncatedToolCall := false
+	if hasToolCalls {
+		for _, b := range toolCallArgs {
+			if args := strings.TrimSpace(b.String()); args != "" && !json.Valid([]byte(args)) {
+				hasTruncatedToolCall = true
+				break
+			}
+		}
+	}
+	if lastFinishReason == "" && (!hasToolCalls || hasTruncatedToolCall) && chunkCount > 0 {
 		l.WithFields(log.Fields{
 			"provider":    "openai",
 			"model":       model,

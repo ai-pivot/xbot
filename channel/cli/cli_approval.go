@@ -24,22 +24,27 @@ func NewCLIApprovalHandler(program *tea.Program) *CLIApprovalHandler {
 
 // RequestApproval sends an approval request to the TUI and blocks until the user responds.
 func (h *CLIApprovalHandler) RequestApproval(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResult, error) {
+	if h == nil || h.program == nil {
+		return protocol.ApprovalResult{Approved: false}, fmt.Errorf("TUI program not initialized")
+	}
+
 	// Create a channel to receive the user's response
 	resultCh := make(chan protocol.ApprovalResult, 1)
 
 	// Send approval request to the TUI
-	if h.program != nil {
-		h.program.Send(approvalRequestMsg{
-			request:  req,
-			resultCh: resultCh,
-		})
-	}
+	h.program.Send(approvalRequestMsg{
+		request:  req,
+		resultCh: resultCh,
+	})
 
 	// Wait for user response or context cancellation
 	select {
 	case result := <-resultCh:
 		return result, nil
 	case <-ctx.Done():
+		// Dismiss the timed-out approval from the TUI so it does not remain as a
+		// zombie modal swallowing keys.
+		h.program.Send(approvalCancelMsg{resultCh: resultCh})
 		return protocol.ApprovalResult{Approved: false}, fmt.Errorf("approval request timed out")
 	}
 }
@@ -47,6 +52,11 @@ func (h *CLIApprovalHandler) RequestApproval(ctx context.Context, req protocol.A
 // approvalRequestMsg is a Tea message that triggers the approval dialog.
 type approvalRequestMsg struct {
 	request  protocol.ApprovalRequest
+	resultCh chan<- protocol.ApprovalResult
+}
+
+// approvalCancelMsg dismisses a timed-out or cancelled approval request.
+type approvalCancelMsg struct {
 	resultCh chan<- protocol.ApprovalResult
 }
 
@@ -96,32 +106,71 @@ func (m *cliModel) updateApprovalPanel(msg tea.KeyPressMsg) (bool, tea.Model, te
 		return true, m, nil
 	}
 
-	if msg.Code == 0 {
-		switch msg.String() {
-		case "y", "Y":
-			m.resolveApproval(true, "")
-			return true, m, nil
-		case "n", "N":
-			m.panelState.misc.approvalDenyMode = true
-			m.panelState.misc.approvalDenyTA.Focus()
-			m.rc.valid = false
-			return true, m, nil
-		}
+	// BubbleTea v2 sets msg.Code to the printable rune (not 0), so match
+	// msg.String() directly. approvalDenyMode is handled above and returns early,
+	// so typing 'y'/'n' in the deny reason input is never intercepted.
+	switch msg.String() {
+	case "y", "Y":
+		m.resolveApproval(true, "")
+		return true, m, nil
+	case "n", "N":
+		m.panelState.misc.approvalDenyMode = true
+		m.panelState.misc.approvalDenyTA.Focus()
+		m.rc.valid = false
+		return true, m, nil
 	}
 
 	return true, m, nil // swallow all keys in approval mode
 }
 
-// resolveApproval sends the result and closes the approval panel.
+// resolveApproval sends the result and advances to the next queued approval
+// (or closes the approval panel if the queue is empty).
 func (m *cliModel) resolveApproval(approved bool, denyReason string) {
-	if m.panelState.misc.approvalCh != nil {
-		m.panelState.misc.approvalCh <- protocol.ApprovalResult{Approved: approved, DenyReason: denyReason}
+	if ch := m.panelState.misc.approvalCh; ch != nil {
+		select {
+		case ch <- protocol.ApprovalResult{Approved: approved, DenyReason: denyReason}:
+		default:
+		}
 		m.panelState.misc.approvalCh = nil
 	}
+	m.advanceApprovalQueue()
+}
+
+// handleApprovalCancel removes a timed-out/cancelled approval request from
+// either the active modal or the FIFO queue without blocking.
+func (m *cliModel) handleApprovalCancel(msg approvalCancelMsg) {
+	if msg.resultCh == nil {
+		return
+	}
+	if m.panelState.misc.approvalCh == msg.resultCh {
+		m.panelState.misc.approvalCh = nil
+		m.advanceApprovalQueue()
+		return
+	}
+	if len(m.panelState.misc.approvalQueue) > 0 {
+		kept := m.panelState.misc.approvalQueue[:0]
+		for _, item := range m.panelState.misc.approvalQueue {
+			if item.resultCh != msg.resultCh {
+				kept = append(kept, item)
+			}
+		}
+		m.panelState.misc.approvalQueue = kept
+	}
+}
+
+func (m *cliModel) advanceApprovalQueue() {
 	m.panelState.misc.approvalReq = nil
 	m.panelState.misc.approvalCursor = 0
 	m.panelState.misc.approvalDenyMode = false
-	m.panelState.mode = ""
+	if len(m.panelState.misc.approvalQueue) > 0 {
+		next := m.panelState.misc.approvalQueue[0]
+		m.panelState.misc.approvalQueue = m.panelState.misc.approvalQueue[1:]
+		m.showApprovalRequest(next)
+		return
+	}
+	if m.panelState.mode == "approval" {
+		m.panelState.mode = ""
+	}
 	m.rc.valid = false
 }
 

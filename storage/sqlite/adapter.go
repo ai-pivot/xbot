@@ -347,7 +347,7 @@ func NewSQLiteConfigStore(db *DB) ConfigStore {
 		trigger:  NewTriggerService(db),
 		share:    NewShareService(db),
 		db:       db,
-		webAuth:  NewSQLiteWebAuthStoreFromConn(db.Conn()),
+		webAuth:  newSQLiteWebAuthStore(db),
 	}
 }
 
@@ -621,9 +621,15 @@ ON CONFLICT(id) DO UPDATE SET config = excluded.config, updated_at = excluded.up
 // The SQL is byte-for-byte the one previously inlined in channel/web/web_auth.go
 // (? placeholders, LastInsertId) — SQLite behaviour is unchanged.
 
-// sqliteWebAuthStore implements WebAuthStore on a raw SQLite connection.
+// sqliteWebAuthStore implements WebAuthStore backed by *DB (preferred, tracks
+// walguard pool swaps) or a raw *sql.DB (tests).
 type sqliteWebAuthStore struct {
+	db   *DB
 	conn *sql.DB
+}
+
+func newSQLiteWebAuthStore(db *DB) WebAuthStore {
+	return &sqliteWebAuthStore{db: db, conn: db.Conn()}
 }
 
 // NewSQLiteWebAuthStoreFromConn wraps an already-open SQLite connection as a
@@ -633,8 +639,27 @@ func NewSQLiteWebAuthStoreFromConn(conn *sql.DB) WebAuthStore {
 	return &sqliteWebAuthStore{conn: conn}
 }
 
+func (s *sqliteWebAuthStore) activeConn() *sql.DB {
+	if s.db != nil {
+		if c := s.db.Conn(); c != nil {
+			return c
+		}
+	}
+	return s.conn
+}
+
+func (s *sqliteWebAuthStore) writeLock() func() {
+	if s.db != nil {
+		mu := s.db.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
+}
+
 func (s *sqliteWebAuthStore) CreateWebUser(username, hashedPassword string) (int64, error) {
-	res, err := s.conn.Exec(
+	defer s.writeLock()()
+	res, err := s.activeConn().Exec(
 		"INSERT INTO web_users (username, password) VALUES (?, ?)",
 		username, hashedPassword,
 	)
@@ -648,7 +673,7 @@ func (s *sqliteWebAuthStore) CreateWebUser(username, hashedPassword string) (int
 func (s *sqliteWebAuthStore) GetWebUserForLogin(username string) (int64, string, error) {
 	var id int64
 	var hashed string
-	err := s.conn.QueryRow(
+	err := s.activeConn().QueryRow(
 		"SELECT id, password FROM web_users WHERE username = ?", username,
 	).Scan(&id, &hashed)
 	if err != nil {
@@ -658,7 +683,7 @@ func (s *sqliteWebAuthStore) GetWebUserForLogin(username string) (int64, string,
 }
 
 func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
-	rows, err := s.conn.Query("SELECT id, username, created_at FROM web_users ORDER BY id")
+	rows, err := s.activeConn().Query("SELECT id, username, created_at FROM web_users ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -679,7 +704,8 @@ func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
 }
 
 func (s *sqliteWebAuthStore) DeleteWebUser(username string) error {
-	res, err := s.conn.Exec("DELETE FROM web_users WHERE username = ?", username)
+	defer s.writeLock()()
+	res, err := s.activeConn().Exec("DELETE FROM web_users WHERE username = ?", username)
 	if err != nil {
 		return err
 	}
@@ -692,7 +718,7 @@ func (s *sqliteWebAuthStore) DeleteWebUser(username string) error {
 
 func (s *sqliteWebAuthStore) CountWebUsers() (int, error) {
 	var n int
-	if err := s.conn.QueryRow("SELECT COUNT(*) FROM web_users").Scan(&n); err != nil {
+	if err := s.activeConn().QueryRow("SELECT COUNT(*) FROM web_users").Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -821,8 +847,8 @@ func NewSQLiteStorage(
 		trigger:   NewTriggerService(mainDB),
 		oauth:     &sqliteOAuthTokenStore{db: mainDB},
 		agents:    newSQLiteInteractiveAgentStore(mainDB),
-		groups:    &sqliteGroupStore{GroupService: NewGroupService(mainDB.Conn())},
-		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndex(mainDB.Conn())},
+		groups:    &sqliteGroupStore{GroupService: NewGroupServiceFromDB(mainDB)},
+		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndexFromDB(mainDB)},
 		runners:   newSQLiteRunnerStore(mainDB),
 		sessionFn: sessionFactory,
 		closeFn:   close,
@@ -882,7 +908,7 @@ type sqliteInteractiveAgentStore struct {
 }
 
 func newSQLiteInteractiveAgentStore(db *DB) InteractiveAgentStore {
-	return &sqliteInteractiveAgentStore{NewInteractiveAgentService(db.Conn())}
+	return &sqliteInteractiveAgentStore{NewInteractiveAgentServiceFromDB(db)}
 }
 
 var _ InteractiveAgentStore = (*sqliteInteractiveAgentStore)(nil)

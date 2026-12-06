@@ -58,8 +58,7 @@ const sessionSchemaVersion = 6
 // sessionSchema 是会话库的完整 DDL（主库 schema 的子集，FK 省略）。
 // 与 schema.go 的 session_messages/iteration_history 列定义保持逐列一致——
 // 惰性迁移用 INSERT INTO ... SELECT * 按列位复制，两边列序必须相同。
-// （var 而非 const：版本号经 fmt.Sprintf 注入，schema_version_test 守护一致性。）
-var sessionSchema = fmt.Sprintf(`
+var sessionSchema = `
 CREATE TABLE IF NOT EXISTS session_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id INTEGER NOT NULL,
@@ -140,13 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_iter_history_turn_iter ON iteration_history(tenan
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
 );
--- 版本表是**单行哨兵**（主库同语义：一行 = 当前版本）。旧的
--- INSERT OR REPLACE 只在主键冲突时替换 —— 版本从 1 升到 2 会留下两行
--- （{1,2}），SELECT version ... LIMIT 1 就可能读到陈旧值。先清空再写入，
--- 保证升级后读到的永远是当前版本（幂等：重复打开结果一致）。
-DELETE FROM schema_version;
-INSERT INTO schema_version (version) VALUES (%d);
-`, sessionSchemaVersion)
+`
 
 // OpenSessionDB 打开（或创建）一个会话库。连接设置与主库 Open 相同（WAL +
 // busy_timeout + foreign_keys），但连接池按会话库的访问模式调优：
@@ -202,20 +195,21 @@ type sharedConn struct {
 // acquireSharedConn returns the process-wide connection pool for path, creating
 // it on first use. Every successful call must be paired with releaseSharedConn.
 func acquireSharedConn(path string, maxIdleConns int, maxIdleTime time.Duration) (*connHolder, error) {
+	key := normalizeDBPath(path)
 	sharedConns.mu.Lock()
 	defer sharedConns.mu.Unlock()
-	if e, ok := sharedConns.m[path]; ok {
+	if e, ok := sharedConns.m[key]; ok {
 		e.refs++
 		return e.holder, nil
 	}
-	conn, err := openRawConn(path, maxIdleConns, maxIdleTime)
+	conn, err := openRawConn(key, maxIdleConns, maxIdleTime)
 	if err != nil {
 		return nil, err
 	}
 	// 记录刚打开的 -wal/-shm 身份：WAL 守卫据此判断「路径上还是不是我那个文件」。
-	walID, shmID := captureWALIdentity(path)
+	walID, shmID := captureWALIdentity(key)
 	h := &connHolder{db: conn, walID: walID, shmID: shmID, maxIdle: maxIdleConns, maxIdleTime: maxIdleTime}
-	sharedConns.m[path] = &sharedConn{holder: h, refs: 1}
+	sharedConns.m[key] = &sharedConn{holder: h, refs: 1}
 	startWALGuard()
 	return h, nil
 }
@@ -223,19 +217,20 @@ func acquireSharedConn(path string, maxIdleConns int, maxIdleTime time.Duration)
 // releaseSharedConn drops one reference; the underlying pool is closed only when
 // the last holder releases it. Returns the Close error of that final close.
 func releaseSharedConn(path string) error {
+	key := normalizeDBPath(path)
 	sharedConns.mu.Lock()
 	defer sharedConns.mu.Unlock()
-	e, ok := sharedConns.m[path]
+	e, ok := sharedConns.m[key]
 	if !ok {
 		return nil
 	}
 	e.refs--
 	if e.refs > 0 {
-		log.WithFields(log.Fields{"path": path, "refs": e.refs}).
+		log.WithFields(log.Fields{"path": key, "refs": e.refs}).
 			Debug("Database connection still referenced elsewhere; not closing the pool")
 		return nil
 	}
-	delete(sharedConns.m, path)
+	delete(sharedConns.m, key)
 	// 释放 holder 的 pinned 守护连接（2026-11-09）：它与池同生命周期，
 	// 不在这里关就会在 DB.Close 后继续持有 -wal/-shm inode ⇒ fd 泄漏
 	// （walguard 测试逐条检查进程级 fd，残留会导致后续用例误判）。
@@ -258,9 +253,10 @@ func releaseSharedConn(path string) error {
 // Used by tests, by the WAL sidecar guard (RemoveWALSidecars) and by shutdown
 // diagnostics.
 func sharedConnRefs(path string) int {
+	key := normalizeDBPath(path)
 	sharedConns.mu.Lock()
 	defer sharedConns.mu.Unlock()
-	if e, ok := sharedConns.m[path]; ok {
+	if e, ok := sharedConns.m[key]; ok {
 		return e.refs
 	}
 	return 0
@@ -296,6 +292,13 @@ func openRawConn(path string, maxIdleConns int, maxIdleTime time.Duration) (*sql
 	maxOpen := 4
 	if maxIdleConns > 1 {
 		maxOpen = maxIdleConns * 8
+	}
+	if path == ":memory:" {
+		// Each connection to ":memory:" opens an independent private in-memory DB.
+		// Keep the pool at 1 connection so concurrent queries never land on a
+		// second empty in-memory database.
+		maxOpen = 1
+		maxIdleConns = 1
 	}
 	conn.SetMaxOpenConns(maxOpen)
 	conn.SetMaxIdleConns(maxIdleConns)
@@ -414,18 +417,42 @@ func enablePersistWAL(conn *sql.DB) {
 // 会话库版本独立（sessionSchemaVersion），不做迁移链——schema 变更时 bump
 // 版本号 + 在此处按版本升级（会话库小，迁移代价低）。
 func (db *DB) initSessionSchema() error {
-	if _, err := db.Conn().Exec(sessionSchema); err != nil {
+	conn := db.Conn()
+
+	// Fast-path for already up-to-date (and potentially read-only) session DBs:
+	// only perform DDL and schema_version writes when core tables are missing or
+	// the recorded version is behind sessionSchemaVersion.
+	var smTable, ihTable string
+	smErr := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='session_messages'").Scan(&smTable)
+	ihErr := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='iteration_history'").Scan(&ihTable)
+	if smErr == nil && ihErr == nil {
+		var curVer int
+		if verErr := conn.QueryRow("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").Scan(&curVer); verErr == nil && curVer >= sessionSchemaVersion {
+			// Best-effort lookup index backfill (same contract as main DB: warns on
+			// read-only DBs, never blocks opening, never touches schema_version).
+			if err := ensureSessionMessagesLookupIndexes(conn); err != nil {
+				log.WithError(err).Warn("ensure session_messages lookup indexes (session db) failed; history reads may stay slow")
+			}
+			return nil
+		}
+	}
+
+	mu := db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
+	if _, err := conn.Exec(sessionSchema); err != nil {
 		return fmt.Errorf("create session schema: %w", err)
 	}
 	// v3: session_messages 新增 iteration 列（合成工具对归属迭代，427ea14d）。
 	// sessionSchema 用 CREATE TABLE IF NOT EXISTS——对已存在的表是 no-op，
 	// 旧库（v2 及更早）缺列需幂等 ALTER TABLE 补上（columnExists 守卫）。
-	exists, err := columnExists(db.Conn(), "session_messages", "iteration")
+	exists, err := columnExists(conn, "session_messages", "iteration")
 	if err != nil {
 		return fmt.Errorf("check session_messages.iteration: %w", err)
 	}
 	if !exists {
-		if _, err := db.Conn().Exec("ALTER TABLE session_messages ADD COLUMN iteration INTEGER NOT NULL DEFAULT 0"); err != nil {
+		if _, err := conn.Exec("ALTER TABLE session_messages ADD COLUMN iteration INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return fmt.Errorf("add session_messages.iteration: %w", err)
 		}
 	}
@@ -437,17 +464,17 @@ func (db *DB) initSessionSchema() error {
 		{"sender_id", "ALTER TABLE session_messages ADD COLUMN sender_id TEXT NOT NULL DEFAULT ''"},
 		{"sender_name", "ALTER TABLE session_messages ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''"},
 	} {
-		ok, err := columnExists(db.Conn(), "session_messages", c.name)
+		ok, err := columnExists(conn, "session_messages", c.name)
 		if err != nil {
 			return fmt.Errorf("check session_messages.%s: %w", c.name, err)
 		}
 		if !ok {
-			if _, err := db.Conn().Exec(c.ddl); err != nil {
+			if _, err := conn.Exec(c.ddl); err != nil {
 				return fmt.Errorf("add session_messages.%s: %w", c.name, err)
 			}
 		}
 	}
-	if _, err := db.Conn().Exec(`CREATE INDEX IF NOT EXISTS ix_sm_group_cursor ON session_messages(group_id, id DESC)`); err != nil {
+	if _, err := conn.Exec(`CREATE INDEX IF NOT EXISTS ix_sm_group_cursor ON session_messages(group_id, id DESC)`); err != nil {
 		return fmt.Errorf("create ix_sm_group_cursor: %w", err)
 	}
 	// v5: 结构化消息列。与 v3/v4 同策略：旧库逐列幂等补齐（新库由上面的
@@ -463,32 +490,32 @@ func (db *DB) initSessionSchema() error {
 		{"answered", "ALTER TABLE session_messages ADD COLUMN answered INTEGER NOT NULL DEFAULT 0"},
 		{"cancelled", "ALTER TABLE session_messages ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0"},
 	} {
-		ok, err := columnExists(db.Conn(), "session_messages", c.name)
+		ok, err := columnExists(conn, "session_messages", c.name)
 		if err != nil {
 			return fmt.Errorf("check session_messages.%s: %w", c.name, err)
 		}
 		if !ok {
-			if _, err := db.Conn().Exec(c.ddl); err != nil {
+			if _, err := conn.Exec(c.ddl); err != nil {
 				return fmt.Errorf("add session_messages.%s: %w", c.name, err)
 			}
 		}
 	}
 	// 幂等索引：同一会话 + 同一业务键只有一行。空键不参与（否则第二条空键
 	// 消息会被误判为重复）。
-	if _, err := db.Conn().Exec(`
+	if _, err := conn.Exec(`
 		CREATE UNIQUE INDEX IF NOT EXISTS ux_sm_chat_idem
 		    ON session_messages(chat_id, idempotency_key)
 		    WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''`); err != nil {
 		return fmt.Errorf("create ux_sm_chat_idem: %w", err)
 	}
 	// 收件箱：未回答的 ask_user（kind, answered 前缀直接命中）。
-	if _, err := db.Conn().Exec(`
+	if _, err := conn.Exec(`
 		CREATE INDEX IF NOT EXISTS ix_sm_kind_answered
 		    ON session_messages(kind, answered)`); err != nil {
 		return fmt.Errorf("create ix_sm_kind_answered: %w", err)
 	}
 	// 线程视图：同一 correlation_id 的完整链路。
-	if _, err := db.Conn().Exec(`
+	if _, err := conn.Exec(`
 		CREATE INDEX IF NOT EXISTS ix_sm_correlation
 		    ON session_messages(correlation_id)`); err != nil {
 		return fmt.Errorf("create ix_sm_correlation: %w", err)
@@ -503,8 +530,12 @@ func (db *DB) initSessionSchema() error {
 	// 失败只告警不阻断：与主库同口径（db.go ensureAdditiveTables 的调用点）。
 	// 索引是优化不是可用性前提 —— 只读库（backup 副本 / mode=ro / 无 DDL 权限）
 	// 上 CREATE INDEX 必然失败，但库本身必须仍能打开。
-	if err := ensureSessionMessagesLookupIndexes(db.Conn()); err != nil {
+	if err := ensureSessionMessagesLookupIndexes(conn); err != nil {
 		log.WithError(err).Warn("ensure session_messages lookup indexes (session db) failed; history reads may stay slow")
+	}
+	// 版本表是**单行哨兵**（主库同语义：一行 = 当前版本）。只在表不存在或版本落后时写入。
+	if _, err := conn.Exec("DELETE FROM schema_version; INSERT INTO schema_version (version) VALUES (?)", sessionSchemaVersion); err != nil {
+		return fmt.Errorf("update session schema_version: %w", err)
 	}
 	return nil
 }
@@ -571,6 +602,10 @@ func sanitizePathSegment(s string, maxRunes int) string {
 // rows, and the next migration re-copies from EMPTY = permanent data loss.
 // Flag-first + crash in between leaves only harmless stale main-DB rows.
 func (db *DB) CopyTenantDataFromMainDB(mainDBPath string, tenantID int64) error {
+	mu := db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	ctx := context.Background()
 	pinned, err := db.Conn().Conn(ctx)
 	if err != nil {

@@ -58,6 +58,9 @@ func (s *ShareService) Create(a *SharedArtifact) error {
 	if a.CreatedAt == "" {
 		a.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	_, err := s.db.Conn().Exec(`
 		INSERT INTO shared_artifacts
 			(token, plugin_id, content_type, payload, title, created_at, created_by, expires_at, revoked_at)
@@ -102,6 +105,9 @@ func (s *ShareService) Get(token string) (*SharedArtifact, error) {
 // revoke another's share; revoking an already-revoked/unknown token is a no-op
 // from the caller's perspective (returns ErrSharedArtifactNotFound).
 func (s *ShareService) Revoke(token string, createdBy int64) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	res, err := s.db.Conn().Exec(`
 		UPDATE shared_artifacts SET revoked_at = ?
 		WHERE token = ? AND created_by = ? AND revoked_at = ''

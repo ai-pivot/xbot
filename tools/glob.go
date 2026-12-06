@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	stdpath "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -137,6 +138,16 @@ func (t *GlobTool) executeInSandbox(ctx *ToolContext, pattern, path string) (*To
 		searchDir = searchDir + "/" + searchBase
 	}
 
+	// Validate searchDir stays within sandboxBase (prevent ".." traversal in pattern or path)
+	if sandboxBase != "" {
+		cleanBase := stdpath.Clean(filepath.ToSlash(sandboxBase))
+		cleanSearch := stdpath.Clean(filepath.ToSlash(searchDir))
+		if cleanSearch != cleanBase && !strings.HasPrefix(cleanSearch, cleanBase+"/") {
+			return nil, fmt.Errorf("glob pattern escapes workspace: %s", pattern)
+		}
+		searchDir = cleanSearch
+	}
+
 	// 构建 find 命令（对 searchDir 做 shellEscape 防注入）
 	escapedDir := shellEscape(searchDir)
 	findCmd := fmt.Sprintf(
@@ -232,7 +243,7 @@ func (t *GlobTool) executeLocal(ctx *ToolContext, pattern, path string) (*ToolRe
 	resultCh := make(chan searchResult, 1)
 
 	go func() {
-		m, e := t.doLocalGlob(searchCtx, baseDir, pattern)
+		m, e := t.doLocalGlob(searchCtx, ctx, baseDir, pattern)
 		resultCh <- searchResult{m, e, searchCtx.Err() == nil}
 	}()
 
@@ -320,9 +331,10 @@ func (t *GlobTool) executeLocal(ctx *ToolContext, pattern, path string) (*ToolRe
 }
 
 // doLocalGlob 在本地文件系统执行实际的 pattern 匹配。
-func (t *GlobTool) doLocalGlob(ctx context.Context, baseDir, pattern string) ([]string, error) {
+func (t *GlobTool) doLocalGlob(ctx context.Context, toolCtx *ToolContext, baseDir, pattern string) ([]string, error) {
 	var matches []string
 	seen := make(map[string]bool)
+	scoped := toolCtx != nil && !isUnrestricted(toolCtx) && (toolCtx.WorkspaceRoot != "" || toolCtx.WorkingDir != "" || len(toolCtx.ReadOnlyRoots) > 0 || toolCtx.SandboxEnabled)
 
 	// Expand brace patterns (e.g., "*.{go,ts}" → ["*.go", "*.ts"]) before matching,
 	// since neither filepath.Glob nor matchDoublestar support brace expansion.
@@ -332,6 +344,11 @@ func (t *GlobTool) doLocalGlob(ctx context.Context, baseDir, pattern string) ([]
 		// Check context before each pattern (Ctrl+C / timeout)
 		if cerr := ctx.Err(); cerr != nil {
 			break
+		}
+		if scoped {
+			if err := validateScopedGlobPattern(toolCtx, baseDir, bp); err != nil {
+				return nil, err
+			}
 		}
 		var bpMatches []string
 		var err error
@@ -348,6 +365,11 @@ func (t *GlobTool) doLocalGlob(ctx context.Context, baseDir, pattern string) ([]
 			}
 		}
 		for _, m := range bpMatches {
+			if scoped {
+				if _, rerr := ResolveReadPath(toolCtx, m); rerr != nil {
+					continue
+				}
+			}
 			if !seen[m] {
 				seen[m] = true
 				matches = append(matches, m)
@@ -357,6 +379,27 @@ func (t *GlobTool) doLocalGlob(ctx context.Context, baseDir, pattern string) ([]
 
 	slices.Sort(matches)
 	return matches, nil
+}
+
+// validateScopedGlobPattern ensures a glob pattern cannot escape the allowed workspace/roots via "..".
+func validateScopedGlobPattern(toolCtx *ToolContext, baseDir, bp string) error {
+	if filepath.IsAbs(bp) {
+		if _, err := ResolveReadPath(toolCtx, bp); err != nil {
+			return fmt.Errorf("glob pattern escapes workspace: %s", bp)
+		}
+		return nil
+	}
+	norm := filepath.ToSlash(bp)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			cleaned := filepath.Clean(filepath.Join(baseDir, bp))
+			if _, err := ResolveReadPath(toolCtx, cleaned); err != nil {
+				return fmt.Errorf("glob pattern escapes workspace: %s", bp)
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // globWithDoublestar handles glob patterns containing ** for recursive directory matching.

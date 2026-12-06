@@ -67,8 +67,18 @@ func LocalUploadRefPath(ref string) (string, bool) {
 	if !strings.HasPrefix(clean, "uploads/") && !strings.HasPrefix(clean, "agent/") {
 		return "", false
 	}
-	file := filepath.Join(localUploadRoot(), filepath.FromSlash(clean))
+	uploadRoot := localUploadRoot()
+	file := filepath.Join(uploadRoot, filepath.FromSlash(clean))
 	if st, err := os.Stat(file); err != nil || st.IsDir() {
+		return "", false
+	}
+	// Verify symlinks do not escape the upload root.
+	realRoot, err := filepath.EvalSymlinks(uploadRoot)
+	if err != nil {
+		return "", false
+	}
+	realFile, err := filepath.EvalSymlinks(file)
+	if err != nil || !isWithinRoot(realFile, realRoot) {
 		return "", false
 	}
 	return file, true

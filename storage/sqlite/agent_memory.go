@@ -29,6 +29,17 @@ type AgentMemoryService struct {
 	conn *sql.DB
 }
 
+// writeLock acquires the shared DB write mutex when backed by *DB.
+// Returns a no-op unlock function for raw-*sql.DB test instances.
+func (s *AgentMemoryService) writeLock() func() {
+	if s.db != nil {
+		mu := s.db.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
+}
+
 // connOrPool 返回当前应使用的连接池：优先跟随 *DB 的活池（可被 walguard 换池），
 // 退化到构造时传入的裸连接（测试路径）。
 func (s *AgentMemoryService) connOrPool() *sql.DB {
@@ -135,7 +146,7 @@ CREATE TRIGGER IF NOT EXISTS xbot_ltm_ad AFTER DELETE ON xbot_long_term_memories
     INSERT INTO xbot_long_term_memories_fts(xbot_long_term_memories_fts, rowid, content, keywords, tags, search_text)
     VALUES('delete', old.id, old.content, old.keywords, old.tags, old.search_text);
 END;
-CREATE TRIGGER IF NOT EXISTS xbot_ltm_au AFTER UPDATE ON xbot_long_term_memories BEGIN
+CREATE TRIGGER IF NOT EXISTS xbot_ltm_au AFTER UPDATE OF content, keywords, tags, search_text ON xbot_long_term_memories BEGIN
     INSERT INTO xbot_long_term_memories_fts(xbot_long_term_memories_fts, rowid, content, keywords, tags, search_text)
     VALUES('delete', old.id, old.content, old.keywords, old.tags, old.search_text);
     INSERT INTO xbot_long_term_memories_fts(rowid, content, keywords, tags, search_text)
@@ -182,6 +193,24 @@ func (s *AgentMemoryService) EnsureAgentMemorySchema(ctx context.Context) error 
 			}
 		}
 	}
+	// Migrate legacy xbot_ltm_au trigger (fired on every UPDATE including
+	// touch/decay metadata writes) to column-scoped AFTER UPDATE OF.
+	var trigSQL string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='xbot_ltm_au'`,
+	).Scan(&trigSQL); err == nil && !strings.Contains(strings.ToUpper(trigSQL), "UPDATE OF") {
+		if _, err := conn.ExecContext(ctx, `
+DROP TRIGGER IF EXISTS xbot_ltm_au;
+CREATE TRIGGER xbot_ltm_au AFTER UPDATE OF content, keywords, tags, search_text ON xbot_long_term_memories BEGIN
+    INSERT INTO xbot_long_term_memories_fts(xbot_long_term_memories_fts, rowid, content, keywords, tags, search_text)
+    VALUES('delete', old.id, old.content, old.keywords, old.tags, old.search_text);
+    INSERT INTO xbot_long_term_memories_fts(rowid, content, keywords, tags, search_text)
+    VALUES (new.id, new.content, new.keywords, new.tags, new.search_text);
+END;
+`); err != nil {
+			return fmt.Errorf("upgrade xbot_ltm_au trigger: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -209,6 +238,7 @@ func (s *AgentMemoryService) columnExists(ctx context.Context, conn *sql.DB, tab
 // ── Short-term memories ──
 
 func (s *AgentMemoryService) AddAgentShortTermMemory(ctx context.Context, mem agentmem.ShortTermMemory) (int64, error) {
+	defer s.writeLock()()
 	res, err := s.connOrPool().ExecContext(ctx, `
 		INSERT INTO xbot_short_term_memories (user_id, tenant_id, session_id, summary, key_topics)
 		VALUES (?, ?, ?, ?, ?)
@@ -262,6 +292,7 @@ func (s *AgentMemoryService) EvictAgentShortTermMemories(ctx context.Context, us
 	if keep <= 0 {
 		keep = 5
 	}
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx, `
 		DELETE FROM xbot_short_term_memories
 		WHERE id NOT IN (
@@ -290,6 +321,7 @@ func (s *AgentMemoryService) AddAgentLongTermMemory(ctx context.Context, mem age
 	if scope == "" {
 		scope = "global"
 	}
+	defer s.writeLock()()
 	res, err := s.connOrPool().ExecContext(ctx, `
 		INSERT INTO xbot_long_term_memories
 			(user_id, tenant_id, type, content, keywords, tags, source_session, importance, search_text, scope)
@@ -427,27 +459,31 @@ func (s *AgentMemoryService) SupersedeAgentLongTerm(ctx context.Context, q agent
 	if len(q.Terms) == 0 {
 		return nil, nil
 	}
+	defer s.writeLock()()
 	conn := s.connOrPool()
-	rows, err := conn.QueryContext(ctx, `
-		SELECT ltm.id FROM xbot_long_term_memories_fts fts
-		JOIN xbot_long_term_memories ltm ON ltm.id = fts.rowid
-		WHERE ltm.user_id = ? AND ltm.scope = 'global' AND ltm.superseded_by IS NULL
-		  AND ltm.id < ?
-		  AND xbot_long_term_memories_fts MATCH ?
-		  AND bm25(xbot_long_term_memories_fts) < ?
-	`, q.UserID, newID, ftsQuery(q.Terms, agentmem.JoinAll), dedupBM25Threshold)
-	if err != nil {
-		return nil, fmt.Errorf("find stale agent long-term memories: %w", err)
-	}
-	var stale []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err == nil {
-			stale = append(stale, id)
+	stale, err := func() ([]int64, error) {
+		rows, err := conn.QueryContext(ctx, `
+			SELECT ltm.id FROM xbot_long_term_memories_fts fts
+			JOIN xbot_long_term_memories ltm ON ltm.id = fts.rowid
+			WHERE ltm.user_id = ? AND ltm.scope = 'global' AND ltm.superseded_by IS NULL
+			  AND ltm.id < ?
+			  AND xbot_long_term_memories_fts MATCH ?
+			  AND bm25(xbot_long_term_memories_fts) < ?
+		`, q.UserID, newID, ftsQuery(q.Terms, agentmem.JoinAll), dedupBM25Threshold)
+		if err != nil {
+			return nil, fmt.Errorf("find stale agent long-term memories: %w", err)
 		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		return ids, rows.Err()
+	}()
+	if err != nil {
 		return nil, err
 	}
 	var superseded []int64
@@ -507,6 +543,7 @@ func (s *AgentMemoryService) GetAgentLongTermMemory(ctx context.Context, userID,
 }
 
 func (s *AgentMemoryService) UpdateAgentLongTermMemory(ctx context.Context, mem agentmem.LongTermMemory) error {
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx, `
 		UPDATE xbot_long_term_memories
 		SET content = ?, keywords = ?, tags = ?, importance = ?, search_text = ?,
@@ -520,6 +557,7 @@ func (s *AgentMemoryService) UpdateAgentLongTermMemory(ctx context.Context, mem 
 }
 
 func (s *AgentMemoryService) DeleteAgentLongTermMemory(ctx context.Context, userID, tenantID, id int64) error {
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx,
 		`DELETE FROM xbot_long_term_memories WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
@@ -529,6 +567,7 @@ func (s *AgentMemoryService) DeleteAgentLongTermMemory(ctx context.Context, user
 }
 
 func (s *AgentMemoryService) TouchAgentLongTermMemory(ctx context.Context, id int64) error {
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx, `
 		UPDATE xbot_long_term_memories
 		SET access_count = access_count + 1, last_accessed_at = CURRENT_TIMESTAMP
@@ -538,12 +577,13 @@ func (s *AgentMemoryService) TouchAgentLongTermMemory(ctx context.Context, id in
 }
 
 func (s *AgentMemoryService) DecayAgentLongTerm(ctx context.Context, userID, tenantID int64, halfLifeDays, forgetThreshold float64) error {
+	defer s.writeLock()()
 	conn := s.connOrPool()
 	if _, err := conn.ExecContext(ctx, `
 		UPDATE xbot_long_term_memories
 		SET heat_score = importance *
 		    exp(-(julianday('now') - julianday(last_accessed_at)) / ?) *
-		    log(1 + access_count)
+		    log(2 + access_count)
 		WHERE user_id = ?
 	`, halfLifeDays, userID); err != nil {
 		return fmt.Errorf("decay agent long-term heat: %w", err)
@@ -561,6 +601,7 @@ func (s *AgentMemoryService) PruneAgentLongTerm(ctx context.Context, userID, ten
 	if maxEntries <= 0 {
 		return nil
 	}
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx, `
 		DELETE FROM xbot_long_term_memories
 		WHERE user_id = ? AND id NOT IN (
@@ -590,6 +631,7 @@ func (s *AgentMemoryService) ListAgentLongTermMissingSearchText(ctx context.Cont
 }
 
 func (s *AgentMemoryService) SetAgentLongTermSearchText(ctx context.Context, id int64, searchText string) error {
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx,
 		`UPDATE xbot_long_term_memories SET search_text = ? WHERE id = ?`, searchText, id)
 	return err
@@ -620,6 +662,7 @@ func (s *AgentMemoryService) AddAgentLongTermMemoryWithSupersede(ctx context.Con
 	if scope == "" {
 		scope = "global"
 	}
+	defer s.writeLock()()
 	tx, err := s.connOrPool().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, nil, fmt.Errorf("begin agent memory tx: %w", err)
@@ -642,36 +685,40 @@ func (s *AgentMemoryService) AddAgentLongTermMemoryWithSupersede(ctx context.Con
 
 	var superseded []int64
 	if scope == "global" && len(terms) > 0 {
-		rows, qerr := tx.QueryContext(ctx, `
-			SELECT ltm.id FROM xbot_long_term_memories_fts fts
-			JOIN xbot_long_term_memories ltm ON ltm.id = fts.rowid
-			WHERE ltm.user_id = ? AND ltm.scope = 'global' AND ltm.superseded_by IS NULL
-			  AND ltm.id < ?
-			  AND xbot_long_term_memories_fts MATCH ?
-			  AND bm25(xbot_long_term_memories_fts) < ?
-		`, mem.UserID, id, ftsQuery(terms, agentmem.JoinAll), dedupBM25Threshold)
-		if qerr == nil {
-			var stale []int64
+		stale := func() []int64 {
+			rows, qerr := tx.QueryContext(ctx, `
+				SELECT ltm.id FROM xbot_long_term_memories_fts fts
+				JOIN xbot_long_term_memories ltm ON ltm.id = fts.rowid
+				WHERE ltm.user_id = ? AND ltm.scope = 'global' AND ltm.superseded_by IS NULL
+				  AND ltm.id < ?
+				  AND xbot_long_term_memories_fts MATCH ?
+				  AND bm25(xbot_long_term_memories_fts) < ?
+			`, mem.UserID, id, ftsQuery(terms, agentmem.JoinAll), dedupBM25Threshold)
+			if qerr != nil {
+				return nil
+			}
+			defer rows.Close()
+			var ids []int64
 			for rows.Next() {
 				var staleID int64
 				if err := rows.Scan(&staleID); err == nil {
-					stale = append(stale, staleID)
+					ids = append(ids, staleID)
 				}
 			}
-			rows.Close()
-			for _, staleID := range stale {
-				// superseded_by IS NULL guard: two concurrent writers must not
-				// overwrite an already-superseded row.
-				r, uerr := tx.ExecContext(ctx, `
-					UPDATE xbot_long_term_memories
-					SET superseded_by = ?, updated_at = CURRENT_TIMESTAMP
-					WHERE id = ? AND superseded_by IS NULL`, id, staleID)
-				if uerr != nil {
-					continue
-				}
-				if n, _ := r.RowsAffected(); n > 0 {
-					superseded = append(superseded, staleID)
-				}
+			return ids
+		}()
+		for _, staleID := range stale {
+			// superseded_by IS NULL guard: two concurrent writers must not
+			// overwrite an already-superseded row.
+			r, uerr := tx.ExecContext(ctx, `
+				UPDATE xbot_long_term_memories
+				SET superseded_by = ?, updated_at = CURRENT_TIMESTAMP
+				WHERE id = ? AND superseded_by IS NULL`, id, staleID)
+			if uerr != nil {
+				continue
+			}
+			if n, _ := r.RowsAffected(); n > 0 {
+				superseded = append(superseded, staleID)
 			}
 		}
 	}
@@ -684,6 +731,7 @@ func (s *AgentMemoryService) AddAgentLongTermMemoryWithSupersede(ctx context.Con
 
 // SetAgentLongTermFilePath records the Markdown mirror path.
 func (s *AgentMemoryService) SetAgentLongTermFilePath(ctx context.Context, id int64, filePath string) error {
+	defer s.writeLock()()
 	_, err := s.connOrPool().ExecContext(ctx,
 		`UPDATE xbot_long_term_memories SET file_path = ? WHERE id = ?`, filePath, id)
 	return err

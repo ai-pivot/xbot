@@ -844,6 +844,7 @@ type runnerPanelState struct {
 type miscPanelState struct {
 	approvalReq       *protocol.ApprovalRequest
 	approvalCh        chan<- protocol.ApprovalResult
+	approvalQueue     []approvalRequestMsg
 	approvalCursor    int
 	approvalDenyTA    textinput.Model
 	approvalDenyMode  bool

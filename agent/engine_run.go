@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,6 +155,15 @@ type runState struct {
 	// 当前 trace 号。用于把 prompt 写成「首行全量 + 后续增量」，避免 O(n²) 体积。
 	rlDumpedMsgs  int
 	rlDumpedTrace int
+	// iterHadReminder / rlPrevHadReminder 追踪本轮/上一轮 prompt 是否携带瞬态
+	// <system-reminder>（只活一轮，未持久化进 s.messages）。若上一轮带了瞬态
+	// reminder，本轮写一次完整 prompt_messages，避免按索引切片吞掉 assistant 消息
+	// 或把过期 reminder 永久留在训练侧重建上下文中。
+	iterHadReminder   bool
+	rlPrevHadReminder bool
+	// iterLLMFailed 标记本轮 LLM 调用失败（仅用于前端展示 reqerr 假工具），
+	// 不写入 RL dump，也不推进 rlDumpedMsgs。
+	iterLLMFailed bool
 
 	// Progress
 	progressLines      []string
@@ -248,6 +256,7 @@ func newRunState(cfg RunConfig) *runState {
 		initialMsgCount:          len(messages),
 		persistence:              NewPersistenceBridgeWithTurnID(cfg.Session, len(messages), cfg.TurnID),
 		tokenTracker:             NewTokenTracker(cfg.LastPromptTokens, cfg.LastCompletionTokens),
+		rlTraceIdx:               1,
 		loopDetectionEnabled:     cfg.IterationLoopDetection,
 		toolCallID:               cfg.ToolCallID,
 	}
@@ -387,7 +396,9 @@ func (s *runState) cleanupTodos() {
 		// post-cleanup todo list (possibly empty). Previously the todos were
 		// refreshed only when len(todos) > 0, so a clear left stale todos in
 		// the snapshot and the frontend never learned the list was emptied.
+		s.progressMu.Lock()
 		s.refreshStructuredTodos()
+		s.progressMu.Unlock()
 	}
 }
 
@@ -444,7 +455,6 @@ func (s *runState) recordMetrics() {
 	if s.cfg.RecordUserTokenUsage != nil && s.cfg.SenderID != "" {
 		s.cfg.RecordUserTokenUsage(s.cfg.SenderID, s.cfg.Model, s.localInputTokens, s.localOutputTokens, s.localCachedTokens, 1, s.localLLMCalls)
 	}
-	GlobalMetrics.ClearRecallTracking()
 }
 
 // accumulateCompressUsage adds compression LLM token usage to the local counters
@@ -492,14 +502,21 @@ func (s *runState) notifyProgress(extra string) {
 	}
 	lines := make([]string, len(s.progressLines))
 	copy(lines, s.progressLines)
+	// Consume one-shot compression warning inside progressMu to avoid racing
+	// with concurrent tool goroutines / background subagent callbacks.
+	compressWarning := s.compressWarning
+	s.compressWarning = ""
+	thinking := ""
+	if s.structuredProgress != nil {
+		thinking = s.structuredProgress.Content
+	}
 	s.progressMu.Unlock()
 	if extra != "" {
 		lines = append(lines, extra)
 	}
 	// Append one-shot compression warning (set by aggressiveTruncate path).
-	if s.compressWarning != "" {
-		lines = append(lines, "> "+s.compressWarning)
-		s.compressWarning = ""
+	if compressWarning != "" {
+		lines = append(lines, "> "+compressWarning)
 	}
 	var flatLines []string
 	for _, line := range lines {
@@ -519,10 +536,6 @@ func (s *runState) notifyProgress(extra string) {
 		if i < len(flatLines)-1 {
 			buf.WriteByte('\n')
 		}
-	}
-	thinking := ""
-	if s.structuredProgress != nil {
-		thinking = s.structuredProgress.Content
 	}
 	if s.cfg.ProgressNotifier != nil {
 		s.cfg.ProgressNotifier([]string{buf.String()}, thinking)
@@ -551,8 +564,10 @@ func (s *runState) setupRetryNotify(ctx context.Context) context.Context {
 			return
 		}
 		reason := summarizeRetryError(err)
+		s.progressMu.Lock()
 		s.progressLines = append(s.progressLines,
 			fmt.Sprintf("> ⚠️ LLM 请求失败 (%s)，重试中 %d/%d ...", reason, attempt, max))
+		s.progressMu.Unlock()
 		s.notifyProgress("")
 	})
 }
@@ -656,6 +671,8 @@ func (s *runState) beginIteration(i int) {
 	s.iterPromptMessages = nil
 	s.iterPromptTokenIDs = nil
 	s.iterFinishReason = ""
+	s.iterHadReminder = false
+	s.iterLLMFailed = false
 	// refreshStructuredTodos writes structuredProgress.Todos/Goal — same
 	// race window as above (called under progressMu; the function itself
 	// never takes progressMu, so no re-entrancy).
@@ -943,6 +960,7 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 	// RL dump 自包含：记下本轮实际发送的 prompt（见 iterPromptMessages 注释）。
 	// 拷贝一层：s.messages 之后还会 append（工具结果），共享底层数组会让快照漂移。
 	s.iterPromptMessages = append([]llm.ChatMessage(nil), promptMessages...)
+	s.iterHadReminder = hasTransientReminder(promptMessages, s.messages)
 	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, promptMessages, toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
 
 	s.localLLMCalls++
@@ -1044,7 +1062,9 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx context.Context, toolDefs []llm.ToolDefinition, iteration int) (*llm.LLMResponse, error) {
 	log.Ctx(ctx).WithError(fmt.Errorf("input too long")).Warn("Input too long for LLM, forcing context compression and retrying")
 	if s.autoNotify {
+		s.progressMu.Lock()
 		s.progressLines = append(s.progressLines, "> ⚠️ 输入超限，正在强制压缩上下文...")
+		s.progressMu.Unlock()
 		s.notifyProgress("")
 	}
 
@@ -1082,10 +1102,13 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		// 而 ApplyCompress 是 fail-closed（失败时不安装压缩视图，s.messages 仍是原上下文）。
 		// 降级路径：先用确定性截断（无 LLM 调用）兜底，再重试本次请求；只有连截断都
 		// 不可行（消息太少/无 system）时才把错误交给上层 —— 此时确实无路可走。
+		s.progressMu.Lock()
 		s.compressWarning = "⚠️ 输入超限但压缩失败，已改为截断旧消息后重试：" + compressErr.Error()
+		s.progressMu.Unlock()
 		if !s.aggressiveTruncate(ctx) {
 			return nil, compressErr
 		}
+		s.advanceRLTrace(ctx)
 		if s.structuredProgress != nil {
 			s.progressMu.Lock()
 			s.structuredProgress.Phase = PhaseThinking
@@ -1100,6 +1123,7 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		}
 	} else {
 		s.messages = pipelineResult.NewMessages
+		s.advanceRLTrace(ctx)
 		// Update token estimate so CLI shows reduced context immediately. Use the
 		// FULL message estimate (system + summary + tail), NOT the summary-only
 		// CompressedTokens — same ruler as runCompression's post-compress check.
@@ -1140,9 +1164,22 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		s.cfg.ResetStreamTiming()
 	}
 
-	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, s.llmMessages(iteration), toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
+	promptMessages := s.llmMessages(iteration)
+	s.iterPromptMessages = append([]llm.ChatMessage(nil), promptMessages...)
+	s.iterHadReminder = hasTransientReminder(promptMessages, s.messages)
+	s.iterPromptTokenIDs = nil
+	s.iterFinishReason = ""
+	s.iterTokenLogprobs = nil
+	s.iterRoutedExperts = ""
+	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, promptMessages, toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
 	s.localLLMCalls++
 	if response != nil {
+		if len(response.PromptTokenIDs) > 0 {
+			s.iterPromptTokenIDs = response.PromptTokenIDs
+		}
+		if response.FinishReason != "" {
+			s.iterFinishReason = string(response.FinishReason)
+		}
 		// 2026-12-02：累积本次 LLM 调用的逐 token logprob（GRPO/RL 用）。
 		// 无条件累积：logprob 不依赖 Usage 是否有值（流被取消时 Usage 为 0 但概率仍有效）。
 		if len(response.TokenLogprobs) > 0 {
@@ -1245,6 +1282,8 @@ func (s *runState) handleLLMError(ctx context.Context, err error, partialResp *l
 		})
 		s.progressMu.Unlock()
 		// Snapshot this iteration (writes to iteration_history + s.iterationSnapshots).
+		// Mark iterLLMFailed so the synthetic reqerr snapshot is never dumped to RL traces.
+		s.iterLLMFailed = true
 		s.snapshotCompletedIteration(iteration)
 		// Notify progress so the frontend sees the reqerr tool.
 		s.notifyProgress("")
@@ -1347,7 +1386,9 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 						"turn_id":   s.cfg.TurnID,
 						"msg_count": len(s.messages),
 					}).Warn("forced compression after context_window_exceeded failed — falling back to aggressive truncation")
+					s.progressMu.Lock()
 					s.compressWarning = "⚠️ 强制压缩失败，已改为截断旧消息兜底：" + err.Error()
+					s.progressMu.Unlock()
 					forcedCompressErr = err
 					s.notifyProgress("")
 				}
@@ -1355,6 +1396,7 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 
 			// Phase 2: Aggressive truncation — keep system messages + last N messages
 			if truncated := s.aggressiveTruncate(ctx); truncated {
+				s.advanceRLTrace(ctx)
 				log.Ctx(ctx).WithFields(log.Fields{
 					"new_msg_count": len(s.messages),
 				}).Warn("Applied aggressive truncation after compression retries exhausted, retrying")
@@ -1515,9 +1557,16 @@ func (s *runState) recordAssistantMsg(ctx context.Context, response *llm.LLMResp
 		// 消息一起回传（下一迭代 / 下一轮都要原样重放）。
 		ReasoningItems: response.ReasoningItems,
 		ToolCalls:      response.ToolCalls,
-		// 2026-12-02：逐 token logprob 快照（GRPO/RL 训练的 old_logprobs）。
-		// 仅在 llm.logprobs 开启时非空；关闭时为 nil，不影响上下文构造。
-		TokenLogprobs: response.TokenLogprobs,
+		// 2026-12-04 OOM 修复（pprof 实证：doExportSession cum=4.62GB / 4.64GB 全在
+		// json.Marshal → bytes.growSlice，来源是 s.messages 里每条 assistant 都挂着
+		// 该轮完整的逐 token × top32 logprob，80 轮累计约 4.6GB）：这份数据在
+		// recordAssistantMsg 之前就已经被 append 进 s.iterTokenLogprobs，并且由
+		// buildRLDumpRecord 逐轮写进 rl-trace*.jsonl 了 —— 留在 s.messages 里
+		// 只是纯冗余常驻，随轮次线性增长直到导出/进程退出时一次性序列化爆内存。
+		// agent 内部读 logprob 只走 iterTokenLogprobs / snap.TokenLogprobs，
+		// ChatMessage.TokenLogprobs 的唯一消费方是 session 导出（见下方 doExportSession
+		// 也会再清一次做双保险）。
+		TokenLogprobs: nil,
 		TurnID:        s.cfg.TurnID,
 	}
 	s.messages = s.syncMessages(append(s.messages, assistantMsg))
@@ -1593,12 +1642,11 @@ func loopSignature(content string, toolCalls []llm.ToolCall) string {
 // Called after detecting a config set session_name tool call — once the agent
 // has renamed the session, the hint is stale and should not influence later iterations.
 func (s *runState) stripRenameHints() {
-	const marker = "⚠️ 当前会话名"
 	for i := range s.messages {
 		if s.messages[i].Role != "user" {
 			continue
 		}
-		if !strings.Contains(s.messages[i].Content, marker) {
+		if !strings.Contains(s.messages[i].Content, "当前会话名") {
 			continue
 		}
 		s.messages[i].Content = stripRenameHint(s.messages[i].Content)
@@ -1606,11 +1654,26 @@ func (s *runState) stripRenameHints() {
 }
 
 // stripRenameHint removes the rename hint block from a user message content.
-// The hint is appended by UserMessageMiddleware and looks like:
-//
-//	\n⚠️ 当前会话名 "Agent-xxx" 是自动生成的。你必须先...
-//	config(action="set", key="session_name", value="xxx")\n
+// Supports both the legacy format (`\n⚠️ 当前会话名 ...`) and the current
+// `<system-reminder>\n当前会话名 ... </system-reminder>` format emitted by
+// UserMessageMiddleware.
 func stripRenameHint(content string) string {
+	// Current XML format: <system-reminder>\n当前会话名 ... </system-reminder>
+	const xmlStart = "<system-reminder>\n当前会话名"
+	if idx := strings.Index(content, xmlStart); idx >= 0 {
+		const xmlEnd = "</system-reminder>"
+		if end := strings.Index(content[idx:], xmlEnd); end >= 0 {
+			before := strings.TrimRight(content[:idx], " \t\n")
+			after := strings.TrimLeft(content[idx+end+len(xmlEnd):], " \t\n")
+			if before == "" {
+				return after
+			}
+			if after == "" {
+				return before
+			}
+			return before + "\n\n" + after
+		}
+	}
 	const marker = "\n⚠️ 当前会话名"
 	idx := strings.Index(content, marker)
 	if idx < 0 {
@@ -2099,13 +2162,8 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 	}).Info("Auto context compaction completed")
 
 	// 2026-12-04：压缩后 token 序列断代 ⇒ RL dump 切到下一个 trace 文件
-	// （「一个 trace 一个文件」）。trace 号从 1 起，首轮之前就是 1。
-	if os.Getenv("XBOT_RL_DUMP") != "" {
-		s.rlTraceIdx++
-		// 新 trace 的首行必须是完整 prompt 快照 —— 重置增量游标。
-		s.rlDumpedMsgs = 0
-		log.Ctx(ctx).WithField("trace", s.rlTraceIdx).Info("[RL] dump 切换到新 trace 文件")
-	}
+	// （「一个 trace 一个文件」）。trace 号从 1 起，首次压缩后切到 2。
+	s.advanceRLTrace(ctx)
 
 	GlobalMetrics.CompressEvents.Add(1)
 	GlobalMetrics.CompressTokensIn.Add(int64(oldTokenCount))

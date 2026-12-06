@@ -212,7 +212,12 @@ function SourcedUI({ src, widgetId, className }: SandboxedUIProps) {
   useEffect(() => {
     const iframe = iframeRef.current
     if (!iframe) return
-    const doc = iframe.contentDocument
+    let doc: Document | null = null
+    try {
+      doc = iframe.contentDocument
+    } catch {
+      return
+    }
     if (!doc?.body) return
     const measure = () => {
       const h = doc.body.scrollHeight
@@ -231,7 +236,7 @@ function SourcedUI({ src, widgetId, className }: SandboxedUIProps) {
       src={src}
       className={`w-full rounded-lg border border-slate-200 ${className ?? ''}`}
       style={{ height: height > 0 ? `${height}px` : '320px', backgroundColor: '#fff' }}
-      sandbox="allow-scripts allow-same-origin"
+      sandbox="allow-scripts"
       title={`plugin-ui-${widgetId ?? 'widget'}`}
     />
   )

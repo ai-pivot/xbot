@@ -345,12 +345,13 @@ func (s *agentMemoryStore) TouchAgentLongTermMemory(ctx context.Context, id int6
 }
 
 func (s *agentMemoryStore) DecayAgentLongTerm(ctx context.Context, userID, tenantID int64, halfLifeDays, forgetThreshold float64) error {
-	// Same formula as SQLite: heat = importance * exp(-days/halfLife) * log(1+access)
+	// Same formula as SQLite: heat = importance * exp(-days/halfLife) * ln(2+access)
+	// Using 2+access_count ensures never-accessed rows (access_count=0) keep a positive factor.
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE xbot_long_term_memories
 		SET heat_score = importance *
 		    exp(-(EXTRACT(EPOCH FROM (now() - last_accessed_at)) / 86400.0) / $1) *
-		    ln(1 + access_count)
+		    ln(2 + access_count)
 		WHERE user_id = $2`, halfLifeDays, userID); err != nil {
 		return fmt.Errorf("decay agent long-term heat: %w", err)
 	}

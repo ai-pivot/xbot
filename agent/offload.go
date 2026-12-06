@@ -465,44 +465,71 @@ func resolveReadPathToHost(readPath, workspaceRoot, sandboxWorkDir string) strin
 // Uses sandbox.ReadFile in remote mode, os.ReadFile in local mode.
 func (s *OffloadStore) InvalidateStaleReads(ctx context.Context, sessionKey, workspaceRoot, sandboxWorkDir string, userID string) []string {
 	idx := s.getOrCreateIndex(sessionKey)
-	idx.mu.Lock()
 
-	var newlyStale []string
-
-	for i := range idx.entries {
-		e := &idx.entries[i]
-		// Only check Read offloads that are not already stale
+	// Snapshot candidate entries under RLock so slow disk/remote-RPC reads
+	// never block concurrent MaybeOffload / Recall calls on this session.
+	type readCheck struct {
+		id          string
+		readPath    string
+		contentHash string
+	}
+	idx.mu.RLock()
+	candidates := make([]readCheck, 0, len(idx.entries))
+	for _, e := range idx.entries {
 		if e.ToolName != "Read" || e.Stale || e.ContentHash == "" || e.ReadPath == "" {
 			continue
 		}
+		candidates = append(candidates, readCheck{
+			id:          e.ID,
+			readPath:    e.ReadPath,
+			contentHash: e.ContentHash,
+		})
+	}
+	idx.mu.RUnlock()
 
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	staleIDs := make(map[string]bool)
+	for _, c := range candidates {
 		var currentData []byte
 		var err error
 
 		if s.sandbox != nil {
 			// Remote mode: read via sandbox (user's machine)
-			currentData, err = s.sandbox.ReadFile(ctx, e.ReadPath, userID)
+			currentData, err = s.sandbox.ReadFile(ctx, c.readPath, userID)
 		} else {
 			// Local mode: resolve to host path and read directly
-			resolvedPath := resolveReadPathToHost(e.ReadPath, workspaceRoot, sandboxWorkDir)
+			resolvedPath := resolveReadPathToHost(c.readPath, workspaceRoot, sandboxWorkDir)
 			currentData, err = os.ReadFile(resolvedPath)
 		}
 		if err != nil {
 			if os.IsNotExist(err) {
-				e.Stale = true
-				newlyStale = append(newlyStale, e.ID)
+				staleIDs[c.id] = true
 			}
 			continue
 		}
 
 		currentHash := fmt.Sprintf("%x", sha256.Sum256(currentData))
-		if currentHash != e.ContentHash {
+		if currentHash != c.contentHash {
+			staleIDs[c.id] = true
+		}
+	}
+
+	if len(staleIDs) == 0 {
+		return nil
+	}
+
+	var newlyStale []string
+	idx.mu.Lock()
+	for i := range idx.entries {
+		e := &idx.entries[i]
+		if staleIDs[e.ID] && !e.Stale {
 			e.Stale = true
 			newlyStale = append(newlyStale, e.ID)
 		}
 	}
-
-	// Release lock before persisting (persistIndex acquires RLock internally)
 	sessionDir := s.getSessionDir(sessionKey)
 	idx.mu.Unlock()
 

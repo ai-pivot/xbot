@@ -619,17 +619,24 @@ func boolToInt(b bool) int {
 var (
 	viewportLinesOffset            uintptr
 	viewportLongestLineWidthOffset uintptr
+	viewportDirectAccessOK         bool
 )
 
 func init() {
-	// Compute field offsets via reflect at init time.
-	// This avoids hardcoding offsets that would break if viewport.Model changes.
+	// Compute field offsets via reflect at init time and verify both presence
+	// and exact Go types. If upstream viewport.Model renames or changes these
+	// unexported fields, viewportDirectAccessOK stays false and callers fall
+	// back safely to the official SetContentLines / View API instead of writing
+	// at offset 0 via unsafe.Pointer.
 	t := reflect.TypeOf(viewport.Model{})
-	if f, ok := t.FieldByName("lines"); ok {
-		viewportLinesOffset = f.Offset
-	}
-	if f, ok := t.FieldByName("longestLineWidth"); ok {
-		viewportLongestLineWidthOffset = f.Offset
+	fLines, okLines := t.FieldByName("lines")
+	fWidth, okWidth := t.FieldByName("longestLineWidth")
+	if okLines && okWidth &&
+		fLines.Type == reflect.TypeOf([]string(nil)) &&
+		fWidth.Type == reflect.TypeOf(int(0)) {
+		viewportLinesOffset = fLines.Offset
+		viewportLongestLineWidthOffset = fWidth.Offset
+		viewportDirectAccessOK = true
 	}
 }
 
@@ -644,6 +651,10 @@ func init() {
 // been split and wrapped), so we skip the ContainsAny scan that was eating
 // another ~13% CPU.
 func viewportSetLinesBypassMaxWidth(vp *viewport.Model, lines []string, maxW int) {
+	if !viewportDirectAccessOK {
+		vp.SetContentLines(lines)
+		return
+	}
 	// Normalize empty content
 	if len(lines) == 1 && len(lines[0]) == 0 {
 		setViewportLines(vp, nil)
@@ -660,18 +671,28 @@ func viewportSetLinesBypassMaxWidth(vp *viewport.Model, lines []string, maxW int
 
 // setViewportLines sets the unexported 'lines' field of viewport.Model.
 func setViewportLines(vp *viewport.Model, lines []string) {
+	if !viewportDirectAccessOK {
+		vp.SetContentLines(lines)
+		return
+	}
 	ptr := (*[]string)(unsafe.Pointer(uintptr(unsafe.Pointer(vp)) + viewportLinesOffset))
 	*ptr = lines
 }
 
 // setViewportLongestLineWidth sets the unexported 'longestLineWidth' field.
 func setViewportLongestLineWidth(vp *viewport.Model, w int) {
+	if !viewportDirectAccessOK {
+		return
+	}
 	ptr := (*int)(unsafe.Pointer(uintptr(unsafe.Pointer(vp)) + viewportLongestLineWidthOffset))
 	*ptr = w
 }
 
 // getViewportLines reads the unexported 'lines' field of viewport.Model.
 func getViewportLines(vp *viewport.Model) []string {
+	if !viewportDirectAccessOK {
+		return strings.Split(vp.View(), "\n")
+	}
 	ptr := (*[]string)(unsafe.Pointer(uintptr(unsafe.Pointer(vp)) + viewportLinesOffset))
 	return *ptr
 }
@@ -692,6 +713,9 @@ func getViewportLines(vp *viewport.Model) []string {
 // word-wrap entirely. Measured: 15-20x faster, 100x fewer allocations.
 func (m *cliModel) renderViewportFast() string {
 	vp := &m.viewport
+	if !viewportDirectAccessOK {
+		return vp.View()
+	}
 	height := vp.Height()
 	width := vp.Width()
 	if width == 0 || height == 0 {

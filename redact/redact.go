@@ -45,7 +45,18 @@ var kvRe = regexp.MustCompile(`(?i)("?[A-Za-z0-9_-]*(?:api[_-]?key|apikey|secret
 // 区分，因此要求 -/-- 前缀）。与 feishu_redact.go 的 redactFlagRe 一致。
 var flagRe = regexp.MustCompile(`(?i)((?:--?)[A-Za-z0-9_-]*(?:api[_-]?key|apikey|secret|token|passwd|password|pwd|credential|access[-_]?key(?:id)?|private[-_]?key|client[_-]?secret)[A-Za-z0-9_-]*)(\s+)("[^"]*"|'[^']*'|[^\s,;&}\]"'\\]+)`)
 
-// bearerRe 匹配 Bearer 头。阈值按本单规格取 20（feishu 是 10）。
+// authHeaderRe 匹配 Authorization / Proxy-Authorization 头中的 scheme + credential，
+// 保留 scheme（Basic / Bearer / Token / ApiKey / Digest），仅打码 credential 部分。
+// 必须在 kvRe 之前执行，防止 kvRe 把 scheme 当作值打码而把真正的 credential 漏在明文里。
+var authHeaderRe = regexp.MustCompile(`(?i)((?:proxy-)?authorization\\?"?\s*[:=]\s*\\?["']?(?:bearer|basic|token|api[-_]?key|digest)\s+)([A-Za-z0-9._~+/=-]{4,})`)
+
+// pemKeyRe 匹配 PEM 格式私钥块（RSA / EC / OPENSSH / ED25519 / PKCS8 等）。
+var pemKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+
+// urlCredRe 匹配 URL 内嵌的密码段（如 https://user:pass@host、postgres://u:p@db/app）。
+var urlCredRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'\\]*:)([^/\s@"'\\]+)(@)`)
+
+// bearerRe 匹配独立 Bearer 头。阈值按本单规格取 20（feishu 是 10）。
 var bearerRe = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{20,}`)
 
 // tokenRe 匹配高置信 token 格式（无键名上下文也能认出）。
@@ -65,6 +76,9 @@ func Secrets(s string) string {
 	if s == "" {
 		return ""
 	}
+	s = pemKeyRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY: "+mask+"]")
+	s = urlCredRe.ReplaceAllString(s, "${1}"+mask+"${3}")
+	s = authHeaderRe.ReplaceAllString(s, "${1}"+mask)
 	s = kvRe.ReplaceAllStringFunc(s, maskKV)
 	s = flagRe.ReplaceAllStringFunc(s, maskFlag)
 	s = bearerRe.ReplaceAllString(s, "${1}"+mask)
@@ -131,16 +145,33 @@ func maskLike(v string) string {
 	return mask
 }
 
+func isQuoted(v string) bool {
+	return len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\''))
+}
+
+func isAuthScheme(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "bearer", "basic", "token", "apikey", "api-key", "api_key", "digest":
+		return true
+	}
+	return false
+}
+
 // benignValue 报告「看起来不是秘密」的值：短值、字面量 Bearer、JSON 裸标量
 // （true/false/null/数字）—— 这些保留原文，避免把 total_tokens=5 之类的正常输出
 // 打成 ***（也避免把 iteration_history.tools 这类 JSON 列打成非法 JSON）。
+// 带引号的纯数字（如 "password": "12345678"）不再被当作裸标量放行。
 func benignValue(v string) bool {
+	quoted := isQuoted(v)
 	t := strings.Trim(v, "\"'")
 	if len(t) < 4 {
 		return true
 	}
 	if strings.EqualFold(t, "bearer") {
 		return true
+	}
+	if quoted {
+		return false
 	}
 	return isBareScalar(t)
 }
@@ -165,7 +196,22 @@ func isBareScalar(t string) bool {
 func maskKV(m string) string {
 	sub := kvRe.FindStringSubmatch(m)
 	// 组结构：(1)键+分隔符 (2)值（其首分支 "…" 内还有嵌套捕获组）——值是 sub[2]。
-	if len(sub) < 3 || benignValue(sub[2]) {
+	if len(sub) < 3 {
+		return m
+	}
+	// If this is an Authorization header whose scheme was preserved by authHeaderRe
+	// (e.g. `Authorization: Basic ***` or `"Authorization": "Basic ***"`), do not
+	// overwrite the scheme itself.
+	if strings.Contains(strings.ToLower(sub[1]), "authorization") {
+		unquoted := strings.Trim(sub[2], "\"'")
+		if isAuthScheme(unquoted) {
+			return m
+		}
+		if parts := strings.Fields(unquoted); len(parts) == 2 && isAuthScheme(parts[0]) && parts[1] == mask {
+			return m
+		}
+	}
+	if benignValue(sub[2]) {
 		return m
 	}
 	return sub[1] + maskLike(sub[2])

@@ -91,8 +91,9 @@ func (s *UserTokenUsageService) addCachedTokensColumn(conn *sql.DB) error {
 // Uses INSERT ... ON CONFLICT DO UPDATE with additive semantics — safe under SQLite WAL
 // with busy_timeout even when multiple processes/goroutines write concurrently.
 func (s *UserTokenUsageService) RecordUsage(conn *sql.DB, senderID, model string, inputTokens, outputTokens, cachedTokens int, conversationCount, llmCallCount int) error {
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	today := time.Now().Format("2006-01-02")
 	totalTokens := inputTokens + outputTokens

@@ -248,9 +248,10 @@ func (s *ChatService) createChat(channel, senderID, label string) (string, error
 // UpdateChatSortOrders batch-updates sort_order for multiple chats.
 // orders is a map of chatID → sort_order. Only web-channel chats are updated.
 func (s *ChatService) UpdateChatSortOrders(channel, senderID string, orders map[string]int) error {
-	// Process-wide write gate — see db.writeMu.
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	// Process-wide write gate — see db.writeMutex.
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	conn := s.db.Conn()
 	tx, err := conn.Begin()
@@ -294,9 +295,10 @@ func (s *ChatService) DeleteChat(channel, senderID, chatID string) error {
 		channel, chatID,
 	).Scan(&tenantID)
 
-	// Process-wide write gate — see db.writeMu.
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	// Process-wide write gate — see db.writeMutex.
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	tx, err := conn.Begin()
 	if err != nil {

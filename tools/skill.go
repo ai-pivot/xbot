@@ -2,13 +2,17 @@ package tools
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"xbot/llm"
 )
 
-const skillLoadMaxLines = 300
+const (
+	skillLoadMaxLines = 300
+	skillLoadMaxBytes = 2 * 1024 * 1024 // 2MB cap to prevent OOM when reading skill files
+)
 
 // MaxSkillSearchResults limits the number of files returned by skill search.
 const MaxSkillSearchResults = 20
@@ -223,9 +227,34 @@ func (t *SkillTool) doLoad(ctx *ToolContext, skillDir, displayBase, file string)
 		if userID == "" {
 			userID = ctx.SenderID
 		}
+		if st, serr := ctx.Sandbox.Stat(ctx.Ctx, target, userID); serr == nil && st.Size > skillLoadMaxBytes {
+			return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", file, skillLoadMaxBytes)
+		}
 		data, err = ctx.Sandbox.ReadFile(ctx.Ctx, target, userID)
+		if err == nil && len(data) > skillLoadMaxBytes {
+			return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", file, skillLoadMaxBytes)
+		}
 	} else {
-		data, err = os.ReadFile(target)
+		realSkillDir, rerr := filepath.EvalSymlinks(skillDir)
+		if rerr != nil {
+			return nil, fmt.Errorf("resolve skill directory: %w", rerr)
+		}
+		realTarget, rerr := filepath.EvalSymlinks(target)
+		if rerr != nil {
+			return nil, fmt.Errorf("file %q not readable in skill: %w", file, rerr)
+		}
+		if !isWithinRoot(realTarget, realSkillDir) {
+			return nil, fmt.Errorf("file %q escapes skill directory", file)
+		}
+		f, oerr := os.Open(realTarget)
+		if oerr != nil {
+			return nil, fmt.Errorf("file %q not readable in skill: %w", file, oerr)
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, skillLoadMaxBytes+1))
+		if err == nil && len(data) > skillLoadMaxBytes {
+			return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", file, skillLoadMaxBytes)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("file %q not readable in skill: %w", file, err)

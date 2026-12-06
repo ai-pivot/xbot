@@ -145,8 +145,9 @@ func (s *SessionService) withSplitHistoryWrite(fn func(historyQueryExecer) error
 	ctx := context.Background()
 	// Gate BEFORE taking pooled connections: waiting writers must not pin
 	// connections (the pool has only 4).
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	readConn, err := pool.Conn(ctx)
 	if err != nil {
@@ -179,8 +180,9 @@ func (s *SessionService) withImmediateHistoryWrite(fn func(historyQueryExecer) e
 	ctx := context.Background()
 	// Gate BEFORE taking a pooled connection: waiting writers must not pin
 	// connections (the pool has only 4).
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire history write connection: %w", err)

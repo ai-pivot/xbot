@@ -787,8 +787,10 @@ func (a *Agent) buildSubAgentRunConfig(
 		}
 	}
 
+	sysMsg := llm.NewSystemMessage(sysPrompt)
+	sysMsg.CacheHint = "static"
 	messages := []llm.ChatMessage{
-		llm.NewSystemMessage(sysPrompt),
+		sysMsg,
 		llm.NewUserMessage(task),
 	}
 

@@ -264,14 +264,24 @@ func reorderChannel(ch chan bus.InboundMessage, order []string) int {
 	}
 
 	var drained []bus.InboundMessage
+	closed := false
 drain:
 	for {
 		select {
-		case m := <-ch:
+		case m, ok := <-ch:
+			if !ok {
+				closed = true
+				break drain
+			}
 			drained = append(drained, m)
 		default:
 			break drain
 		}
+	}
+	if closed {
+		// Channel is closed during worker shutdown: never spin or send back on
+		// a closed channel (both cause infinite loop OOM or panic).
+		return len(drained)
 	}
 	sort.SliceStable(drained, func(i, j int) bool {
 		ri, oki := rank[drained[i].RequestID]

@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xbot/internal/sessionaddr"
 	"xbot/internal/textutil"
 	"xbot/llm"
 	log "xbot/logger"
@@ -63,10 +64,10 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 	if len(taskIDs) == 1 {
 		id := taskIDs[0]
 		// Shell background task first, then background sub-agent task.
-		if task, err := toolCtx.BgTaskManager.Status(id); err == nil {
+		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
 			return NewResult(formatTask(task)), nil
 		}
-		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil {
+		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			return NewResult(formatSubAgentTask(subTask)), nil
 		}
 		return nil, fmt.Errorf("task %s not found", id)
@@ -77,11 +78,11 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Status of %d tasks:\n", len(taskIDs))
 	for _, id := range taskIDs {
-		if task, err := toolCtx.BgTaskManager.Status(id); err == nil {
+		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
 			fmt.Fprintf(&sb, "\n%s\n", formatTask(task))
 			continue
 		}
-		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil {
+		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			fmt.Fprintf(&sb, "\n%s\n", formatSubAgentTask(subTask))
 			continue
 		}
@@ -140,12 +141,14 @@ func (t *TaskKillTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 	if len(taskIDs) == 1 {
 		id := taskIDs[0]
 		// Shell background task first.
-		if err := toolCtx.BgTaskManager.Kill(id); err == nil {
-			log.WithField("task_id", id).Info("Background task killed by user")
-			return NewResult(fmt.Sprintf("Task %s killed successfully.", id)), nil
+		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+			if err := toolCtx.BgTaskManager.Kill(id); err == nil {
+				log.WithField("task_id", id).Info("Background task killed by user")
+				return NewResult(fmt.Sprintf("Task %s killed successfully.", id)), nil
+			}
 		}
 		// Background sub-agent task: cancel its context (interrupt).
-		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id); serr == nil {
+		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id); serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			if subTask.cancel != nil {
 				subTask.cancel()
 			}
@@ -160,12 +163,14 @@ func (t *TaskKillTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Kill results for %d tasks:", len(taskIDs))
 	for _, id := range taskIDs {
-		if err := toolCtx.BgTaskManager.Kill(id); err == nil {
-			log.WithField("task_id", id).Info("Background task killed by user")
-			fmt.Fprintf(&sb, "\n- Task %s: killed successfully", id)
-			continue
+		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+			if err := toolCtx.BgTaskManager.Kill(id); err == nil {
+				log.WithField("task_id", id).Info("Background task killed by user")
+				fmt.Fprintf(&sb, "\n- Task %s: killed successfully", id)
+				continue
+			}
 		}
-		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id); serr == nil {
+		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id); serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			if subTask.cancel != nil {
 				subTask.cancel()
 			}
@@ -217,11 +222,14 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 	}
 
 	task, err := toolCtx.BgTaskManager.Status(params.TaskID)
+	if err == nil && !canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+		return nil, fmt.Errorf("task %s not found", params.TaskID)
+	}
 	if err != nil {
 		// Sub-agent task: sub-agent runs have no streaming output buffer — their
 		// progress lives in the interactive session. Read it with EXACTLY the same
 		// logic as SubAgent(action="inspect") so both entry points agree.
-		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(params.TaskID); serr == nil {
+		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(params.TaskID); serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			tailCount := params.Tail
 			if tailCount <= 0 {
 				tailCount = 5
@@ -248,7 +256,7 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 	// mutate Output under t.mu; a plain field read races them.
 	output := task.CurrentOutput()
 	if params.Tail > 0 && len(output) > params.Tail {
-		output = "... (truncated) ...\n" + output[len(output)-params.Tail:]
+		output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
 	}
 
 	if output == "" {
@@ -539,3 +547,42 @@ func truncateStr(s string, maxLen int) string {
 var _ Tool = (*TaskStatusTool)(nil)
 var _ Tool = (*TaskKillTool)(nil)
 var _ Tool = (*TaskReadTool)(nil)
+
+// canAccessTask enforces task ownership when session/user identity is present,
+// while preserving single-session personal/CLI and test compatibility.
+func canAccessTask(toolCtx *ToolContext, taskSessionKey, taskSenderID string) bool {
+	if toolCtx == nil {
+		return true
+	}
+	callerUser := toolCtx.OriginUserID
+	if callerUser == "" {
+		callerUser = toolCtx.SenderID
+	}
+	callerSession := toolCtx.RootSessionKey
+	if callerSession == "" && toolCtx.Channel != "" && toolCtx.ChatID != "" {
+		callerSession = sessionaddr.Key(toolCtx.Channel, toolCtx.ChatID)
+	}
+	if callerUser == "" && callerSession == "" {
+		return true
+	}
+	if taskSessionKey == "" && taskSenderID == "" {
+		return true
+	}
+	if callerUser != "" && taskSenderID != "" && callerUser == taskSenderID {
+		return true
+	}
+	if callerSession != "" && taskSessionKey != "" {
+		if callerSession == taskSessionKey ||
+			strings.HasPrefix(taskSessionKey, callerSession+"/") ||
+			strings.HasPrefix(callerSession, taskSessionKey+"/") {
+			return true
+		}
+	}
+	if callerUser != "" && taskSenderID != "" && callerUser != taskSenderID {
+		return false
+	}
+	if callerSession != "" && taskSessionKey != "" {
+		return false
+	}
+	return true
+}

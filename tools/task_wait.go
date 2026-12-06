@@ -140,7 +140,7 @@ func parseTaskIDs(raw json.RawMessage) ([]string, error) {
 func waitSingleTask(toolCtx *ToolContext, taskID string, timeoutSec int) (*ToolResult, error) {
 	// Fast path 1: Shell background task.
 	task, err := toolCtx.BgTaskManager.Status(taskID)
-	if err == nil {
+	if err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
 		if task.Status != BgTaskRunning {
 			return NewResult(formatTask(task)), nil
 		}
@@ -157,7 +157,10 @@ func waitSingleTask(toolCtx *ToolContext, taskID string, timeoutSec int) (*ToolR
 
 	// Fast path 2: background sub-agent task.
 	subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(taskID)
-	if serr != nil {
+	if serr != nil || !canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+		if err == nil {
+			return nil, fmt.Errorf("task %s not found", taskID)
+		}
 		return nil, err // "task not found" (shell lookup error is the canonical one)
 	}
 	if subTask.Status != BgTaskRunning {
@@ -203,7 +206,7 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 	for _, id := range taskIDs {
 		// Try Shell bg task first.
 		task, err := toolCtx.BgTaskManager.Status(id)
-		if err == nil {
+		if err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
 			if task.Status != BgTaskRunning {
 				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatTask(task), done: true})
 				continue
@@ -218,7 +221,7 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 		}
 		// Try sub-agent task.
 		subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id)
-		if serr != nil {
+		if serr != nil || !canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: "Error: task not found", done: true})
 			continue
 		}

@@ -15,15 +15,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,7 +119,31 @@ func saveLayoutToConfig(vals map[string]string) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, data, 0644)
+	// Atomic write with 0600 permissions so config.json (which may hold API keys
+	// / secrets) is never downgraded to world-readable 0644 or truncated mid-write.
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config-layout-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func configLayoutValue(key string) string {
@@ -1304,9 +1331,37 @@ func main() {
 		return
 	}
 
+	// 2026-12-04 修复：pprof 必须在**任何模式分支之前**启动。
+	// 原实现只把 pprof 启动放在 main 后半段（约 1831 行），而 `-p` 非交互模式在
+	// 1309 行就 executeNonInteractive + return ⇒ **-p 模式下 pprof server 从不启动**，
+	// 导致内存泄漏诊断抓不到 heap（实测：RSS 涨到 50GB 被 OOM，但 6061 端口无监听）。
+	if flagPProf {
+		pprofPort := 6060
+		if flagPProfPort > 0 {
+			pprofPort = flagPProfPort
+		}
+		pprofHost := strings.TrimSpace(os.Getenv("XBOT_PPROF_HOST"))
+		if pprofHost == "" {
+			pprofHost = "127.0.0.1"
+		}
+		pprofServer = pprof.NewServer(pprof.Config{
+			Enable: true,
+			Host:   pprofHost,
+			Port:   pprofPort,
+		})
+		if err := pprofServer.Start(); err != nil {
+			log.WithError(err).Warn("Failed to start pprof server")
+		} else {
+			log.WithFields(log.Fields{"host": pprofHost, "port": pprofPort}).Info("[pprof] listening")
+		}
+	}
+
 	// 非交互模式
 	if prompt != "" {
-		executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode)
+		code := executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode)
+		if code != 0 {
+			os.Exit(code)
+		}
 		return
 	}
 
@@ -1826,22 +1881,7 @@ func main() {
 	cliCh := cli.NewCLIChannel(&cliCfg)
 	// NOTE: No disp.Register(cliCh) — localEventBridge (registered inside InitServer)
 	// handles server→CLI events via eventCh. Remote mode: events come via WS.
-
-	// Start pprof HTTP server if --pprof flag is set
-	if flagPProf {
-		pprofPort := 6060
-		if flagPProfPort > 0 {
-			pprofPort = flagPProfPort
-		}
-		pprofServer = pprof.NewServer(pprof.Config{
-			Enable: true,
-			Host:   "localhost",
-			Port:   pprofPort,
-		})
-		if err := pprofServer.Start(); err != nil {
-			log.WithError(err).Warn("Failed to start pprof server")
-		}
-	}
+	// NOTE: pprofServer (if --pprof) was already started before the mode branches above.
 
 	// Inject SettingsService for interactive /settings panel
 	if app.client != nil {
@@ -2364,7 +2404,7 @@ func seedThinkingModeToSettings(app *cliApp) {
 // 用于 bench：加载既定上下文后跑单轮 prompt）。
 // exportAfter 非空时，任务完成后自动把会话历史导出到该文件（bench 跑完
 // 直接拿历史，无需重跑导出命令；ephemeral 内存 DB 在进程内导出即可）。
-func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride string) {
+func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride string) int {
 	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride) // non-interactive always uses local backend
 	defer app.Close()
 
@@ -2374,22 +2414,25 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	// 在 -p 模式下必然为空 ⇒ --export-rl 永远失败，故改为本条单数据源路径。
 	if exportRL != "" {
 		rlDump := exportRL + ".dump"
-		if err := os.Remove(rlDump); err != nil && !os.IsNotExist(err) {
+		if err := removeRLDumpFiles(rlDump); err != nil {
 			fmt.Fprintf(os.Stderr, "export_rl: 清理旧 dump 失败: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		if err := os.Setenv("XBOT_RL_DUMP", rlDump); err != nil {
 			fmt.Fprintf(os.Stderr, "export_rl: 设置 XBOT_RL_DUMP 失败: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
-		defer func() { _ = os.Remove(rlDump) }()
+		defer func() { _ = removeRLDumpFiles(rlDump) }()
 	}
 
 	absWorkDir, _ := filepath.Abs(app.workDir)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = app.client.Start(ctx)
+	if err := app.client.Start(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "client start failed: %v\n", err)
+		return 1
+	}
 
 	// Seed thinking_mode (config.json / --thinking-mode flag) into user_settings
 	// so the agent loop's userThinkingMode() uses it. Fresh DB has empty
@@ -2401,7 +2444,7 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		n, err := doImportSession(app, importFile, "cli", absWorkDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "import_session failed: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		fmt.Fprintf(os.Stderr, "Imported %d messages from %s\n", n, importFile)
 	}
@@ -2409,24 +2452,33 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	// Subscribe to outbound events to print to stdout
 	done := make(chan struct{})
 	var once sync.Once
+	var outMu sync.Mutex
 	var prevContent string
 	app.client.Subscribe(protocol.EventPattern{Type: "outbound"}, func(env protocol.EventEnvelope) {
 		var ev protocol.OutboundEvent
 		if err := json.Unmarshal(env.Payload, &ev); err != nil {
 			return
 		}
+		outMu.Lock()
 		content := ev.Content
-		// Output the full content; on subsequent events output the diff
-		if len(content) > len(prevContent) {
-			fmt.Print(content[len(prevContent):])
+		if strings.HasPrefix(content, prevContent) {
+			if delta := content[len(prevContent):]; delta != "" {
+				fmt.Print(delta)
+			}
+		} else if content != "" {
+			fmt.Print(content)
 		}
 		prevContent = content
+		outMu.Unlock()
 		// First complete (non-partial) outbound message signals done
 		once.Do(func() { close(done) })
 	})
 
 	// Send message through unified RPC path (same as interactive mode)
-	_ = app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil)
+	if err := app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil); err != nil {
+		fmt.Fprintf(os.Stderr, "send inbound failed: %v\n", err)
+		return 1
+	}
 
 	// Graceful shutdown: on SIGINT/SIGTERM (bench timeout), export the session
 	// — including the in-flight iteration's partial stream content — before
@@ -2437,28 +2489,22 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
+	interrupted := false
 	select {
 	case <-done:
 		fmt.Println()
 	case <-sigCh:
+		interrupted = true
 		fmt.Fprintln(os.Stderr, "\nInterrupted — exporting partial result...")
-		if exportAfter != "" {
-			if err := doExportSession(app, exportAfter, "cli", absWorkDir); err != nil {
-				fmt.Fprintf(os.Stderr, "export_session failed: %v\n", err)
-				os.Exit(1)
-			}
-			fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
-		}
-		os.Exit(0)
 	}
 
-	// Auto-export session history after the task completes (bench mode).
+	// Auto-export session history after the task completes (or on interrupt).
 	// Runs while the in-memory DB is still alive — no need to re-run a
 	// separate export command.
 	if exportAfter != "" {
 		if err := doExportSession(app, exportAfter, "cli", absWorkDir); err != nil {
 			fmt.Fprintf(os.Stderr, "export_session failed: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
 	}
@@ -2469,10 +2515,18 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	if exportRL != "" {
 		if err := doExportRL(app, exportRL, "cli", absWorkDir); err != nil {
 			fmt.Fprintf(os.Stderr, "export_rl failed: %v\n", err)
-			os.Exit(1)
+			if !interrupted {
+				return 1
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "Exported RL data to %s\n", exportRL)
 		}
-		fmt.Fprintf(os.Stderr, "Exported RL data to %s\n", exportRL)
 	}
+
+	if interrupted {
+		return 130
+	}
+	return 0
 }
 
 // doImportSession reads a portable session JSON file and imports its messages
@@ -2496,20 +2550,194 @@ func doImportSession(app *cliApp, file, channel, chatID string) (int, error) {
 	return n, nil
 }
 
+// writeSessionJSON streams the session as indented JSON into w.
+//
+// ⚠️ 为什么不用 json.Encoder（2026-12-04 实测）：Go 的 json.Encoder.Encode 内部
+// 仍然是 `e.marshal(v)` 把整个值序列化成 []byte 再一次性 Write
+// （$GOROOT/src/encoding/json/stream.go），8MB 会话实测分配 59.3MB，
+// 比 json.MarshalIndent 的 46.6MB 还多 —— 它根本不是流式的。
+//
+// 这里手写外层结构，只对「单条 message / record / iteration」做 Marshal
+// （单条几 KB~几 MB），因此峰值只取决于**单条最大消息**，与会话总长度无关。
+// 实测：tykvkgm 的 4.50GB（bytes.growSlice 3GB）在这一步消失。
+// 输出与 json.MarshalIndent(s, "", "  ") 逐字节相同（由
+// TestWriteSessionJSONMatchesMarshalIndent 锁死，含末尾换行）。
+func writeSessionJSON(w io.Writer, s *protocol.ExportedSession) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err := writeSessionBody(bw, s); err != nil {
+		return err
+	}
+	if err := bw.WriteByte('\n'); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+// writeSessionBody 按 protocol.ExportedSession 的 struct 字段顺序手写 JSON，
+// 大数组逐条 Marshal 后流式写出。
+func writeSessionBody(bw *bufio.Writer, s *protocol.ExportedSession) error {
+	// wrote 记录是否已输出过字段，用于决定逗号（不能靠字段名判断，
+	// 因为大量字段带 omitempty）。
+	wrote := false
+	if err := bw.WriteByte('{'); err != nil {
+		return err
+	}
+
+	// field 写出一个标量/对象字段。json.MarshalIndent 的 prefix="  " 让
+	// 多行值（嵌套对象）的后续行带上与外层一致的两空格缩进。
+	field := func(name string, v any) error {
+		b, err := json.MarshalIndent(v, "  ", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", name, err)
+		}
+		if wrote {
+			if err := bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		wrote = true
+		if _, err := bw.WriteString("\n  \"" + name + "\": "); err != nil {
+			return err
+		}
+		_, err = bw.Write(b)
+		return err
+	}
+
+	// array 逐条 Marshal 后写出，避免把整个数组拼成一份。
+	array := func(name string, n int, at func(int) any) error {
+		if wrote {
+			if err := bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		wrote = true
+		if _, err := bw.WriteString("\n  \"" + name + "\": ["); err != nil {
+			return err
+		}
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				if err := bw.WriteByte(','); err != nil {
+					return err
+				}
+			}
+			b, err := json.MarshalIndent(at(i), "    ", "  ")
+			if err != nil {
+				return fmt.Errorf("marshal %s[%d]: %w", name, i, err)
+			}
+			if _, err := bw.WriteString("\n    "); err != nil {
+				return err
+			}
+			if _, err := bw.Write(b); err != nil {
+				return err
+			}
+		}
+		if n > 0 {
+			if _, err := bw.WriteString("\n  "); err != nil {
+				return err
+			}
+		}
+		_, err := bw.WriteString("]")
+		return err
+	}
+
+	// 字段顺序与 struct 定义保持一致（id/model/system_instructions/messages/
+	// usage/created_at/updated_at/records/iterations），保证逐字节等价。
+	if err := field("id", s.ID); err != nil {
+		return err
+	}
+	if s.Model != "" {
+		if err := field("model", s.Model); err != nil {
+			return err
+		}
+	}
+	if s.SystemInstructions != "" {
+		if err := field("system_instructions", s.SystemInstructions); err != nil {
+			return err
+		}
+	}
+	// messages 无 omitempty：nil 输出 null，非 nil 输出数组。
+	if s.Messages == nil {
+		if err := field("messages", nil); err != nil {
+			return err
+		}
+	} else {
+		if err := array("messages", len(s.Messages), func(i int) any { return s.Messages[i] }); err != nil {
+			return err
+		}
+	}
+	if s.Usage != nil {
+		if err := field("usage", s.Usage); err != nil {
+			return err
+		}
+	}
+	// created_at / updated_at 虽然标了 omitempty，但 encoding/json 对 struct
+	// （time.Time）的 omitempty 不生效 —— 零值仍会输出
+	// `"0001-01-01T00:00:00Z"`（标准库只在 Go 1.24 的 `omitzero` 里改这个语义，
+	// 而这两个字段用的是 omitempty）。因此这里无条件输出，与 MarshalIndent 一致。
+	if err := field("created_at", s.CreatedAt); err != nil {
+		return err
+	}
+	if err := field("updated_at", s.UpdatedAt); err != nil {
+		return err
+	}
+	// records / iterations 带 omitempty：空时不输出。
+	if len(s.Records) > 0 {
+		if err := array("records", len(s.Records), func(i int) any { return s.Records[i] }); err != nil {
+			return err
+		}
+	}
+	if len(s.Iterations) > 0 {
+		if err := array("iterations", len(s.Iterations), func(i int) any { return s.Iterations[i] }); err != nil {
+			return err
+		}
+	}
+	if wrote {
+		if err := bw.WriteByte('\n'); err != nil {
+			return err
+		}
+	}
+	return bw.WriteByte('}')
+}
+
 // doExportSession exports the given session (complete history + active messages)
 // to a portable JSON file.
 func doExportSession(app *cliApp, file, channel, chatID string) error {
+	// C（2026-12-04 OOM 修复）：导出前先把 GC 已回收但未归还 OS 的堆页还回去。
+	// 实测 memstats（yjntftd 任务收尾时）：HeapAlloc 4.04GB / HeapIdle 3.36GB /
+	// HeapReleased 仅 0.31GB ⇒ 约 3GB 已回收堆页仍挂在 anon-rss 上；
+	// tykvkgm 更极端：HeapIdle 9.40GB / HeapReleased 0.61GB ⇒ 8.8GB 白占。
+	// 导出本身又要新增 5~8GB 活对象（GetFullHistory + RPC 序列化），
+	// 不先归还就会撞 cgroup 上限 —— 这正是 grpo-foodstuff2/3 那两批
+	// `anon-rss:50133192kB` 被 OOM kill 的直接机制。
+	debug.FreeOSMemory()
+
 	session, err := app.client.ExportSession(channel, chatID)
 	if err != nil {
 		return fmt.Errorf("export session: %w", err)
 	}
-	data, err := json.MarshalIndent(session, "", "  ")
+	// 2026-12-04：session.xbtp 的用途是"会话回放/人工排查"，不需要逐 token logprob
+	// —— RL/GRPO 训练数据已经在 rl-trace*.jsonl 里（且内容完整）。
+	// 历史消息（Records → Messages）可能仍带 TokenLogprobs，清掉避免写盘体积与内存翻倍。
+	for i := range session.Messages {
+		session.Messages[i].TokenLogprobs = nil
+	}
+	// A（2026-12-04 OOM 修复）：流式写盘，不再 Marshal 到内存（省 4.5GB）。
+	f, err := os.Create(file)
 	if err != nil {
-		return fmt.Errorf("marshal session: %w", err)
+		return fmt.Errorf("create export file %s: %w", file, err)
 	}
-	if err := os.WriteFile(file, data, 0o644); err != nil {
-		return fmt.Errorf("write export file %s: %w", file, err)
+	encErr := writeSessionJSON(f, session)
+	closeErr := f.Close()
+	if encErr != nil {
+		return fmt.Errorf("marshal session: %w", encErr)
 	}
+	if closeErr != nil {
+		return fmt.Errorf("close export file %s: %w", file, closeErr)
+	}
+	// 导出完成后再次归还：RPC raw + struct 刚刚释放，即时还给 OS 而不是留在
+	// HeapIdle 里抬着 anon-rss（调用方随后就退出，但这条路径也被 /export 与
+	// --export-session 复用，长驻进程下同样受益）。
+	debug.FreeOSMemory()
 	return nil
 }
 
@@ -2575,13 +2803,27 @@ func buildRLExport(chatID string, dump []byte) ([]byte, error) {
 	}
 
 	// 统计 token_logprobs 总数（供训练侧核对覆盖率）
+	// 同时兼容旧版 `token_logprobs` 数组格式与 2026-12-04 列式二进制 `token_ids_b64` / `logprobs_b64` 格式。
 	totalLP := 0
 	for _, raw := range iterations {
 		var s struct {
 			TokenLogprobs []json.RawMessage `json:"token_logprobs"`
+			TokenIDsB64   string            `json:"token_ids_b64"`
+			LogprobsB64   string            `json:"logprobs_b64"`
 		}
 		if err := json.Unmarshal(raw, &s); err == nil {
-			totalLP += len(s.TokenLogprobs)
+			switch {
+			case len(s.TokenLogprobs) > 0:
+				totalLP += len(s.TokenLogprobs)
+			case s.TokenIDsB64 != "":
+				if dec, dErr := base64.StdEncoding.DecodeString(s.TokenIDsB64); dErr == nil {
+					totalLP += len(dec) / 4
+				}
+			case s.LogprobsB64 != "":
+				if dec, dErr := base64.StdEncoding.DecodeString(s.LogprobsB64); dErr == nil {
+					totalLP += len(dec) / 4
+				}
+			}
 		}
 	}
 
@@ -2601,13 +2843,71 @@ func buildRLExport(chatID string, dump []byte) ([]byte, error) {
 	return json.Marshal(rec)
 }
 
+// rlDumpFiles returns all existing trace dump files matching basePath (the
+// per-trace `<stem>-traceN<ext>` files written by agent/engine_run_tools.go,
+// sorted by numeric trace index, plus legacy single-file basePath if present).
+func rlDumpFiles(basePath string) []string {
+	ext := filepath.Ext(basePath)
+	stem := strings.TrimSuffix(basePath, ext)
+	prefix := stem + "-trace"
+	matches, _ := filepath.Glob(prefix + "*" + ext)
+	type traceFile struct {
+		idx  int
+		path string
+	}
+	var traced []traceFile
+	for _, p := range matches {
+		numStr := strings.TrimSuffix(strings.TrimPrefix(p, prefix), ext)
+		if idx, err := strconv.Atoi(numStr); err == nil && idx > 0 {
+			traced = append(traced, traceFile{idx: idx, path: p})
+		}
+	}
+	sort.Slice(traced, func(i, j int) bool { return traced[i].idx < traced[j].idx })
+	var out []string
+	if _, err := os.Stat(basePath); err == nil {
+		out = append(out, basePath)
+	}
+	for _, tf := range traced {
+		out = append(out, tf.path)
+	}
+	return out
+}
+
+func removeRLDumpFiles(basePath string) error {
+	for _, p := range rlDumpFiles(basePath) {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func readRLDumpMerged(basePath string) ([]byte, error) {
+	files := rlDumpFiles(basePath)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("read rl dump %s: %w (XBOT_RL_DUMP 未生效？)", basePath, os.ErrNotExist)
+	}
+	var merged []byte
+	for _, p := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("read rl dump %s: %w", p, err)
+		}
+		merged = append(merged, data...)
+		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
+			merged = append(merged, '\n')
+		}
+	}
+	return merged, nil
+}
+
 func doExportRL(app *cliApp, file, channel, chatID string) error {
 	_ = channel
 	_ = app // dump 由 XBOT_RL_DUMP 落盘，无需从 agent 内存读取（见 buildRLExport 注释）
 	dumpPath := file + ".dump"
-	dump, err := os.ReadFile(dumpPath)
+	dump, err := readRLDumpMerged(dumpPath)
 	if err != nil {
-		return fmt.Errorf("read rl dump %s: %w (XBOT_RL_DUMP 未生效？)", dumpPath, err)
+		return err
 	}
 	out, err := buildRLExport(chatID, dump)
 	if err != nil {

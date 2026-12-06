@@ -20,6 +20,7 @@ func resetPackage() {
 	keyOnce = sync.Once{}
 	encryptionKey = nil
 	encryptionAEAD = nil
+	keyErr = nil
 }
 
 func TestEncryptDecrypt(t *testing.T) {
@@ -153,4 +154,28 @@ func TestDecryptAfterKeyChange(t *testing.T) {
 	}
 	// The error message should mention key change
 	t.Logf("expected decryption error: %v", err)
+}
+
+func TestInvalidKeyReturnsError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"invalid base64", "not-valid-base64!!!"},
+		{"wrong length", base64.StdEncoding.EncodeToString([]byte("short-key"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetPackage()
+			os.Setenv(envEncryptionKey, tc.val)
+			defer os.Unsetenv(envEncryptionKey)
+			defer resetPackage()
+
+			if ct, err := Encrypt("secret"); err == nil || ct != "" {
+				t.Fatalf("Encrypt with %s must return error (no silent plaintext fallback), got ct=%q err=%v", tc.name, ct, err)
+			}
+			if pt, err := Decrypt("cipher"); err == nil || pt != "" {
+				t.Fatalf("Decrypt with %s must return error, got pt=%q err=%v", tc.name, pt, err)
+			}
+		})
+	}
 }

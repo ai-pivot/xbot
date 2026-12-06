@@ -154,6 +154,7 @@ type MultiTenantSession struct {
 	sessionCreateGuard    func(channel, chatID string) bool
 	toolIndexFingerprints map[int64]string          // per-tenant catalog fingerprint (guarded by mu)
 	toolIndexPrevNames    map[int64]map[string]bool // per-tenant previous tool name set (guarded by mu)
+	destroyingKeys        map[string]chan struct{}  // in-flight DestroySession keys (guarded by mu)
 	onSessionEvict        func(sessionKey string)   // 会话被清理时的回调
 
 	// ── 每会话一个 DB（one session, one DB，v71）──────────────────────────────
@@ -527,9 +528,10 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 	// Fast path: check cache with read lock
 	m.mu.RLock()
 	sess, ok := m.tenantCache[key]
+	_, destroying := m.destroyingKeys[key]
 	m.mu.RUnlock()
 
-	if ok {
+	if ok && !destroying {
 		// 标记会话为活跃
 		sess.MarkActive()
 		return sess, nil
@@ -538,6 +540,18 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 	// Slow path: acquire write lock and create session
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// Wait for any in-flight DestroySession on the same key to finish closing
+	// and unlinking its session DB file before deciding whether to recreate.
+	for {
+		ch, busy := m.destroyingKeys[key]
+		if !busy {
+			break
+		}
+		m.mu.Unlock()
+		<-ch
+		m.mu.Lock()
+	}
 
 	// Double-check after acquiring write lock
 	if sess, ok := m.tenantCache[key]; ok {
@@ -558,6 +572,9 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 	tenantID, err := m.store.Tenant().GetOrCreateTenantID(channel, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("get/create tenant: %w", err)
+	}
+	if m.isTenantDestroyed(tenantID) {
+		return nil, fmt.Errorf("session %s:%s (tenant %d): %w", channel, chatID, tenantID, errSessionDestroyed)
 	}
 
 	// 创建会话 MCP 管理器（用户作用域由 ConfigureSessionMCP 在消息处理时注入）
@@ -747,9 +764,11 @@ func (m *MultiTenantSession) indexPersonalMCPTools(tenantID int64, mgr *tools.Se
 			}
 			log.Infof("Indexed %d personal MCP tools for tenant %d", len(entriesCopy), tenantID)
 			m.toolIndexSvc.SetFingerprint(tenantID, fpCopy)
-			m.mu.Lock()
-			m.toolIndexFingerprints[tenantID] = fpCopy
-			m.mu.Unlock()
+			if !m.isTenantDestroyed(tenantID) {
+				m.mu.Lock()
+				m.toolIndexFingerprints[tenantID] = fpCopy
+				m.mu.Unlock()
+			}
 		}()
 	}
 
@@ -967,13 +986,17 @@ func (m *MultiTenantSession) cleanupInactiveResources() {
 
 	now := time.Now()
 	var sessionsToDelete []string
+	var mcpCleanupSessions []*TenantSession
 
 	// 收集需要清理的会话（持锁期间只做轻量操作，不执行 I/O）
 	for key, sess := range m.tenantCache {
 		// 使用 lastActive 字段判断是否超时（避免在锁内调用 CleanupInactiveMCPs 的 I/O）
 		lastActive := sess.LastActive()
-		if now.Sub(lastActive) > m.sessionCacheTimeout {
+		idle := now.Sub(lastActive)
+		if idle > m.sessionCacheTimeout {
 			sessionsToDelete = append(sessionsToDelete, key)
+		} else if m.mcpInactivityTimeout > 0 && idle > m.mcpInactivityTimeout {
+			mcpCleanupSessions = append(mcpCleanupSessions, sess)
 		}
 	}
 
@@ -987,12 +1010,20 @@ func (m *MultiTenantSession) cleanupInactiveResources() {
 		if sess, ok := m.tenantCache[key]; ok {
 			toClose = append(toClose, sessionToClose{key: key, sess: sess})
 			delete(m.tenantCache, key)
+			tid := sess.TenantID()
+			delete(m.toolIndexFingerprints, tid)
+			delete(m.toolIndexPrevNames, tid)
 		}
 	}
 
 	// 获取回调并释放锁
 	onEvict := m.onSessionEvict
 	m.mu.Unlock()
+
+	// 对未到会话驱逐阈值但已超过 mcpInactivityTimeout 的会话，在锁外清理不活跃 MCP 连接
+	for _, sess := range mcpCleanupSessions {
+		sess.CleanupInactiveMCPs()
+	}
 
 	// 释放锁后执行所有 I/O 操作（关闭 MCP 连接）和回调
 	for _, item := range toClose {
@@ -1052,17 +1083,47 @@ func (m *MultiTenantSession) DestroySession(channel, chatID string) error {
 	key := sessKey(channel, chatID)
 
 	m.mu.Lock()
+	if ch, busy := m.destroyingKeys[key]; busy {
+		// Another DestroySession for the same key is already in progress.
+		m.mu.Unlock()
+		<-ch
+		return nil
+	}
+	if m.destroyingKeys == nil {
+		m.destroyingKeys = make(map[string]chan struct{})
+	}
+	done := make(chan struct{})
+	m.destroyingKeys[key] = done
+
 	sess, ok := m.tenantCache[key]
+	var tenantID int64
 	if ok {
+		tenantID = sess.TenantID()
 		delete(m.tenantCache, key)
+	} else {
+		// Not in cache — look up tenantID while holding m.mu so the tombstone is
+		// planted atomically before GetOrCreateSession can materialize this tenant.
+		if id, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID); err == nil {
+			tenantID = id
+		}
+	}
+	if tenantID != 0 {
+		m.markTenantDestroyed(tenantID)
+		delete(m.toolIndexFingerprints, tenantID)
+		delete(m.toolIndexPrevNames, tenantID)
 	}
 	onEvict := m.onSessionEvict
 	m.mu.Unlock()
 
+	defer func() {
+		m.mu.Lock()
+		delete(m.destroyingKeys, key)
+		m.mu.Unlock()
+		close(done)
+	}()
+
 	if !ok {
-		// Not in cache — still try to delete from DB in case it exists there.
-		tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
-		if err != nil || tenantID == 0 {
+		if tenantID == 0 {
 			return nil // doesn't exist, nothing to do
 		}
 		// 删会话库文件（读 db_path 必须在删 tenants 行之前 —— 注册表是路径唯一权威）。
@@ -1075,10 +1136,10 @@ func (m *MultiTenantSession) DestroySession(channel, chatID string) error {
 	sess.Close()
 
 	// 删会话库文件（checkpoint + close + 删文件；db_path 读注册表，先于删行）。
-	m.deleteSessionDBFile(sess.TenantID())
+	m.deleteSessionDBFile(tenantID)
 
 	// Delete from DB (CASCADE removes all messages)
-	_ = m.store.Tenant().DeleteTenant(sess.TenantID())
+	_ = m.store.Tenant().DeleteTenant(tenantID)
 
 	// Notify Registry to clean up session-scoped activations
 	if onEvict != nil {
@@ -1087,7 +1148,7 @@ func (m *MultiTenantSession) DestroySession(channel, chatID string) error {
 
 	log.WithFields(log.Fields{
 		"session":   key,
-		"tenant_id": sess.TenantID(),
+		"tenant_id": tenantID,
 	}).Info("Tenant session destroyed")
 
 	return nil
@@ -1118,13 +1179,38 @@ func (m *MultiTenantSession) InvalidateSessionMCP(sessionKey string) {
 	}
 }
 
+// evictCachedSession removes a session from tenantCache under lock and closes
+// it outside m.mu so MCP I/O never stalls other sessions.
+func (m *MultiTenantSession) evictCachedSession(sessionKey string) {
+	m.mu.Lock()
+	sess, ok := m.tenantCache[sessionKey]
+	if ok {
+		delete(m.tenantCache, sessionKey)
+	}
+	m.mu.Unlock()
+	if ok {
+		sess.Close()
+	}
+}
+
 // ClearMemory clears the specified memory type(s) for a tenant identified by (channel, chatID).
 // targetType is one of: "session", "core_persona", "core_human", "core_working",
 // "core_all", "long_term", "event_history", "archival", "reset_all".
 func (m *MultiTenantSession) ClearMemory(ctx context.Context, channel, chatID, targetType, userID string) error {
-	tenantID, err := m.store.Tenant().GetOrCreateTenantID(channel, chatID)
+	switch targetType {
+	case "session", "core_persona", "core_human", "core_working", "core_all",
+		"long_term", "event_history", "archival", "reset_all":
+	default:
+		return fmt.Errorf("unknown target type: %s", targetType)
+	}
+
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
 	if err != nil {
 		return fmt.Errorf("resolve tenant: %w", err)
+	}
+	if tenantID == 0 {
+		// Non-existent tenant has nothing to clear; do not resurrect a phantom row.
+		return nil
 	}
 
 	var errs []string
@@ -1145,14 +1231,8 @@ func (m *MultiTenantSession) ClearMemory(ctx context.Context, channel, chatID, t
 			// 清空后 preview 也清（主库 tenants.preview —— 跨会话列表读这一列）。
 			m.refreshTenantPreview(tenantID)
 		}
-		// Evict cached session so next request loads fresh state
-		sessionKey := sessKey(channel, chatID)
-		m.mu.Lock()
-		if sess, ok := m.tenantCache[sessionKey]; ok {
-			sess.Close()
-			delete(m.tenantCache, sessionKey)
-		}
-		m.mu.Unlock()
+		// Evict cached session so next request loads fresh state (close outside lock)
+		m.evictCachedSession(sessKey(channel, chatID))
 	case "core_persona":
 		appendErr("persona", m.store.Memory().ClearBlock(tenantID, "persona", ""))
 	case "core_human":
@@ -1161,14 +1241,8 @@ func (m *MultiTenantSession) ClearMemory(ctx context.Context, channel, chatID, t
 		appendErr("working_context", m.store.Memory().ClearBlock(tenantID, "working_context", ""))
 	case "core_all":
 		appendErr("core_all", m.store.Memory().ClearAllBlocks(tenantID, userID))
-		// Evict cached session to reset in-memory core memory references
-		sessionKey := sessKey(channel, chatID)
-		m.mu.Lock()
-		if sess, ok := m.tenantCache[sessionKey]; ok {
-			sess.Close()
-			delete(m.tenantCache, sessionKey)
-		}
-		m.mu.Unlock()
+		// Evict cached session to reset in-memory core memory references (close outside lock)
+		m.evictCachedSession(sessKey(channel, chatID))
 	case "long_term":
 		appendErr("long_term", m.store.Memory().ClearLongTerm(ctx, tenantID))
 	case "event_history":
@@ -1192,14 +1266,8 @@ func (m *MultiTenantSession) ClearMemory(ctx context.Context, channel, chatID, t
 		if m.archivalSvc != nil {
 			appendErr("archival", m.archivalSvc.ClearAll(ctx, tenantID))
 		}
-		// Evict session from cache to reset in-memory state
-		sessionKey := sessKey(channel, chatID)
-		m.mu.Lock()
-		if sess, ok := m.tenantCache[sessionKey]; ok {
-			sess.Close()
-			delete(m.tenantCache, sessionKey)
-		}
-		m.mu.Unlock()
+		// Evict session from cache to reset in-memory state (close outside lock)
+		m.evictCachedSession(sessKey(channel, chatID))
 	default:
 		return fmt.Errorf("unknown target type: %s", targetType)
 	}
@@ -1219,8 +1287,8 @@ func (m *MultiTenantSession) ClearMemory(ctx context.Context, channel, chatID, t
 func (m *MultiTenantSession) GetMemoryStats(ctx context.Context, channel, chatID, userID string) map[string]string {
 	stats := map[string]string{}
 
-	tenantID, err := m.store.Tenant().GetOrCreateTenantID(channel, chatID)
-	if err != nil {
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || tenantID == 0 {
 		return stats
 	}
 
@@ -1348,9 +1416,12 @@ func (m *MultiTenantSession) GetSessionUsageBuckets(channel, chatID string, buck
 
 // RewindHistory truncates a session at a stable user history node.
 func (m *MultiTenantSession) RewindHistory(channel, chatID string, historyID int64) (llm.ChatMessage, int, error) {
-	tenantID, err := m.store.Tenant().GetOrCreateTenantID(channel, chatID)
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
 	if err != nil {
 		return llm.ChatMessage{}, 0, fmt.Errorf("get tenant: %w", err)
+	}
+	if tenantID == 0 {
+		return llm.ChatMessage{}, 0, fmt.Errorf("session %s:%s not found", channel, chatID)
 	}
 	// 每会话一个 DB（v71）：rewind 操作会话库（session_messages/iteration_history
 	// 截断）。tenant_state（主库）的 token 水位恢复由 TenantSession 层完成（跨库

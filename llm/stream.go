@@ -385,3 +385,23 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 		}
 	}
 }
+
+// sendStreamEvent sends ev to ch unless ctx is cancelled, preventing stream
+// pump goroutines from blocking forever when CollectStream returns early.
+func sendStreamEvent(ctx context.Context, ch chan<- StreamEvent, ev StreamEvent) bool {
+	select {
+	case ch <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// trySendStreamEvent attempts a non-blocking send on ch (used on cancellation
+// paths where the consumer may have already stopped reading).
+func trySendStreamEvent(ch chan<- StreamEvent, ev StreamEvent) {
+	select {
+	case ch <- ev:
+	default:
+	}
+}

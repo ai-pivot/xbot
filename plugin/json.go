@@ -38,10 +38,15 @@ func newJSONLineReader(r io.Reader) *jsonLineReader {
 	return &jsonLineReader{r: bufio.NewReader(r)}
 }
 
-// readLine reads a single raw JSON line from stdout.
-// The returned slice is freshly allocated by ReadBytes, so it is safe to retain.
+// maxJSONLineBytes caps a single JSON line read from a plugin process (16MB)
+// to allow large responses (e.g. git diffs) while preventing OOM from a
+// runaway/malicious plugin emitting an unbounded line without newlines.
+const maxJSONLineBytes = 16 * 1024 * 1024
+
+// readLine reads a single raw JSON line from stdout, enforcing maxJSONLineBytes.
+// The returned slice is freshly allocated, so it is safe to retain.
 func (j *jsonLineReader) readLine() ([]byte, error) {
-	line, err := j.r.ReadBytes('\n')
+	line, err := readBoundedLine(j.r, maxJSONLineBytes)
 	if err != nil && len(line) == 0 {
 		if err == io.EOF {
 			return nil, fmt.Errorf("plugin process exited (EOF)")
@@ -58,6 +63,27 @@ func (j *jsonLineReader) readLine() ([]byte, error) {
 	return line, nil
 }
 
+// readBoundedLine reads until '\n' or EOF, failing if the line exceeds maxBytes.
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			// Drain remainder of oversized line so subsequent reads stay aligned
+			// if the caller keeps reading, or fail cleanly on EOF/error.
+			for err == bufio.ErrBufferFull {
+				_, err = r.ReadSlice('\n')
+			}
+			return nil, fmt.Errorf("line exceeds maximum size (%d bytes)", maxBytes)
+		}
+		buf = append(buf, frag...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return buf, err
+	}
+}
+
 // WriteJSON marshals v as JSON followed by a newline and writes it to w.
 func WriteJSON(w io.Writer, v any) error {
 	data, err := json.Marshal(v)
@@ -69,12 +95,9 @@ func WriteJSON(w io.Writer, v any) error {
 	return err
 }
 
-// ReadJSON reads a single JSON line from the reader.
-//
-// Uses bufio.Reader (not Scanner) so arbitrarily long lines work — see
-// jsonLineReader for why a Scanner line limit is a crash, not a nicety.
+// ReadJSON reads a single JSON line from the reader, enforcing maxJSONLineBytes.
 func ReadJSON(r io.Reader, v any) error {
-	line, err := bufio.NewReader(r).ReadBytes('\n')
+	line, err := readBoundedLine(bufio.NewReader(r), maxJSONLineBytes)
 	if err != nil && len(line) == 0 {
 		if err == io.EOF {
 			return fmt.Errorf("EOF")

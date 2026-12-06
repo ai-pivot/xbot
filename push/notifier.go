@@ -15,6 +15,7 @@ const (
 	presenceTTL     = 90 * time.Second
 	askUserDedupe   = 10 * time.Minute
 	turnDoneDedupe  = 2 * time.Minute
+	busySinceTTL    = 2 * time.Hour
 	perTargetPerMin = 10
 )
 
@@ -98,18 +99,29 @@ func (n *Notifier) Notify(ev Event) {
 		key := ev.Channel + ":" + ev.ChatID
 		switch ev.Action {
 		case "busy":
+			now := time.Now().Unix()
+			cutoff := now - int64(busySinceTTL/time.Second)
 			n.mu.Lock()
 			if _, ok := n.busySince[key]; !ok {
-				n.busySince[key] = time.Now().Unix()
+				n.busySince[key] = now
+			}
+			if len(n.busySince) > 128 {
+				for k, ts := range n.busySince {
+					if ts < cutoff {
+						delete(n.busySince, k)
+					}
+				}
 			}
 			n.mu.Unlock()
 			return
 		case "idle":
+			now := time.Now().Unix()
+			cutoff := now - int64(busySinceTTL/time.Second)
 			n.mu.Lock()
 			since, ok := n.busySince[key]
 			delete(n.busySince, key)
 			n.mu.Unlock()
-			if !ok {
+			if !ok || since < cutoff {
 				return
 			}
 			ev.Kind = KindTurnDone

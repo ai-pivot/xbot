@@ -136,6 +136,9 @@ func (wc *WebChannel) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// event is either below the fresh baseline or delivered after subscription.
 	wc.hub.seqMu.Lock()
 	streamLastSeq := wc.getEventStream(routeKey).lastSeq()
+	// Keep >= (not >): cursor == streamLastSeq is ambiguous across a server
+	// restart where both epochs ended at the same seq (e.g., seq 1). Guarded by
+	// TestSSEResumeAtHighWaterForcesAuthoritativeResync.
 	forceResync := hasResumeCursor && lastSeq > 0 && lastSeq >= streamLastSeq
 	if !hasResumeCursor {
 		client.lastSentSeq = streamLastSeq
@@ -636,7 +639,9 @@ func (wc *WebChannel) writeSSEBatch(ctx context.Context, client *Client, batch [
 			// later fails, the reconnect replay re-derives consumption (the
 			// resolved prompt is re-answered by sseEventShouldWrite) and
 			// every unflushed event is replayed.
-			watermark = msg.Seq
+			if msg.Seq > watermark {
+				watermark = msg.Seq
+			}
 			continue
 		}
 		// Dedup within the batch: writeSSEEventNoFlush skips already-sent seqs,
@@ -703,7 +708,9 @@ func (wc *WebChannel) writeCurrentSSEEvent(client *Client, msg protocol.WSMessag
 	// re-announcing cleared prompts).
 	if !wc.sseEventShouldWrite(client, msg) {
 		// Resolved prompt — treat as consumed, omit from the response stream.
-		client.lastSentSeq = msg.Seq
+		if msg.Seq > client.lastSentSeq {
+			client.lastSentSeq = msg.Seq
+		}
 		return nil
 	}
 	return writeSSEEvent(client, msg)
@@ -766,6 +773,32 @@ func writeSSEHeartbeat(client *Client) error {
 //
 // 只推送"进行中"turn（Phase 非空非 done）：空闲会话普通 heartbeat 即可。
 // 快照经 sendSSEEventIf 走 ring buffer（seq 分配 + 持久化），断线重连也能恢复。
+// sseHeartbeatLiveMinInterval deduplicates per-session heartbeat live
+// broadcasts when multiple browser tabs subscribe to the same session
+// (prevents N tabs from each broadcasting to all N tabs = O(N^2)).
+var sseHeartbeatLiveMinInterval = sseHeartbeatInterval / 2
+
+func (wc *WebChannel) claimHeartbeatLiveSlot(routeKey string, now time.Time) bool {
+	wc.heartbeatLiveMu.Lock()
+	defer wc.heartbeatLiveMu.Unlock()
+	if wc.heartbeatLiveLast == nil {
+		wc.heartbeatLiveLast = make(map[string]time.Time)
+	}
+	if last, ok := wc.heartbeatLiveLast[routeKey]; ok && now.Sub(last) < sseHeartbeatLiveMinInterval {
+		return false
+	}
+	if len(wc.heartbeatLiveLast) > 1024 {
+		cutoff := now.Add(-sseHeartbeatInterval)
+		for k, ts := range wc.heartbeatLiveLast {
+			if ts.Before(cutoff) {
+				delete(wc.heartbeatLiveLast, k)
+			}
+		}
+	}
+	wc.heartbeatLiveLast[routeKey] = now
+	return true
+}
+
 func (wc *WebChannel) sendHeartbeatLive(client *Client) {
 	if wc.callbacks.GetActiveProgress == nil || client.sessionChannel == "" || client.chatID == "" {
 		return
@@ -775,7 +808,24 @@ func (wc *WebChannel) sendHeartbeatLive(client *Client) {
 	if p == nil || p.Phase == "" || p.Phase == "done" {
 		return // 无进行中 turn —— 普通 heartbeat
 	}
-	wc.hub.sendSSEEventIf(sessionRouteKey(sel.Channel, sel.ChatID), func() (protocol.WSMessage, bool) {
+	// Revalidate outside seqMu (same lock-order discipline as publishSSEFallbacks)
+	// before claiming the per-session broadcast slot.
+	current := wc.callbacks.GetActiveProgress(sel.Channel, sel.ChatID)
+	if current == nil || current.Phase == "" || current.Phase == "done" {
+		return
+	}
+	routeKey := sessionRouteKey(sel.Channel, sel.ChatID)
+	if !wc.claimHeartbeatLiveSlot(routeKey, time.Now()) {
+		return
+	}
+	wc.hub.sendSSEEventIf(routeKey, func() (protocol.WSMessage, bool) {
+		// Reuse selectSSEProgressFallback under seqMu so a turn that already
+		// emitted session(idle) or a destructive reset barrier can NEVER be
+		// resurrected by a stale heartbeat snapshot.
+		progress, ok := selectSSEProgressFallback(current, wc.replaySSEEvents(sel, 0))
+		if !ok || progress == nil || progress.Phase == "" || progress.Phase == "done" {
+			return protocol.WSMessage{}, false
+		}
 		return protocol.WSMessage{
 			Type:         protocol.MsgTypeProgress,
 			TS:           time.Now().Unix(),
@@ -783,7 +833,7 @@ func (wc *WebChannel) sendHeartbeatLive(client *Client) {
 			ChatID:       sel.ChatID,
 			RouteChannel: sel.Channel,
 			RouteChatID:  sel.ChatID,
-			Progress:     p,
+			Progress:     progress,
 		}, true
 	})
 }

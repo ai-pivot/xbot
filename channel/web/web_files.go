@@ -110,6 +110,10 @@ func contentTypeFor(name string) string {
 
 // ── API handlers ────────────────────────────────────────────────────────────
 
+// maxPluginFileUploadSize bounds /api/plugin-files/upload (100MB) to prevent
+// accidental disk exhaustion while comfortably supporting large wallpapers/media.
+const maxPluginFileUploadSize = 100 << 20
+
 // handlePluginFileUpload — POST /api/plugin-files/upload (multipart: file + plugin_id)
 func (wc *WebChannel) handlePluginFileUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -117,10 +121,14 @@ func (wc *WebChannel) handlePluginFileUpload(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// 大小不设限制（用户明确要求：壁纸上传无上限）。ParseMultipartForm 的
-	// 参数只是 multipart 内存缓冲上限——超出部分自动落盘临时文件，不是
-	// 请求体限制；不包 http.MaxBytesReader，任意大小直传磁盘（原子写 .tmp）。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	r.Body = http.MaxBytesReader(w, r.Body, maxPluginFileUploadSize)
+
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if strings.Contains(err.Error(), "request body too large") {
+			httpJSON(w, http.StatusRequestEntityTooLarge, "file too large (max 100MB)")
+			return
+		}
 		httpJSON(w, http.StatusBadRequest, fmt.Sprintf("parse multipart: %v", err))
 		return
 	}
@@ -267,9 +275,10 @@ func (wc *WebChannel) pluginFileServe(w http.ResponseWriter, r *http.Request, pl
 		httpJSON(w, http.StatusNotFound, "file not found")
 		return
 	}
-	w.Header().Set("Content-Type", contentTypeFor(filename))
+	contentType := contentTypeFor(filename)
+	w.Header().Set("Content-Type", contentType)
+	setInlineContentSecurityHeaders(w, contentType)
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, path)
 }
 

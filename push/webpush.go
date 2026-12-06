@@ -39,13 +39,25 @@ func NewWebPush(cfg config.WebPushConfig) (*WebPushProvider, error) {
 	if len(cfg.EndpointAllowlist) == 0 {
 		return nil, fmt.Errorf("webpush: endpoint_allowlist is required (SSRF guard)")
 	}
-	return &WebPushProvider{
+	p := &WebPushProvider{
 		subject:      subject,
 		vapidPublic:  cfg.VAPIDPublic,
 		vapidPrivate: cfg.VAPIDPrivate,
 		allowlist:    cfg.EndpointAllowlist,
-		client:       &http.Client{Timeout: 5 * time.Second},
-	}, nil
+	}
+	p.client = &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("webpush: stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" || !p.hostAllowed(req.URL.Hostname()) {
+				return fmt.Errorf("webpush: redirect to disallowed target %q", req.URL.Hostname())
+			}
+			return nil
+		},
+	}
+	return p, nil
 }
 
 func (p *WebPushProvider) Name() string     { return "webpush" }
@@ -103,7 +115,7 @@ func (p *WebPushProvider) Send(ctx context.Context, t storage.PushTarget, ev Eve
 		"ts":         strconv.FormatInt(ev.TS, 10),
 	})
 	if err != nil {
-		return PermanentError(err)
+		return DropError(err)
 	}
 	sub := &webpush.Subscription{
 		Endpoint: t.Address,
@@ -141,7 +153,8 @@ func (p *WebPushProvider) Send(ctx context.Context, t storage.PushTarget, ev Eve
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return TransientError(err)
 	default:
-		// 400/401/403 are configuration/endpoint errors — retrying won't help.
-		return PermanentError(err)
+		// 400/401/403 are request/VAPID/config errors — do NOT delete the device
+		// subscription (only 404/410 indicate a dead endpoint).
+		return DropError(err)
 	}
 }

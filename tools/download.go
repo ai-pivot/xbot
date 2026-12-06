@@ -128,8 +128,12 @@ func (t *DownloadFileTool) downloadFromRef(ctx *ToolContext, ref, outputPath, di
 	if local, ok := LocalUploadRefPath(ref); ok {
 		return t.copyLocalFile(ctx, local, outputPath, displayPath)
 	}
-	if local, ok := existingLocalFile(ref); ok {
-		return t.copyLocalFile(ctx, local, outputPath, displayPath)
+	if !shouldUseSandbox(ctx) {
+		if local, ok := existingLocalFile(ref); ok {
+			return t.copyLocalFile(ctx, local, outputPath, displayPath)
+		}
+	} else if filepath.IsAbs(ref) {
+		return nil, fmt.Errorf("local host file paths are not allowed in sandbox mode: %s", ref)
 	}
 	// An absolute http(s) URL is fetchable as-is (cloud signed URL, or a public
 	// URL from an older deployment whose local copy is gone).
@@ -243,7 +247,7 @@ func (t *DownloadFileTool) downloadFromURLDirect(ctx *ToolContext, fileURL, outp
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		return nil, fmt.Errorf("download failed: HTTP %d, body: %s", resp.StatusCode, string(body))
 	}
 
@@ -309,7 +313,7 @@ func (t *DownloadFileTool) downloadFeishu(ctx *ToolContext, messageID, fileKey, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		return nil, fmt.Errorf("feishu API error: HTTP %d, body: %s", resp.StatusCode, string(body))
 	}
 

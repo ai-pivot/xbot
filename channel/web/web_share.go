@@ -43,8 +43,8 @@ func (wc *WebChannel) handleShareCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	req.PluginID = strings.TrimSpace(req.PluginID)
 	req.ContentType = strings.TrimSpace(req.ContentType)
-	if req.PluginID == "" || len(req.PluginID) > shareMaxContentType {
-		jsonErrorResponse(w, http.StatusBadRequest, "plugin_id is required")
+	if req.PluginID == "" || len(req.PluginID) > shareMaxContentType || !isValidPluginIDForServe(req.PluginID) {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid plugin_id")
 		return
 	}
 	if req.ContentType == "" || len(req.ContentType) > shareMaxContentType {
@@ -173,7 +173,7 @@ func (wc *WebChannel) handleShareGet(w http.ResponseWriter, r *http.Request) {
 // /plugins/<id>/web/*), so resolving the entry here avoids a plugin-manager
 // dependency — and the host still knows nothing about the artifact's contents.
 func (wc *WebChannel) pluginModuleURL(pluginID string) string {
-	if pluginID == "" || len(wc.pluginDirs) == 0 {
+	if pluginID == "" || !isValidPluginIDForServe(pluginID) || len(wc.pluginDirs) == 0 {
 		return ""
 	}
 	for _, dir := range wc.pluginDirs {
@@ -189,7 +189,11 @@ func (wc *WebChannel) pluginModuleURL(pluginID string) string {
 		if json.Unmarshal(raw, &m) != nil || m.Web == nil || m.Web.Entry == "" {
 			continue
 		}
-		return "/plugins/" + pluginID + "/web/" + strings.TrimPrefix(m.Web.Entry, "/")
+		entry := strings.TrimPrefix(m.Web.Entry, "/")
+		if strings.Contains(entry, "..") || strings.Contains(entry, "\\") {
+			continue
+		}
+		return "/plugins/" + pluginID + "/web/" + entry
 	}
 	return ""
 }

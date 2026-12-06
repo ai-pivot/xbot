@@ -25,6 +25,9 @@ func NewCronService(db *DB) *CronService {
 
 // AddJob inserts a new cron job
 func (s *CronService) AddJob(job *CronJob) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	var lastTriggerStr *string
 	if job.LastTrigger != nil {
@@ -43,6 +46,9 @@ func (s *CronService) AddJob(job *CronJob) error {
 
 // RemoveJob deletes a cron job by ID
 func (s *CronService) RemoveJob(id string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`DELETE FROM cron_jobs WHERE id = ?`, id)
 	if err != nil {
@@ -226,6 +232,9 @@ func (s *CronService) ListAllJobs() ([]*CronJob, error) {
 
 // UpdateNextRun updates the next_run time for a job
 func (s *CronService) UpdateNextRun(id string, nextRun time.Time) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`UPDATE cron_jobs SET next_run = ? WHERE id = ?`, nextRun.Format(time.RFC3339), id)
 	if err != nil {
@@ -236,6 +245,9 @@ func (s *CronService) UpdateNextRun(id string, nextRun time.Time) error {
 
 // UpdateLastTrigger updates the last_trigger time for a job
 func (s *CronService) UpdateLastTrigger(id string, lastTrigger time.Time) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`UPDATE cron_jobs SET last_trigger = ? WHERE id = ?`, lastTrigger.Format(time.RFC3339), id)
 	if err != nil {

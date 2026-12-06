@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,8 +19,33 @@ import (
 )
 
 func init() {
-	if err := godotenv.Load(".env"); err != nil {
-		slog.Debug("failed to load .env file, using environment variables only", "error", err)
+	loadEnvFiles()
+}
+
+// loadEnvFiles loads environment variables from trusted .env locations only:
+//  1. Explicit XBOT_ENV_FILE if set.
+//  2. $XBOT_HOME/.env (e.g. ~/.xbot/.env).
+//  3. CWD .env ONLY when XBOT_LOAD_CWD_ENV=1|true is explicitly opted in.
+//
+// Loading .env unconditionally from CWD would let an untrusted git repository
+// hijack SANDBOX_MODE, ADMIN_TOKEN, PROMPT_FILE, LLM_BASE_URL, etc. whenever
+// a user runs xbot inside that directory.
+func loadEnvFiles() {
+	if explicit := strings.TrimSpace(os.Getenv("XBOT_ENV_FILE")); explicit != "" {
+		if err := godotenv.Load(explicit); err != nil {
+			slog.Debug("failed to load explicit XBOT_ENV_FILE", "path", explicit, "error", err)
+		}
+	}
+	if home := XbotHome(); home != "" {
+		homeEnv := filepath.Join(home, ".env")
+		if err := godotenv.Load(homeEnv); err != nil && !os.IsNotExist(err) {
+			slog.Debug("failed to load xbot home .env", "path", homeEnv, "error", err)
+		}
+	}
+	if optIn := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LOAD_CWD_ENV"))); optIn == "1" || optIn == "true" {
+		if err := godotenv.Load(".env"); err != nil && !os.IsNotExist(err) {
+			slog.Debug("failed to load cwd .env", "error", err)
+		}
 	}
 }
 
@@ -702,7 +728,11 @@ func normalizeConfigTypes(data []byte) []byte {
 			fixed := make([]json.RawMessage, len(subs))
 			subChanged := false
 			for i, sub := range subs {
-				fixed[i], subChanged = normalizeObjectFields(sub, subscriptionTypeSchema)
+				var itemChanged bool
+				fixed[i], itemChanged = normalizeObjectFields(sub, subscriptionTypeSchema)
+				if itemChanged {
+					subChanged = true
+				}
 				// Also fix nested per_model_configs
 				var subObj map[string]json.RawMessage
 				if json.Unmarshal(fixed[i], &subObj) == nil {
@@ -819,6 +849,13 @@ func SaveToFile(path string, cfg *Config) error {
 	structData, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
+	}
+	// Preserve explicitly cleared slices (non-nil, len==0) that Go's
+	// encoding/json omits under ",omitempty", so clearing arrays such as
+	// DisabledTools / DisabledSkills / PreviewOrigins / Subscriptions overwrites
+	// stale disk entries instead of bouncing back via deepMergeJSON.
+	if patched, patchErr := injectExplicitEmptySlices(structData, cfg); patchErr == nil {
+		structData = patched
 	}
 
 	// 尝试读取磁盘上已有的文件，做 JSON 级合并以保留未知字段
@@ -1020,6 +1057,108 @@ func deepMergeJSON(existing, structVal json.RawMessage) (json.RawMessage, error)
 		return json.Marshal(existingObj)
 	}
 	return structVal, nil
+}
+
+// injectExplicitEmptySlices walks cfg and ensures any slice field that was
+// explicitly initialized to a non-nil empty slice ([]T{}) is present as `[]`
+// in the marshaled JSON object, even if its struct tag has `omitempty`.
+// Nil slices (unset zero values, e.g. on `&Config{}`) are left omitted so
+// partial saves continue to preserve existing disk values.
+func injectExplicitEmptySlices(structData []byte, cfg *Config) ([]byte, error) {
+	if cfg == nil {
+		return structData, nil
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(structData, &root); err != nil {
+		return structData, err
+	}
+	if !injectEmptySlicesIntoMap(root, reflect.ValueOf(cfg).Elem()) {
+		return structData, nil
+	}
+	return json.MarshalIndent(root, "", "  ")
+}
+
+func injectEmptySlicesIntoMap(obj map[string]json.RawMessage, v reflect.Value) bool {
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	t := v.Type()
+	changed := false
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		key := jsonFieldKey(sf)
+		if key == "" || key == "-" {
+			continue
+		}
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Slice:
+			if !fv.IsNil() && fv.Len() == 0 {
+				if _, exists := obj[key]; !exists {
+					obj[key] = json.RawMessage("[]")
+					changed = true
+				}
+			}
+		case reflect.Struct:
+			if rawChild, ok := obj[key]; ok {
+				var childMap map[string]json.RawMessage
+				if json.Unmarshal(rawChild, &childMap) == nil {
+					if injectEmptySlicesIntoMap(childMap, fv) {
+						if encoded, err := json.Marshal(childMap); err == nil {
+							obj[key] = encoded
+							changed = true
+						}
+					}
+				}
+			} else {
+				childMap := make(map[string]json.RawMessage)
+				if injectEmptySlicesIntoMap(childMap, fv) {
+					if encoded, err := json.Marshal(childMap); err == nil {
+						obj[key] = encoded
+						changed = true
+					}
+				}
+			}
+		case reflect.Ptr:
+			if !fv.IsNil() && fv.Elem().Kind() == reflect.Struct {
+				if rawChild, ok := obj[key]; ok {
+					var childMap map[string]json.RawMessage
+					if json.Unmarshal(rawChild, &childMap) == nil {
+						if injectEmptySlicesIntoMap(childMap, fv.Elem()) {
+							if encoded, err := json.Marshal(childMap); err == nil {
+								obj[key] = encoded
+								changed = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func jsonFieldKey(sf reflect.StructField) string {
+	tag := sf.Tag.Get("json")
+	if tag == "-" {
+		return "-"
+	}
+	if idx := strings.IndexByte(tag, ','); idx >= 0 {
+		tag = tag[:idx]
+	}
+	if tag == "" {
+		return sf.Name
+	}
+	return tag
 }
 
 func splitCommaTrim(s string) []string {

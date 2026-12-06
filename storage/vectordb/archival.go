@@ -34,7 +34,10 @@ type ContentCompressorFunc func(ctx context.Context, content string, maxTokens i
 
 // llmContentCompressor is a package-level LLM-based content compressor.
 // It is initialized on startup if an LLM client is available.
-var llmContentCompressor ContentCompressorFunc
+var (
+	llmContentCompressorMu sync.RWMutex
+	llmContentCompressor   ContentCompressorFunc
+)
 
 // archivalHTTPClient is the shared HTTP client for embedding API requests.
 var archivalHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -43,7 +46,16 @@ var archivalHTTPClient = &http.Client{Timeout: 30 * time.Second}
 // This should be called during application startup if an LLM client is available,
 // so that ensureContentFits can prefer semantic compression over naive truncation.
 func SetLLMContentCompressor(c ContentCompressorFunc) {
+	llmContentCompressorMu.Lock()
 	llmContentCompressor = c
+	llmContentCompressorMu.Unlock()
+}
+
+func getLLMContentCompressor() ContentCompressorFunc {
+	llmContentCompressorMu.RLock()
+	c := llmContentCompressor
+	llmContentCompressorMu.RUnlock()
+	return c
 }
 
 // DefaultContentCompressor is a no-op compressor that just truncates.
@@ -128,8 +140,8 @@ func ensureContentFits(ctx context.Context, cfg embeddingLimitConfig, content st
 	}).Warn("Content exceeds embedding model token limit, compressing")
 
 	// 优先使用 LLM Content Compressor 做语义压缩
-	if llmContentCompressor != nil {
-		compressed, err := llmContentCompressor(ctx, content, cfg.maxTokens)
+	if compressor := getLLMContentCompressor(); compressor != nil {
+		compressed, err := compressor(ctx, content, cfg.maxTokens)
 		if err == nil {
 			return compressed, nil
 		}
@@ -436,8 +448,31 @@ func (s *ArchivalService) Search(ctx context.Context, tenantID int64, query stri
 		return nil, fmt.Errorf("fit query: %w", err)
 	}
 
-	results, err := coll.Query(ctx, query, limit, nil, nil)
+	var results []chromem.Result
+	for attempt := 0; attempt < 3; attempt++ {
+		count := coll.Count()
+		if count == 0 {
+			return nil, nil
+		}
+		nResults := limit
+		if nResults > count {
+			nResults = count
+		}
+		results, err = coll.Query(ctx, query, nResults, nil, nil)
+		if err == nil {
+			break
+		}
+		// Concurrent Delete/ClearAll between Count() and Query() makes chromem-go
+		// reject nResults > current count. Retry with the updated count.
+		if strings.Contains(err.Error(), "nResults must be") {
+			continue
+		}
+		return nil, fmt.Errorf("query archival: %w", err)
+	}
 	if err != nil {
+		if coll.Count() == 0 {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("query archival: %w", err)
 	}
 

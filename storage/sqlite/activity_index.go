@@ -30,15 +30,45 @@ const activityTimeLayout = "2006-01-02T15:04:05.000000000Z"
 // nil 安全：PG 后端没有这张表，调用方直接持有 nil 时 Insert 静默跳过、
 // List 返回空 —— 视图退化为「没有活动流」，而不是报 500。
 type ActivityIndex struct {
-	db *sql.DB
+	sqliteDB *DB
+	db       *sql.DB
 }
 
-// NewActivityIndex 绑定主库连接（须是主库 *sqlite.DB 的 Conn()，绝不是会话库）。
+// NewActivityIndexFromDB 绑定主库 *DB（生产首选：动态跟随 walguard 换池并共享 writeMu）。
+func NewActivityIndexFromDB(db *DB) *ActivityIndex {
+	if db == nil {
+		return nil
+	}
+	return &ActivityIndex{sqliteDB: db, db: db.Conn()}
+}
+
+// NewActivityIndex 绑定主库连接（兼容既有测试与裸 *sql.DB 调用方）。
 func NewActivityIndex(db *sql.DB) *ActivityIndex {
 	if db == nil {
 		return nil
 	}
 	return &ActivityIndex{db: db}
+}
+
+func (a *ActivityIndex) conn() *sql.DB {
+	if a == nil {
+		return nil
+	}
+	if a.sqliteDB != nil {
+		if c := a.sqliteDB.Conn(); c != nil {
+			return c
+		}
+	}
+	return a.db
+}
+
+func (a *ActivityIndex) writeLock() func() {
+	if a != nil && a.sqliteDB != nil {
+		mu := a.sqliteDB.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
 }
 
 // Insert 幂等写入一行索引（UNIQUE(tenant_id, chat_id, message_id) ⇒ INSERT OR IGNORE）。
@@ -47,7 +77,8 @@ func NewActivityIndex(db *sql.DB) *ActivityIndex {
 // 「索引里有、原文没有」—— 前端点进去会 404）。因此调用方出错时**不回滚原消息**，
 // 只记日志：索引是派生物，丢一行只是少一条活动，丢原文是不可恢复的数据损失。
 func (a *ActivityIndex) Insert(rec ActivityItem) error {
-	if a == nil || a.db == nil {
+	conn := a.conn()
+	if a == nil || conn == nil {
 		return nil
 	}
 	if !ActivityKindIndexed(rec.Kind) {
@@ -56,7 +87,8 @@ func (a *ActivityIndex) Insert(rec ActivityItem) error {
 	if rec.CreatedAt == "" {
 		rec.CreatedAt = FormatActivityTime(time.Now())
 	}
-	_, err := a.db.Exec(`
+	defer a.writeLock()()
+	_, err := conn.Exec(`
 		INSERT OR IGNORE INTO activity_index
 		(tenant_id, chat_id, channel, message_id, kind, sender_id, sender_name, summary, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -69,7 +101,8 @@ func (a *ActivityIndex) Insert(rec ActivityItem) error {
 }
 
 func (a *ActivityIndex) List(limit int, within time.Duration, kinds []string) ([]ActivityItem, bool, error) {
-	if a == nil || a.db == nil {
+	conn := a.conn()
+	if a == nil || conn == nil {
 		return nil, false, nil
 	}
 	limit = NormalizeActivityLimit(limit)
@@ -94,7 +127,7 @@ func (a *ActivityIndex) List(limit int, within time.Duration, kinds []string) ([
 	sb.WriteString(" ORDER BY created_at DESC, id DESC LIMIT ?")
 	args = append(args, limit+1)
 
-	rows, err := a.db.Query(sb.String(), args...)
+	rows, err := conn.Query(sb.String(), args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("list activity index: %w", err)
 	}
@@ -121,11 +154,12 @@ func (a *ActivityIndex) List(limit int, within time.Duration, kinds []string) ([
 
 // Count 返回索引总行数（运维/测试用，不参与视图查询）。
 func (a *ActivityIndex) Count() (int64, error) {
-	if a == nil || a.db == nil {
+	conn := a.conn()
+	if a == nil || conn == nil {
 		return 0, nil
 	}
 	var n int64
-	if err := a.db.QueryRow(`SELECT COUNT(*) FROM activity_index`).Scan(&n); err != nil {
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM activity_index`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count activity index: %w", err)
 	}
 	return n, nil

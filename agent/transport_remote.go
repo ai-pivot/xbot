@@ -425,7 +425,10 @@ func (t *RemoteTransport) connect(ctx context.Context) error {
 	logURL.RawQuery = ""
 	log.WithField("url", logURL.String()).Info("Connecting to remote xbot server...")
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
+	conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return fmt.Errorf("WS dial: %w", err)
 	}

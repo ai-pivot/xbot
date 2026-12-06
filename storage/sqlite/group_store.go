@@ -19,11 +19,41 @@ import (
 //   - 群发消息仍然「遍历 alive 成员各写一份」，落在各成员会话库；
 //   - 状态只有 alive/left（运行时的 busy 由事件推导，不落库）。
 type GroupService struct {
-	db *sql.DB
+	sqliteDB *DB
+	db       *sql.DB
+}
+
+// NewGroupServiceFromDB binds to *DB (production path: follows walguard pool swaps and shares writeMu).
+func NewGroupServiceFromDB(db *DB) *GroupService {
+	if db == nil {
+		return &GroupService{}
+	}
+	return &GroupService{sqliteDB: db, db: db.Conn()}
 }
 
 func NewGroupService(db *sql.DB) *GroupService {
 	return &GroupService{db: db}
+}
+
+func (s *GroupService) conn() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.sqliteDB != nil {
+		if c := s.sqliteDB.Conn(); c != nil {
+			return c
+		}
+	}
+	return s.db
+}
+
+func (s *GroupService) writeLock() func() {
+	if s != nil && s.sqliteDB != nil {
+		mu := s.sqliteDB.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
 }
 
 // CreateGroup 写入群组与初始成员（owner 自动成为 alive 成员），单事务。
@@ -31,7 +61,8 @@ func (s *GroupService) CreateGroup(ctx context.Context, id, name, owner string, 
 	if id == "" || name == "" || owner == "" {
 		return nil, fmt.Errorf("group id, name and owner are required")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	defer s.writeLock()()
+	tx, err := s.conn().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +117,8 @@ func (s *GroupService) AddMember(ctx context.Context, groupID, addr string) (*Gr
 		return nil, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.ExecContext(ctx,
+	defer s.writeLock()()
+	_, err := s.conn().ExecContext(ctx,
 		`INSERT INTO group_members (group_id, member_addr, status, joined_at)
 		 VALUES (?, ?, 'alive', ?)
 		 ON CONFLICT(group_id, member_addr) DO UPDATE SET status='alive'`,
@@ -101,7 +133,7 @@ func (s *GroupService) AddMember(ctx context.Context, groupID, addr string) (*Gr
 
 // GetGroup 按 id 读群组（附成员数）。
 func (s *GroupService) GetGroup(ctx context.Context, id string) (*GroupRow, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.conn().QueryRowContext(ctx,
 		`SELECT g.id, g.name, g.owner, g.created_at,
 		        (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.id AND m.status='alive')
 		   FROM groups g WHERE g.id = ?`, id)
@@ -117,7 +149,7 @@ func (s *GroupService) GetGroup(ctx context.Context, id string) (*GroupRow, erro
 
 // ListGroupsFor 返回「我可见」的群：我是群主或是 alive 成员。
 func (s *GroupService) ListGroupsFor(ctx context.Context, addr string) ([]GroupRow, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.conn().QueryContext(ctx,
 		`SELECT g.id, g.name, g.owner, g.created_at,
 		        (SELECT COUNT(*) FROM group_members m2 WHERE m2.group_id = g.id AND m2.status='alive')
 		   FROM groups g
@@ -145,7 +177,7 @@ func (s *GroupService) ListMembers(ctx context.Context, groupID string) ([]Group
 	if _, err := s.GetGroup(ctx, groupID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.conn().QueryContext(ctx,
 		`SELECT group_id, member_addr, status, joined_at
 		   FROM group_members WHERE group_id = ?
 		  ORDER BY CASE status WHEN 'alive' THEN 0 ELSE 1 END, joined_at, member_addr`, groupID)
@@ -175,7 +207,7 @@ func (s *GroupService) IsAliveMember(ctx context.Context, groupID, addr string) 
 		return true, nil
 	}
 	var status string
-	err = s.db.QueryRowContext(ctx,
+	err = s.conn().QueryRowContext(ctx,
 		`SELECT status FROM group_members WHERE group_id = ? AND member_addr = ?`,
 		groupID, addr).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {

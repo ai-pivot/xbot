@@ -393,12 +393,16 @@ func formatProjectContext(content string, filePath string) string {
 	// session loops compressing forever while the model repeats tool calls
 	// (2026-09-23 incident). The tail stays reachable through the Read tool —
 	// the same contract documented on maxProjectContextChars.
+	var safeContent string
 	if utf8.RuneCountInString(content) > maxProjectContextChars {
-		sb.WriteString(tools.Truncate(content, maxProjectContextChars))
-		sb.WriteString(contextFileTooLargeHint(filePath, maxProjectContextChars))
+		safeContent = tools.Truncate(content, maxProjectContextChars) + contextFileTooLargeHint(filePath, maxProjectContextChars)
 	} else {
-		sb.WriteString(content)
+		safeContent = content
 	}
+	// Escape CDATA terminator so repository AGENTS.md cannot break out of
+	// <![CDATA[...]]> / </project_instructions> (matches MemoryMiddleware:561).
+	safeContent = strings.ReplaceAll(safeContent, "]]>", "]]]]><![CDATA[>")
+	sb.WriteString(safeContent)
 	sb.WriteString("\n]]>\n")
 	sb.WriteString("</project_instructions>\n")
 	sb.WriteString("Project instruction block ended. Continue following the base prompt and current user request.\n")

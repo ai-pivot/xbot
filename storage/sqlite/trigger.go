@@ -21,6 +21,9 @@ func NewTriggerService(db *DB) *TriggerService {
 
 // AddTrigger inserts a new event trigger.
 func (s *TriggerService) AddTrigger(t *event.Trigger) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	var lastFiredStr *string
 	if t.LastFired != nil {
@@ -40,6 +43,9 @@ func (s *TriggerService) AddTrigger(t *event.Trigger) error {
 
 // RemoveTrigger deletes an event trigger by ID.
 func (s *TriggerService) RemoveTrigger(id string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`DELETE FROM event_triggers WHERE id = ?`, id)
 	if err != nil {
@@ -88,6 +94,9 @@ func (s *TriggerService) ListBySender(senderID string) ([]*event.Trigger, error)
 
 // UpdateEnabled sets the enabled flag for a trigger.
 func (s *TriggerService) UpdateEnabled(id string, enabled bool) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`UPDATE event_triggers SET enabled = ? WHERE id = ?`, enabled, id)
 	if err != nil {
@@ -98,6 +107,9 @@ func (s *TriggerService) UpdateEnabled(id string, enabled bool) error {
 
 // RecordFire updates the last_fired timestamp and increments fire_count.
 func (s *TriggerService) RecordFire(id string, at time.Time) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`UPDATE event_triggers SET last_fired = ?, fire_count = fire_count + 1 WHERE id = ?`,
 		at.Format(time.RFC3339), id)

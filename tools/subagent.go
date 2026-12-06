@@ -319,14 +319,25 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 			// Register AgentChannel in Dispatcher so SendMessage(agent://) can route to it
 			agentChName := "agent:" + params.Role + "/" + params.Instance
 			if ctx.RegisterAgentChannel != nil {
+				baseCtx := *ctx
+				if ctx.Metadata != nil {
+					baseCtx.Metadata = make(map[string]string, len(ctx.Metadata))
+					for k, v := range ctx.Metadata {
+						baseCtx.Metadata[k] = v
+					}
+				}
 				sendFn := func(sendCtx context.Context, task string) (string, error) {
-					// Replace ctx.Ctx with the AgentChannel's long-lived context.
-					// The original ctx.Ctx is cancelled when the tool returns,
-					// but sendFn may be called much later via SendMessage.
-					oldCtx := ctx.Ctx
-					ctx.Ctx = sendCtx
-					defer func() { ctx.Ctx = oldCtx }()
-					return im.SendInteractive(ctx, task, params.Role, appendRoleRules(ctx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
+					// Copy ToolContext instead of mutating shared ctx.Ctx so
+					// concurrent SendMessage calls never race.
+					callCtx := baseCtx
+					if baseCtx.Metadata != nil {
+						callCtx.Metadata = make(map[string]string, len(baseCtx.Metadata))
+						for k, v := range baseCtx.Metadata {
+							callCtx.Metadata[k] = v
+						}
+					}
+					callCtx.Ctx = sendCtx
+					return im.SendInteractive(&callCtx, task, params.Role, appendRoleRules(&callCtx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
 				}
 				if regErr := ctx.RegisterAgentChannel(agentChName, sendFn); regErr != nil {
 					// Non-fatal: SubAgent works, but SendMessage routing won't work

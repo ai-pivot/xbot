@@ -11,6 +11,9 @@ import (
 	log "xbot/logger"
 )
 
+// defaultFlowTTL is the maximum lifetime of a pending OAuth state flow.
+const defaultFlowTTL = 30 * time.Minute
+
 // Manager is the central OAuth state manager.
 // It handles pending OAuth flows and token storage for all providers.
 type Manager struct {
@@ -130,7 +133,7 @@ func (m *Manager) StartFlow(providerName, channel, chatID string, scopes []strin
 
 	log.WithFields(log.Fields{
 		"provider": providerName,
-		"state":    state,
+		"state":    truncate(state, 8),
 		"channel":  channel,
 		"chat_id":  chatID,
 	}).Info("OAuth flow started")
@@ -138,19 +141,32 @@ func (m *Manager) StartFlow(providerName, channel, chatID string, scopes []strin
 	return authURL, state, nil
 }
 
-// GetFlow retrieves a pending flow by state token.
+// GetFlow retrieves a pending flow by state token, rejecting expired flows.
 func (m *Manager) GetFlow(state string) (*Flow, bool) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	flow, ok := m.flows[state]
-	return flow, ok
+	m.mu.RUnlock()
+	if !ok || flow == nil {
+		return nil, false
+	}
+	if time.Since(flow.CreatedAt) > defaultFlowTTL {
+		m.DeleteFlow(state)
+		return nil, false
+	}
+	return flow, true
 }
 
 // CompleteFlow exchanges the authorization code for tokens and stores them.
 // This is called when the OAuth provider redirects back with a code.
+// The state token is consumed atomically under write lock to prevent replay.
 func (m *Manager) CompleteFlow(ctx context.Context, state, code string) (*Token, error) {
-	flow, ok := m.GetFlow(state)
-	if !ok {
+	m.mu.Lock()
+	flow, ok := m.flows[state]
+	if ok {
+		delete(m.flows, state)
+	}
+	m.mu.Unlock()
+	if !ok || flow == nil || time.Since(flow.CreatedAt) > defaultFlowTTL {
 		return nil, fmt.Errorf("invalid or expired state token")
 	}
 
@@ -169,11 +185,6 @@ func (m *Manager) CompleteFlow(ctx context.Context, state, code string) (*Token,
 	if err := m.storage.SetToken(ctx, flow.Provider, flow.Channel, flow.ChatID, token); err != nil {
 		return nil, fmt.Errorf("store token: %w", err)
 	}
-
-	// Remove completed flow
-	m.mu.Lock()
-	delete(m.flows, state)
-	m.mu.Unlock()
 
 	log.WithFields(log.Fields{
 		"provider": flow.Provider,
@@ -274,7 +285,7 @@ func (m *Manager) CleanupExpiredFlows(timeout time.Duration) {
 		if flow.CreatedAt.Before(cutoff) {
 			delete(m.flows, state)
 			log.WithFields(log.Fields{
-				"state":    state,
+				"state":    truncate(state, 8),
 				"provider": flow.Provider,
 			}).Debug("Cleaned up expired OAuth flow")
 		}

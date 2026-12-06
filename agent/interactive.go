@@ -2495,6 +2495,19 @@ func (a *Agent) SendToInteractiveSession(
 	cfg.Messages = newMessages
 	systemPrompt := ia.systemPrompt
 
+	// Claim running state while still holding ia.mu so a second concurrent
+	// SendToInteractiveSession enters the non-blocking pendingMessages queue
+	// instead of blocking on operationGate for the duration of this Run.
+	ia.running = true
+	runLaunched := false
+	defer func() {
+		if !runLaunched {
+			ia.mu.Lock()
+			ia.running = false
+			ia.mu.Unlock()
+		}
+	}()
+
 	ia.mu.Unlock()
 	operationGate := a.sessionOperationGate("agent", key)
 	if !operationGate.lock(ctx) {
@@ -2534,15 +2547,17 @@ func (a *Agent) SendToInteractiveSession(
 		ia.mu.Lock()
 		ia.messages = append([]llm.ChatMessage(nil), persisted...)
 		ia.mu.Unlock()
-		// TurnID stamp: the send user row must persist with this Run's turn
-		// (assignSubAgentTurnID above), same fix as the spawn path — turn_id=0
-		// rows render out of order in the session view.
-		newMessages[len(newMessages)-1].TurnID = cfg.TurnID
-		historyID, err := cfg.Session.AppendMessage(newMessages[len(newMessages)-1])
-		if err != nil {
-			return nil, fmt.Errorf("append interactive agent user message: %w", err)
+		if !structuredReceipt {
+			// TurnID stamp: the send user row must persist with this Run's turn
+			// (assignSubAgentTurnID above), same fix as the spawn path — turn_id=0
+			// rows render out of order in the session view.
+			newMessages[len(newMessages)-1].TurnID = cfg.TurnID
+			historyID, err := cfg.Session.AppendMessage(newMessages[len(newMessages)-1])
+			if err != nil {
+				return nil, fmt.Errorf("append interactive agent user message: %w", err)
+			}
+			newMessages[len(newMessages)-1].ID = historyID
 		}
-		newMessages[len(newMessages)-1].ID = historyID
 	}
 
 	// --- 阶段 2：锁外构建上下文和执行 ---
@@ -2623,8 +2638,9 @@ func (a *Agent) SendToInteractiveSession(
 	preLen := len(cfg.Messages)
 
 	ia.mu.Lock()
-	wasRunning := ia.running
+	wasRunning := false
 	ia.running = true
+	runLaunched = true
 	ia.interrupted = false // clear any stale interrupt flag from previous Run
 
 	// --- Pre-Run per-turn state reset ---

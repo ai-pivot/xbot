@@ -710,9 +710,9 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			tc.Name, changed = name, true
 		}
 		if changed {
-			eventChan <- StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
+			sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
 				Index: tc.index, ID: tc.ID, Name: tc.Name,
-			}}
+			}})
 		}
 		return tc
 	}
@@ -724,9 +724,9 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 		// Some gateways emit no deltas for multi-call responses: done is the
 		// ONLY argument carrier. Forward it to the collector, not just our local
 		// state. Replacement also repairs partial deltas without duplicating JSON.
-		eventChan <- StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
+		sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{
 			Index: tc.index, Arguments: arguments, ArgumentsComplete: true,
-		}}
+		}})
 	}
 	// Reasoning 归属模型（Responses API 专属，共用层只做无脑累积）：
 	//   - `reasoning_text.*` 是**权威全文**，实时转发；
@@ -778,10 +778,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			reasoningLastEmittedItem = itemID
 		}
 		hasReasoning = true
-		eventChan <- StreamEvent{
+		sendStreamEvent(ctx, eventChan, StreamEvent{
 			Type:             EventReasoningContent,
 			ReasoningContent: s,
-		}
+		})
 	}
 	// flushReasoningSummary 把「全程没有 text」的 item 的摘要补发出去。
 	flushReasoningSummary := func(itemID string) {
@@ -822,7 +822,7 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 		if item == nil || item.ID == "" {
 			return
 		}
-		eventChan <- StreamEvent{Type: EventReasoningItem, ReasoningItem: item}
+		sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventReasoningItem, ReasoningItem: item})
 	}
 
 	for stream.Next() {
@@ -832,10 +832,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 				"provider": "openai-responses",
 				"reason":   ctx.Err().Error(),
 			}).Warn("[LLM] Stream cancelled")
-			eventChan <- StreamEvent{
+			trySendStreamEvent(eventChan, StreamEvent{
 				Type:  EventError,
 				Error: ctx.Err().Error(),
-			}
+			})
 			return
 		default:
 		}
@@ -856,9 +856,11 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			// Text content delta
 			if event.Delta != "" {
 				hasContent = true
-				eventChan <- StreamEvent{
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{
 					Type:    EventContent,
 					Content: event.Delta,
+				}) {
+					return
 				}
 			}
 
@@ -933,12 +935,14 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			tc, ok := toolCallsByID[event.ItemID]
 			if ok {
 				tc.Arguments += event.Delta
-				eventChan <- StreamEvent{
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{
 					Type: EventToolCall,
 					ToolCall: &ToolCallDelta{
 						Index:     tc.index,
 						Arguments: event.Delta,
 					},
+				}) {
+					return
 				}
 			}
 
@@ -946,7 +950,9 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			if tc, ok := toolCallsByID[event.ItemID]; ok {
 				if event.Name != "" && event.Name != tc.Name {
 					tc.Name = event.Name
-					eventChan <- StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{Index: tc.index, Name: tc.Name}}
+					if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventToolCall, ToolCall: &ToolCallDelta{Index: tc.index, Name: tc.Name}}) {
+						return
+					}
 				}
 				completeToolArguments(tc, event.Arguments)
 			}
@@ -996,10 +1002,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 				"provider": "openai-responses",
 				"error":    errMsg,
 			}).Error("[LLM] Response failed")
-			eventChan <- StreamEvent{
+			sendStreamEvent(ctx, eventChan, StreamEvent{
 				Type:  EventError,
 				Error: errMsg,
-			}
+			})
 			return
 
 		case "response.incomplete":
@@ -1016,10 +1022,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 				"code":     event.Code,
 				"param":    event.Param,
 			}).Error("[LLM] Stream error event")
-			eventChan <- StreamEvent{
+			sendStreamEvent(ctx, eventChan, StreamEvent{
 				Type:  EventError,
 				Error: errMsg,
-			}
+			})
 			return
 		}
 	}
@@ -1034,10 +1040,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 			"duration":    time.Since(startTime).String(),
 			"error":       err.Error(),
 		}).Error("[LLM] Stream error")
-		eventChan <- StreamEvent{
+		sendStreamEvent(ctx, eventChan, StreamEvent{
 			Type:  EventError,
 			Error: err.Error(),
-		}
+		})
 		return
 	}
 
@@ -1057,18 +1063,20 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 		fields := nearEmptyStreamFields(messages, model, tools, thinkingMode, eventCount, startTime, firstEventTime, lastFinishReason, tail, tailBytes)
 		fields["provider"] = "openai-responses" // helper 默认按 chat completions 打标签，这里覆盖成 API 变体
 		l.WithFields(fields).Warn("[LLM] Stream completed with near-empty response")
-		eventChan <- StreamEvent{
+		sendStreamEvent(ctx, eventChan, StreamEvent{
 			Type:  EventError,
 			Error: emptyStreamMessage(tail),
-		}
+		})
 		return
 	}
 
 	// Send usage event before done
 	if lastUsage != nil {
-		eventChan <- StreamEvent{
+		if !sendStreamEvent(ctx, eventChan, StreamEvent{
 			Type:  EventUsage,
 			Usage: lastUsage,
+		}) {
+			return
 		}
 	}
 
@@ -1078,10 +1086,10 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 	}
 
 	// Send done event
-	eventChan <- StreamEvent{
+	sendStreamEvent(ctx, eventChan, StreamEvent{
 		Type:         EventDone,
 		FinishReason: lastFinishReason,
-	}
+	})
 
 	fields := log.Fields{
 		"provider":       "openai-responses",

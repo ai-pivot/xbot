@@ -63,6 +63,9 @@ func (s *sqliteRunnerStore) Create(name, mode, dockerImage, workspace string, ll
 		return "", err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	_, err = s.db.Conn().Exec(`
 		INSERT INTO runners (name, token, mode, docker_image, workspace,
 		                     llm_provider, llm_api_key, llm_model, llm_base_url, created_at)
@@ -90,6 +93,9 @@ func (s *sqliteRunnerStore) RotateToken(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	res, err := s.db.Conn().Exec("UPDATE runners SET token = ? WHERE name = ?", token, name)
 	if err != nil {
 		return "", fmt.Errorf("rotate runner token: %w", err)
@@ -150,6 +156,9 @@ func (s *sqliteRunnerStore) Get(name string) (*common.RunnerInfo, error) {
 
 // Delete removes a runner by name.
 func (s *sqliteRunnerStore) Delete(name string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	if _, err := s.db.Conn().Exec("DELETE FROM runners WHERE name = ?", name); err != nil {
 		return fmt.Errorf("delete runner: %w", err)
 	}
@@ -164,6 +173,9 @@ func (s *sqliteRunnerStore) Rename(oldName, newName string) error {
 	if oldName == newName {
 		return nil
 	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	tx, err := s.db.Conn().Begin()
 	if err != nil {
 		return fmt.Errorf("rename runner: begin tx: %w", err)
@@ -204,6 +216,9 @@ func (s *sqliteRunnerStore) UpdateLLM(name string, llm common.RunnerLLMSettings)
 	if name == "" {
 		return fmt.Errorf("runner name is required")
 	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	_, err := s.db.Conn().Exec(`
 		INSERT INTO runners (name, token, mode, workspace, llm_provider, llm_api_key, llm_model, llm_base_url, created_at)
 		VALUES (?, '', 'native', '', ?, ?, ?, ?, datetime('now'))

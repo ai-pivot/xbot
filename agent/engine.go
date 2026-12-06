@@ -662,10 +662,6 @@ func generateResponse(ctx context.Context, client llm.LLM, model string, message
 func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	s := newRunState(cfg)
 	s.runCtx = ctx
-	// Mark the run as done on EVERY return path — background-subagent progress
-	// callbacks outlive the Run and check this flag to stop broadcasting into
-	// the main session's progress stream after the turn ended (see execOneTool).
-	defer s.runDone.Store(true)
 
 	// Inject observability identifiers into ctx so every LLM call
 	// (generateResponse → transport) attaches X-Session-Id / X-Request-Id /
@@ -714,6 +710,12 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 
 	// Record conversation metrics on exit
 	defer s.recordMetrics()
+
+	// Mark runDone FIRST on exit (Go defer is LIFO: registered AFTER
+	// progressFinalizer and cleanupTodos so it runs BEFORE them). This ensures
+	// background-subagent progress callbacks stop mutating structuredProgress or
+	// emitting progress events before cleanupTodos / PhaseDone execute.
+	defer s.runDone.Store(true)
 
 	// Setup dynamic context injector for CWD change detection
 	s.initDynamicInjector()

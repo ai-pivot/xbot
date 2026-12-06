@@ -18,6 +18,7 @@ var (
 	//nolint:unused // used by tests (resetPackage) and reserved for key rotation
 	encryptionKey  []byte
 	encryptionAEAD cipher.AEAD
+	keyErr         error
 	keyOnce        sync.Once
 )
 
@@ -44,24 +45,27 @@ func loadKey() {
 
 	key, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		log.WithError(err).Error("XBOT_ENCRYPTION_KEY is not valid base64; API keys will be stored in plaintext")
+		keyErr = fmt.Errorf("%s is not valid base64: %w", envEncryptionKey, err)
+		log.WithError(keyErr).Error("invalid XBOT_ENCRYPTION_KEY; refusing to silently fall back to plaintext")
 		return
 	}
 	if len(key) != keySize {
-		log.WithField("actual_length", len(key)).Error(
-			fmt.Sprintf("XBOT_ENCRYPTION_KEY must decode to exactly %d bytes; API keys will be stored in plaintext", keySize))
+		keyErr = fmt.Errorf("%s must decode to exactly %d bytes (got %d)", envEncryptionKey, keySize, len(key))
+		log.WithField("actual_length", len(key)).Error("invalid XBOT_ENCRYPTION_KEY length; refusing to silently fall back to plaintext")
 		return
 	}
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		log.WithError(err).Error("failed to create AES cipher; API keys will be stored in plaintext")
+		keyErr = fmt.Errorf("failed to create AES cipher: %w", err)
+		log.WithError(keyErr).Error("failed to initialize encryption cipher")
 		return
 	}
 
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
-		log.WithError(err).Error("failed to create GCM; API keys will be stored in plaintext")
+		keyErr = fmt.Errorf("failed to create GCM: %w", err)
+		log.WithError(keyErr).Error("failed to initialize encryption GCM")
 		return
 	}
 
@@ -70,17 +74,16 @@ func loadKey() {
 	log.Info("encryption key loaded successfully")
 }
 
-// isReady returns true if the encryption key has been loaded and is usable.
-func isReady() bool {
-	Init()
-	return encryptionAEAD != nil
-}
-
 // Encrypt encrypts the given plaintext using AES-256-GCM.
 // The ciphertext is returned as base64(nonce + encrypted).
 // If no encryption key is configured, the plaintext is returned as-is (passthrough).
+// If an invalid XBOT_ENCRYPTION_KEY was explicitly configured, returns an error instead of silently falling back to plaintext.
 func Encrypt(plaintext string) (string, error) {
-	if !isReady() {
+	Init()
+	if keyErr != nil {
+		return "", keyErr
+	}
+	if encryptionAEAD == nil {
 		return plaintext, nil
 	}
 
@@ -102,8 +105,13 @@ func Encrypt(plaintext string) (string, error) {
 // Decrypt decrypts the given base64-encoded ciphertext.
 // The input must be in the format base64(nonce + ciphertext).
 // If no encryption key is configured, the input is returned as-is (passthrough).
+// If an invalid XBOT_ENCRYPTION_KEY was explicitly configured, returns an error.
 func Decrypt(ciphertext string) (string, error) {
-	if !isReady() {
+	Init()
+	if keyErr != nil {
+		return "", keyErr
+	}
+	if encryptionAEAD == nil {
 		return ciphertext, nil
 	}
 

@@ -431,6 +431,7 @@ func (wc *WebChannel) handleFsRaw(w http.ResponseWriter, r *http.Request) {
 	// Set Content-Type based on extension
 	contentType := contentTypeFromExt(safePath)
 	w.Header().Set("Content-Type", contentType)
+	setInlineContentSecurityHeaders(w, contentType)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeFile(w, r, safePath)
 }

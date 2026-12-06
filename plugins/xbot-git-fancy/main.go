@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -275,11 +276,54 @@ type commitFile struct {
 	Deleted int    `json:"deleted"`
 }
 
+// validGitHashRe accepts standard git commit hashes (4-64 hex chars) or safe
+// symbolic refs without leading dashes or shell/path metacharacters.
+var validGitHashRe = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+
+func validateCommitHash(hash string) error {
+	if !validGitHashRe.MatchString(hash) {
+		return fmt.Errorf("invalid commit hash: %q", hash)
+	}
+	return nil
+}
+
+// safeRepoPath resolves relPath inside cwd and rejects absolute paths, ".."
+// traversal, and symlinks pointing outside the repository root.
+func safeRepoPath(cwd, relPath string) (string, error) {
+	if relPath == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	if filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("absolute path not allowed: %q", relPath)
+	}
+	realCWD, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", fmt.Errorf("resolve repo root: %w", err)
+	}
+	candidate := filepath.Clean(filepath.Join(realCWD, relPath))
+	rel, err := filepath.Rel(realCWD, candidate)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes repository: %q", relPath)
+	}
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", err
+	}
+	relReal, err := filepath.Rel(realCWD, realTarget)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes repository via symlink: %q", relPath)
+	}
+	return realTarget, nil
+}
+
 // gitCommit returns a commit's detail (hash/author/date/message) plus the
 // files it touched (path/status/±lines) — the "commit detail" view data.
 func gitCommit(cwd, hash string) (*protocol.WebPluginRPCResult, error) {
+	if err := validateCommitHash(hash); err != nil {
+		return rpcOK(map[string]any{"error": err.Error(), "files": []commitFile{}}), nil
+	}
 	// Detail: %H full hash | %an author | %ae email | %aI ISO date | %B body.
-	out, err := runGit(cwd, "show", "-s", "--format=%H%n%an%n%ae%n%aI%n%B", hash)
+	out, err := runGit(cwd, "show", "-s", "--format=%H%n%an%n%ae%n%aI%n%B", hash, "--")
 	if err != nil {
 		return rpcOK(map[string]any{"error": err.Error(), "files": []commitFile{}}), nil
 	}
@@ -292,7 +336,7 @@ func gitCommit(cwd, hash string) (*protocol.WebPluginRPCResult, error) {
 	files := []commitFile{}
 	// name-status gives per-file status letters (M/A/D/R/C).
 	statusByPath := map[string]string{}
-	if ns, err := runGit(cwd, "diff-tree", "--no-commit-id", "--name-status", "-r", hash); err == nil {
+	if ns, err := runGit(cwd, "diff-tree", "--no-commit-id", "--name-status", "-r", hash, "--"); err == nil {
 		for _, line := range strings.Split(ns, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 2 {
@@ -306,7 +350,7 @@ func gitCommit(cwd, hash string) (*protocol.WebPluginRPCResult, error) {
 		}
 	}
 	// numstat gives ± line counts per file.
-	if stat, err := runGit(cwd, "show", "--numstat", "--format=", hash); err == nil {
+	if stat, err := runGit(cwd, "show", "--numstat", "--format=", hash, "--"); err == nil {
 		for _, line := range strings.Split(stat, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 3 {
@@ -352,9 +396,19 @@ type diffLine struct {
 }
 
 func gitDiff(cwd, path, commitHash string) (*protocol.WebPluginRPCResult, error) {
+	if path == "" || filepath.IsAbs(path) {
+		return nil, fmt.Errorf("invalid diff path: %q", path)
+	}
+	cleanRel := filepath.Clean(path)
+	if cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("diff path escapes repository: %q", path)
+	}
 	// Commit-scoped diff: original = parent version, modified = commit version.
 	// Either side may be missing (added/deleted file, root commit) → empty string.
 	if commitHash != "" {
+		if err := validateCommitHash(commitHash); err != nil {
+			return nil, err
+		}
 		modified := ""
 		if out, err := runGit(cwd, "show", fmt.Sprintf("%s:%s", commitHash, path)); err == nil {
 			modified = out
@@ -381,7 +435,11 @@ func gitDiff(cwd, path, commitHash string) (*protocol.WebPluginRPCResult, error)
 	}
 	// Untracked files: original = empty (all additions), modified = file content.
 	if _, err := runGit(cwd, "ls-files", "--error-unmatch", "--", path); err != nil {
-		if content, rErr := os.ReadFile(filepath.Join(cwd, path)); rErr == nil {
+		safePath, sErr := safeRepoPath(cwd, path)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if content, rErr := os.ReadFile(safePath); rErr == nil {
 			lines := []diffLine{}
 			text := string(content)
 			for i, l := range strings.Split(text, "\n") {
@@ -408,8 +466,10 @@ func gitDiff(cwd, path, commitHash string) (*protocol.WebPluginRPCResult, error)
 		original = out
 	}
 	modified := ""
-	if content, rErr := os.ReadFile(filepath.Join(cwd, path)); rErr == nil {
-		modified = string(content)
+	if safePath, sErr := safeRepoPath(cwd, path); sErr == nil {
+		if content, rErr := os.ReadFile(safePath); rErr == nil {
+			modified = string(content)
+		}
 	}
 	out, err := runGit(cwd, "diff", "--no-color", "--", path)
 	if err != nil {

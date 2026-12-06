@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -145,6 +146,16 @@ func TestMkdirAllAsUser_NoRunAs(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Error("expected directory")
+	}
+}
+
+func TestGenerateSudoersScript_UsesMktemp(t *testing.T) {
+	script := GenerateSudoersScript("xbot", "root")
+	if strings.Contains(script, "/tmp/xbot-sudoers.$$") {
+		t.Fatal("script must not use predictable /tmp/xbot-sudoers.$$ path")
+	}
+	if !strings.Contains(script, "mktemp") || !strings.Contains(script, "trap") {
+		t.Fatalf("script should use mktemp and trap cleanup, got:\n%s", script)
 	}
 }
 

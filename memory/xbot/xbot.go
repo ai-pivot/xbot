@@ -30,10 +30,8 @@ import (
 )
 
 const (
-	// coreSummaryFileName is the core summary file injected into system prompt.
+	// coreSummaryFileName is the legacy core summary file name.
 	coreSummaryFileName = "MEMORY.md"
-	// coreSummaryMaxChars limits the core summary size.
-	coreSummaryMaxChars = 2000
 	// recallMaxRunes is the hard cap on TOTAL injected memory content per
 	// Recall call (core summary + short-term + long-term). Without it, a
 	// growing MEMORY.md + many memories can inject several thousand runes of
@@ -846,6 +844,10 @@ func (m *XbotMemory) addShortTermMemory(summary, topics, sessionID string) error
 // user-level one). The dedup scope is global rows + this session's own rows —
 // otherwise session A's extraction would suppress session B's identical one.
 func (m *XbotMemory) addLongTermMemory(entry LongTermMemory) error {
+	if err := validateMemoryContent(entry.Content); err != nil {
+		return err
+	}
+	entry.Importance = clampImportance(entry.Importance)
 	entry.UserID = m.scopeArg()
 	entry.TenantID = m.tenantID
 
@@ -914,25 +916,8 @@ func (m *XbotMemory) touchMemory(id int64) {
 	}
 }
 
-func (m *XbotMemory) readCoreSummary() string {
-	path := filepath.Join(m.baseDir, coreSummaryFileName)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	text := strings.TrimSpace(string(content))
-	if text == "" {
-		return ""
-	}
-	if len([]rune(text)) > coreSummaryMaxChars {
-		runes := []rune(text)
-		return string(runes[:coreSummaryMaxChars]) + "\n...(truncated)"
-	}
-	return text
-}
-
-// Automatic core-summary rewriting was removed in November 2026. Do not
-// resurrect the unused write/update helpers: unvalidated LLM summaries corrupted
+// Automatic core-summary rewriting and reading were removed in November 2026.
+// Do not resurrect unused MEMORY.md helpers: unvalidated LLM summaries corrupted
 // MEMORY.md. Memory validation and two-phase writes remain the supported path.
 
 // --- Heat decay and eviction ---
@@ -1146,6 +1131,7 @@ Conversation:
 			if mem.Importance == 0 {
 				mem.Importance = 0.5
 			}
+			mem.Importance = clampImportance(mem.Importance)
 			entries = append(entries, LongTermMemory{
 				Type:       mem.Type,
 				Content:    mem.Content,
@@ -1411,7 +1397,7 @@ func (m *XbotMemory) UpdateMemory(ctx context.Context, id int64, content, keywor
 	content = redact.Secrets(content)
 	keywords = redact.Secrets(keywords)
 	tags = redact.Secrets(tags)
-	return m.store.UpdateAgentLongTermMemory(ctx, agentmem.LongTermMemory{
+	if err := m.store.UpdateAgentLongTermMemory(ctx, agentmem.LongTermMemory{
 		ID:         id,
 		UserID:     m.scopeArg(),
 		Content:    content,
@@ -1419,7 +1405,25 @@ func (m *XbotMemory) UpdateMemory(ctx context.Context, id int64, content, keywor
 		Tags:       tags,
 		Importance: importance,
 		SearchText: buildSearchText(content, keywords, tags),
-	})
+	}); err != nil {
+		return err
+	}
+	// Sync disk markdown mirror with updated content/metadata.
+	if updated, err := m.store.GetAgentLongTermMemory(ctx, m.scopeArg(), m.tenantID, id); err == nil {
+		m.writeMemoryFile(id, LongTermMemory{
+			ID:            updated.ID,
+			UserID:        updated.UserID,
+			TenantID:      updated.TenantID,
+			Type:          updated.Type,
+			Content:       updated.Content,
+			Keywords:      updated.Keywords,
+			Tags:          updated.Tags,
+			SourceSession: updated.SourceSession,
+			Importance:    updated.Importance,
+			Scope:         updated.Scope,
+		})
+	}
+	return nil
 }
 
 // --- CompressionAware interface implementation ---
@@ -1511,18 +1515,10 @@ func (m *XbotMemory) PostCompress(ctx context.Context, input memory.PostCompress
 func (m *XbotMemory) CompressContext(ctx context.Context) (string, error) {
 	var sb strings.Builder
 
-	// Return current core summary
-	coreSummary := m.readCoreSummary()
-	if coreSummary != "" {
-		sb.WriteString("Already saved in long-term memory (safe to compress away):\n")
-		sb.WriteString(coreSummary)
-		sb.WriteString("\n")
-	}
-
 	// List high-importance memories so the compression LLM knows these are backed up
 	mems, err := m.recentLongTerm(10)
 	if err == nil && len(mems) > 0 {
-		sb.WriteString("\nHigh-importance memories already saved:\n")
+		sb.WriteString("High-importance memories already saved:\n")
 		for _, mem := range mems {
 			if mem.Importance >= 0.7 {
 				fmt.Fprintf(&sb, "- [%s] %s\n", mem.Type, mem.Content)

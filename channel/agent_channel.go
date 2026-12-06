@@ -28,8 +28,9 @@ type AgentChannel struct {
 	// cancel cancels the lifecycle context. It is nil until Start() is called.
 	cancel context.CancelFunc
 	inbox  chan *rpcRequest
+	stopCh chan struct{}
 	closed atomic.Bool
-	mu     sync.Mutex // guards closed check + inbox send
+	mu     sync.Mutex // guards closed check, ctx/cancel, and inbox send
 	wg     sync.WaitGroup
 }
 
@@ -46,7 +47,8 @@ func NewAgentChannel(name string, runFn bus.RunFn) *AgentChannel {
 		// Buffer 32: increased from 16 because concurrent request dispatch (ac.wg.Go per
 		// request) means multiple requests may arrive in quick succession before the
 		// processing goroutines pick them up.
-		inbox: make(chan *rpcRequest, 32),
+		inbox:  make(chan *rpcRequest, 32),
+		stopCh: make(chan struct{}),
 	}
 }
 
@@ -55,8 +57,10 @@ func (ac *AgentChannel) Name() string { return ac.name }
 // Start launches the SubAgent processing loop.
 func (ac *AgentChannel) Start() error {
 	ctx, cancel := context.WithCancel(context.Background())
+	ac.mu.Lock()
 	ac.ctx = ctx
 	ac.cancel = cancel
+	ac.mu.Unlock()
 
 	ac.startLoop()
 	return nil
@@ -67,8 +71,10 @@ func (ac *AgentChannel) Start() error {
 // and all pending Send() calls return errors.
 func (ac *AgentChannel) StartWithContext(parentCtx context.Context) error {
 	ctx, cancel := context.WithCancel(parentCtx)
+	ac.mu.Lock()
 	ac.ctx = ctx
 	ac.cancel = cancel
+	ac.mu.Unlock()
 
 	// Note: Stop() calls ac.cancel() which triggers ctx.Done(),
 	// so this goroutine always exits via the ctx.Done() branch.
@@ -139,12 +145,16 @@ func (ac *AgentChannel) Stop() {
 		ac.mu.Unlock()
 		return
 	}
+	if ac.stopCh != nil {
+		close(ac.stopCh)
+	}
+	cancel := ac.cancel
 	ac.mu.Unlock()
 
 	// Cancel context first so processing loop exits via ctx.Done().
-	// Send() slow-path also unblocks via ctx.Done().
-	if ac.cancel != nil {
-		ac.cancel()
+	// Send() slow-path also unblocks via ctx.Done()/stopCh.
+	if cancel != nil {
+		cancel()
 	}
 	ac.wg.Wait()
 }
@@ -161,6 +171,11 @@ func (ac *AgentChannel) Send(msg OutboundMsg) (string, error) {
 		ac.mu.Unlock()
 		return "", fmt.Errorf("agent channel %s is closed", ac.name)
 	}
+	lifeCtx := ac.ctx
+	if lifeCtx == nil {
+		lifeCtx = context.Background()
+	}
+	stopCh := ac.stopCh
 	// Fast path: try non-blocking send while holding lock (prevents send-on-closed-channel).
 	// inbox buffer=32 makes this succeed in almost all cases.
 	select {
@@ -169,10 +184,12 @@ func (ac *AgentChannel) Send(msg OutboundMsg) (string, error) {
 	default:
 		ac.mu.Unlock()
 		// Slow path: inbox full, wait with context cancellation guard.
-		// Stop() may cancel ctx while we wait — ac.ctx.Done() prevents hang.
+		// Stop() may cancel ctx while we wait — lifeCtx.Done()/stopCh prevents hang.
 		select {
 		case ac.inbox <- req:
-		case <-ac.ctx.Done():
+		case <-lifeCtx.Done():
+			return "", fmt.Errorf("agent channel %s is stopped", ac.name)
+		case <-stopCh:
 			return "", fmt.Errorf("agent channel %s is stopped", ac.name)
 		}
 	}
@@ -188,7 +205,9 @@ func (ac *AgentChannel) Send(msg OutboundMsg) (string, error) {
 	select {
 	case reply := <-replyCh:
 		return reply, nil
-	case <-ac.ctx.Done():
+	case <-lifeCtx.Done():
+		return "", fmt.Errorf("agent channel %s stopped while waiting for reply", ac.name)
+	case <-stopCh:
 		return "", fmt.Errorf("agent channel %s stopped while waiting for reply", ac.name)
 	case <-callerCtx.Done():
 		return "", fmt.Errorf("caller cancelled while waiting for reply from %s: %w", ac.name, callerCtx.Err())
