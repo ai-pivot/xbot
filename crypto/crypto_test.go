@@ -18,15 +18,13 @@ func generateTestKey() string {
 // resetPackage resets the package-level state for testing.
 func resetPackage() {
 	keyOnce = sync.Once{}
-	encryptionKey = nil
 	encryptionAEAD = nil
 	keyErr = nil
 }
 
 func TestEncryptDecrypt(t *testing.T) {
 	resetPackage()
-	os.Setenv(envEncryptionKey, generateTestKey())
-	defer os.Unsetenv(envEncryptionKey)
+	t.Setenv(envEncryptionKey, generateTestKey())
 	defer resetPackage()
 
 	plaintext := "sk-abc123secret-api-key-456"
@@ -50,8 +48,7 @@ func TestEncryptDecrypt(t *testing.T) {
 
 func TestEncryptDecryptEmptyString(t *testing.T) {
 	resetPackage()
-	os.Setenv(envEncryptionKey, generateTestKey())
-	defer os.Unsetenv(envEncryptionKey)
+	t.Setenv(envEncryptionKey, generateTestKey())
 	defer resetPackage()
 
 	ciphertext, err := Encrypt("")
@@ -70,8 +67,7 @@ func TestEncryptDecryptEmptyString(t *testing.T) {
 
 func TestEncryptRandomNonce(t *testing.T) {
 	resetPackage()
-	os.Setenv(envEncryptionKey, generateTestKey())
-	defer os.Unsetenv(envEncryptionKey)
+	t.Setenv(envEncryptionKey, generateTestKey())
 	defer resetPackage()
 
 	plaintext := "same-plaintext-value"
@@ -106,7 +102,10 @@ func TestEncryptRandomNonce(t *testing.T) {
 func TestPassthroughWithoutKey(t *testing.T) {
 	resetPackage()
 	// Ensure no encryption key is set
-	os.Unsetenv(envEncryptionKey)
+	t.Setenv(envEncryptionKey, "")
+	if err := os.Unsetenv(envEncryptionKey); err != nil {
+		t.Fatalf("Unsetenv: %v", err)
+	}
 	defer resetPackage()
 
 	plaintext := "my-api-key-123"
@@ -132,7 +131,7 @@ func TestDecryptAfterKeyChange(t *testing.T) {
 	resetPackage()
 
 	key1 := generateTestKey()
-	os.Setenv(envEncryptionKey, key1)
+	t.Setenv(envEncryptionKey, key1)
 
 	plaintext := "secret-data"
 
@@ -144,8 +143,7 @@ func TestDecryptAfterKeyChange(t *testing.T) {
 	// Now switch to a different key
 	resetPackage()
 	key2 := generateTestKey()
-	os.Setenv(envEncryptionKey, key2)
-	defer os.Unsetenv(envEncryptionKey)
+	t.Setenv(envEncryptionKey, key2)
 	defer resetPackage()
 
 	_, err = Decrypt(ciphertext)
@@ -166,8 +164,7 @@ func TestInvalidKeyReturnsError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetPackage()
-			os.Setenv(envEncryptionKey, tc.val)
-			defer os.Unsetenv(envEncryptionKey)
+			t.Setenv(envEncryptionKey, tc.val)
 			defer resetPackage()
 
 			if ct, err := Encrypt("secret"); err == nil || ct != "" {

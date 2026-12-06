@@ -170,7 +170,9 @@ func TestWidgetRegistry_Basic(t *testing.T) {
 // TestWidgetRegistry_RenderFunc tests render function application.
 func TestWidgetRegistry_RenderFunc(t *testing.T) {
 	r := NewWidgetRegistry()
-	r.Register("test", "w1", "titleBarLeft", &staticWidget{"test"}, 10)
+	if err := r.Register("test", "w1", "titleBarLeft", &staticWidget{"test"}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 
 	// Set a custom render function that wraps text in brackets
 	r.SetDefaultRenderFn(func(spans []WidgetSpan, width int) string {
@@ -194,9 +196,15 @@ func TestWidgetRegistry_RenderFunc(t *testing.T) {
 // TestWidgetRegistry_MultiZone tests that widgets are grouped by zone correctly.
 func TestWidgetRegistry_MultiZone(t *testing.T) {
 	r := NewWidgetRegistry()
-	r.Register("p", "a", "statusBarLeft", &staticWidget{"L"}, 10)
-	r.Register("p", "b", "statusBarRight", &staticWidget{"R"}, 10)
-	r.Register("p", "c", "statusBarLeft", &staticWidget{"L2"}, 20)
+	if err := r.Register("p", "a", "statusBarLeft", &staticWidget{"L"}, 10); err != nil {
+		t.Fatalf("Register a failed: %v", err)
+	}
+	if err := r.Register("p", "b", "statusBarRight", &staticWidget{"R"}, 10); err != nil {
+		t.Fatalf("Register b failed: %v", err)
+	}
+	if err := r.Register("p", "c", "statusBarLeft", &staticWidget{"L2"}, 20); err != nil {
+		t.Fatalf("Register c failed: %v", err)
+	}
 
 	r.RefreshAllWidgets(40, nil)
 
@@ -220,9 +228,15 @@ func TestWidgetRegistry_MultiZone(t *testing.T) {
 // TestWidgetRegistry_UnregisterAll tests mass cleanup.
 func TestWidgetRegistry_UnregisterAll(t *testing.T) {
 	r := NewWidgetRegistry()
-	r.Register("p1", "a", "statusBarLeft", &staticWidget{"x"}, 10)
-	r.Register("p1", "b", "statusBarRight", &staticWidget{"y"}, 10)
-	r.Register("p2", "c", "infoBar", &staticWidget{"z"}, 10)
+	if err := r.Register("p1", "a", "statusBarLeft", &staticWidget{"x"}, 10); err != nil {
+		t.Fatalf("Register p1/a failed: %v", err)
+	}
+	if err := r.Register("p1", "b", "statusBarRight", &staticWidget{"y"}, 10); err != nil {
+		t.Fatalf("Register p1/b failed: %v", err)
+	}
+	if err := r.Register("p2", "c", "infoBar", &staticWidget{"z"}, 10); err != nil {
+		t.Fatalf("Register p2/c failed: %v", err)
+	}
 	if r.Count() != 3 {
 		t.Errorf("expected 3 widgets, got %d", r.Count())
 	}
@@ -235,8 +249,12 @@ func TestWidgetRegistry_UnregisterAll(t *testing.T) {
 // TestWidgetRegistry_WidgetInfo tests the info listing.
 func TestWidgetRegistry_WidgetInfo(t *testing.T) {
 	r := NewWidgetRegistry()
-	r.Register("p1", "w1", "statusBarRight", &staticWidget{"x"}, 5)
-	r.Register("p1", "w2", "titleBarLeft", &staticWidget{"y"}, 10)
+	if err := r.Register("p1", "w1", "statusBarRight", &staticWidget{"x"}, 5); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
+	if err := r.Register("p1", "w2", "titleBarLeft", &staticWidget{"y"}, 10); err != nil {
+		t.Fatalf("Register w2 failed: %v", err)
+	}
 
 	infos := r.WidgetInfo()
 	if len(infos) != 2 {
@@ -263,7 +281,11 @@ func TestScriptPluginE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(tmpHome) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(tmpHome); err != nil {
+			t.Errorf("RemoveAll(%q) failed: %v", tmpHome, err)
+		}
+	})
 
 	pluginsDir := filepath.Join(tmpHome, "plugins")
 	pluginDir := filepath.Join(pluginsDir, "git-info")

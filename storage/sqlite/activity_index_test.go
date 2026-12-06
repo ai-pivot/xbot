@@ -79,7 +79,7 @@ func TestMigrationV79CreatesActivityIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open (migrate v76→v79): %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var version int
 	if err := db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
@@ -465,7 +465,7 @@ func TestActivityIndexFootprint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 		dirSize := func() int64 {
 			var total int64
 			entries, err := os.ReadDir(dir)

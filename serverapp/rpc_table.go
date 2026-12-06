@@ -889,7 +889,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 		if len(p.Sub.PerModelConfigs) > 0 {
 			dbSub.PerModelConfigs = make(map[string]common.PerModelConfig, len(p.Sub.PerModelConfigs))
 			for model, cfg := range p.Sub.PerModelConfigs {
-				dbSub.PerModelConfigs[model] = common.PerModelConfig(cfg)
+				dbSub.PerModelConfigs[model] = cfg
 			}
 		}
 		// Single operator (multi-user removal): every subscription belongs to
@@ -926,7 +926,9 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 			return err
 		}
 		// Also write to subscription_models table (authoritative source for v35+)
-		svc.UpsertModel(existing.ID, p.Model, p.Config.MaxContext, p.Config.MaxOutputTokens, "", p.Config.APIType)
+		if err := svc.UpsertModel(existing.ID, p.Model, p.Config.MaxContext, p.Config.MaxOutputTokens, "", p.Config.APIType); err != nil {
+			return fmt.Errorf("upsert subscription model: %w", err)
+		}
 		// Vision is a manual per-model switch (no whitelist) — write it through
 		// the dedicated single-column path so token-config upserts never clobber it.
 		if err := svc.SetModelVisionConfig(existing.ID, p.Model, p.Config.Vision, p.Config.VisionDetail); err != nil {
@@ -1032,7 +1034,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 		for _, s := range subs {
 			pmc := make(map[string]protocol.PerModelConfig, len(s.PerModelConfigs))
 			for model, cfg := range s.PerModelConfigs {
-				pmc[model] = protocol.PerModelConfig(cfg)
+				pmc[model] = cfg
 			}
 			result = append(result, exportSub{
 				ID:              s.ID,
@@ -1109,7 +1111,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 			if len(imp.PerModelConfigs) > 0 {
 				dbSub.PerModelConfigs = make(map[string]common.PerModelConfig, len(imp.PerModelConfigs))
 				for model, cfg := range imp.PerModelConfigs {
-					dbSub.PerModelConfigs[model] = common.PerModelConfig(cfg)
+					dbSub.PerModelConfigs[model] = cfg
 				}
 			}
 			if err := svc.Add(dbSub); err != nil {
@@ -2369,7 +2371,7 @@ func registerPluginHandlers(t RPCTable, h *RPCContext) {
 		if callErr != nil {
 			return nil, callErr
 		}
-		return json.RawMessage(result), nil
+		return result, nil
 	})
 
 	// plugin_config: 返回插件配置的声明 schema + 当前值（默认值合并用户配置）。
@@ -2696,7 +2698,9 @@ func (h *RPCContext) updateSubscription(ctx context.Context, p struct {
 	// If this subscription is the user's default (per user_default_model), re-switch
 	// the user-level entry so defaultLLM picks up the updated fields immediately.
 	if udm, _ := svc.GetUserDefaultModel(existing.SenderID); udm != nil && udm.SubscriptionID == existing.ID {
-		h.Ag.LLMFactory().SwitchSubscription(bizID, dbSub, "")
+		if err := h.Ag.LLMFactory().SwitchSubscription(bizID, dbSub, ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }

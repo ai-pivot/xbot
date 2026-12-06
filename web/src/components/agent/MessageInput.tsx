@@ -12,7 +12,7 @@
  * The editor outputs markdown (via tiptap-markdown), so onSend still receives
  * a plain string — zero interface change for downstream consumers.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useEditor, EditorContent, ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps, type Editor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
@@ -64,6 +64,12 @@ function ComposerImageNodeView({ node }: NodeViewProps) {
   )
 }
 
+// Server-side size cap (web_file.go maxFileSize = 10 << 20). Client-side
+// pre-check gives instant feedback — no upload round-trip just to be
+// rejected with 413 (CR note: handleDrop/handlePaste previously uploaded
+// oversized files blindly). Size-only: uploads stay type-unrestricted.
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
 interface MessageInputProps {
   /** True while the agent is producing output; shows the cancel button. */
   busy: boolean
@@ -71,7 +77,7 @@ interface MessageInputProps {
   cancelling?: boolean
   /** Send a message, optionally with uploaded attachments.
    *  interrupt=true: ⚡ interject — deliver into the active turn (no new turn). */
-  onSend: (content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => void | Promise<boolean>
+  onSend: ((content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => void) | ((content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => Promise<boolean>)
   /** Cancel the running agent. */
   onCancel: () => void
   /** Rewind to the latest user message, matching TUI /rewind intent in Web. */
@@ -205,7 +211,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   const { mode: sendKeyMode } = useSendKeyMode()
   const annotationActions = useAnnotationActions()
   const annotationDraft = useAnnotationDraft()
-  const annotations = annotationDraft?.items ?? []
+  const annotations = useMemo(() => annotationDraft?.items ?? [], [annotationDraft?.items])
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const contentRevisionRef = useRef(0)
@@ -261,8 +267,6 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
     return ''
   })
 
-  // Draft save debounce timer
-  const saveDraftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // Latest content ref — updated on every onUpdate, used for unmount flush
   const latestContentRef = useRef('')
   // Latest onDraftConsumed —— **只经 ref 现读**（绝不进 effect deps；原因见下方
@@ -637,10 +641,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
     if (!busy && interruptMode) onInterruptModeChange?.(false)
   }, [busy, interruptMode, onInterruptModeChange])
 
-  // --- Cleanup draft timer on unmount + flush draft synchronously ---
+  // --- Flush draft synchronously on unmount / key change ---
   useEffect(() => {
     return () => {
-      if (saveDraftTimerRef.current) clearTimeout(saveDraftTimerRef.current)
       if (!draftStorageKey) return
       // Priority 1: latestContentRef (updated on every onUpdate, always current)
       if (latestContentRef.current) {
@@ -661,14 +664,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         }
       } catch { /* ignore */ }
     }
-  }, [])
+  }, [draftStorageKey])
 
   // --- File upload ---
-  // Server-side size cap (web_file.go maxFileSize = 10 << 20). Client-side
-  // pre-check gives instant feedback — no upload round-trip just to be
-  // rejected with 413 (CR note: handleDrop/handlePaste previously uploaded
-  // oversized files blindly). Size-only: uploads stay type-unrestricted.
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
   /** 上传成功后向编辑器插入媒体引用（用户需求：粘贴的文件/图片在 tiptap 里可见）：
    *  - 图片（image/* 或图片扩展名）→ markdown 图片 ![name](view-url)，

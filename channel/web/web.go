@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -104,6 +105,20 @@ type MemoryItem struct {
 	CreatedAt  string  `json:"created_at"`
 }
 
+// TimelineQuery specifies range pagination parameters for /api/timeline.
+type TimelineQuery struct {
+	BeforeSeq int64 `json:"before_seq"`
+	AfterSeq  int64 `json:"after_seq"`
+	Limit     int   `json:"limit"`
+}
+
+// TimelinePage is a paginated timeline slice and high-water sequence.
+type TimelinePage struct {
+	Blocks  []storage.TimelineBlock `json:"blocks"`
+	HasMore bool                    `json:"has_more"`
+	HeadSeq int64                   `json:"head_seq"`
+}
+
 type WebCallbacks struct {
 	// RunnerList lists every managed machine (no credentials).
 	RunnerList func() ([]tools.RunnerInfo, error)
@@ -183,6 +198,11 @@ type WebCallbacks struct {
 	// IterationDetail returns ONE iteration with full tool details
 	// (POST /api/iteration_detail) — the fold-view's on-demand detail path.
 	// found=false ⇒ (zero, false, nil): "not there" is a normal business result
+	// that handles cleanly as 404.
+	// Timeline returns paginated timeline blocks for a session (/api/timeline).
+	Timeline func(sel SessionSelector, q TimelineQuery) (TimelinePage, error)
+	// TimelineDetail returns a single timeline block with full detail_json (/api/timeline/{seq}).
+	TimelineDetail func(sel SessionSelector, seq int64) (*storage.TimelineBlock, bool, error)
 	// (the handler answers 404 — the same answer as an ownership failure, so ids
 	// cannot be probed).
 	IterationDetail func(senderID string, sel SessionSelector, turnID uint64, iteration int) (protocol.HistoryIteration, bool, error)
@@ -1094,7 +1114,7 @@ func (wc *WebChannel) Start() error {
 	wc.ptyMgr.Start()
 
 	err = wc.server.Serve(wc.listener)
-	if err == http.ErrServerClosed {
+	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
@@ -1165,6 +1185,9 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	// 按需工具详情。与 /api/history 同鉴权/属主校验（resolveAPISession）。
 	mux.HandleFunc("/api/regions", wc.authenticatedPOST(wc.handleRegions))
 	mux.HandleFunc("/api/iteration_detail", wc.authenticatedPOST(wc.handleIterationDetail))
+	mux.HandleFunc("/api/timeline", wc.authMiddleware(wc.handleTimeline))
+	mux.HandleFunc("/api/timeline/detail", wc.authenticatedPOST(wc.handleTimelineDetail))
+	mux.HandleFunc("/api/timeline/{seq}", wc.authMiddleware(wc.handleTimelineDetail))
 	mux.HandleFunc("/api/search", wc.authenticatedPOST(wc.handleSearchPOST))
 
 	mux.HandleFunc("/api/settings", wc.authenticatedPOST(wc.handleSettingsPOST))
@@ -1739,6 +1762,7 @@ func (wc *WebChannel) subscribeAndReplay(client *Client, sel SessionSelector, ac
 		replay = []protocol.WSMessage{{
 			Type:         protocol.MsgTypeResyncRequired,
 			Seq:          streamLastSeq,
+			Epoch:        ServerEpoch(),
 			Channel:      accessChannel,
 			ChatID:       sel.ChatID,
 			RouteChannel: sel.Channel,
@@ -1869,7 +1893,7 @@ func (wc *WebChannel) enqueueAskUserResolved(client *Client, route SessionSelect
 }
 
 func (wc *WebChannel) writePump(c *Client) {
-	defer c.wsConn.Close()
+	defer func() { _ = c.wsConn.Close() }()
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -1879,7 +1903,10 @@ func (wc *WebChannel) writePump(c *Client) {
 		case <-c.statelessSig:
 			// Drain all accumulated stateless messages (one per type — latest only).
 			for _, msg := range c.drainStateless() {
-				c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if err := c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+					log.WithError(err).Debug("WS SetWriteDeadline error (stateless)")
+					return
+				}
 				if err := c.wsConn.WriteJSON(*msg); err != nil {
 					log.WithError(err).Debug("WS write error (stateless)")
 					return
@@ -1887,16 +1914,23 @@ func (wc *WebChannel) writePump(c *Client) {
 			}
 		case msg, ok := <-c.sendCh:
 			if !ok {
-				c.wsConn.WriteMessage(websocket.CloseMessage, []byte{})
+				if err := c.wsConn.WriteMessage(websocket.CloseMessage, []byte{}); err != nil {
+					log.WithError(err).Debug("WS write close message error")
+				}
 				return
 			}
 			// Internal pong — reply to client ping via single-writer goroutine.
 			if msg.Type == protocol.MsgTypePong {
-				c.wsConn.WriteControl(websocket.PongMessage, []byte(msg.Content), time.Now().Add(5*time.Second))
+				if err := c.wsConn.WriteControl(websocket.PongMessage, []byte(msg.Content), time.Now().Add(5*time.Second)); err != nil {
+					log.WithError(err).Debug("WS write pong error")
+					return
+				}
 				continue
 			}
 			_, err := wc.writeCurrentWSMessage(c, msg, func(current protocol.WSMessage) error {
-				c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if err := c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+					return err
+				}
 				return c.wsConn.WriteJSON(current)
 			})
 			if err != nil {
@@ -1909,8 +1943,10 @@ func (wc *WebChannel) writePump(c *Client) {
 			}
 		case <-c.done:
 			// Server shutdown — send close frame with GoingAway status
-			c.wsConn.WriteMessage(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutdown"))
+			if err := c.wsConn.WriteMessage(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutdown")); err != nil {
+				log.WithError(err).Debug("WS write shutdown close error")
+			}
 			return
 		}
 	}
@@ -1918,7 +1954,7 @@ func (wc *WebChannel) writePump(c *Client) {
 
 func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 	defer func() {
-		c.wsConn.Close()
+		_ = c.wsConn.Close()
 		c.closeDone()
 		wc.hub.removeClient(c.id)
 		// Note: do NOT removeRoutes here — multiple clients may share the same
@@ -1927,15 +1963,19 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 	}()
 
 	c.wsConn.SetReadLimit(10 << 20) // 10MB max message (agent replies with code blocks can be large)
-	c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
+	if err := c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+		log.WithError(err).Debug("WS SetReadDeadline error")
+		return
+	}
 	c.wsConn.SetPongHandler(func(string) error {
-		c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
-		return nil
+		return c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
 	})
 	// Route client pings through sendCh so writePump handles the pong.
 	// This avoids any direct write from readPump (no mutex needed).
 	c.wsConn.SetPingHandler(func(appData string) error {
-		c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
+		if err := c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+			return err
+		}
 		select {
 		case c.sendCh <- protocol.WSMessage{Type: protocol.MsgTypePong, Content: appData}:
 		default:

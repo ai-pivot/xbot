@@ -10,7 +10,7 @@ import { appResourceUrl } from '@/lib/appUrl'
 /** 插件模块导出形状（与类型包的插件契约一致）。 */
 export interface PluginModule {
   manifest: PluginManifest
-  activate?: (ctx: unknown) => void | Promise<void> | (() => void)
+  activate?: ((ctx: unknown) => void) | ((ctx: unknown) => Promise<void>) | ((ctx: unknown) => (() => void) | undefined)
   deactivate?: () => void
   /** Exports API：命名导出即公共 API（§3.7）。 */
   [key: string]: unknown

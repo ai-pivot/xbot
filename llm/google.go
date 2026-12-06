@@ -519,7 +519,7 @@ func (g *GoogleLLM) Generate(ctx context.Context, model string, messages []ChatM
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("gemini %s: HTTP %d: %s", model, resp.StatusCode, truncateForError(body))
@@ -775,7 +775,7 @@ func (g *GoogleLLM) GenerateStream(ctx context.Context, model string, messages [
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("gemini stream %s: HTTP %d: %s", model, resp.StatusCode, truncateForError(body))
 	}
 	ch := make(chan StreamEvent, 64)
@@ -785,7 +785,7 @@ func (g *GoogleLLM) GenerateStream(ctx context.Context, model string, messages [
 
 func (g *GoogleLLM) pumpStream(ctx context.Context, model string, body io.ReadCloser, ch chan<- StreamEvent) {
 	defer close(ch)
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	sc := bufio.NewScanner(body)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	toolIdx := 0

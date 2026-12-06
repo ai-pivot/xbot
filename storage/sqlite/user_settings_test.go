@@ -12,7 +12,7 @@ func TestUserSettingsCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewUserSettingsService(db)
 
@@ -83,7 +83,7 @@ func TestUserSettingsDifferentSenders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewUserSettingsService(db)
 

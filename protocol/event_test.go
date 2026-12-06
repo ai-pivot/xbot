@@ -111,14 +111,18 @@ func TestEventEnvelope(t *testing.T) {
 
 		data, _ := json.Marshal(envelope)
 		var decoded EventEnvelope
-		json.Unmarshal(data, &decoded)
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("unmarshal envelope: %v", err)
+		}
 
 		if decoded.Type != "outbound" {
 			t.Errorf("Type = %q, want %q", decoded.Type, "outbound")
 		}
 
 		var payload OutboundEvent
-		json.Unmarshal(decoded.Payload, &payload)
+		if err := json.Unmarshal(decoded.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
 		if payload.Channel != "cli" || payload.ChatID != "chat-1" || payload.Content != "hello world" || !payload.IsPartial {
 			t.Errorf("payload mismatch: %+v", payload)
 		}
@@ -133,7 +137,9 @@ func TestEventEnvelope(t *testing.T) {
 
 		data, _ := json.Marshal(envelope)
 		var decoded EventEnvelope
-		json.Unmarshal(data, &decoded)
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("unmarshal custom_event: %v", err)
+		}
 
 		if decoded.Type != "custom_event" {
 			t.Errorf("Type = %q, want %q", decoded.Type, "custom_event")
@@ -155,7 +161,9 @@ func TestEventEnvelope(t *testing.T) {
 
 		data, _ := json.Marshal(envelope)
 		var decoded EventEnvelope
-		json.Unmarshal(data, &decoded)
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("unmarshal nil payload: %v", err)
+		}
 
 		if decoded.Type != "progress" {
 			t.Errorf("Type = %q, want %q", decoded.Type, "progress")
@@ -173,12 +181,16 @@ func TestEventEnvelope(t *testing.T) {
 
 		data, _ := json.Marshal(envelope)
 		var decoded EventEnvelope
-		json.Unmarshal(data, &decoded)
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("unmarshal envelope: %v", err)
+		}
 
 		// Should be {"type":"progress","version":1,"payload":{"iteration":1}}
 		// NOT {"type":"progress","version":1,"payload":"{\"iteration\":1}"}
 		var rawMap map[string]json.RawMessage
-		json.Unmarshal(data, &rawMap)
+		if err := json.Unmarshal(data, &rawMap); err != nil {
+			t.Fatalf("unmarshal rawMap: %v", err)
+		}
 		payloadField := string(rawMap["payload"])
 		if payloadField != `{"iteration":1}` {
 			t.Errorf("payload should not be double-encoded: %s", payloadField)

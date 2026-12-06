@@ -12,7 +12,7 @@ func TestSchema_CreationFromZero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open (create) database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Verify schema_version is set to current
 	var version int
@@ -95,14 +95,16 @@ func TestSchema_MigrationFromV1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create v1 baseline schema: %v", err)
 	}
-	conn.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close conn: %v", err)
+	}
 
 	// Open with Open() which should trigger full migration chain
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Failed to open database for migration from v1: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Verify final version
 	var version int
@@ -122,14 +124,16 @@ func TestSchema_AlreadyAtCurrentVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create database: %v", err)
 	}
-	db1.Close()
+	if err := db1.Close(); err != nil {
+		t.Fatalf("close db1: %v", err)
+	}
 
 	// Re-open should work fine (no migration needed)
 	db2, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Failed to re-open database at current version: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	var version int
 	err = db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)

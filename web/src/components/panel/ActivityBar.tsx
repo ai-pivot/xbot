@@ -27,17 +27,18 @@ interface ActivityBarProps {
 export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): ReactNode {
   const { t } = useI18n()
   const dock = usePanelDock()
+  const { defs, entryOf } = dock
 
   // 图标来源：side / chip zone 的全部面板（会话 + 工具），按 defs 注册序。
   const items = useMemo(() => {
     const out: Array<{ id: string; title: string; icon: string; badge: { text: string; color: string } | null }> = []
-    for (const def of dock.defs) {
+    for (const def of defs) {
       // ⛔ 纯徽章面板（badgeRender + 声明 top/bottom）**永不出现在 ActivityBar**
       // —— 它没有面板主体（render 返回 null），点开是空白。2026-09-20 用户报
       // "runner 选择栏跑到侧边栏"：拖拽/钉选曾把它的 zone 改成 side ⇒ 这里保底。
       const declaredZone = def.location?.zone
       if (def.badgeRender != null && (declaredZone === 'top' || declaredZone === 'bottom')) continue
-      const zone = dock.entryOf(def.id).loc.zone
+      const zone = entryOf(def.id).loc.zone
       if (zone !== 'side' && zone !== 'chip') continue
       out.push({
         id: def.id,
@@ -47,7 +48,7 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
       })
     }
     return out
-  }, [dock.defs, dock.entryOf, t])
+  }, [defs, entryOf, t])
 
   // 当前"独占左栏"的面板 = 唯一展开的 side 面板（focusPanel 的产物）。
   // 侧栏收起时不高亮任何图标——面板虽展开但不可见，高亮会造成"图标激活但

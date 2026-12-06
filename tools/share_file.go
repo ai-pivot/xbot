@@ -111,14 +111,21 @@ func (t *ShareFileTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 			return nil, fmt.Errorf("create temp file for share: %w", err)
 		}
 		tmpPath := tmpFile.Name()
-		defer os.Remove(tmpPath)
+		closed := false
+		defer func() {
+			if !closed {
+				_ = tmpFile.Close()
+			}
+			_ = os.Remove(tmpPath)
+		}()
 		if _, err := tmpFile.Write(data); err != nil {
-			tmpFile.Close()
 			return nil, fmt.Errorf("write temp file for share: %w", err)
 		}
 		if err := tmpFile.Close(); err != nil {
+			closed = true
 			return nil, fmt.Errorf("close temp file for share: %w", err)
 		}
+		closed = true
 
 		url, err = t.sharer.ShareFile(tmpPath, displayName)
 		if err != nil {

@@ -19,8 +19,7 @@ import (
 func llmGoroutineProfileCount(substr string) int {
 	p := pprof.Lookup("goroutine")
 	var buf bytes.Buffer
-	//nolint:errcheck // WriteTo to bytes.Buffer cannot fail
-	p.WriteTo(&buf, 2)
+	_ = p.WriteTo(&buf, 2) // WriteTo to bytes.Buffer cannot fail
 	return strings.Count(buf.String(), substr)
 }
 
@@ -87,7 +86,10 @@ func TestAnthropicProcessStreamWatcherExitsOnNormalCompletion(t *testing.T) {
 			return
 		}
 		writeEvent := func(data string) {
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				t.Errorf("write SSE event: %v", err)
+				return
+			}
 			flusher.Flush()
 		}
 		writeEvent(`{"type":"message_start"}`)

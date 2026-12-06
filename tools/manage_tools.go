@@ -390,26 +390,33 @@ func (t *ManageTools) saveMCPConfig(configPath string, config *MCPConfig) error 
 		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	if _, err := tmpFile.Write(data); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
 		return fmt.Errorf("write temp file: %w", err)
 	}
 	if err := tmpFile.Sync(); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
 		return fmt.Errorf("sync temp file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
+		closed = true
 		return fmt.Errorf("close temp file: %w", err)
 	}
+	closed = true
 
 	if err := os.Rename(tmpPath, configPath); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("rename temp file: %w", err)
 	}
+	committed = true
 
 	return nil
 }

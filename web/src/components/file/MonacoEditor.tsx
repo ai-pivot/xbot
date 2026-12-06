@@ -18,7 +18,7 @@
  * and wires the language web workers.
  */
 import Editor, { DiffEditor, type BeforeMount, type DiffOnMount, type OnMount } from '@monaco-editor/react'
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
 
 import { useTheme } from '@/hooks/useTheme'
 import type { Theme } from '@/types/shared'
@@ -244,6 +244,20 @@ export interface MonacoDiffEditorHandle {
   setRenderSideBySide: (sideBySide: boolean) => void
 }
 
+function getDiffLinesFromEditor(ed: import('monaco-editor').editor.IStandaloneDiffEditor | null): number[] {
+  if (!ed) return []
+  const model = ed.getModifiedEditor().getModel()
+  if (!model) return []
+  const lines = new Set<number>()
+  for (const d of model.getAllDecorations()) {
+    const cls = (d.options as { className?: string }).className
+    if (cls === 'line-insert' || cls === 'line-delete') {
+      lines.add(d.range.startLineNumber)
+    }
+  }
+  return [...lines].sort((a, b) => a - b)
+}
+
 export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEditorProps>(
   function MonacoDiffEditor(
     {
@@ -261,18 +275,6 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null)
   const editorRef = useRef<import('monaco-editor').editor.IStandaloneDiffEditor | null>(null)
 
-  useImperativeHandle(ref, () => ({
-    goDiff,
-    setRenderSideBySide: (sideBySide: boolean) => {
-      editorRef.current?.updateOptions({ renderSideBySide: sideBySide })
-    },
-  }), [])
-
-  const handleBeforeMount: BeforeMount = (monaco) => {
-    monacoRef.current = monaco
-    defineXbotTheme(monaco, theme)
-  }
-
   /**
    * 自实现 diff 跳转（monaco-editor 浏览器版没有 editor.action.diffEditor.
    * nextDiff action——那是 VSCode 桌面版功能；也不存在 getDiffLineInformation
@@ -281,25 +283,12 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
    * 修改行（修改行在 modified 侧必有 line-insert；纯删除行只在 original 侧，
    * 跳转聚焦 modified 侧的修改行——已覆盖"定位改动"的语义）。
    */
-  const getDiffLines = (): number[] => {
-    const ed = editorRef.current
-    if (!ed) return []
-    const model = ed.getModifiedEditor().getModel()
-    if (!model) return []
-    const lines = new Set<number>()
-    for (const d of model.getAllDecorations()) {
-      const cls = (d.options as { className?: string }).className
-      if (cls === 'line-insert' || cls === 'line-delete') {
-        lines.add(d.range.startLineNumber)
-      }
-    }
-    return [...lines].sort((a, b) => a - b)
-  }
+  const getDiffLines = useCallback(() => getDiffLinesFromEditor(editorRef.current), [])
 
   /** 跳到上/下一个修改行（环绕；reveal 到视口中央）。不 focus 编辑器——
    * 移动端 focus 会弹出软键盘（按钮点击不应抢焦点；F7 键位在用户主动
    * 点进编辑器后仍可用）。 */
-  const goDiff = (dir: 1 | -1) => {
+  const goDiff = useCallback((dir: 1 | -1) => {
     const ed = editorRef.current
     if (!ed) return
     const modified = ed.getModifiedEditor()
@@ -314,6 +303,18 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
     }
     modified.revealLineInCenter(target)
     modified.setPosition({ lineNumber: target, column: 1 })
+  }, [getDiffLines])
+
+  useImperativeHandle(ref, () => ({
+    goDiff,
+    setRenderSideBySide: (sideBySide: boolean) => {
+      editorRef.current?.updateOptions({ renderSideBySide: sideBySide })
+    },
+  }), [goDiff])
+
+  const handleBeforeMount: BeforeMount = (monaco) => {
+    monacoRef.current = monaco
+    defineXbotTheme(monaco, theme)
   }
 
   /** diff 行装饰可能晚于 onDidUpdateDiff 应用——重试直到拿到装饰为止。 */

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1076,14 +1077,17 @@ func migrateV71ToV72(db *DB) error {
 	for rows.Next() {
 		var s straggler
 		if err := rows.Scan(&s.id, &s.channel, &s.chatID, &s.dbPath); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("migrate v71->v72 scan straggler: %w", err)
 		}
 		stragglers = append(stragglers, s)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("migrate v71->v72 iterate stragglers: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v71->v72 close stragglers: %w", err)
 	}
 
 	completed := 0
@@ -1170,7 +1174,7 @@ func migrateV71ToV72(db *DB) error {
 		var id int64
 		var dbPath string
 		if err := rows.Scan(&id, &dbPath); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("migrate v71->v72 scan verify row: %w", err)
 		}
 		if dbPath == "" {
@@ -1182,7 +1186,13 @@ func migrateV71ToV72(db *DB) error {
 			downgrades = append(downgrades, downgrade{id: id, pth: dbPath})
 		}
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("migrate v71->v72 iterate verify rows: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v71->v72 close verify rows: %w", err)
+	}
 	// F2 守卫的失败安全：任一下降级 UPDATE 失败 ⇒ 整段删除**跳过**（绝不删一个
 	// 会话库文件已缺失的租户的主库行 —— 那会让唯一副本消失）。启动照常进行。
 	downgradeFailed := false
@@ -1395,14 +1405,14 @@ func migrateV67ToV68(db *DB) error {
 	err = conn.QueryRow(
 		`SELECT value FROM user_settings WHERE key = ? AND channel = ? ORDER BY updated_at DESC LIMIT 1`,
 		concurrencyKey, canonicalChannel).Scan(&value)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		// No canonical row: promote the newest surviving value.
 		err = conn.QueryRow(
 			`SELECT value FROM user_settings WHERE key = ? ORDER BY updated_at DESC LIMIT 1`,
 			concurrencyKey).Scan(&value)
 	}
 	switch {
-	case err == sql.ErrNoRows:
+	case errors.Is(err, sql.ErrNoRows):
 		value = ""
 	case err != nil:
 		return fmt.Errorf("migrate v67->v68 read: %w", err)
@@ -1683,14 +1693,17 @@ func migrateTierValuesV62(conn *sql.DB) error {
 	for rows.Next() {
 		var r tierRow
 		if err := rows.Scan(&r.rowid, &r.value); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("scan tier setting: %w", err)
 		}
 		tiers = append(tiers, r)
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return err
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close tier settings rows: %w", err)
 	}
 
 	for _, t := range tiers {
@@ -2911,7 +2924,9 @@ WHERE u.sender_id IS NOT NULL
 	}
 
 	var count int
-	conn.QueryRow("SELECT COUNT(*) FROM user_llm_subscriptions").Scan(&count)
+	if err := conn.QueryRow("SELECT COUNT(*) FROM user_llm_subscriptions").Scan(&count); err != nil {
+		return fmt.Errorf("migrate v23->v24 count subscriptions: %w", err)
+	}
 
 	if _, err := conn.Exec("UPDATE schema_version SET version = 24"); err != nil {
 		return fmt.Errorf("migrate v23->v24 version: %w", err)
@@ -2953,7 +2968,7 @@ func migrateV25ToV26(conn *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Tables with sender_id column
 	senderIDTables := []string{
@@ -3194,7 +3209,9 @@ func migrateV32ToV33(conn *sql.DB) error {
 	// Human blocks are stored at tenant_id=0 as shared cross-tenant data.
 	// Without this row, FK constraints on core_memory_blocks would block
 	// any InitBlocks call that creates human blocks.
-	conn.Exec("INSERT OR IGNORE INTO tenants (id, channel, chat_id, created_at, last_active_at) VALUES (0, '_shared', '_shared', datetime('now'), datetime('now'))")
+	if _, err := conn.Exec("INSERT OR IGNORE INTO tenants (id, channel, chat_id, created_at, last_active_at) VALUES (0, '_shared', '_shared', datetime('now'), datetime('now'))"); err != nil {
+		return fmt.Errorf("ensure shared tenant: %w", err)
+	}
 
 	// Clean orphaned rows from each FK-linked table.
 	totalOrphans := 0
@@ -3316,14 +3333,17 @@ func migrateV34ToV35(db *DB) error {
 		for rows.Next() {
 			var r pmcRow
 			if err := rows.Scan(&r.subID, &r.jsonStr); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return fmt.Errorf("scan per_model_configs row: %w", err)
 			}
 			pmcRows = append(pmcRows, r)
 		}
-		rows.Close()
 		if err := rows.Err(); err != nil {
+			_ = rows.Close()
 			return fmt.Errorf("rows iteration: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close per_model_configs rows: %w", err)
 		}
 
 		// Now process collected rows (no conn.Exec inside a rows loop).
@@ -3359,8 +3379,16 @@ func migrateV34ToV35(db *DB) error {
 		}
 	}
 
-	// 4. Add model_id to tenants (ignore error if column already exists)
-	conn.Exec("ALTER TABLE tenants ADD COLUMN model_id TEXT DEFAULT ''")
+	// 4. Add model_id to tenants if missing
+	hasModelID, err := columnExists(conn, "tenants", "model_id")
+	if err != nil {
+		return fmt.Errorf("check tenants.model_id: %w", err)
+	}
+	if !hasModelID {
+		if _, err := conn.Exec("ALTER TABLE tenants ADD COLUMN model_id TEXT DEFAULT ''"); err != nil {
+			return fmt.Errorf("migrate v34->v35 add model_id: %w", err)
+		}
+	}
 
 	// 5. Bump version
 	if _, err := conn.Exec("UPDATE schema_version SET version = 35"); err != nil {
@@ -3973,7 +4001,7 @@ func migrateV50ToV51(conn *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("migrate v51 query: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type update struct {
 		id     int64
@@ -4007,7 +4035,12 @@ func migrateV50ToV51(conn *sql.DB) error {
 		}
 		updates = append(updates, update{id: id, detail: string(data)})
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("migrate v51 iterate: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("migrate v51 close rows: %w", err)
+	}
 
 	for _, u := range updates {
 		if _, err := conn.Exec("UPDATE session_messages SET detail = ? WHERE id = ?", u.detail, u.id); err != nil {

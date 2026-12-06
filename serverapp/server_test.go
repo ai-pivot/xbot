@@ -1197,7 +1197,7 @@ func TestListWebChatIDsForSenderIncludesDefaultAndCreatedChats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	if _, err := db.Conn().Exec(
 		"INSERT INTO user_chats (channel, sender_id, chat_id, label) VALUES ('web', 'web-2', 'chat_abc', 'A')",
@@ -1229,7 +1229,7 @@ func TestHandleCLIRPCAdminAddSubscription_ListRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1284,7 +1284,7 @@ func TestHandleCLIRPCAddSubscription_PreservesCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1340,7 +1340,7 @@ func TestHandleCLIRPCAddSubscription_PreservesIDAndPerModelConfigs(t *testing.T)
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1397,7 +1397,7 @@ func TestHandleCLIRPCUpdateSubscription_PreservesCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1512,7 +1512,7 @@ func TestHandleCLIRPCSetDefaultSubscriptionRefreshesSenderCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1567,7 +1567,7 @@ func TestHandleCLIRPCSetDefaultSubscription_CrossIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1621,7 +1621,7 @@ func TestSelectModelRPC_UsesRequestedChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1688,7 +1688,7 @@ func TestGetContextUsageRPC_ExactSnapshotFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
-	defer ag.Close()
+	defer func() { _ = ag.Close() }()
 
 	db := ag.MultiSession().DB()
 	subSvc := ag.LLMFactory().GetSubscriptionSvc()
@@ -1794,7 +1794,7 @@ func TestHandleCLIRPCGetSessionSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -1841,7 +1841,7 @@ func TestHandleCLIRPCGetSessionSubscription_Empty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	factory.SetSubscriptionSvc(storage.NewSQLiteConfigStore(db))
@@ -1860,7 +1860,9 @@ func TestHandleCLIRPCGetSessionSubscription_Empty(t *testing.T) {
 	// Without MultiSession, the handler falls back to LLMFactory's default model.
 	// subscription_id should be empty (no DB mapping), model comes from fallback.
 	var res map[string]string
-	json.Unmarshal(raw, &res)
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if res["subscription_id"] != "" {
 		t.Errorf("subscription_id should be empty for unknown session, got %q", res["subscription_id"])
 	}
@@ -2055,7 +2057,7 @@ func TestSetDefaultSubscription_GlobalSwitch_PreservesPerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -2175,7 +2177,7 @@ func TestSetDefaultSubscription_PerSessionSwitch_DoesNotAffectOtherSessions(t *t
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -2216,7 +2218,9 @@ func TestSetDefaultSubscription_PerSessionSwitch_DoesNotAffectOtherSessions(t *t
 		t.Fatalf("list: %v", err)
 	}
 	var subs []channel.Subscription
-	json.Unmarshal(listRaw, &subs)
+	if err := json.Unmarshal(listRaw, &subs); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	var glmID, dsID string
 	for _, s := range subs {
 		if s.Model == "glm-5" {

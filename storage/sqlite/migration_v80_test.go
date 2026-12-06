@@ -22,7 +22,7 @@ func sessionMessagesIndexNames(t *testing.T, conn *sql.DB) map[string]bool {
 	if err != nil {
 		t.Fatalf("PRAGMA index_list: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	// index_list 列：seq | name | unique | origin | partial（不同 SQLite 版本列数
 	// 可能多出字段，所以按列名取值而不是按下标硬读）。

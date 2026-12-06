@@ -9,8 +9,8 @@
 #   E2E         Playwright（需真实 backend + 慢，单独跑）
 #   Windows     仅 Windows runner（本地 Linux 无法执行）
 #
-# 本 hook 覆盖本地可执行的等价检查。race 检测较慢，用 SKIP_RACE=1 可跳过
-# （CI 仍会跑 race）；E2E 用 RUN_E2E=1 可选跑（默认跳过 — 见下方说明）。
+# 本 hook 覆盖本地可执行的等价检查（零跳过：始终跑严格 lint + -race 测试；
+# E2E 用 RUN_E2E=1 可选跑）。
 
 set -e
 ROOT="$(git rev-parse --show-toplevel)"
@@ -21,36 +21,25 @@ ok()   { echo "   ✓ $1"; }
 echo "═══ 预提交检查（对齐 CI）═══"
 
 # ── 1. Go 格式 / lint ──
-echo "── [1/6] golangci-lint（含 gofmt/imports 等）"
-if command -v golangci-lint >/dev/null 2>&1; then
-  (cd "$ROOT" && golangci-lint run --timeout 5m ./...) || fail "golangci-lint 失败"
-  ok "golangci-lint"
-else
-  # 降级：未安装 golangci-lint 时，至少做 gofmt + go vet 静态检查
-  echo "   （golangci-lint 未安装，降级为 gofmt + go vet）"
-  unformatted="$(cd "$ROOT" && gofmt -l .)"
-  if [ -n "$unformatted" ]; then
-    echo "未格式化文件："; echo "$unformatted"
-    fail "gofmt 检查失败（请运行 gofmt -w）"
-  fi
-  (cd "$ROOT" && go vet ./...) || fail "go vet 失败"
-  ok "gofmt + go vet"
-fi
+echo "── [1/6] golangci-lint（root + Windows + plugin submodules）"
+command -v golangci-lint >/dev/null 2>&1 || fail "golangci-lint 未安装，无法执行严格检查"
+(cd "$ROOT" && golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint (root) 失败"
+(cd "$ROOT" && GOOS=windows golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint (Windows) 失败"
+for mod in "$ROOT/plugin/protocol" "$ROOT"/plugins/*/; do
+  [ -f "$mod/go.mod" ] || continue
+  (cd "$mod" && golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint ($mod) 失败"
+done
+ok "golangci-lint (root + Windows + plugin submodules)"
 
 # ---- 2. Go 构建 ----
 echo "── [2/6] go build ./..."
 (cd "$ROOT" && go build ./...) || fail "go build 失败"
 ok "go build"
 
-# ---- 3. Go 测试（race 可选） ----
-echo "── [3/6] go test ./..."
-if [ "${SKIP_RACE:-0}" = "1" ]; then
-  (cd "$ROOT" && go test ./...) || fail "go test 失败"
-  ok "go test（跳过 race）"
-else
-  (cd "$ROOT" && go test -race ./...) || fail "go test -race 失败"
-  ok "go test -race"
-fi
+# ---- 3. Go 测试（强制 -race，不允许跳过） ----
+echo "── [3/6] go test -race ./..."
+(cd "$ROOT" && go test -race ./...) || fail "go test -race 失败"
+ok "go test -race"
 
 # ---- 4. 前端 lint ----
 echo "── [4/6] 前端 eslint"

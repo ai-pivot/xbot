@@ -86,37 +86,49 @@ func (c *NonInteractiveChannel) run() {
 			if strings.HasPrefix(content, "__FEISHU_CARD__") {
 				content = ch.ConvertFeishuCard(content)
 			}
+			if err := writeDeltaContent(w, prevContent, content); err != nil {
+				log.WithError(err).Warn("NonInteractiveChannel: failed to write output")
+				c.setLastErr(err)
+				c.doneOnce.Do(func() { close(c.done) })
+				return
+			}
 			if msg.IsPartial {
-				// 流式部分消息：仅当前缀匹配时增量输出；若内容被重置则输出完整新内容
-				if strings.HasPrefix(content, prevContent) {
-					if len(content) > len(prevContent) {
-						fmt.Fprint(w, content[len(prevContent):])
-					}
-				} else if content != "" {
-					if prevContent != "" && !strings.HasSuffix(prevContent, "\n") {
-						fmt.Fprintln(w)
-					}
-					fmt.Fprint(w, content)
-				}
+				// 流式部分消息：记录已输出前缀，下一帧只输出增量部分
 				prevContent = content
 			} else {
-				// 完整消息：前缀匹配时输出剩余部分；若最终回复更短或内容重置，输出完整最终内容
-				if strings.HasPrefix(content, prevContent) {
-					if len(content) > len(prevContent) {
-						fmt.Fprint(w, content[len(prevContent):])
-					}
-				} else if content != "" {
-					if prevContent != "" && !strings.HasSuffix(prevContent, "\n") {
-						fmt.Fprintln(w)
-					}
-					fmt.Fprint(w, content)
+				// 完整消息：输出尾部换行并标记结束
+				if _, err := fmt.Fprintln(w); err != nil {
+					log.WithError(err).Warn("NonInteractiveChannel: failed to write trailing newline")
+					c.setLastErr(err)
 				}
-				fmt.Fprintln(w)
 				c.doneOnce.Do(func() { close(c.done) })
 				return
 			}
 		}
 	}
+}
+
+// writeDeltaContent writes only the unseen suffix when content extends prevContent,
+// otherwise writes the full non-empty content on a new line if needed.
+func writeDeltaContent(w io.Writer, prevContent, content string) error {
+	if strings.HasPrefix(content, prevContent) {
+		if len(content) > len(prevContent) {
+			if _, err := fmt.Fprint(w, content[len(prevContent):]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if content == "" {
+		return nil
+	}
+	if prevContent != "" && !strings.HasSuffix(prevContent, "\n") {
+		if _, err := fmt.Fprintln(w); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprint(w, content)
+	return err
 }
 
 func (c *NonInteractiveChannel) Name() string { return "cli" }

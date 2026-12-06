@@ -604,6 +604,14 @@ export async function downloadSession(session: SessionSelector, format: ExportFo
   downloadBlob(new Blob([file.content], { type: `${file.mime};charset=utf-8` }), file.filename)
 }
 
+function sanitizeArchiveLabel(raw: string): string {
+  let out = ''
+  for (const ch of raw) {
+    out += ch.charCodeAt(0) < 0x20 || '\\/:*?"<>|'.includes(ch) ? '_' : ch
+  }
+  return out.replace(/^\.+/, '_').slice(0, 80) || 'session'
+}
+
 /** Channel-qualified exports, one file per session, one ZIP download. Failures stay available for retry. */
 export async function downloadSessionsArchive(sessions: Array<SessionSelector & { label?: string }>, format: ExportFormat): Promise<{ succeeded: string[]; failed: string[] }> {
   const files: ZipFile[] = []
@@ -612,8 +620,7 @@ export async function downloadSessionsArchive(sessions: Array<SessionSelector & 
     const key = sessionKey(session)
     try {
       const file = await exportSessionFile(session, format)
-      // eslint-disable-next-line no-control-regex -- Remove control bytes from downloaded filenames.
-      const label = (session.label || session.chatID).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '_').slice(0, 80) || 'session'
+      const label = sanitizeArchiveLabel(session.label || session.chatID)
       const channel = session.channel.replace(/[^a-zA-Z0-9_-]/g, '_') || 'web'
       const extension = file.filename.split('.').pop()
       files.push({ name: `${String(index + 1).padStart(4, '0')}-${channel}-${label}.${extension}`, bytes: new TextEncoder().encode(file.content) })

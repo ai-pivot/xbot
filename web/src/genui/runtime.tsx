@@ -464,6 +464,8 @@ export function Chart({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<EChartsInstance | null>(null)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const { dark } = useGenUITheme()
 
   useEffect(() => {
@@ -477,7 +479,7 @@ export function Chart({
         chart = echarts.init(el, theme === 'default' ? (dark ? 'dark' : 'default') : theme)
         chart.setOption(option)
         chartRef.current = chart
-        onReady?.(chart)
+        onReadyRef.current?.(chart)
         ro = new ResizeObserver(() => chart?.resize())
         ro.observe(el)
       })
@@ -490,7 +492,7 @@ export function Chart({
       chartRef.current?.dispose()
       chartRef.current = null
     }
-  }, [option, dark])
+  }, [option, dark, theme])
 
   return <div ref={ref} className="w-full" style={{ height }} />
 }
@@ -554,25 +556,28 @@ async function loadThree(): Promise<ThreeNS> {
  */
 export function useThreeScene(setup: (scene: ThreeSceneLike, THREE: ThreeNS) => void, height = 300) {
   const ref = useRef<HTMLDivElement>(null)
+  const setupRef = useRef(setup)
+  setupRef.current = setup
   useEffect(() => {
+    const container = ref.current
     let disposed = false
     let renderer: ThreeRendererLike | null = null
     let raf = 0
     loadThree()
       .then((THREE) => {
-        if (disposed || !ref.current) return
+        if (disposed || !container) return
         const scene = new THREE.Scene()
         const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000)
         camera.position.z = 4
         renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
         renderer.setClearColor(0x000000, 0)
-        renderer.setSize(ref.current.clientWidth || 300, height)
-        ref.current.appendChild(renderer.domElement)
+        renderer.setSize(container.clientWidth || 300, height)
+        container.appendChild(renderer.domElement)
         scene.add(new THREE.AmbientLight(0xffffff, 0.6))
         const dir = new THREE.DirectionalLight(0xffffff, 0.9)
         dir.position.set(1, 2, 3)
         scene.add(dir)
-        setup?.(scene, THREE)
+        setupRef.current?.(scene, THREE)
         const r = renderer
         const animate = () => {
           raf = requestAnimationFrame(animate)
@@ -585,7 +590,7 @@ export function useThreeScene(setup: (scene: ThreeSceneLike, THREE: ThreeNS) => 
       disposed = true
       cancelAnimationFrame(raf)
       renderer?.dispose()
-      if (ref.current) ref.current.innerHTML = ''
+      if (container) container.innerHTML = ''
     }
   }, [height])
   return ref

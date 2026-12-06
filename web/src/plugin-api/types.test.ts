@@ -55,7 +55,7 @@ it('RPC 方法表：合法调用类型安全', async () => {
 })
 
 it('RPC：错误方法名编译错误', () => {
-  // @ts-expect-error - 不存在的方法
+  // @ts-expect-error - 'agent.send2' is not a registered BackendRPC method
   callRPC('agent.send2', {})
 })
 

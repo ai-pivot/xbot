@@ -14,7 +14,7 @@ func TestIterationHistoryUsageRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -129,7 +129,7 @@ func TestGetTenantUsageStats_EmptyTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)

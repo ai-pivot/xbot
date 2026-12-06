@@ -169,7 +169,7 @@ func TestProductionSessionTreeAcceptsAuthenticatedPOST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/session-tree status = %d, want 200", response.StatusCode)
 	}

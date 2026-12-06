@@ -109,7 +109,9 @@ func TestPreviewBrowserFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewUnstartedServer(handler)
-	server.Listener.Close()
+	if err := server.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	server.Listener = listener
 	server.Start()
 	// Stop connections before waiting for httptest shutdown, including SSE/WS.

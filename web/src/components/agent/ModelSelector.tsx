@@ -21,7 +21,7 @@ interface ModelSelectorProps {
   thinkingMode: string
   busy: boolean
   saving?: boolean
-  onModelSelected: () => void | Promise<unknown>
+  onModelSelected: (() => void) | (() => Promise<unknown>)
   onThinkingModeChange: (mode: ThinkingModeValue) => Promise<boolean>
 }
 

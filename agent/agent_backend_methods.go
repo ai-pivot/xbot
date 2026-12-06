@@ -278,7 +278,8 @@ func (a *Agent) GetActiveProgress(ch, chatID string, fetch protocol.ProgressFetc
 		return nil
 	}
 	snapshot := v.(*protocol.ProgressEvent)
-	result := *snapshot
+	result := *cloneProgressEvent(snapshot)
+	a.attachActiveCompactions(key, &result)
 
 	// Merge live stream state (updated by stream callbacks between structured events).
 	// This is the pull-model replacement for stream event push — the client reads
@@ -706,7 +707,8 @@ func (a *Agent) GetExportIterations(ch, chatID string) []protocol.ExportedIterat
 		return iterations
 	}
 	snapshot := v.(*protocol.ProgressEvent)
-	result := *snapshot
+	result := *cloneProgressEvent(snapshot)
+	a.attachActiveCompactions(key, &result)
 	a.mergeStreamState(key, &result)
 
 	// The in-flight iteration number is the snapshot's current Iteration

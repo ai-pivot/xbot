@@ -10,9 +10,12 @@ import (
 func main() {
 	dbPath := "testdb.sqlite"
 	if len(os.Args) > 1 && os.Args[1] == "write" {
-		os.Remove(dbPath)
-		os.Remove(dbPath + "-wal")
-		os.Remove(dbPath + "-shm")
+		for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				fmt.Printf("REMOVE_ERROR (%s): %v\n", p, err)
+				os.Exit(1)
+			}
+		}
 
 		db, err := sql.Open("sqlite", dbPath)
 		if err != nil {
@@ -72,16 +75,23 @@ func main() {
 			fmt.Println("OPEN_ERROR:", err)
 			os.Exit(1)
 		}
-		defer db.Close()
+		defer func() { _ = db.Close() }()
 
-		var tables int
-		db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table'").Scan(&tables)
-		var rows int
-		db.QueryRow("SELECT count(*) FROM table_00").Scan(&rows)
-		var updated int
-		db.QueryRow("SELECT count(*) FROM table_00 WHERE data = 'UPDATED_DATA'").Scan(&updated)
-		var checkRow int
-		db.QueryRow("SELECT count(*) FROM table_00 WHERE data = 'CHECK_ROW'").Scan(&checkRow)
+		var tables, rows, updated, checkRow int
+		for _, q := range []struct {
+			sql string
+			dst *int
+		}{
+			{"SELECT count(*) FROM sqlite_master WHERE type='table'", &tables},
+			{"SELECT count(*) FROM table_00", &rows},
+			{"SELECT count(*) FROM table_00 WHERE data = 'UPDATED_DATA'", &updated},
+			{"SELECT count(*) FROM table_00 WHERE data = 'CHECK_ROW'", &checkRow},
+		} {
+			if err := db.QueryRow(q.sql).Scan(q.dst); err != nil {
+				fmt.Println("SCAN_ERROR:", err)
+				os.Exit(1)
+			}
+		}
 
 		fmt.Printf("READ tables=%d rows_t00=%d updated=%d check=%d\n", tables, rows, updated, checkRow)
 		if tables == 0 {

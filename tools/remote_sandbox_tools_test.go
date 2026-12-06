@@ -91,7 +91,9 @@ func execSimulated(mock *MockSandbox, shellCmd, dir, workspace string) (*ExecRes
 		if strings.Contains(pipeParts[1], "head -") {
 			lines := strings.Split(strings.TrimSpace(r1.Stdout), "\n")
 			var n int
-			fmt.Sscanf(pipeParts[1], "head -%d", &n)
+			if _, err := fmt.Sscanf(pipeParts[1], "head -%d", &n); err != nil {
+				return nil, fmt.Errorf("parse head count from %q: %w", pipeParts[1], err)
+			}
 			if n > 0 && len(lines) > n {
 				lines = lines[:n]
 			}
@@ -127,7 +129,9 @@ func execSimulated(mock *MockSandbox, shellCmd, dir, workspace string) (*ExecRes
 	if strings.HasPrefix(shellCmd, "mkdir -p ") {
 		quoted := extractAllSingleQuoted(shellCmd)
 		if len(quoted) > 0 {
-			mock.MkdirAll(context.Background(), quoted[0], 0755, "testuser")
+			if err := mock.MkdirAll(context.Background(), quoted[0], 0755, "testuser"); err != nil {
+				return &ExecResult{ExitCode: 1, Stderr: err.Error()}, nil
+			}
 		}
 		return &ExecResult{ExitCode: 0}, nil
 	}

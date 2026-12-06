@@ -124,6 +124,12 @@ func (b *PersistenceBridge) commitPending(messages []llm.ChatMessage, indices []
 // Updates lastPersistedCount to totalMsgCount on success.
 // Returns the compression history ID. A zero ID means persistence is disabled.
 func (b *PersistenceBridge) RewriteAfterCompress(sessionView []llm.ChatMessage, totalMsgCount int) (int64, error) {
+	return b.RewriteAfterCompressAt(sessionView, totalMsgCount, 0)
+}
+
+// RewriteAfterCompressAt is RewriteAfterCompress with the causal iteration index
+// (0 = before iteration 1, k = after iteration k) stamped on the compress marker.
+func (b *PersistenceBridge) RewriteAfterCompressAt(sessionView []llm.ChatMessage, totalMsgCount int, afterIter int) (int64, error) {
 	if b.session == nil {
 		return 0, nil
 	}
@@ -139,7 +145,7 @@ func (b *PersistenceBridge) RewriteAfterCompress(sessionView []llm.ChatMessage, 
 		}
 		clean = append(clean, persistMsg)
 	}
-	historyID, err := b.session.AppendContextSnapshot(common.HistoryRecordCompress, clean)
+	historyID, err := b.session.AppendContextSnapshotAt(common.HistoryRecordCompress, b.turnID, afterIter, clean)
 	if err != nil {
 		log.WithError(err).Error("Failed to append compression history record")
 		return 0, err

@@ -62,20 +62,23 @@ func orderedToolCalls(toolCalls map[int]*ToolCallDelta) []ToolCall {
 	return result
 }
 
+// runSafe invokes fn with a panic recovery guard and context cancellation check.
+func runSafe(ctx context.Context, fn func()) {
+	defer func() { _ = recover() }()
+	select {
+	case <-ctx.Done():
+		return
+	default:
+	}
+	fn()
+}
+
 // safeCallback invokes f with a panic recovery guard and context cancellation check.
 func safeCallback(ctx context.Context, f func(string), s string) {
 	if f == nil {
 		return
 	}
-	func() {
-		defer func() { recover() }()
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		f(s)
-	}()
+	runSafe(ctx, func() { f(s) })
 }
 
 // CollectStream collects all events from a stream channel and assembles them into a single LLMResponse.
@@ -340,29 +343,13 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 				// The TUI's ~100ms tick rate naturally coalesces high-frequency
 				// deltas — no explicit throttle needed here.
 				if onToolCall != nil {
-					func() {
-						defer func() { recover() }()
-						select {
-						case <-ctx.Done():
-							return
-						default:
-						}
-						onToolCall(snapshotToolCalls(toolCalls))
-					}()
+					runSafe(ctx, func() { onToolCall(snapshotToolCalls(toolCalls)) })
 				}
 			case EventUsage:
 				if ev.Usage != nil {
 					resp.Usage = *ev.Usage
 					if onUsage != nil {
-						func() {
-							defer func() { recover() }()
-							select {
-							case <-ctx.Done():
-								return
-							default:
-							}
-							onUsage(ev.Usage)
-						}()
+						runSafe(ctx, func() { onUsage(ev.Usage) })
 					}
 				}
 			case EventDone:

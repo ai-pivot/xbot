@@ -384,7 +384,7 @@ func sandboxReadFile(ctx *ToolContext, path string) (string, error) {
 	cmd := fmt.Sprintf("cat '%s'", strings.ReplaceAll(path, "'", "'\\''"))
 	content, err := RunInSandboxRawWithShellTimeout(ctx, cmd, EditLocalTimeout)
 	if err != nil {
-		return "", fmt.Errorf("failed to read file %s: %v", path, err)
+		return "", fmt.Errorf("failed to read file %s: %w", path, err)
 	}
 	return content, nil
 }
@@ -1037,25 +1037,49 @@ func Truncate(s string, maxLen int) string {
 	return string(runes[:maxLen-3]) + "..."
 }
 
+func writeDiffTempFile(pattern, content string) (string, func(), error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", nil, err
+	}
+	name := f.Name()
+	closed := false
+	ok := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !ok {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := f.WriteString(content); err != nil {
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		closed = true
+		return "", nil, err
+	}
+	closed = true
+	ok = true
+	return name, func() { _ = os.Remove(name) }, nil
+}
+
 // computeUnifiedDiff generates a unified diff between old and new content.
 // Uses the system `diff` command. Returns empty string on error or if no diff.
 // The diff is capped at 200 lines to avoid excessive metadata.
 func computeUnifiedDiff(label string, oldContent, newContent string) string {
-	oldFile, err := os.CreateTemp("", "xbot-diff-old-*")
+	oldPath, cleanOld, err := writeDiffTempFile("xbot-diff-old-*", oldContent)
 	if err != nil {
 		return ""
 	}
-	defer os.Remove(oldFile.Name())
-	oldFile.WriteString(oldContent)
-	oldFile.Close()
+	defer cleanOld()
 
-	newFile, err := os.CreateTemp("", "xbot-diff-new-*")
+	newPath, cleanNew, err := writeDiffTempFile("xbot-diff-new-*", newContent)
 	if err != nil {
 		return ""
 	}
-	defer os.Remove(newFile.Name())
-	newFile.WriteString(newContent)
-	newFile.Close()
+	defer cleanNew()
 
 	// For absolute paths, strip leading / to avoid a//home/... double slash
 	diffLabel := strings.TrimPrefix(label, "/")
@@ -1063,7 +1087,7 @@ func computeUnifiedDiff(label string, oldContent, newContent string) string {
 	cmd := exec.Command("diff", "-u",
 		"--label", "a/"+diffLabel,
 		"--label", "b/"+diffLabel,
-		oldFile.Name(), newFile.Name())
+		oldPath, newPath)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = nil

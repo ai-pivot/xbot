@@ -26,10 +26,17 @@ func tempGitRepo(t *testing.T) string {
 	run("init", "-q", "-b", "main")
 	run("config", "user.email", "t@t")
 	run("config", "user.name", "t")
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nworld\n"), 0o644)
+	mustWriteFile(t, filepath.Join(dir, "a.txt"), "hello\nworld\n")
 	run("add", "a.txt")
 	run("commit", "-q", "-m", "init")
 	return dir
+}
+
+func mustWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }
 
 func runGitDir(dir string, args ...string) string {
@@ -61,8 +68,8 @@ func call(t *testing.T, cwd, method string, params map[string]any) map[string]an
 func TestStatus(t *testing.T) {
 	dir := tempGitRepo(t)
 	// create an untracked file + a modified file
-	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o644)
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nworld\nmodified\n"), 0o644)
+	mustWriteFile(t, filepath.Join(dir, "new.txt"), "x")
+	mustWriteFile(t, filepath.Join(dir, "a.txt"), "hello\nworld\nmodified\n")
 
 	out := call(t, dir, "status", map[string]any{"cwd": dir})
 	if out["repo"] != true {
@@ -124,7 +131,7 @@ func TestLog(t *testing.T) {
 
 func TestDiff(t *testing.T) {
 	dir := tempGitRepo(t)
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\nworld modified\n"), 0o644)
+	mustWriteFile(t, filepath.Join(dir, "a.txt"), "hello\nworld modified\n")
 	out := call(t, dir, "diff", map[string]any{"cwd": dir, "path": "a.txt"})
 	// 原生 diff editor 需要两侧完整内容。
 	if out["original"] != "hello\nworld\n" {
@@ -157,7 +164,7 @@ func TestDiff(t *testing.T) {
 
 func TestDiffUntracked(t *testing.T) {
 	dir := tempGitRepo(t)
-	os.WriteFile(filepath.Join(dir, "new.txt"), []byte("line1\nline2\n"), 0o644)
+	mustWriteFile(t, filepath.Join(dir, "new.txt"), "line1\nline2\n")
 	out := call(t, dir, "diff", map[string]any{"cwd": dir, "path": "new.txt"})
 	if out["untracked"] != true {
 		t.Fatalf("expected untracked flag, got %v", out)
@@ -211,7 +218,7 @@ func multiCommitRepo(t *testing.T, n int) string {
 	dir := tempGitRepo(t) // has 1 commit "init"
 	for i := 1; i <= n; i++ {
 		content := fmt.Sprintf("line %d\n", i)
-		os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d.txt", i)), []byte(content), 0o644)
+		mustWriteFile(t, filepath.Join(dir, fmt.Sprintf("f%d.txt", i)), content)
 		runGitDir(dir, "add", ".")
 		runGitDir(dir, "commit", "-q", "-m", fmt.Sprintf("msg%d", i))
 	}
@@ -303,7 +310,7 @@ func TestDiffWithCommit(t *testing.T) {
 	dir := multiCommitRepo(t, 1)
 	// Modify f1.txt AFTER msg1 — commit-scoped diff must show the committed
 	// content, not the working-tree change.
-	os.WriteFile(filepath.Join(dir, "f1.txt"), []byte("working tree change\n"), 0o644)
+	mustWriteFile(t, filepath.Join(dir, "f1.txt"), "working tree change\n")
 
 	out := call(t, dir, "log", map[string]any{"cwd": dir, "limit": 1})
 	hash := out["commits"].([]any)[0].(map[string]any)["hash"].(string)

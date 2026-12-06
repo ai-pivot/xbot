@@ -25,15 +25,17 @@ import (
 	"testing"
 	"time"
 
+	"xbot/internal/sessionaddr"
 	"xbot/storage/sqlite"
 )
 
 const (
 	lastReplyRole     = "reviewer"
 	lastReplyInstance = "lr1"
-	lastReplyAgentKey = "agent:reviewer/lr1"
 	lastReplyParent   = "cli:/w"
 )
+
+var lastReplyAgentKey = sessionaddr.Agent(interactiveKey("cli", "/w", lastReplyRole, lastReplyInstance))
 
 // newLastReplyFixture 造一个挂在**临时主库**（t.TempDir）上的 Agent，绝不碰生产库。
 func newLastReplyFixture(t *testing.T) (*Agent, *sqlite.InteractiveAgentService, *sql.DB) {
@@ -68,6 +70,15 @@ func TestMarkPersistedAgentStatusPersistsLastReply(t *testing.T) {
 	rec, err := svc.Get(lastReplyAgentKey)
 	if err != nil {
 		t.Fatalf("get %s after status change: %v", lastReplyAgentKey, err)
+	}
+	legacyKey := sessionaddr.Agent(lastReplyRole + "/" + lastReplyInstance)
+	legacyRec, err := svc.Get(legacyKey)
+	if err != nil {
+		t.Fatalf("legacy fallback get %s: %v", legacyKey, err)
+	}
+	if legacyRec.AgentKey != lastReplyAgentKey || legacyRec.LastReply != reply {
+		t.Fatalf("legacy fallback got key=%q reply=%q, want key=%q reply=%q",
+			legacyRec.AgentKey, legacyRec.LastReply, lastReplyAgentKey, reply)
 	}
 	if rec.LastReply != reply {
 		t.Fatalf("last_reply = %q, want %q (内存态 lastReply 没有落库)", rec.LastReply, reply)

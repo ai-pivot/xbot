@@ -15,13 +15,13 @@ func setProcessAttrs(cmd *exec.Cmd) {
 
 // killProcessTree kills the entire process group (Unix).
 func killProcessTree(pid int) {
-	syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
 // signalProcess sends a signal to a process (Unix).
 func signalProcess(pid int, sig syscall.Signal) {
 	proc, _ := os.FindProcess(pid)
 	if proc != nil {
-		proc.Signal(sig) //nolint:errcheck
+		_ = proc.Signal(sig)
 	}
 }

@@ -320,7 +320,9 @@ func (s *OffloadStore) CleanOldEntries(sessionKey string, cutoff time.Time) int 
 		if entry.Timestamp.Before(cutoff) {
 			// 删除磁盘文件
 			fp := s.offloadFilePath(sessionDir, entry.ID)
-			os.Remove(fp)
+			if err := os.Remove(fp); err != nil && !os.IsNotExist(err) {
+				log.WithError(err).WithField("path", fp).Warn("OffloadStore: failed to remove old offload file")
+			}
 			removedCount++
 		} else {
 			kept = append(kept, entry)

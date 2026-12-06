@@ -194,7 +194,7 @@ func TestWaitForPipeCaptureIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 
 	var wg sync.WaitGroup
 	wg.Add(1)

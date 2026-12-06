@@ -30,7 +30,7 @@ func newCancelAckAgent(t *testing.T) (*Agent, *session.TenantSession) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	t.Cleanup(func() { multiSession.Close() })
+	t.Cleanup(func() { _ = multiSession.Close() })
 
 	a := &Agent{
 		multiSession: multiSession,

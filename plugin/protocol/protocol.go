@@ -285,8 +285,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		p := &ActivateParams{PluginID: ""}
-		if params != nil {
-			json.Unmarshal(params, p)
+		if !unmarshalParams(enc, params, p) {
+			return
 		}
 		resp, err := h.Activate(p)
 		if err != nil {
@@ -308,8 +308,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		var p ExecuteToolParams
-		if params != nil {
-			json.Unmarshal(params, &p)
+		if !unmarshalParams(enc, params, &p) {
+			return
 		}
 		resp, err := h.ExecuteTool(&p)
 		if err != nil {
@@ -324,8 +324,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		var p HookParams
-		if params != nil {
-			json.Unmarshal(params, &p)
+		if !unmarshalParams(enc, params, &p) {
+			return
 		}
 		resp, err := h.Hook(&p)
 		if err != nil {
@@ -340,8 +340,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		var p EnrichParams
-		if params != nil {
-			json.Unmarshal(params, &p)
+		if !unmarshalParams(enc, params, &p) {
+			return
 		}
 		resp, err := h.Enrich(&p)
 		if err != nil {
@@ -356,8 +356,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		var p WebUIActionParams
-		if params != nil {
-			json.Unmarshal(params, &p)
+		if !unmarshalParams(enc, params, &p) {
+			return
 		}
 		resp, err := h.WebUIAction(&p)
 		if err != nil {
@@ -372,8 +372,8 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 			return
 		}
 		var p WebPluginRPCParams
-		if params != nil {
-			json.Unmarshal(params, &p)
+		if !unmarshalParams(enc, params, &p) {
+			return
 		}
 		resp, err := h.WebPluginRPC(&p)
 		if err != nil {
@@ -385,6 +385,17 @@ func dispatch(h *Handler, enc *json.Encoder, method string, params json.RawMessa
 	default:
 		writeErr(enc, fmt.Sprintf("unknown method: %s", method))
 	}
+}
+
+func unmarshalParams(enc *json.Encoder, params json.RawMessage, dst any) bool {
+	if len(params) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(params, dst); err != nil {
+		writeErr(enc, "invalid params: "+err.Error())
+		return false
+	}
+	return true
 }
 
 func writeMsg(enc *json.Encoder, msg any) {

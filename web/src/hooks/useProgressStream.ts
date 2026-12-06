@@ -517,7 +517,7 @@ export function useProgressStream({
     if (!hasVisibleProgress(cur)) return
     if (messageStore.hasLive(store.lastTurnID)) return
     writeLiveToMessageStore(messageStore, store, { turn_id: store.lastTurnID, seq: cur.eventSeq }, true)
-  }, [historyReady, messageStore, disabled])
+  }, [historyReady, messageStore, disabled, store])
 
   // Dispose on unmount.
   useEffect(() => {
@@ -587,7 +587,7 @@ export function useProgressStream({
       isPartial: true,
       turnID: tid,
     }
-  }, [progressSnapshot, chatID])
+  }, [progressSnapshot, store.lastTurnID])
 
   return {
     progressSnapshot: progressSnapshot ?? EMPTY_PROGRESS_SNAPSHOT,

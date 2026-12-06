@@ -133,7 +133,7 @@ func TestDailyRotateFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDailyRotateFile failed: %v", err)
 		}
-		defer drf.Close()
+		defer func() { _ = drf.Close() }()
 
 		// Check that today's log file was created
 		today := time.Now().Format("2006-01-02")
@@ -150,7 +150,7 @@ func TestDailyRotateFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDailyRotateFile failed: %v", err)
 		}
-		defer drf.Close()
+		defer func() { _ = drf.Close() }()
 
 		testData := []byte("test log message\n")
 		n, err := drf.Write(testData)
@@ -180,12 +180,16 @@ func TestDailyRotateFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDailyRotateFile failed: %v", err)
 		}
-		defer drf.Close()
+		defer func() { _ = drf.Close() }()
 
 		// Write first message
-		drf.Write([]byte("first message\n"))
+		if _, err := drf.Write([]byte("first message\n")); err != nil {
+			t.Fatalf("Write first message failed: %v", err)
+		}
 		// Write second message
-		drf.Write([]byte("second message\n"))
+		if _, err := drf.Write([]byte("second message\n")); err != nil {
+			t.Fatalf("Write second message failed: %v", err)
+		}
 
 		// Verify both messages are in the file
 		today := time.Now().Format("2006-01-02")
@@ -211,7 +215,7 @@ func TestDailyRotateFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDailyRotateFile failed: %v", err)
 		}
-		defer drf.Close()
+		defer func() { _ = drf.Close() }()
 
 		// Verify directory was created
 		if _, err := os.Stat(logDir); os.IsNotExist(err) {
@@ -235,7 +239,7 @@ func TestDailyRotateFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newDailyRotateFile failed: %v", err)
 		}
-		defer drf.Close()
+		defer func() { _ = drf.Close() }()
 
 		// Call rotate again on same day
 		err = drf.rotate()

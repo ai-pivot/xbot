@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -637,8 +635,12 @@ func (s *supervisor) pump(r io.Reader, stdin io.WriteCloser, portDone chan struc
 					s.mu.Lock()
 					s.remotePort = p
 					s.mu.Unlock()
-					s.markConnected()
-					fmt.Fprintf(stdin, "%d\n", p)
+					if _, werr := fmt.Fprintf(stdin, "%d\n", p); werr != nil {
+						s.appendLine("deliver tunnel port over stdin failed: " + werr.Error())
+						_ = stdin.Close()
+					} else {
+						s.markConnected()
+					}
 					done()
 				}
 			}
@@ -802,28 +804,4 @@ func replaceConnectCmdServer(connectCmd, serverArg string) string {
 	}
 	// No --server (should not happen: the server always produces one).
 	return strings.TrimSpace(connectCmd + " --server " + serverArg)
-}
-
-// hash32 gives a stable per-name port window (FNV-1a via sha256 prefix).
-func hash32(s string) uint32 {
-	sum := sha256.Sum256([]byte(s))
-	return binary.BigEndian.Uint32(sum[:4])
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		return s[:idx]
-	}
-	return s
-}
-
-// sortedRunnerNames is a small helper used by tests and diagnostics.
-func sortedRunnerNames(m map[string]*supervisor) []string {
-	names := make([]string, 0, len(m))
-	for n := range m {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
 }

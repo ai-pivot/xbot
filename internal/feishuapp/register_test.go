@@ -83,7 +83,7 @@ func TestDescribeError_RegistrationError(t *testing.T) {
 
 	// Unrelated errors pass through untouched.
 	plain := errors.New("boom")
-	if DescribeError(plain) != plain {
+	if !errors.Is(DescribeError(plain), plain) {
 		t.Error("DescribeError should return unrelated errors unchanged")
 	}
 }

@@ -271,7 +271,9 @@ func (tk *TestKit) GetEnricherOutput() string {
 // Call this before Activate to inject test data for the plugin to read.
 func (tk *TestKit) SetStorage(key, value string) {
 	tk.t.Helper()
-	tk.ctx.storage.Set(key, value)
+	if err := tk.ctx.storage.Set(key, value); err != nil {
+		tk.t.Fatalf("SetStorage(%q) failed: %v", key, err)
+	}
 }
 
 // Context returns the underlying PluginContext, allowing direct access

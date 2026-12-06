@@ -131,7 +131,7 @@ func (s *MailboxService) ClaimReadyMailbox(channel, chatID string, nowMS int64, 
 	if err != nil {
 		return nil, fmt.Errorf("claim ready mailbox items: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var items []MailboxItem
 	for rows.Next() {
@@ -201,7 +201,7 @@ func (s *MailboxService) ListPendingMailboxDestinations() ([]MailboxDestination,
 	if err != nil {
 		return nil, fmt.Errorf("list pending mailbox destinations: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []MailboxDestination
 	for rows.Next() {

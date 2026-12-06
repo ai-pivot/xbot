@@ -1224,16 +1224,16 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 				o.maxTokensUpgrade.Delete(model)
 				log.Ctx(ctx).WithField("model", model).Info("[LLM] Stream: model requires legacy max_tokens, retrying")
 			}
-			stream.Close()
+			_ = stream.Close()
 			params = o.buildParams(ctx, model, messages, tools, thinkingMode, true)
 			stream = o.client.Chat.Completions.NewStreaming(ctx, params, opts...)
 			if retryErr := stream.Err(); retryErr != nil {
-				stream.Close()
+				_ = stream.Close()
 				return nil, retryErr
 			}
 			return stream, nil
 		}
-		stream.Close()
+		_ = stream.Close()
 		return nil, err
 	}
 	return stream, nil
@@ -1242,7 +1242,7 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 // processStream 处理流式响应
 func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[openai.ChatCompletionChunk], eventChan chan<- StreamEvent, startTime time.Time, messages []ChatMessage, model string, tools []ToolDefinition, thinkingMode string, guard *firstChunkGuard) {
 	defer close(eventChan)
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	// 首帧超时的资源收尾（首帧已 Stop timer；cancel 释放 WithCancel 的 ctx 引用——首帧后
 	// cancelFirstChunk 对连接无影响，因为 firstCtx 只在「未收到首帧」的超时窗口里有意义）。
 	defer guard.cancel()
@@ -1265,7 +1265,7 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 		go func() {
 			select {
 			case <-ctxDone:
-				stream.Close()
+				_ = stream.Close()
 			case <-watchDone:
 			}
 		}()

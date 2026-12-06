@@ -172,7 +172,7 @@ export const manifest = {
   ],
 } satisfies PluginManifest
 
-export function activate(ctx: PluginContext<typeof manifest.permissions>): Disposable | void {
+export function activate(ctx: PluginContext<typeof manifest.permissions>): Disposable | undefined {
   // 插件自带文案解析器（表来自清单 web.i18n）——趋势卡片用它取文案。
   setPluginI18n(ctx.i18n)
   // turn 结束后 usage 已写入 iteration_history，广播刷新信号让面板重拉聚合。

@@ -495,7 +495,7 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 	if err != nil {
 		return nil, fmt.Errorf("anthropic API request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("anthropic API error: status=%d, body=%s", resp.StatusCode, string(bodyBytes))
@@ -505,7 +505,7 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 		return nil, fmt.Errorf("anthropic: decode response: %w", err)
 	}
 	// Drain remaining body to allow connection reuse
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body)
 	totalPromptTokens := int64(apiResp.Usage.InputTokens + apiResp.Usage.CacheCreationInputTokens + apiResp.Usage.CacheReadInputTokens)
 	out := &LLMResponse{
 		Usage: TokenUsage{
@@ -623,7 +623,7 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("anthropic API error: status=%d, body=%s", resp.StatusCode, string(bodyBytes))
 	}
 	eventChan := make(chan StreamEvent, 100)
@@ -649,7 +649,7 @@ type anthropicStreamEvent struct {
 
 func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, eventChan chan<- StreamEvent, startTime time.Time) {
 	defer close(eventChan)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Connect context cancellation to resp.Body.Close().
 	// reader.ReadString('\n') blocks waiting for HTTP response data; on the first
@@ -668,7 +668,7 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 		go func() {
 			select {
 			case <-ctxDone:
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			case <-watchDone:
 			}
 		}()

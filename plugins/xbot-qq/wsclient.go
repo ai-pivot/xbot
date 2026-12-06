@@ -159,6 +159,7 @@ func (d stdlibDialer) Dial(ctx context.Context, rawURL string, header http.Heade
 		_ = conn.Close()
 		return nil, fmt.Errorf("read handshake response: %w", err)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		_ = conn.Close()
 		return nil, fmt.Errorf("ws handshake: HTTP %d", resp.StatusCode)

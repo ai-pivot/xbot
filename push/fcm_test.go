@@ -123,7 +123,7 @@ func TestFCMRefreshesOn401(t *testing.T) {
 		switch r.URL.Path {
 		case "/token":
 			n := atomic.AddInt32(&tokenCalls, 1)
-			_, _ = w.Write([]byte(`{"access_token":"tok-` + string(rune('0'+n)) + `","expires_in":3600}`))
+			_, _ = w.Write([]byte(`{"access_token":"tok-` + string('0'+n) + `","expires_in":3600}`))
 		case "/send":
 			n := atomic.AddInt32(&sendCalls, 1)
 			if n == 1 {

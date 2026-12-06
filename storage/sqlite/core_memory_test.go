@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"testing"
 )
 
@@ -29,7 +30,7 @@ func TestCoreMemoryService_PersonaPerTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -91,7 +92,7 @@ func TestCoreMemoryService_HumanCrossTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -143,7 +144,7 @@ func TestCoreMemoryService_WorkingContextPerTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -202,7 +203,7 @@ func TestCoreMemoryService_ReadWriteConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -262,7 +263,7 @@ func TestCoreMemoryService_DefaultBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -307,7 +308,7 @@ func TestCoreMemoryService_CharLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -337,7 +338,7 @@ func TestCoreMemoryService_DifferentUsersDifferentHuman(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewCoreMemoryService(db)
 
@@ -391,7 +392,7 @@ func TestCoreMemoryService_MigrationKeepsLongestHuman(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	conn := db.Conn()
 
@@ -496,7 +497,7 @@ func TestCoreMemoryService_MigrationKeepsLongestHuman(t *testing.T) {
 		SELECT COUNT(*) FROM core_memory_blocks 
 		WHERE block_name = 'human' AND tenant_id != 0
 	`).Scan(&count)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("Failed to check old data: %v", err)
 	}
 	if count != 0 {
@@ -513,7 +514,7 @@ func TestCoreMemoryService_PersonaFallbackFromTenant0(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	conn := db.Conn()
 

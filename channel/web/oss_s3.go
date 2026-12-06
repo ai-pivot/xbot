@@ -83,7 +83,7 @@ func (p *S3Provider) Upload(key string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("s3 upload request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

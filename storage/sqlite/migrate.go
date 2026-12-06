@@ -30,7 +30,7 @@ const (
 // - workDir/HISTORY.md - event history
 //
 // And writes to the SQLite database at dbPath.
-func MigrateFromFileStorage(workDir, dbPath string) error {
+func MigrateFromFileStorage(workDir, dbPath string) (err error) {
 	log.Info("Starting migration from file-based storage to SQLite")
 
 	// Open SQLite database
@@ -38,7 +38,14 @@ func MigrateFromFileStorage(workDir, dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	defer db.Close()
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			log.WithError(cerr).Warn("Failed to close database after migration")
+			if err == nil {
+				err = fmt.Errorf("close database: %w", cerr)
+			}
+		}
+	}()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -100,7 +107,7 @@ func migrateSessionMessages(sessionPath string, tenantID int64, sessionSvc *Sess
 		}
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -157,7 +164,7 @@ func migrateMemoryFiles(memoryPath, historyPath string, tenantID int64, memorySv
 		if err != nil {
 			return fmt.Errorf("open HISTORY.md: %w", err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 
 		scanner := bufio.NewScanner(f)
 		count := 0
@@ -244,7 +251,11 @@ func MigrateMemoryToFiles(dbPath string) {
 		log.WithError(err).Warn("Failed to open database for memory file migration")
 		return
 	}
-	defer db.Close()
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			log.WithError(cerr).Warn("Failed to close database after memory file migration")
+		}
+	}()
 	MigrateMemoryToFilesWithDB(db)
 }
 
@@ -275,7 +286,10 @@ func MigrateMemoryToFilesWithDB(db *DB) {
 			continue // Already migrated
 		}
 
-		os.MkdirAll(tenantDir, 0o755)
+		if err := os.MkdirAll(tenantDir, 0o755); err != nil {
+			log.WithError(err).WithField("tenant_id", tenantID).Error("Failed to create memory directory")
+			continue
+		}
 
 		// Migrate long_term_memory → MEMORY.md
 		content, err := memorySvc.ReadLongTerm(ctx, tenantID)
@@ -311,7 +325,7 @@ func getDistinctTenantIDs(ctx context.Context, db *DB) []int64 {
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var ids []int64
 	for rows.Next() {
@@ -319,6 +333,9 @@ func getDistinctTenantIDs(ctx context.Context, db *DB) []int64 {
 		if err := rows.Scan(&id); err == nil {
 			ids = append(ids, id)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		log.WithError(err).Warn("Failed to iterate distinct tenant IDs for memory migration")
 	}
 	return ids
 }

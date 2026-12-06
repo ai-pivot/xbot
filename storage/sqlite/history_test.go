@@ -959,7 +959,7 @@ func TestMigrationV47KeepsExistingRowsAsBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	// v72（每会话一个 DB）：迁移链把既有行搬进该租户的独立会话库（主库的
 	// session_messages 不再保留 —— 删除迁移后主库只留注册表 + 全局表）。
 	// 「baseline 保留」的判据从「主库里读得到」改为「会话库里读得到」——
@@ -979,7 +979,7 @@ func TestMigrationV47KeepsExistingRowsAsBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sdb.Close()
+	defer func() { _ = sdb.Close() }()
 	records, err := NewSessionService(sdb).GetFullHistory(1)
 	if err != nil {
 		t.Fatal(err)
@@ -1321,7 +1321,7 @@ func TestHistorySemanticLocksUseBoundedStripes(t *testing.T) {
 // mask × 27442 条消息 = 秒级）。修复后 Replay 用 messageIndex O(1) 查找。
 func TestReplayMaskPerformance(t *testing.T) {
 	db, svc, tenantID := newHistoryTestService(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	const n = 6000
 	// 插入 n 条消息
 	ids := make([]int64, n)

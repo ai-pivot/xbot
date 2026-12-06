@@ -46,7 +46,7 @@ func insertEntry(t *testing.T, db *sql.DB, tenantID int64, entry, createdAt stri
 
 func TestNewSQLiteRecallTimeRangeFunc_TimeRange(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 
@@ -71,7 +71,7 @@ func TestNewSQLiteRecallTimeRangeFunc_TimeRange(t *testing.T) {
 
 func TestNewSQLiteRecallTimeRangeFunc_TimeRangeOnly(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 
@@ -95,7 +95,7 @@ func TestNewSQLiteRecallTimeRangeFunc_TimeRangeOnly(t *testing.T) {
 
 func TestNewSQLiteRecallTimeRangeFunc_RecentNoParams(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 
@@ -119,7 +119,7 @@ func TestNewSQLiteRecallTimeRangeFunc_RecentNoParams(t *testing.T) {
 
 func TestNewSQLiteRecallTimeRangeFunc_TenantIsolation(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 
@@ -140,7 +140,7 @@ func TestNewSQLiteRecallTimeRangeFunc_TenantIsolation(t *testing.T) {
 
 func TestNewSQLiteRecallTimeRangeFunc_DefaultLimit(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 
@@ -160,7 +160,7 @@ func TestNewSQLiteRecallTimeRangeFunc_DefaultLimit(t *testing.T) {
 
 func TestRecallEntry_CreatedAtParsing(t *testing.T) {
 	db := setupTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	fn := NewSQLiteRecallTimeRangeFunc(db)
 

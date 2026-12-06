@@ -821,7 +821,7 @@ func BenchmarkTenantSession_GetMessages_Cached(b *testing.B) {
 	if err != nil {
 		b.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("web", "bench-chat")
 	if err != nil {

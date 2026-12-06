@@ -284,8 +284,9 @@ func (a *Agent) IndexGlobalTools() {
 //   - During active Run, wireBgNotificationDrain picks up notifications between
 //     iterations as tool results.
 type bgSessionState struct {
-	notifyCh chan struct{} // buffered(1): signal that bgRunPending has new items
-	busy     atomic.Bool   // true while chatProcessLoop is processing a turn
+	notifyCh   chan struct{} // buffered(1): signal that bgRunPending has new items
+	busy       atomic.Bool   // true while chatProcessLoop is processing a turn
+	deliveryMu sync.Mutex    // serializes busy state transitions with structuredQueue push/flush
 
 	// activeTurnID is the TurnID of the currently-processing turn. Set by
 	// chatProcessLoop when it generates a new TurnID; read by sendMessage to
@@ -594,6 +595,10 @@ type Agent struct {
 	// key: "channel:chatID" -> *[]protocol.ProgressEvent (one per completed iteration)
 	// On turn end, the entry is deleted.
 	iterationHistories sync.Map
+
+	// activeTurnCompactions stores inline mid-turn compactions per active chat
+	// so live progress snapshots and reconnect reloads retain them until commit.
+	activeTurnCompactions sync.Map
 
 	// progressSeq stores **per-session** structured-progress seq counters.
 	//
@@ -1067,6 +1072,7 @@ func (a *Agent) RewindHistory(channel, chatID string, historyID int64) (protocol
 	progressKey := qualifyChatID(channel, chatID)
 	a.lastProgressSnapshot.Delete(progressKey)
 	a.iterationHistories.Delete(progressKey)
+	a.activeTurnCompactions.Delete(progressKey)
 	a.clearStreamState(progressKey)
 	a.resolvePendingAskUser(channel, chatID, "rewound")
 	if channel == "agent" {
@@ -1775,7 +1781,7 @@ func (a *Agent) interceptCancel(msg bus.InboundMessage) {
 		// SenderID: session owner —— 漏填时对 web 渠道走无过滤
 		// fan-out 分支（广播给所有用户，多用data署下暴露会话元数据）。取消者 = 会话 owner。
 		if state, ok := a.bgSessionStates.Load(cancelKey); ok {
-			state.(*bgSessionState).busy.Store(false)
+			a.markSessionIdleAndDrainQueue(state.(*bgSessionState), cancelKey, true)
 		}
 		a.emitSessionIdleIfNoActiveRun(cancelKey, msg.Channel, msg.ChatID, msg.SenderID)
 		a.sendPendingAskUserCancelAck(msg)
@@ -1959,7 +1965,7 @@ func (a *Agent) cleanupStaleCancelState(chatKey string, ss *bgSessionState, last
 		close(ch)
 	}
 	if ss != nil {
-		ss.busy.Store(false)
+		a.markSessionIdleAndDrainQueue(ss, chatKey, true)
 	}
 	if i := strings.Index(chatKey, ":"); i > 0 {
 		a.emitSessionIdleIfNoActiveRun(chatKey, chatKey[:i], chatKey[i+1:], lastSenderID)
@@ -2616,7 +2622,9 @@ func New(cfg Config) (*Agent, error) {
 			plugin.WirePluginCrons(agent.pluginMgr, agent.cronSvc)
 			plugin.WirePluginThemes(agent.pluginMgr, func(id string, data []byte) error {
 				themesDir := filepath.Join(agent.xbotHome, "themes")
-				os.MkdirAll(themesDir, 0755)
+				if err := os.MkdirAll(themesDir, 0755); err != nil {
+					return err
+				}
 				return os.WriteFile(filepath.Join(themesDir, id+".json"), data, 0644)
 			})
 		})
@@ -3721,7 +3729,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			defer opGate.unlock()
 
 			// Mark session busy so chatWorker skips notification drain
+			ss.deliveryMu.Lock()
 			ss.busy.Store(true)
+			ss.deliveryMu.Unlock()
 			// D-03：新 turn 开始**不再**意味着待答提问作废。
 			// 旧 invariant「busy ⇒ no pending」让用户插一句话就把刚问出来的问题静默
 			// cancel 掉（提问从收件箱消失、用户再也答不上）。现在这里只做一件事：
@@ -3811,7 +3821,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return false
 			}
 
@@ -3896,6 +3908,7 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 						key := qualifyChatID(msg.Channel, msg.ChatID)
 						a.lastProgressSnapshot.Delete(key)
 						a.iterationHistories.Delete(key)
+						a.activeTurnCompactions.Delete(key)
 					}
 					<-sem // 释放槽位（WaitingUser 也需要释放，让 answer 能获取）
 				}()
@@ -3942,7 +3955,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				// Do not post-turn drain here: handleCancelledRun records same-session
 				// pending bg notifications in the interrupted turn, without starting a
 				// fresh bg-notification turn after the cancel ack.
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return true
 			}
 
@@ -3973,7 +3988,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				// Synthetic notification pairs are acknowledged only after their DB
 				// append succeeds. Put any unacknowledged items back before retrying.
 				a.requeueDrainedBgNotifications(chatKey)
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				a.drainAndProcessNotifications(chatKey)
 				return true
 			}
@@ -4046,11 +4063,15 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				// applyWebRunningStatus, not from ss.busy). The anti-drain
 				// property is preserved by handleBgNotifySignal's pending check,
 				// not by busy.
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return true
 			}
 			ss.clearDrainedThisRun()
+			ss.deliveryMu.Lock()
 			ss.busy.Store(false)
+			ss.deliveryMu.Unlock()
 			a.drainAndProcessNotifications(chatKey)
 			return true
 		}()
@@ -4388,7 +4409,7 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		if cfg.Memory != nil {
 			memoryProvider = fmt.Sprintf("%T", cfg.Memory)
 		}
-		a.hookManager.Emit(ctx, &hooks.SessionStartEvent{
+		emitHookNotification(ctx, a.hookManager, &hooks.SessionStartEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: msg.ChatID, Channel: msg.Channel,
 				SenderID: msg.SenderID, ChatID: msg.ChatID,
@@ -4402,7 +4423,7 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 	// Emit SessionEnd event on processMessage exit (notification, non-blocking)
 	if a.hookManager != nil {
 		defer func() {
-			a.hookManager.Emit(ctx, &hooks.SessionEndEvent{
+			emitHookNotification(ctx, a.hookManager, &hooks.SessionEndEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: msg.ChatID, Channel: msg.Channel,
 					SenderID: msg.SenderID, ChatID: msg.ChatID,
@@ -4918,6 +4939,7 @@ func (a *Agent) emitTurnStarted(msg bus.InboundMessage, turnID uint64) {
 	// state.
 	if msg.Metadata == nil || (msg.Metadata["resume_turn"] != "true" && msg.Metadata["structured_delivery"] != "true") {
 		a.iterationHistories.Delete(progressKey)
+		a.activeTurnCompactions.Delete(progressKey)
 	}
 
 	trigger := "user"
@@ -5075,6 +5097,7 @@ func (a *Agent) emitBuiltinProgressDone(chName, chatID string, tokenUsage *proto
 	}
 
 	a.lastProgressSnapshot.Delete(progressKey)
+	a.activeTurnCompactions.Delete(progressKey)
 }
 
 // 首次发送创建新消息（如有入站 message_id 则回复该消息），后续发送 Patch 更新同一条消息。

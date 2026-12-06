@@ -107,8 +107,11 @@ func TestTerminalWS_RejectsCrossSiteOriginAllowsLocalhost(t *testing.T) {
 		"Origin": {"https://evil.example.com"},
 	}
 	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, evilHdr)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatal("expected terminal WS to reject cross-site Origin")
 	}
 	if resp == nil || resp.StatusCode != http.StatusForbidden {
@@ -121,10 +124,15 @@ func TestTerminalWS_RejectsCrossSiteOriginAllowsLocalhost(t *testing.T) {
 		"Origin": {"http://localhost:5173"},
 	}
 	conn, resp, err = websocket.DefaultDialer.Dial(wsURL, localHdr)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		t.Fatalf("expected localhost Origin to be allowed, got err=%v resp=%v", err, resp)
 	}
-	conn.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close conn: %v", err)
+	}
 }
 
 func TestIsSSEEventType_IncludesAlignedTypes(t *testing.T) {
@@ -413,7 +421,9 @@ func TestPluginFileUpload_RespectsBodyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = io.Copy(fw, bytes.NewReader([]byte{0x89, 'P', 'N', 'G'}))
-	mw.Close()
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/plugin-files/upload", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())

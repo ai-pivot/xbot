@@ -164,7 +164,8 @@ class LayoutRegistryImpl {
   resetItem(id: string): void {
     let changed = false
     if (id in this.overrides) {
-      delete this.overrides[id]
+      const { [id]: _removed, ...rest } = this.overrides
+      this.overrides = rest
       this.saveOverrides()
       changed = true
     }
@@ -205,7 +206,8 @@ class LayoutRegistryImpl {
     if (collapsed) {
       this.collapsed[groupId] = true
     } else {
-      delete this.collapsed[groupId]
+      const { [groupId]: _removed, ...rest } = this.collapsed
+      this.collapsed = rest
     }
     this.saveCollapsed()
     this.notify()

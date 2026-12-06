@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -76,6 +77,6 @@ func (e *TokenNeededError) Error() string {
 
 // IsTokenNeededError checks if an error is a TokenNeededError.
 func IsTokenNeededError(err error) bool {
-	_, ok := err.(*TokenNeededError)
-	return ok
+	var target *TokenNeededError
+	return errors.As(err, &target)
 }

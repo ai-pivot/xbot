@@ -35,7 +35,7 @@ func newToolTestMemory(t *testing.T) (*XbotMemoryProviderAlias, *sql.DB) {
 		t.Fatal(err)
 	}
 	m := xbotmemory.New(42, 7, t.TempDir(), storage.NewSQLiteMemoryStoreFromConn(db))
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return &XbotMemoryProviderAlias{m}, db
 }
 
@@ -214,7 +214,7 @@ func newCoreToolCtx(t *testing.T) (*ToolContext, storage.MemoryStore) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	conn := db.Conn()
 	if _, err := conn.Exec(
 		"INSERT OR IGNORE INTO tenants (id, channel, chat_id, created_at, last_active_at) VALUES (100, 'test', '100', datetime('now'), datetime('now'))",

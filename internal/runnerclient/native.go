@@ -60,7 +60,7 @@ func (e *NativeExecutor) Exec(ctx context.Context, spec ExecSpec) (*ExecResult, 
 	stderr := newCappedOutputBuf(maxRunnerOutputBytes)
 	if dirWarn != "" {
 		// ⛔ 绝不静默替换目录：把"为什么换了工作目录"写进 stderr，让模型/用户看得见。
-		fmt.Fprintf(stderr, "[runner] %s\n", dirWarn)
+		_, _ = fmt.Fprintf(stderr, "[runner] %s\n", dirWarn)
 	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -265,7 +265,7 @@ func (e *NativeExecutor) DownloadFile(ctx context.Context, url, outputPath strin
 	if err != nil {
 		return 0, fmt.Errorf("download request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
@@ -280,11 +280,14 @@ func (e *NativeExecutor) DownloadFile(ctx context.Context, url, outputPath strin
 	if err != nil {
 		return 0, fmt.Errorf("create file: %w", err)
 	}
-	defer f.Close()
 
 	written, err := io.Copy(f, io.LimitReader(resp.Body, maxDownloadSize))
 	if err != nil {
+		_ = f.Close()
 		return 0, fmt.Errorf("write file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, fmt.Errorf("close file: %w", err)
 	}
 	if written >= maxDownloadSize {
 		return 0, fmt.Errorf("file exceeds maximum size (%d bytes)", maxDownloadSize)

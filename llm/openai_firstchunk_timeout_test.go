@@ -31,7 +31,7 @@ func TestGenerateStream_FirstChunkTimeout(t *testing.T) {
 		<-r.Context().Done() // 挂住直到客户端断开（超时掐断时）
 	})}
 	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 
 	old := firstChunkTimeout
 	firstChunkTimeout = 300 * time.Millisecond

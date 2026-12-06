@@ -177,7 +177,7 @@ func (p *FCMProvider) sendOnce(ctx context.Context, t storage.PushTarget, ev Eve
 	if err != nil {
 		return TransientError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	return classifyFCM(resp.StatusCode, respBody)
 }
@@ -256,7 +256,7 @@ func (p *FCMProvider) accessToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", TransientError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("fcm token endpoint %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))

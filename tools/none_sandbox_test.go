@@ -64,10 +64,10 @@ func TestExecKeepAlive_ChildHoldsPipeOpen(t *testing.T) {
 		// Kill process group to release pipe FDs held by background
 		// sleep, then wait briefly for capture goroutines to drain
 		// before closing our pipe ends (avoids race on slow CI).
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		time.Sleep(10 * time.Millisecond)
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
 		wg.Wait()
 		waitCh <- code
 	}()
@@ -84,7 +84,7 @@ func TestExecKeepAlive_ChildHoldsPipeOpen(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		// Kill the process group to clean up
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		t.Fatal("execKeepAlive hung: cmd.Process.Wait() did not return within 10s")
 	}
 }
@@ -145,8 +145,8 @@ func TestExecKeepAlive_ContextCancel(t *testing.T) {
 		if err == nil && state != nil {
 			code = extractExitCodeFromState(state)
 		}
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
 		wg.Wait()
 		done <- code
 	}()
@@ -155,7 +155,9 @@ func TestExecKeepAlive_ContextCancel(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Simulate Ctrl+C: kill the entire process group
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill process group: %v", err)
+	}
 
 	select {
 	case code := <-done:

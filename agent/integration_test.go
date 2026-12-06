@@ -976,12 +976,15 @@ func TestIntegration_SubAgent_BasicLifecycle(t *testing.T) {
 	// The real SubAgentTool.Execute requires agent role files on disk; bypass for unit test.
 	cfg.ToolExecutor = func(ctx context.Context, tc llm.ToolCall) (*tools.ToolResult, error) {
 		if tc.Name == "SubAgent" {
-			cfg.SpawnAgent(ctx, bus.InboundMessage{
+			out, err := cfg.SpawnAgent(ctx, bus.InboundMessage{
 				Channel: cfg.Channel,
 				ChatID:  cfg.ChatID,
 				Content: "review code",
 			})
-			return tools.NewResult("Code looks good. No issues found."), nil
+			if err != nil {
+				return nil, err
+			}
+			return tools.NewResult(out.Content), nil
 		}
 		return nil, fmt.Errorf("unexpected tool: %s", tc.Name)
 	}

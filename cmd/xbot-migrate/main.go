@@ -71,7 +71,7 @@ func run(sqlitePath, pgDSN string, dryRun, verifyOnly, wipe bool) error {
 	if err != nil {
 		return fmt.Errorf("open sqlite: %w", err)
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 	if err := src.Ping(); err != nil {
 		return fmt.Errorf("ping sqlite: %w", err)
 	}
@@ -145,7 +145,7 @@ func loadSessionDBs(ctx context.Context, src *sql.DB, mainPath string) ([]sessio
 	if err != nil {
 		return nil, fmt.Errorf("read tenants registry: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	baseDir := filepath.Dir(mainPath)
 	var out []sessionDB

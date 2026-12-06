@@ -167,7 +167,9 @@ func TestSendMessage_StampTurnID(t *testing.T) {
 	}
 
 	// No active turn → TurnID should be 0
-	a.sendMessage("cli", "test-chat", "no turn")
+	if err := a.sendMessage("cli", "test-chat", "no turn"); err != nil {
+		t.Fatalf("sendMessage no turn: %v", err)
+	}
 	outbound := mockCh.getOutbound()
 	if len(outbound) != 1 {
 		t.Fatalf("expected 1 outbound, got %d", len(outbound))
@@ -182,7 +184,9 @@ func TestSendMessage_StampTurnID(t *testing.T) {
 	ss, _ := a.bgSessionStates.Load(key)
 	ss.(*bgSessionState).setActiveTurn(99)
 
-	a.sendMessage("cli", "test-chat", "with turn")
+	if err := a.sendMessage("cli", "test-chat", "with turn"); err != nil {
+		t.Fatalf("sendMessage with turn: %v", err)
+	}
 	outbound = mockCh.getOutbound()
 	if len(outbound) != 2 {
 		t.Fatalf("expected 2 outbound, got %d", len(outbound))

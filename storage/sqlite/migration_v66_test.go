@@ -21,7 +21,7 @@ func TestMigrateV65ToV66RepairsMissingTokenUsageTables(t *testing.T) {
 		CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
 		INSERT INTO schema_version(version) VALUES (65);
 	`); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		t.Fatalf("create v65 fixture: %v", err)
 	}
 	if err := conn.Close(); err != nil {
@@ -32,7 +32,7 @@ func TestMigrateV65ToV66RepairsMissingTokenUsageTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate fixture: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var version int
 	if err := db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

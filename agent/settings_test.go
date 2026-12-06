@@ -15,7 +15,7 @@ func TestSettingsServiceGetSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
@@ -42,7 +42,7 @@ func TestSettingsServiceGetSettingsUI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
@@ -64,7 +64,7 @@ func TestSettingsServiceSubmitSettingsTextMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
@@ -97,7 +97,7 @@ func TestGetEffectiveSetting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
@@ -139,7 +139,7 @@ func TestGetEffectiveSettingBool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
@@ -150,21 +150,27 @@ func TestGetEffectiveSettingBool(t *testing.T) {
 	}
 
 	// Set to "true"
-	svc.SetSetting("cli", "user1", "allow_self_compact", "true")
+	if err := svc.SetSetting("cli", "user1", "allow_self_compact", "true"); err != nil {
+		t.Fatalf("set true: %v", err)
+	}
 	if !svc.GetEffectiveSettingBool("cli", "user1", "allow_self_compact") {
 		t.Error("expected true after setting allow_self_compact=true")
 	}
 
 	// Various falsy values
 	for _, v := range []string{"", "false", "False", "0", "no"} {
-		svc.SetSetting("cli", "user1", "allow_self_compact", v)
+		if err := svc.SetSetting("cli", "user1", "allow_self_compact", v); err != nil {
+			t.Fatalf("set %q: %v", v, err)
+		}
 		if svc.GetEffectiveSettingBool("cli", "user1", "allow_self_compact") {
 			t.Errorf("expected false for value %q", v)
 		}
 	}
 
 	// Truthy: "1"
-	svc.SetSetting("cli", "user1", "allow_self_compact", "1")
+	if err := svc.SetSetting("cli", "user1", "allow_self_compact", "1"); err != nil {
+		t.Fatalf("set 1: %v", err)
+	}
 	if !svc.GetEffectiveSettingBool("cli", "user1", "allow_self_compact") {
 		t.Error("expected true for value '1'")
 	}

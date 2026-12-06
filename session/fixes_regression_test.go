@@ -14,7 +14,7 @@ func TestDestroySession_ConcurrentGetOrCreate_NoTOCTOU(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("web", "chat_race")
 	if err != nil {
@@ -60,7 +60,7 @@ func TestCleanupInactiveResources_CleansIdleMCPsBeforeSessionEvict(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	mt.mcpInactivityTimeout = 20 * time.Millisecond
 	mt.sessionCacheTimeout = time.Hour
@@ -111,7 +111,7 @@ func TestReadOnlyOperationsDoNotCreateGhostTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	ctx := context.Background()
 	if err := mt.ClearMemory(ctx, "web", "ghost_clear", "session", "u1"); err != nil {

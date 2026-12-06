@@ -24,11 +24,11 @@ import { usePluginViewRegistrySync, type ViewSourceRuntime } from './viewRegistr
 
 // ── fixture：一个「标题是清单 i18n key」的第三方插件 + 一个内置插件 ──────────
 const viewsFixture: Array<{ pluginId: string; view: ViewContribution }> = []
-const manifests: Record<string, { i18n?: Record<string, Record<string, string>> }> = {}
+const manifests = new Map<string, { i18n?: Record<string, Record<string, string>> }>()
 // 稳定引用：hook 的 useEffect deps 含 runtime，每次渲染新对象会反复重挂载。
 const runtime: ViewSourceRuntime = {
   listAllViews: () => viewsFixture,
-  registry: { manifestOf: (id: string) => manifests[id] },
+  registry: { manifestOf: (id: string) => manifests.get(id) },
   subscribeViews: () => () => {},
 }
 
@@ -46,18 +46,18 @@ function layoutTitle(id: string): string | undefined {
 
 beforeEach(async () => {
   viewsFixture.splice(0, viewsFixture.length)
-  for (const k of Object.keys(manifests)) delete manifests[k]
+  manifests.clear()
   for (const p of panelRegistry.listPanels()) panelRegistry.unregisterPanel(p.id)
   layoutRegistry.resetAll()
   // 语言显式固定在 zh-CN（jsdom 的 navigator.language 是 en-US ⇒ 初始语言不确定）。
   await i18n.changeLanguage('zh-CN')
-  manifests['xbot.git-fancy'] = {
+  manifests.set('xbot.git-fancy', {
     i18n: {
       'zh-CN': { 'view.panel.title': 'Git 面板' },
       en: { 'view.panel.title': 'Git panel' },
       ja: { 'view.panel.title': 'Git パネル' },
     },
-  }
+  })
 })
 
 afterEach(async () => {

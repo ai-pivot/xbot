@@ -230,7 +230,7 @@ export function AskUserFooter({
 
   useEffect(() => {
     if (cards.length === 0) setExpanded(false)
-  }, [cards.length])
+  }, [cards.length, setExpanded])
 
   const onAnswer = useCallback<AnswerFn>(
     async (correlationId, answers, cancelled) => {
@@ -258,7 +258,7 @@ export function AskUserFooter({
         throw e
       }
     },
-    [store, channel, chatID, prompt, submit, inboxRows, setExpanded],
+    [store, channel, chatID, prompt, submit, inboxRows, setExpanded, sessionKey],
   )
 
   if (cards.length === 0) return null

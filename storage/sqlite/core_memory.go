@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"unicode/utf8"
@@ -92,7 +93,7 @@ func (s *CoreMemoryService) migrateLegacyData(db *sql.DB) error {
 		// Already migrated
 		return nil
 	}
-	if err != sql.ErrNoRows {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
@@ -337,7 +338,7 @@ func (s *CoreMemoryService) ClearAllBlocks(tenantID int64, userID string) error 
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Clear persona (per-tenant)
 	effectivePersonaID, _ := resolveBlockKey(tenantID, "persona", "")

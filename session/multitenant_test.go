@@ -18,7 +18,7 @@ func TestMultiTenantSession_GetOrCreateSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// Create session for tenant 1
 	sess1, err := mt.GetOrCreateSession("feishu", "chat123")
@@ -70,7 +70,7 @@ func TestMultiTenantSession_Isolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// Create two sessions
 	sess1, err := mt.GetOrCreateSession("feishu", "chat1")
@@ -124,7 +124,7 @@ func TestMultiTenantSession_MemoryIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// Create two sessions
 	sess1, err := mt.GetOrCreateSession("feishu", "chat1")
@@ -140,10 +140,18 @@ func TestMultiTenantSession_MemoryIsolation(t *testing.T) {
 	// Directory name = tenantID (numeric)
 	memDir1 := filepath.Join(config.XbotHome(), "memory", "1")
 	memDir2 := filepath.Join(config.XbotHome(), "memory", "2")
-	os.MkdirAll(memDir1, 0o755)
-	os.MkdirAll(memDir2, 0o755)
-	os.WriteFile(filepath.Join(memDir1, "MEMORY.md"), []byte("# Memory 1\nUser likes Go"), 0o644)
-	os.WriteFile(filepath.Join(memDir2, "MEMORY.md"), []byte("# Memory 2\nUser likes Rust"), 0o644)
+	if err := os.MkdirAll(memDir1, 0o755); err != nil {
+		t.Fatalf("MkdirAll memDir1: %v", err)
+	}
+	if err := os.MkdirAll(memDir2, 0o755); err != nil {
+		t.Fatalf("MkdirAll memDir2: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir1, "MEMORY.md"), []byte("# Memory 1\nUser likes Go"), 0o644); err != nil {
+		t.Fatalf("WriteFile memDir1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir2, "MEMORY.md"), []byte("# Memory 2\nUser likes Rust"), 0o644); err != nil {
+		t.Fatalf("WriteFile memDir2: %v", err)
+	}
 
 	// Verify memory isolation via Recall
 	ctx := context.Background()
@@ -170,7 +178,7 @@ func TestMigrateProfileToCoreMemory_MigratesMe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// Insert __me__ profile before creating a session
 	selfProfile := "- I am xbot\n- I like Go programming\n- I value clarity"
@@ -200,7 +208,7 @@ func TestMigrateProfileToCoreMemory_SkipsIfPersonaPopulated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// Insert __me__ profile
 	if err := mt.userProfileSvc.SaveProfile("__me__", "xbot", "old profile data"); err != nil {
@@ -238,7 +246,7 @@ func TestMigrateProfileToCoreMemory_NoProfileNoError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	// No __me__ profile inserted — migration should be a no-op
 	sess, err := mt.GetOrCreateSession("feishu", "chat_noprofile")
@@ -261,7 +269,7 @@ func TestMultiTenantSession_LettaSessionRecall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("feishu", "chat_letta")
 	if err != nil {
@@ -290,7 +298,7 @@ func TestMultiTenantSession_RecallTimeRangeFunc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	fn := mt.RecallTimeRangeFunc()
 	if fn == nil {
@@ -305,7 +313,7 @@ func TestMultiTenantSession_RecallTimeRangeFunc_NilForFlat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	fn := mt.RecallTimeRangeFunc()
 	if fn != nil {

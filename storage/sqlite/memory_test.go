@@ -11,7 +11,7 @@ func TestMemoryService_LongTermMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	memorySvc := NewMemoryService(db)
@@ -67,7 +67,7 @@ func TestMemoryService_EventHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	memorySvc := NewMemoryService(db)
@@ -132,7 +132,7 @@ func TestMemoryService_State(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	memorySvc := NewMemoryService(db)

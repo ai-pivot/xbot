@@ -535,14 +535,6 @@ func (h *Hub) broadcastHistoryResetLocked(routeKey string, msg protocol.WSMessag
 	}
 }
 
-// broadcastToCLI sends a message only to CLI-type clients.
-// Used for session state events that are only relevant to remote CLI sessions.
-//
-//nolint:unused // Kept for compatibility; Web sessions use channel-aware SSE broadcasting.
-func (h *Hub) broadcastToCLI(msg protocol.WSMessage) {
-	h.broadcastToConnType(msg, func(c *Client) bool { return c.isCLI })
-}
-
 // BroadcastToWeb delivers a control message to all web WS/SSE clients
 // (userID-based conns, not CLI). Used for plugin hot load/unload
 // (web_plugin_init / web_plugin_deactivate) so the frontend can activate or
@@ -714,6 +706,8 @@ func isSSEEventType(msgType string) bool {
 		// 早前漏了这一项，导致广播只走 WebSocket，SSE（EventSource）客户端
 		// 完全收不到 —— 单端测试靠乐观更新看不出来，双端 e2e 立刻暴露。
 		protocol.MsgTypeStructuredMessage,
+		protocol.MsgTypeStructuredDeleted,
+		protocol.MsgTypeCompaction,
 		protocol.MsgTypeQueueState,
 		// done / final are sequenced + buffered + replayable like progress_structured:
 		// they are incremental frame types of the same ordered frame stream

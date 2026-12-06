@@ -454,7 +454,13 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 			//
 			// 老数据（无结构化迭代 / 迭代无时间戳）无法定位 ⇒ 回落为独立的
 			// standalone 标记行（基本兼容，前端仍支持）。
-			if owner, after, ok := compactionAnchor(turnIterMap, turnSpans, cmdAnchor, m.Timestamp); ok {
+			if m.TurnID > 0 {
+				// v81+: causal (TurnID, Iteration) persisted directly on the compress marker.
+				pendingCompactions = append(pendingCompactions, pendingCompaction{
+					turnID: m.TurnID, afterIteration: m.Iteration,
+					content: m.Content, markerID: m.ID, timestamp: m.Timestamp,
+				})
+			} else if owner, after, ok := compactionAnchor(turnIterMap, turnSpans, cmdAnchor, m.Timestamp); ok {
 				pendingCompactions = append(pendingCompactions, pendingCompaction{
 					turnID: owner, afterIteration: after,
 					content: m.Content, markerID: m.ID, timestamp: m.Timestamp,

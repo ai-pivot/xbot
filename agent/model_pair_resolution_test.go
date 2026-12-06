@@ -53,7 +53,7 @@ func TestGetLLMForModel_TierNamesStillResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db2: %v", err)
 	}
-	t.Cleanup(func() { db2.Close() })
+	t.Cleanup(func() { _ = db2.Close() })
 	settingsSvc := NewSettingsService(storage.NewSQLiteConfigStore(db2))
 	f.SetSettingsService(settingsSvc)
 

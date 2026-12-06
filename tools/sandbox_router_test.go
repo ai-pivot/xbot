@@ -27,14 +27,17 @@ func testWSConn(t *testing.T) *websocket.Conn {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		for {
 			if _, _, err := c.ReadMessage(); err != nil {
 				return
 			}
 		}
 	}))
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		srv.Close()
 		t.Fatalf("dial test websocket: %v", err)
@@ -439,7 +442,7 @@ func TestSetSessionRunner_RejectsUnknownName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	r, store := newRemoteRouter("m1")
 	r.remoteCfg.RunnerStore = NewRunnerStore(db.Conn()) // wired registry → validation runs

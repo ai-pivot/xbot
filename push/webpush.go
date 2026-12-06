@@ -142,7 +142,7 @@ func (p *WebPushProvider) Send(ctx context.Context, t storage.PushTarget, ev Eve
 	if err != nil {
 		return TransientError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	err = fmt.Errorf("webpush http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	switch {

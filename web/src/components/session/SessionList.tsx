@@ -236,8 +236,11 @@ export function SessionList({
     [groups],
   )
   const query = search.trim().toLowerCase()
-  const matchesQuery = (s: SessionInfo) =>
-    s.label.toLowerCase().includes(query) || s.preview.toLowerCase().includes(query)
+  const matchesQuery = useCallback(
+    (s: SessionInfo) =>
+      s.label.toLowerCase().includes(query) || s.preview.toLowerCase().includes(query),
+    [query],
+  )
 
   // Search returns main sessions only. If a SubAgent matches, include its
   // parent main session so the SubAgent still renders under that parent.
@@ -245,7 +248,7 @@ export function SessionList({
     if (!query) return mainSortedSessions
     const main = mainSessions.filter((s) => matchesQuery(s) || matchesSelfOrDescendant(s, matchesQuery))
     return sortSessions(main, starredIds)
-  }, [query, mainSortedSessions, mainSessions, starredIds])
+  }, [query, mainSortedSessions, mainSessions, starredIds, matchesQuery])
 
   const searching = !!query
   const emptyList = mainSessions.length === 0

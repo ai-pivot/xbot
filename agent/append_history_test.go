@@ -258,7 +258,9 @@ func TestSyntheticToolPairAppendIsAtomic(t *testing.T) {
 	state := &runState{
 		cfg: RunConfig{Session: sess}, persistence: NewPersistenceBridge(sess, 0),
 	}
-	state.injectSyntheticToolPair(context.Background(), 1, "synthetic", "call-1", "tool", "synthetic", "", "", 0)
+	if err := state.injectSyntheticToolPair(context.Background(), 1, "synthetic", "call-1", "tool", "synthetic", "", "", 0); err == nil {
+		t.Fatal("expected injectSyntheticToolPair to return persistence failure")
+	}
 	if state.persistenceErr == nil {
 		t.Fatal("expected synthetic pair persistence failure")
 	}
@@ -557,7 +559,7 @@ func TestContextEditorBoundSessionReplaysAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	restarted, err := reopened.GetOrCreateSession("test", "chat")
 	if err != nil {
 		t.Fatal(err)
@@ -601,7 +603,7 @@ func TestPersistenceBridgePruneReplaysAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	restarted, err := reopened.GetOrCreateSession("test", "chat")
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,9 @@ func (t *RemoteStdioTransport) Connect(ctx context.Context) (mcp.Connection, err
 	}
 	if resp.Type == ProtoError {
 		var e ErrorResponse
-		json.Unmarshal(resp.Body, &e)
+		if err := json.Unmarshal(resp.Body, &e); err != nil {
+			return nil, fmt.Errorf("stdio_start: error response (unmarshal failed: %w)", err)
+		}
 		return nil, fmt.Errorf("stdio_start: %s", e.Message)
 	}
 
@@ -155,7 +157,9 @@ func (c *stdinWriteCloser) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
 	defer cancel()
 
-	c.sandbox.sendRequest(ctx, rc, msg, defaultRequestTimeout) //nolint:errcheck
+	if _, err := c.sandbox.sendRequest(ctx, rc, msg, defaultRequestTimeout); err != nil {
+		log.WithError(err).WithField("stream_id", c.streamID).Debug("stdio_close request failed")
+	}
 	c.sandbox.removeStdioStream(c.streamID)
 	return nil
 }
@@ -175,7 +179,9 @@ func (rs *RemoteSandbox) removeStdioStream(streamID string) {
 	rs.stdioMu.Lock()
 	defer rs.stdioMu.Unlock()
 	if s, ok := rs.stdioStreams[streamID]; ok {
-		s.pw.Close()
+		if err := s.pw.Close(); err != nil {
+			log.WithError(err).WithField("stream_id", streamID).Debug("close stdio pipe writer failed")
+		}
 		delete(rs.stdioStreams, streamID)
 	}
 }
@@ -200,7 +206,9 @@ func (rs *RemoteSandbox) handleStdioPush(resp *RunnerMessage) bool {
 			return true
 		}
 		stream.pwMu.Lock()
-		stream.pw.Write(decoded) //nolint:errcheck
+		if _, err := stream.pw.Write(decoded); err != nil {
+			log.WithError(err).WithField("stream_id", data.StreamID).Debug("write to stdio pipe failed")
+		}
 		stream.pwMu.Unlock()
 		return true
 
@@ -222,7 +230,9 @@ func (rs *RemoteSandbox) handleStdioPush(resp *RunnerMessage) bool {
 		stream.mu.Unlock()
 		// Close the pipe writer to signal EOF to the MCP reader.
 		stream.pwMu.Lock()
-		stream.pw.Close()
+		if err := stream.pw.Close(); err != nil {
+			log.WithError(err).WithField("stream_id", exit.StreamID).Debug("close stdio pipe failed")
+		}
 		stream.pwMu.Unlock()
 		close(stream.exitCh)
 		log.WithFields(log.Fields{

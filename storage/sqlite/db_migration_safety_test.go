@@ -27,13 +27,17 @@ func TestOpen_BacksUpExistingDBBeforeMigration(t *testing.T) {
 	if _, err := db.Conn().Exec("UPDATE schema_version SET version = ?", schemaVersion-1); err != nil {
 		t.Fatalf("set old version: %v", err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	db2, err := Open(p) // 迁移路径：应先留备份，再迁移
 	if err != nil {
 		t.Fatalf("需要迁移的既有库必须能正常启动: %v", err)
 	}
-	db2.Close()
+	if err := db2.Close(); err != nil {
+		t.Fatalf("close db2: %v", err)
+	}
 
 	matches, _ := filepath.Glob(p + ".pre-v*.bak")
 	if len(matches) == 0 {
@@ -60,7 +64,9 @@ func TestOpen_MigrationBackupIsCreatedAtMostOnce(t *testing.T) {
 		if _, err := db.Conn().Exec("UPDATE schema_version SET version = ?", schemaVersion-1); err != nil {
 			t.Fatalf("round %d set old version: %v", round, err)
 		}
-		db.Close()
+		if err := db.Close(); err != nil {
+			t.Fatalf("close db: %v", err)
+		}
 	}
 
 	matches, _ := filepath.Glob(p + ".pre-v*.bak")
@@ -81,13 +87,15 @@ func TestOpen_NewerSchemaDoesNotBlockStartup(t *testing.T) {
 	if _, err := db.Conn().Exec("UPDATE schema_version SET version = ?", newer); err != nil {
 		t.Fatalf("bump version: %v", err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	db2, err := Open(p)
 	if err != nil {
 		t.Fatalf("旧二进制配新库也必须能启动（只告警，绝不崩溃循环）: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	var v int
 	if err := db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&v); err != nil {

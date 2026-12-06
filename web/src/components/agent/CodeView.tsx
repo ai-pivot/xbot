@@ -35,7 +35,7 @@ export const CodeView = memo(function CodeView({
   notice,
 }: CodeViewProps) {
   const hljsReady = useHljsReady()
-  const html = useMemo(() => highlightSync(code, language), [code, language, hljsReady])
+  const html = useMemo(() => (hljsReady ? highlightSync(code, language) : null), [code, language, hljsReady])
   useEffect(() => {
     ensureHljsLoaded()
   }, [])

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func testInteractiveAgentStoreContract(t *testing.T, factory StorageFactory) {
 		}
 
 		// Missing key is a sentinel, not a generic error.
-		if _, err := store.Get("agent:missing/none"); err != sqlite.ErrInteractiveAgentNotFound {
+		if _, err := store.Get("agent:missing/none"); !errors.Is(err, sqlite.ErrInteractiveAgentNotFound) {
 			t.Fatalf("missing Get error = %v, want ErrInteractiveAgentNotFound", err)
 		}
 	})

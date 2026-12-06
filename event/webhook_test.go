@@ -33,7 +33,7 @@ func TestWebhookServer_PostHook(t *testing.T) {
 		injectedMsg = msg.Content
 	})
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_wh1",
 		EventType:  "webhook",
 		Channel:    "feishu",
@@ -41,7 +41,9 @@ func TestWebhookServer_PostHook(t *testing.T) {
 		SenderID:   "user1",
 		MessageTpl: "Received: {{.EventType}}",
 		Enabled:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/hooks/trg_wh1", strings.NewReader(`{"action":"opened"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -79,11 +81,13 @@ func TestWebhookServer_Disabled(t *testing.T) {
 	ws, router := newTestWebhookServer(store)
 	router.SetInjectFunc(func(msg Message) {})
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:        "trg_dis",
 		EventType: "webhook",
 		Enabled:   false,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/hooks/trg_dis", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
@@ -99,12 +103,14 @@ func TestWebhookServer_Ping(t *testing.T) {
 	store := newMemTriggerStore()
 	ws, _ := newTestWebhookServer(store)
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:        "trg_ping",
 		Name:      "Test Ping",
 		EventType: "webhook",
 		Enabled:   true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/hooks/trg_ping/ping", nil)
 	rec := httptest.NewRecorder()
@@ -139,14 +145,16 @@ func TestWebhookServer_TooLargeBody(t *testing.T) {
 	ws, router := newTestWebhookServer(store)
 	router.SetInjectFunc(func(msg Message) {})
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:        "trg_big",
 		EventType: "webhook",
 		Enabled:   true,
 		Channel:   "f",
 		ChatID:    "c",
 		SenderID:  "u",
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	largeBody := strings.Repeat("x", 2048) // exceeds 1024 max
 	req := httptest.NewRequest(http.MethodPost, "/hooks/trg_big", strings.NewReader(largeBody))
@@ -167,7 +175,7 @@ func TestWebhookServer_SignatureVerification(t *testing.T) {
 	router.SetInjectFunc(func(msg Message) { injected = true })
 
 	secret := "test-secret"
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_sig",
 		EventType:  "webhook",
 		Channel:    "f",
@@ -176,7 +184,9 @@ func TestWebhookServer_SignatureVerification(t *testing.T) {
 		MessageTpl: "sig test",
 		Secret:     secret,
 		Enabled:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	body := `{"data":"test"}`
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -221,7 +231,7 @@ func TestWebhookServer_NonJSONBody(t *testing.T) {
 	var injectedMsg string
 	router.SetInjectFunc(func(msg Message) { injectedMsg = msg.Content })
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_raw",
 		EventType:  "webhook",
 		Channel:    "f",
@@ -229,7 +239,9 @@ func TestWebhookServer_NonJSONBody(t *testing.T) {
 		SenderID:   "u",
 		MessageTpl: "raw: {{.Payload.raw}}",
 		Enabled:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/hooks/trg_raw", strings.NewReader("plain text body"))
 	rec := httptest.NewRecorder()

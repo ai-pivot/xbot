@@ -112,13 +112,15 @@ func TestV61LookupPathIndexes(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed v60 schema: %v", err)
 	}
-	raw.Close()
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
 
 	migDB, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("re-open v60 db (runs migration chain): %v", err)
 	}
-	defer migDB.Close()
+	defer func() { _ = migDB.Close() }()
 
 	var version int
 	if err := migDB.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

@@ -61,7 +61,7 @@ export function thinkingModeLabel(mode: string): string {
 interface ThinkingModeControlProps {
   value: string
   disabled?: boolean
-  onValueCommit: (mode: ThinkingModeValue) => boolean | void | Promise<boolean | void>
+  onValueCommit: ((mode: ThinkingModeValue) => void) | ((mode: ThinkingModeValue) => boolean | Promise<boolean | undefined>)
   showTitle?: boolean
 }
 

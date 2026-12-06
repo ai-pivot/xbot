@@ -16,7 +16,7 @@ import (
 // ordering by next_run, nil-on-missing, and the one-shot/last_trigger bookkeeping.
 func testCronStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	cron := s.Cron()
 
 	// uniqueJobID keeps subtests isolated without a truncate (the store has no
@@ -230,7 +230,7 @@ func testCronStoreContract(t *testing.T, factory StorageFactory) {
 // webhooks would have been dead on PG.
 func testTriggerStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	store := s.Trigger()
 
 	uniqueID := func(t *testing.T, suffix string) string {
@@ -414,7 +414,7 @@ func testTriggerStoreContract(t *testing.T, factory StorageFactory) {
 // PG; this contract keeps both backends honest about the credential semantics.
 func testOAuthTokenStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	store := s.OAuth()
 
 	// Unique keys per subtest: oauth_tokens is keyed by (provider, channel, chat_id).

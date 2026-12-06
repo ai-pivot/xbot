@@ -39,7 +39,7 @@ const BUILTIN_NAMES: Record<string, string> = {
 export function SettingsLayout() {
   const { t } = useI18n()
   const { allItems, overrides, moveItem, resetItem, resetAll } = useLayoutConfig()
-  const [changed, setChanged] = useState(0) // force re-render after moves
+  const [, setChanged] = useState(0) // force re-render after moves
   // 重置面板布局：请求进行中 / 失败提示。
   const [resetting, setResetting] = useState(false)
   const [resetErr, setResetErr] = useState<string | null>(null)
@@ -82,7 +82,7 @@ export function SettingsLayout() {
       map.set(eff, list)
     }
     return [...map.entries()].sort((a, b) => slots.indexOf(a[0]) - slots.indexOf(b[0]))
-  }, [allItems, overrides, slots, changed])
+  }, [allItems, overrides, slots])
 
   const itemName = (id: string, title: string) => (BUILTIN_NAMES[id] ? t(BUILTIN_NAMES[id]) : title)
 

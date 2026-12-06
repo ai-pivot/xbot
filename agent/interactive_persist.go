@@ -80,8 +80,12 @@ func (a *Agent) persistInteractiveAgent(ia *interactiveAgent, status string) {
 		parentAgentID = strings.Trim(ia.cfg.AgentID, "/")
 	}
 
+	agentKey := sessionaddr.Agent(ia.roleName + "/" + ia.instance)
+	if parentChannel != "" && parentChatID != "" {
+		agentKey = sessionaddr.Agent(interactiveKey(parentChannel, parentChatID, ia.roleName, ia.instance))
+	}
 	rec := common.InteractiveAgentRecord{
-		AgentKey:      "agent:" + ia.roleName + "/" + ia.instance,
+		AgentKey:      agentKey,
 		ParentChannel: parentChannel,
 		ParentChatID:  parentChatID,
 		RoleName:      ia.roleName,
@@ -327,7 +331,8 @@ func (a *Agent) restoreOneAgent(ctx context.Context, rec common.InteractiveAgent
 			}
 			return "delivered to " + rec.AgentKey, nil
 		}
-		if regErr := a.registerAgentChannel(rec.AgentKey, sendFn); regErr != nil {
+		legacyKey := sessionaddr.Agent(rec.RoleName + "/" + rec.Instance)
+		if regErr := a.registerAgentChannel(legacyKey, sendFn); regErr != nil {
 			log.WithError(regErr).WithField("agent_key", rec.AgentKey).
 				Warn("Restore: AgentChannel registration failed (SendMessage routing unavailable for this agent)")
 		}
@@ -352,7 +357,10 @@ func (a *Agent) resumeIfPreviouslyRunning(rec common.InteractiveAgentRecord, ia 
 	if alreadyRunning {
 		return // 本进程里它已经真的在跑，不要再插一条 resume
 	}
-	key := "agent:" + rec.RoleName + "/" + rec.Instance
+	key := rec.AgentKey
+	if key == "" {
+		key = sessionaddr.Agent(rec.RoleName + "/" + rec.Instance)
+	}
 	if svc := a.interactiveAgentSvc(); svc != nil {
 		if err := svc.MarkStatus(key, common.InteractiveAgentInterrupted, rec.TurnID); err != nil {
 			log.WithError(err).WithField("agent_key", key).Warn("Restore: failed to mark interrupted")
@@ -514,7 +522,16 @@ func (a *Agent) restoreFromRegistryIfPresent(ctx context.Context, key, roleName 
 	if svc == nil {
 		return false
 	}
-	rec, err := svc.Get(key)
+	rec, err := svc.Get(sessionaddr.Agent(key))
+	if err != nil || rec == nil {
+		if _, _, role, instance := parseInteractiveKeyTail(key); role != "" && instance != "" {
+			if legacyRec, legacyErr := svc.Get(sessionaddr.Agent(role + "/" + instance)); legacyErr == nil && legacyRec != nil &&
+				legacyRec.ParentChannel != "" && legacyRec.ParentChatID != "" &&
+				interactiveKey(legacyRec.ParentChannel, legacyRec.ParentChatID, legacyRec.RoleName, legacyRec.Instance) == key {
+				rec, err = legacyRec, nil
+			}
+		}
+	}
 	if decideRestore(inMemory, rec, err) != restoreYes {
 		return false
 	}

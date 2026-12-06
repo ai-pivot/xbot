@@ -344,6 +344,8 @@ type RunConfig struct {
 	// MessageSender 允许 Agent 向任何 Channel 发消息（IM、Agent、Group）。
 	// nil = 不启用（SubAgent 继承主 Agent 的 MessageSender）。
 	MessageSender bus.MessageSender
+	// InteractiveSendReviveFn resolves/revives interactive sub-agents and delivers/awaits replies.
+	InteractiveSendReviveFn func(ctx context.Context, req tools.InteractiveSendRequest) (handled bool, reply string, err error)
 	// RegisterAgentChannel registers an AgentChannel in the Dispatcher.
 	RegisterAgentChannel func(name string, runFn bus.RunFn) error
 	// UnregisterAgentChannel removes an AgentChannel from the Dispatcher.
@@ -375,6 +377,9 @@ type RunConfig struct {
 	// agent uses it to publish the `done` frame (STATE-MODEL §3.3 / C-6).
 	// nil = do not publish turn-level frames.
 	OnIterationDone func(block protocol.IterationBlock)
+
+	// OnCompaction is called after a mid-turn context compaction is persisted.
+	OnCompaction func(ev protocol.CompactionEvent)
 
 	// ResetStreamTiming resets the live stream stats timing baseline
 	// (requestStartAt / firstChunkAt / samples) right before EACH LLM request
@@ -726,7 +731,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	// Emit AgentStop event on exit (notification, non-blocking)
 	if s.cfg.HookManager != nil {
 		defer func() {
-			s.cfg.HookManager.Emit(ctx, &hooks.AgentStopEvent{
+			emitHookNotification(ctx, s.cfg.HookManager, &hooks.AgentStopEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 					SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -744,7 +749,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 				break
 			}
 		}
-		s.cfg.HookManager.Emit(ctx, &hooks.UserPromptSubmitEvent{
+		emitHookNotification(ctx, s.cfg.HookManager, &hooks.UserPromptSubmitEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -876,7 +881,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 					batchResults[idx].Error = r.result.Summary
 				}
 			}
-			s.cfg.HookManager.Emit(ctx, &hooks.PostToolBatchEvent{
+			emitHookNotification(ctx, s.cfg.HookManager, &hooks.PostToolBatchEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 					SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -934,6 +939,16 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 
 }
 
+// emitHookNotification emits a non-blocking notification hook event and logs any error.
+func emitHookNotification(ctx context.Context, hookMgr *hooks.Manager, event hooks.Event) {
+	if hookMgr == nil {
+		return
+	}
+	if _, err := hookMgr.Emit(ctx, event); err != nil {
+		log.Ctx(ctx).WithError(err).WithField("event", event.EventName()).Warn("Hook emit failed")
+	}
+}
+
 // executeWithHooks wraps tool execution with pre/post hook calls via hooks.Manager.
 // Both defaultToolExecutor (SubAgents) and buildToolExecutor (main Agent)
 // MUST use this function to ensure hooks are called identically.
@@ -955,7 +970,11 @@ func executeWithHooks(
 ) (*tools.ToolResult, error) {
 	// Parse toolArgs to map for event payload
 	var toolInput map[string]any
-	json.Unmarshal([]byte(toolArgs), &toolInput)
+	if strings.TrimSpace(toolArgs) != "" {
+		if err := json.Unmarshal([]byte(toolArgs), &toolInput); err != nil {
+			log.Ctx(toolExecCtx).WithError(err).WithField("tool", toolName).Debug("Failed to unmarshal tool arguments for hook payload")
+		}
+	}
 
 	// Fill timestamp and CWD from context.
 	base.Timestamp = time.Now().Format(time.RFC3339)
@@ -1019,7 +1038,7 @@ func executeWithHooks(
 				ToolOutput_:   toolOutput,
 			}
 		}
-		hookMgr.Emit(toolExecCtx, postEvent)
+		emitHookNotification(toolExecCtx, hookMgr, postEvent)
 	}
 
 	return result, err
@@ -1419,6 +1438,7 @@ func buildToolContext(ctx context.Context, cfg *RunConfig) *tools.ToolContext {
 
 	// 注入 MessageSender（Dispatcher 引用，允许 Agent 向任何 Channel 发消息）
 	tc.MessageSender = cfg.MessageSender
+	tc.InteractiveSendReviveFn = cfg.InteractiveSendReviveFn
 	// 注入调用链深度：SendMessage(to="user") 的权限判据（0=主会话，1=最上级 agent）。
 	//
 	// 取 len(Chain)-1：Chain[0] 是发起方自己（"main"），所以主会话 = 0 层。

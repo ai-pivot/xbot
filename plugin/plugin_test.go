@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -278,7 +279,8 @@ func TestPluginContext_RegisterTool_NoPermission(t *testing.T) {
 		t.Fatal("expected permission error")
 		return
 	}
-	if _, ok := err.(*PermissionError); !ok {
+	var permErr *PermissionError
+	if !errors.As(err, &permErr) {
 		t.Errorf("expected PermissionError, got %T", err)
 	}
 }
@@ -347,7 +349,8 @@ func TestPluginContext_RegisterTools_PartialFailure(t *testing.T) {
 		t.Fatal("expected permission error")
 		return
 	}
-	if _, ok := err.(*PermissionError); !ok {
+	var permErr *PermissionError
+	if !errors.As(err, &permErr) {
 		t.Errorf("expected PermissionError, got %T", err)
 	}
 
@@ -477,8 +480,12 @@ func TestFileStorage(t *testing.T) {
 	}
 
 	// Clear
-	storage.Set("a", "1")
-	storage.Set("b", "2")
+	if err := storage.Set("a", "1"); err != nil {
+		t.Fatalf("Set a failed: %v", err)
+	}
+	if err := storage.Set("b", "2"); err != nil {
+		t.Fatalf("Set b failed: %v", err)
+	}
 	if err := storage.Clear(); err != nil {
 		t.Fatalf("Clear failed: %v", err)
 	}
@@ -496,7 +503,9 @@ func TestFileStorage_Persistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage1.Set("persist", "me")
+	if err := storage1.Set("persist", "me"); err != nil {
+		t.Fatalf("Set persist failed: %v", err)
+	}
 
 	// Reopen and verify
 	storage2, err := NewFileStorage(dir)
@@ -609,7 +618,9 @@ func TestPluginManager_Activate(t *testing.T) {
 	t.Parallel()
 	pm := newTestPM(t)
 	p := &mockPlugin{manifest: testManifest()}
-	pm.Register(p)
+	if err := pm.Register(p); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	ctx := context.Background()
 	err := pm.ActivateAll(ctx)
@@ -635,10 +646,14 @@ func TestPluginManager_DeactivateAll(t *testing.T) {
 	t.Parallel()
 	pm := newTestPM(t)
 	p := &mockPlugin{manifest: testManifest()}
-	pm.Register(p)
+	if err := pm.Register(p); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	ctx := context.Background()
-	pm.ActivateAll(ctx)
+	if err := pm.ActivateAll(ctx); err != nil {
+		t.Fatalf("ActivateAll failed: %v", err)
+	}
 	pm.DeactivateAll(ctx)
 
 	if !p.deactivated {
@@ -656,7 +671,9 @@ func TestPluginManager_DuplicateRegistration(t *testing.T) {
 	p1 := &mockPlugin{manifest: testManifest()}
 	p2 := &mockPlugin{manifest: testManifest()}
 
-	pm.Register(p1)
+	if err := pm.Register(p1); err != nil {
+		t.Fatalf("Register p1 failed: %v", err)
+	}
 	err := pm.Register(p2)
 	if err == nil {
 		t.Fatal("expected error for duplicate registration")
@@ -671,18 +688,24 @@ func TestPluginManager_ActivateForEvent(t *testing.T) {
 
 	pm := newTestPM(t)
 	p := &mockPlugin{manifest: m}
-	pm.Register(p)
+	if err := pm.Register(p); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	ctx := context.Background()
 
 	// Should not activate for unrelated event
-	pm.ActivateForEvent(ctx, "onTool:other")
+	if err := pm.ActivateForEvent(ctx, "onTool:other"); err != nil {
+		t.Fatalf("ActivateForEvent unrelated failed: %v", err)
+	}
 	if p.activated {
 		t.Error("should not activate for unrelated event")
 	}
 
 	// Should activate for matching event
-	pm.ActivateForEvent(ctx, "onTool:code_review")
+	if err := pm.ActivateForEvent(ctx, "onTool:code_review"); err != nil {
+		t.Fatalf("ActivateForEvent matching failed: %v", err)
+	}
 	if !p.activated {
 		t.Error("should activate for matching event")
 	}
@@ -809,11 +832,15 @@ func TestDiscoverPlugins(t *testing.T) {
 	t.Parallel()
 	baseDir := t.TempDir()
 	pluginsDir := filepath.Join(baseDir, "plugins")
-	os.MkdirAll(pluginsDir, 0755)
+	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	// Create a valid plugin
 	pluginDir := filepath.Join(pluginsDir, "test-plugin")
-	os.MkdirAll(pluginDir, 0755)
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	writeTestManifest(t, pluginDir, &PluginManifest{
 		ID:          "com.test.plugin",
 		Name:        "Test",
@@ -824,7 +851,9 @@ func TestDiscoverPlugins(t *testing.T) {
 
 	// Create an invalid plugin (missing manifest)
 	invalidDir := filepath.Join(pluginsDir, "invalid-plugin")
-	os.MkdirAll(invalidDir, 0755)
+	if err := os.MkdirAll(invalidDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	manifests := DiscoverPlugins([]string{pluginsDir})
 	if len(manifests) != 1 {
@@ -1102,10 +1131,14 @@ func TestPluginManager_DisabledPlugin(t *testing.T) {
 	// Create a plugin directory
 	baseDir := t.TempDir()
 	pluginsDir := filepath.Join(baseDir, "plugins")
-	os.MkdirAll(pluginsDir, 0755)
+	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	pluginDir := filepath.Join(pluginsDir, "disabled-plugin")
-	os.MkdirAll(pluginDir, 0755)
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	writeTestManifest(t, pluginDir, &PluginManifest{
 		ID:          "com.test.disabled",
 		Name:        "Disabled Plugin",
@@ -1556,7 +1589,9 @@ func TestPluginManager_HealthCheck_Healthy(t *testing.T) {
 	t.Parallel()
 	pm := newTestPM(t)
 	p := &healthyPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	results := pm.HealthCheck(context.Background())
 	if len(results) != 1 {
@@ -1573,7 +1608,9 @@ func TestPluginManager_HealthCheck_Sick(t *testing.T) {
 	m := testManifest()
 	m.ID = "com.test.sick"
 	p := &sickPlugin{manifest: m}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	results := pm.HealthCheck(context.Background())
 	if results["com.test.sick"] == nil {
@@ -1588,7 +1625,9 @@ func TestPluginManager_HealthCheck_NoHealthChecker(t *testing.T) {
 	t.Parallel()
 	pm := newTestPM(t)
 	p := &mockPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	results := pm.HealthCheck(context.Background())
 	if len(results) != 1 {
@@ -1606,19 +1645,25 @@ func TestPluginManager_HealthCheck_Mixed(t *testing.T) {
 
 	// Healthy
 	h := &healthyPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), h)
+	if err := pm.RegisterAndActivate(context.Background(), h); err != nil {
+		t.Fatalf("RegisterAndActivate healthy failed: %v", err)
+	}
 
 	// Sick
 	m := testManifest()
 	m.ID = "com.test.sick"
 	s := &sickPlugin{manifest: m}
-	pm.RegisterAndActivate(context.Background(), s)
+	if err := pm.RegisterAndActivate(context.Background(), s); err != nil {
+		t.Fatalf("RegisterAndActivate sick failed: %v", err)
+	}
 
 	// No health checker
 	m2 := testManifest()
 	m2.ID = "com.test.plain"
 	mp := &mockPlugin{manifest: m2}
-	pm.RegisterAndActivate(context.Background(), mp)
+	if err := pm.RegisterAndActivate(context.Background(), mp); err != nil {
+		t.Fatalf("RegisterAndActivate plain failed: %v", err)
+	}
 
 	results := pm.HealthCheck(context.Background())
 	if len(results) != 3 {
@@ -1640,7 +1685,9 @@ func TestPluginManager_HealthCheck_InactivePlugin(t *testing.T) {
 	pm := newTestPM(t)
 	p := &healthyPlugin{manifest: testManifest()}
 	// Register but don't activate
-	pm.Register(p)
+	if err := pm.Register(p); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	results := pm.HealthCheck(context.Background())
 	if len(results) != 0 {
@@ -1668,7 +1715,9 @@ func TestPluginManager_Metrics_Active(t *testing.T) {
 	t.Parallel()
 	pm := newTestPM(t)
 	p := &mockPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	m := pm.Metrics()
 	if m.TotalPlugins != 1 {
@@ -1691,18 +1740,24 @@ func TestPluginManager_Metrics_MultiplePlugins(t *testing.T) {
 	m1 := testManifest()
 	m1.ID = "com.test.plugin1"
 	p1 := &mockPlugin{manifest: m1}
-	pm.RegisterAndActivate(context.Background(), p1)
+	if err := pm.RegisterAndActivate(context.Background(), p1); err != nil {
+		t.Fatalf("RegisterAndActivate p1 failed: %v", err)
+	}
 
 	m2 := testManifest()
 	m2.ID = "com.test.plugin2"
 	p2 := &mockPlugin{manifest: m2}
-	pm.RegisterAndActivate(context.Background(), p2)
+	if err := pm.RegisterAndActivate(context.Background(), p2); err != nil {
+		t.Fatalf("RegisterAndActivate p2 failed: %v", err)
+	}
 
 	// Register but don't activate
 	m3 := testManifest()
 	m3.ID = "com.test.plugin3"
 	p3 := &mockPlugin{manifest: m3}
-	pm.Register(p3)
+	if err := pm.Register(p3); err != nil {
+		t.Fatalf("Register p3 failed: %v", err)
+	}
 
 	metrics := pm.Metrics()
 	if metrics.TotalPlugins != 3 {
@@ -1725,7 +1780,9 @@ func TestPluginManager_Metrics_WithHooks(t *testing.T) {
 
 	// Create a plugin that registers tools, hooks, and enrichers
 	p := &richMockPlugin{manifest: m}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	metrics := pm.Metrics()
 	if metrics.TotalTools != 1 {
@@ -1746,22 +1803,27 @@ type richMockPlugin struct {
 
 func (r *richMockPlugin) Manifest() PluginManifest { return r.manifest }
 func (r *richMockPlugin) Activate(ctx PluginContext) error {
-	ctx.RegisterTool(&SimplePluginTool{
+	if err := ctx.RegisterTool(&SimplePluginTool{
 		Def: ToolDef{Name: "rich_tool", Description: "Rich tool"},
 		ExecFn: func(ctx context.Context, input string) (*ToolResult, error) {
 			return NewToolResult("rich"), nil
 		},
-	})
-	ctx.OnPreToolUse("Shell", func(ctx context.Context, payload *HookPayload) (*HookResult, error) {
+	}); err != nil {
+		return err
+	}
+	if err := ctx.OnPreToolUse("Shell", func(ctx context.Context, payload *HookPayload) (*HookResult, error) {
 		return &HookResult{Decision: DecisionAllow}, nil
-	})
-	ctx.OnPostToolUse("", func(ctx context.Context, payload *HookPayload) (*HookResult, error) {
+	}); err != nil {
+		return err
+	}
+	if err := ctx.OnPostToolUse("", func(ctx context.Context, payload *HookPayload) (*HookResult, error) {
 		return &HookResult{Decision: DecisionAllow}, nil
-	})
-	ctx.EnrichContext("test_enricher", func(ctx context.Context) (string, error) {
+	}); err != nil {
+		return err
+	}
+	return ctx.EnrichContext("test_enricher", func(ctx context.Context) (string, error) {
 		return "enriched", nil
 	})
-	return nil
 }
 func (r *richMockPlugin) Deactivate(ctx PluginContext) error { return nil }
 
@@ -1854,7 +1916,9 @@ func TestPluginManager_String(t *testing.T) {
 
 	// Register and activate one plugin
 	p1 := &mockPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), p1)
+	if err := pm.RegisterAndActivate(context.Background(), p1); err != nil {
+		t.Fatalf("RegisterAndActivate p1 failed: %v", err)
+	}
 	s = pm.String()
 	if !strContains(s, "total=1") || !strContains(s, "active=1") {
 		t.Errorf("after activate String() = %q", s)
@@ -1864,7 +1928,9 @@ func TestPluginManager_String(t *testing.T) {
 	m2 := testManifest()
 	m2.ID = "com.test.discovered"
 	p2 := &mockPlugin{manifest: m2}
-	pm.Register(p2)
+	if err := pm.Register(p2); err != nil {
+		t.Fatalf("Register p2 failed: %v", err)
+	}
 	s = pm.String()
 	if !strContains(s, "total=2") || !strContains(s, "active=1") {
 		t.Errorf("with discovered String() = %q", s)
@@ -1886,7 +1952,9 @@ func TestPluginManager_String_WithErrors(t *testing.T) {
 	m := testManifest()
 	m.ID = "com.test.failing"
 	p := &mockPlugin{manifest: m, activateErr: fmt.Errorf("fail")}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err == nil {
+		t.Fatal("expected error from RegisterAndActivate for failing plugin")
+	}
 
 	s := pm.String()
 	if !strContains(s, "error=1") {
@@ -1917,7 +1985,9 @@ func TestPluginManager_Metrics_AfterActivation(t *testing.T) {
 
 	// Activate one plugin (mockPlugin registers 1 tool)
 	p := &mockPlugin{manifest: testManifest()}
-	pm.RegisterAndActivate(context.Background(), p)
+	if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+		t.Fatalf("RegisterAndActivate failed: %v", err)
+	}
 
 	m = pm.Metrics()
 	if m.TotalPlugins != 1 {
@@ -2151,7 +2221,9 @@ func TestPluginEventBus_Unsubscribe(t *testing.T) {
 		return nil
 	}
 
-	bus.Subscribe("test", handler)
+	if err := bus.Subscribe("test", handler); err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
+	}
 	bus.Publish(context.Background(), "test", nil)
 	if called != 1 {
 		t.Fatalf("expected 1 call before unsubscribe, got %d", called)
@@ -2181,13 +2253,17 @@ func TestPluginEventBus_PanicRecovery(t *testing.T) {
 	t.Parallel()
 	bus := NewPluginEventBus()
 
-	bus.Subscribe("panic.topic", func(ctx context.Context, topic string, data any) error {
+	if err := bus.Subscribe("panic.topic", func(ctx context.Context, topic string, data any) error {
 		panic("handler panic!")
-	})
+	}); err != nil {
+		t.Fatalf("Subscribe panic handler failed: %v", err)
+	}
 
-	bus.Subscribe("panic.topic", func(ctx context.Context, topic string, data any) error {
+	if err := bus.Subscribe("panic.topic", func(ctx context.Context, topic string, data any) error {
 		return nil // this should still run
-	})
+	}); err != nil {
+		t.Fatalf("Subscribe normal handler failed: %v", err)
+	}
 
 	errs := bus.Publish(context.Background(), "panic.topic", nil)
 	if len(errs) != 1 {
@@ -2313,35 +2389,41 @@ func (p *e2eFullPlugin) Manifest() PluginManifest { return p.manifest }
 
 func (p *e2eFullPlugin) Activate(ctx PluginContext) error {
 	// Register a V2 tool
-	ctx.RegisterTool(&SimplePluginTool{
+	if err := ctx.RegisterTool(&SimplePluginTool{
 		Def: ToolDef{Name: "e2e_tool", Description: "E2E test tool"},
 		ExecV2Fn: func(tcc *ToolCallContext, input string) (*ToolResult, error) {
 			return NewToolResult("session=" + tcc.SessionID + " input=" + input), nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
 
 	// Subscribe to PreToolUse hook
-	ctx.OnPreToolUse("Shell", func(c context.Context, payload *HookPayload) (*HookResult, error) {
+	if err := ctx.OnPreToolUse("Shell", func(c context.Context, payload *HookPayload) (*HookResult, error) {
 		p.hookCalled = true
 		return &HookResult{Decision: DecisionAllow}, nil
-	})
+	}); err != nil {
+		return err
+	}
 
 	// Register a context enricher
-	ctx.EnrichContext("e2e_enricher", func(c context.Context) (string, error) {
+	if err := ctx.EnrichContext("e2e_enricher", func(c context.Context) (string, error) {
 		p.enriched = true
 		return "e2e enriched content", nil
-	})
+	}); err != nil {
+		return err
+	}
 
 	// Subscribe to a bus topic
-	ctx.Subscribe("e2e.topic", func(c context.Context, topic string, data any) error {
+	if err := ctx.Subscribe("e2e.topic", func(c context.Context, topic string, data any) error {
 		p.busSubData = data.(string)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
 
 	// Publish to the bus
-	ctx.Publish("e2e.topic", "bus-data")
-
-	return nil
+	return ctx.Publish("e2e.topic", "bus-data")
 }
 
 func (p *e2eFullPlugin) Deactivate(ctx PluginContext) error { return nil }
@@ -2457,10 +2539,12 @@ func TestPluginE2E_FullLifecycle(t *testing.T) {
 	// 11. Verify event bus works
 	bus := pm.Bus()
 	var busReceived string
-	bus.Subscribe("e2e.topic", func(c context.Context, topic string, data any) error {
+	if err := bus.Subscribe("e2e.topic", func(c context.Context, topic string, data any) error {
 		busReceived = data.(string)
 		return nil
-	})
+	}); err != nil {
+		t.Fatalf("Subscribe e2e.topic failed: %v", err)
+	}
 	bus.Publish(context.Background(), "e2e.topic", "bus-data")
 	if busReceived != "bus-data" {
 		t.Errorf("bus received = %q, want %q", busReceived, "bus-data")
@@ -3327,7 +3411,9 @@ func TestPluginManager_UninstallPlugin(t *testing.T) {
 			break
 		}
 		time.Sleep(time.Duration(i+1) * 5 * time.Millisecond) // 5ms..100ms, total ~1s
-		os.RemoveAll(expectedDir)
+		if err := os.RemoveAll(expectedDir); err != nil {
+			t.Logf("retry RemoveAll(%s): %v", expectedDir, err)
+		}
 	}
 	if !removed {
 		t.Error("plugin directory still exists after uninstall")
@@ -3637,7 +3723,8 @@ func TestPluginContext_OnPluginError_NoPermission(t *testing.T) {
 		t.Fatal("expected permission error")
 		return
 	}
-	if _, ok := err.(*PermissionError); !ok {
+	var permErr *PermissionError
+	if !errors.As(err, &permErr) {
 		t.Errorf("expected PermissionError, got %T: %v", err, err)
 	}
 }
@@ -3697,7 +3784,9 @@ func TestPluginManager_AutoRetry(t *testing.T) {
 		manifest:  testManifest(),
 		failCount: 2,
 	}
-	pm.Register(fp)
+	if err := pm.Register(fp); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	ctx := context.Background()
 
@@ -3760,12 +3849,16 @@ func TestPluginManager_AutoRetry_MaxRetries(t *testing.T) {
 		manifest:  testManifest(),
 		failCount: 999, // always fails
 	}
-	pm.Register(fp)
+	if err := pm.Register(fp); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
 
 	ctx := context.Background()
 
 	// Activate — should fail
-	pm.ActivateAll(ctx)
+	if err := pm.ActivateAll(ctx); err == nil {
+		t.Fatal("expected error from ActivateAll for always-failing plugin")
+	}
 
 	// Enable auto-retry with maxRetries=2 and fast retry interval for tests.
 	pm.SetRetryInterval(50 * time.Millisecond)
@@ -4064,9 +4157,15 @@ func TestPluginContext_ResourceTracking(t *testing.T) {
 		}
 
 		adapter := NewPluginToolAdapterWithContext("test.plugin", tool, pc)
-		adapter.Execute(context.Background(), `{"input":"test"}`)
-		adapter.Execute(context.Background(), `{"input":"test2"}`)
-		adapter.ExecuteWithContext(&ToolCallContext{Ctx: context.Background()}, `{"input":"test3"}`)
+		if _, err := adapter.Execute(context.Background(), `{"input":"test"}`); err != nil {
+			t.Fatalf("Execute 1 failed: %v", err)
+		}
+		if _, err := adapter.Execute(context.Background(), `{"input":"test2"}`); err != nil {
+			t.Fatalf("Execute 2 failed: %v", err)
+		}
+		if _, err := adapter.ExecuteWithContext(&ToolCallContext{Ctx: context.Background()}, `{"input":"test3"}`); err != nil {
+			t.Fatalf("ExecuteWithContext failed: %v", err)
+		}
 
 		if pc.ToolCallCount() != 3 {
 			t.Errorf("ToolCallCount = %d, want 3 after 3 executions", pc.ToolCallCount())
@@ -4097,7 +4196,9 @@ func TestPluginManager_Metrics_AfterToolExecution(t *testing.T) {
 	t.Run("ToolCallCountInMetrics", func(t *testing.T) {
 		pm := newTestPM(t)
 		p := &mockPlugin{manifest: testManifest()}
-		pm.RegisterAndActivate(context.Background(), p)
+		if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+			t.Fatalf("RegisterAndActivate failed: %v", err)
+		}
 
 		// Before any tracked execution
 		m := pm.Metrics()
@@ -4126,7 +4227,9 @@ func TestPluginManager_Metrics_AfterToolExecution(t *testing.T) {
 	t.Run("HookCallCountInMetrics", func(t *testing.T) {
 		pm := newTestPM(t)
 		p := &mockPlugin{manifest: testManifest()}
-		pm.RegisterAndActivate(context.Background(), p)
+		if err := pm.RegisterAndActivate(context.Background(), p); err != nil {
+			t.Fatalf("RegisterAndActivate failed: %v", err)
+		}
 
 		// Simulate hook dispatches via context
 		entry, _ := pm.GetPlugin("com.test.example")
@@ -4147,13 +4250,17 @@ func TestPluginManager_Metrics_AfterToolExecution(t *testing.T) {
 		m1 := testManifest()
 		m1.ID = "com.test.plugin1"
 		p1 := &mockPlugin{manifest: m1}
-		pm.RegisterAndActivate(context.Background(), p1)
+		if err := pm.RegisterAndActivate(context.Background(), p1); err != nil {
+			t.Fatalf("RegisterAndActivate p1 failed: %v", err)
+		}
 
 		// Plugin 2
 		m2 := testManifest()
 		m2.ID = "com.test.plugin2"
 		p2 := &mockPlugin{manifest: m2}
-		pm.RegisterAndActivate(context.Background(), p2)
+		if err := pm.RegisterAndActivate(context.Background(), p2); err != nil {
+			t.Fatalf("RegisterAndActivate p2 failed: %v", err)
+		}
 
 		// Plugin 1: 3 tool calls, 1 hook call
 		e1, _ := pm.GetPlugin("com.test.plugin1")
@@ -4437,7 +4544,9 @@ func TestPluginConfigStore_Cache(t *testing.T) {
 
 	// Save and load
 	config := map[string]any{"key": "value1"}
-	store.Save(pluginID, config)
+	if err := store.Save(pluginID, config); err != nil {
+		t.Fatalf("store.Save failed: %v", err)
+	}
 
 	loaded1, _ := store.Load(pluginID)
 	loaded2, _ := store.Load(pluginID)
@@ -4993,8 +5102,8 @@ func TestDeniedStorage(t *testing.T) {
 		t.Fatal("deniedStorage.Set should return error")
 		return
 	}
-	permErr, ok := err.(*PermissionError)
-	if !ok {
+	var permErr *PermissionError
+	if !errors.As(err, &permErr) {
 		t.Fatalf("expected *PermissionError, got %T", err)
 	}
 	if permErr.PluginID != "test.plugin" {
@@ -5551,15 +5660,17 @@ func TestPluginEventBus_HandlerReturnsError(t *testing.T) {
 	bus := NewPluginEventBus()
 
 	expectedErr := fmt.Errorf("handler error")
-	bus.Subscribe("topic", func(ctx context.Context, topic string, data any) error {
+	if err := bus.Subscribe("topic", func(ctx context.Context, topic string, data any) error {
 		return expectedErr
-	})
+	}); err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
+	}
 
 	errs := bus.Publish(context.Background(), "topic", nil)
 	if len(errs) != 1 {
 		t.Fatalf("expected 1 error, got %d", len(errs))
 	}
-	if errs[0] != expectedErr {
+	if !errors.Is(errs[0], expectedErr) {
 		t.Errorf("expected error %v, got %v", expectedErr, errs[0])
 	}
 }
@@ -5656,11 +5767,10 @@ type deactivateErrPlugin struct {
 
 func (p *deactivateErrPlugin) Manifest() PluginManifest { return p.manifest }
 func (p *deactivateErrPlugin) Activate(ctx PluginContext) error {
-	ctx.RegisterTool(&SimplePluginTool{
+	return ctx.RegisterTool(&SimplePluginTool{
 		Def:    ToolDef{Name: "deact_tool", Description: "test"},
 		ExecFn: func(ctx context.Context, input string) (*ToolResult, error) { return NewToolResult("ok"), nil },
 	})
-	return nil
 }
 func (p *deactivateErrPlugin) Deactivate(ctx PluginContext) error {
 	return fmt.Errorf("deactivate failed: intentional error")
@@ -5770,7 +5880,9 @@ func TestWidgetRegistry_Debounce_NoDebounce(t *testing.T) {
 	r.OnUpdated(func() { calls++ })
 
 	// Without debounce, each refresh triggers immediately
-	r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "hello"}}}, 10)
+	if err := r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "hello"}}}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 	r.RefreshAllWidgets(80, BasicANSIRender)
 
 	if calls != 1 {
@@ -5787,9 +5899,13 @@ func TestWidgetRegistry_Debounce_ZeroDisables(t *testing.T) {
 	r.SetDebounce(0) // disable
 	r.OnUpdated(func() { calls++ })
 
-	r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "x"}}}, 10)
+	if err := r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "x"}}}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 	r.RefreshAllWidgets(80, BasicANSIRender)
-	r.Register("p1", "w2", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "y"}}}, 9)
+	if err := r.Register("p1", "w2", "infoBar", &testStaticWidget{spans: []WidgetSpan{{Text: "y"}}}, 9); err != nil {
+		t.Fatalf("Register w2 failed: %v", err)
+	}
 	r.RefreshAllWidgets(80, BasicANSIRender)
 
 	if calls != 2 {
@@ -5806,12 +5922,16 @@ func TestWidgetRegistry_RenderZone_Snapshot(t *testing.T) {
 	r := NewWidgetRegistry()
 	r.SetDefaultRenderFn(BasicANSIRender)
 
-	r.Register("git", "branch", "infoBar", &testStaticWidget{spans: []WidgetSpan{
+	if err := r.Register("git", "branch", "infoBar", &testStaticWidget{spans: []WidgetSpan{
 		{Text: "git:main ✓", Style: "ok"},
-	}}, 10)
-	r.Register("user", "name", "infoBar", &testStaticWidget{spans: []WidgetSpan{
+	}}, 10); err != nil {
+		t.Fatalf("Register git/branch failed: %v", err)
+	}
+	if err := r.Register("user", "name", "infoBar", &testStaticWidget{spans: []WidgetSpan{
 		{Text: "admin"},
-	}}, 5)
+	}}, 5); err != nil {
+		t.Fatalf("Register user/name failed: %v", err)
+	}
 
 	// Refresh to populate cache
 	r.RefreshAllWidgets(80, BasicANSIRender)
@@ -5961,9 +6081,11 @@ func TestWidgetRegistry_RenderZoneForContext_WithProvider(t *testing.T) {
 	r := NewWidgetRegistry()
 	r.SetDefaultRenderFn(BasicANSIRender)
 
-	r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{
+	if err := r.Register("p1", "w1", "infoBar", &testStaticWidget{spans: []WidgetSpan{
 		{Text: "hello", Style: "ok"},
-	}}, 10)
+	}}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 
 	// RenderZoneForContext should call provider.Render() directly, bypassing cache
 	got := r.RenderZoneForContext("infoBar")
@@ -5992,11 +6114,15 @@ func TestScriptPlugin_OnWorkDirChanged_PendingDirs(t *testing.T) {
 	var entry string
 	if runtime.GOOS == "windows" {
 		script := filepath.Join(dir, "test.bat")
-		os.WriteFile(script, []byte("@echo ok|test"), 0o644)
+		if err := os.WriteFile(script, []byte("@echo ok|test"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		entry = script
 	} else {
 		script := filepath.Join(dir, "test.sh")
-		os.WriteFile(script, []byte("#!/bin/sh\necho \"ok|test\"\n"), 0o755)
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"ok|test\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		entry = "sh " + script
 	}
 

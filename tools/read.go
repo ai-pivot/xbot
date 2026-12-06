@@ -198,7 +198,7 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 			cmd := fmt.Sprintf("sed -n '%d,%dp' '%s'", startLine, endLine, shellEscape(sandboxPath))
 			output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
 			if err != nil {
-				return nil, false, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
+				return nil, false, fmt.Errorf("failed to read file in sandbox: %w, output: %s", err, output)
 			}
 			if reason := detectBinary(output); reason != "" {
 				return nil, false, binaryFileError(filePath, reason)
@@ -222,7 +222,7 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 	cmd := fmt.Sprintf("cat '%s'", shellEscape(sandboxPath))
 	output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
+		return nil, false, fmt.Errorf("failed to read file in sandbox: %w, output: %s", err, output)
 	}
 
 	// Same binary gate as the local path: `cat` on an ELF/PNG returns raw bytes
@@ -290,7 +290,7 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 			ch <- readResult{nil, err}
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		data, err := io.ReadAll(f)
 		ch <- readResult{data, err}
 	}()

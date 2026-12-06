@@ -247,7 +247,9 @@ func TestCompactMessages_UserMaxOutputTokensPriority(t *testing.T) {
 			t.Fatalf("compaction instruction missing the output-length line; got: %q", truncateRunes(last.Content, 200))
 		}
 		n := 0
-		fmt.Sscanf(m[1], "%d", &n)
+		if _, err := fmt.Sscanf(m[1], "%d", &n); err != nil {
+			t.Fatalf("parse character limit %q: %v", m[1], err)
+		}
 		return n
 	}
 

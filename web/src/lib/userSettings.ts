@@ -139,7 +139,7 @@ export async function syncAndMigrateSettings(): Promise<void> {
 
 const SYNC_DEBOUNCE_MS = 500
 let syncTimer: ReturnType<typeof setTimeout> | null = null
-const pendingSettings: Record<string, string> = {}
+const pendingSettings = new Map<string, string>()
 
 /**
  * Queue a setting for debounced sync to the server.
@@ -153,12 +153,12 @@ export function syncSettingToServer(lsKey: string, value: string): void {
   const serverKey = SETTING_MAP[lsKey]
   if (!serverKey) return // not a synced setting
   if (!serverSynced) return // server value not loaded yet — never push defaults
-  pendingSettings[serverKey] = value
+  pendingSettings.set(serverKey, value)
   if (syncTimer) clearTimeout(syncTimer)
   syncTimer = setTimeout(async () => {
     syncTimer = null
-    const batch = { ...pendingSettings }
-    for (const k of Object.keys(pendingSettings)) delete pendingSettings[k]
+    const batch = Object.fromEntries(pendingSettings)
+    pendingSettings.clear()
     try {
       await postAPI('/api/settings', { settings: batch })
     } catch { /* silent — next write will retry */ }

@@ -22,7 +22,9 @@ func TestWebPreviewOriginsConfigAndEnvOverride(t *testing.T) {
 
 	t.Run("unset env keeps config", func(t *testing.T) {
 		t.Setenv("XBOT_PREVIEW_ORIGINS", "") // restores the caller's value afterwards
-		os.Unsetenv("XBOT_PREVIEW_ORIGINS")
+		if err := os.Unsetenv("XBOT_PREVIEW_ORIGINS"); err != nil {
+			t.Fatalf("Unsetenv: %v", err)
+		}
 		c := cfg
 		applyEnvOverrides(&c)
 		if !reflect.DeepEqual(c.Web.PreviewOrigins, want) {

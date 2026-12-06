@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -128,7 +129,7 @@ func (s *LLMSubscriptionService) loadPerModelConfigsBatch(subs []*LLMSubscriptio
 		log.WithError(err).Warn("failed to load subscription_models batch")
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	modelsBySub := make(map[string][]*SubscriptionModel, len(subs))
 	for rows.Next() {
 		m := &SubscriptionModel{}
@@ -172,7 +173,7 @@ func (s *LLMSubscriptionService) ListAll() ([]*LLMSubscription, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list all subscriptions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var subs []*LLMSubscription
 	for rows.Next() {
@@ -187,7 +188,9 @@ func (s *LLMSubscriptionService) ListAll() ([]*LLMSubscription, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close all subscriptions rows: %w", err)
+	}
 	// Populate PerModelConfigs AFTER closing the rows cursor — the SQLite pool is
 	// single-connection, so a nested query inside the rows loop would deadlock.
 	// Batched: one subscription_models IN(...) query for the whole list.
@@ -214,7 +217,7 @@ func (s *LLMSubscriptionService) List(senderID string) ([]*LLMSubscription, erro
 	if err != nil {
 		return nil, fmt.Errorf("list subscriptions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var subs []*LLMSubscription
 	for rows.Next() {
@@ -229,7 +232,9 @@ func (s *LLMSubscriptionService) List(senderID string) ([]*LLMSubscription, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close subscriptions rows: %w", err)
+	}
 	s.loadPerModelConfigsBatch(subs)
 	return subs, nil
 }
@@ -267,7 +272,7 @@ func (s *LLMSubscriptionService) Get(id string) (*LLMSubscription, error) {
 
 	sub := &LLMSubscription{}
 	encryptedAPIKey, err := scanSubscription(row, sub)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -306,7 +311,7 @@ func (s *LLMSubscriptionService) Add(sub *LLMSubscription) error {
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec(`
 		INSERT INTO user_llm_subscriptions (id, sender_id, name, provider, base_url, api_key, model, enabled, max_context, max_output_tokens, thinking_mode, api_type, created_at, updated_at)
@@ -383,7 +388,7 @@ func (s *LLMSubscriptionService) Update(sub *LLMSubscription) error {
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now()
 	_, err = tx.Exec(`
@@ -414,7 +419,7 @@ func (s *LLMSubscriptionService) Remove(id string) error {
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.Exec("DELETE FROM user_llm_subscriptions WHERE id = ?", id); err != nil {
 		return fmt.Errorf("delete subscription: %w", err)
@@ -499,7 +504,7 @@ func (s *LLMSubscriptionService) UpdatePerModelConfigs(id string, configs map[st
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("DELETE FROM subscription_models WHERE subscription_id = ?", id); err != nil {
 		return fmt.Errorf("clear subscription_models: %w", err)
 	}
@@ -544,7 +549,7 @@ func (s *LLMSubscriptionService) GetModels(subID string) ([]*SubscriptionModel, 
 	if err != nil {
 		return nil, fmt.Errorf("get models: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var models []*SubscriptionModel
 	for rows.Next() {
 		m := &SubscriptionModel{}
@@ -567,7 +572,7 @@ func (s *LLMSubscriptionService) GetModel(subID, model string) (*SubscriptionMod
 		`, subID, model),
 		m,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

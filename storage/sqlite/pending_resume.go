@@ -54,7 +54,7 @@ func (db *DB) ListPendingResumes() ([]PendingResume, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list pending resumes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []PendingResume
 	for rows.Next() {

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -147,7 +148,7 @@ func syncIterationTimelineFromHistory(store historyQueryExecer, tenantID int64, 
 		&rec.Tokens, &rec.TTFTMs, &rec.TokensPerSec, &rec.TotalMs, &rec.TPOTMs,
 		&rec.InputTokens, &rec.CachedTokens, &rec.Model, &rec.SubscriptionID, &createdAt,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
@@ -224,7 +225,7 @@ func (s *SessionService) GetTimelineBefore(tenantID int64, beforeSeq int64, limi
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("query timeline before: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	blocks := make([]TimelineBlock, 0, limit)
 	for rows.Next() {
@@ -279,7 +280,7 @@ func (s *SessionService) GetTimelineAfter(tenantID int64, afterSeq int64, limit 
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("query timeline after: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	blocks := make([]TimelineBlock, 0, limit)
 	for rows.Next() {
@@ -317,7 +318,7 @@ func (s *SessionService) GetTimelineDetail(tenantID int64, seq int64) (*Timeline
 		WHERE tenant_id = ? AND seq = ?
 		LIMIT 1
 	`, tenantID, seq).Scan(&b.Seq, &turnID, &b.Iteration, &blockKind, &b.HistoryID, &b.SummaryJSON, &b.DetailJSON, &createdAt)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {

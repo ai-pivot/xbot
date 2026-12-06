@@ -250,7 +250,7 @@ func (t *SkillTool) doLoad(ctx *ToolContext, skillDir, displayBase, file string)
 		if oerr != nil {
 			return nil, fmt.Errorf("file %q not readable in skill: %w", file, oerr)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		data, err = io.ReadAll(io.LimitReader(f, skillLoadMaxBytes+1))
 		if err == nil && len(data) > skillLoadMaxBytes {
 			return nil, fmt.Errorf("file %q exceeds maximum allowed size (%d bytes)", file, skillLoadMaxBytes)

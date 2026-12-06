@@ -57,7 +57,7 @@ function prettyArgs(args: string): string {
 export function ArgsView({ args }: { args: string }) {
   const hljsReady = useHljsReady()
   const pretty = useMemo(() => prettyArgs(args), [args])
-  const html = useMemo(() => highlightSync(pretty, 'json'), [pretty, hljsReady])
+  const html = useMemo(() => (hljsReady ? highlightSync(pretty, 'json') : null), [pretty, hljsReady])
   useEffect(() => {
     ensureHljsLoaded()
   }, [])

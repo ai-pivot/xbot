@@ -64,6 +64,22 @@ func (wc *WebChannel) SendTurnFinal(chatID string, final *protocol.TurnFinalFram
 	})
 }
 
+// SendCompaction implements channel.CompactionSender: live inline mid-turn compaction frame.
+func (wc *WebChannel) SendCompaction(chatID string, ev *protocol.CompactionEvent) {
+	if wc == nil || wc.hub == nil || ev == nil {
+		return
+	}
+	channel, bare := frameRoute(chatID)
+	wc.hub.sendToSession(channel, bare, protocol.WSMessage{
+		Type:       protocol.MsgTypeCompaction,
+		TS:         ev.Timestamp,
+		Channel:    channel,
+		ChatID:     bare,
+		TurnID:     ev.TurnID,
+		Compaction: ev,
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Authoritative pull endpoints (STATE-MODEL §2.4 / §3.5 / §14.3)
 //

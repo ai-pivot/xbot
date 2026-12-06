@@ -15,8 +15,6 @@ import (
 )
 
 var (
-	//nolint:unused // used by tests (resetPackage) and reserved for key rotation
-	encryptionKey  []byte
 	encryptionAEAD cipher.AEAD
 	keyErr         error
 	keyOnce        sync.Once
@@ -69,7 +67,6 @@ func loadKey() {
 		return
 	}
 
-	encryptionKey = key
 	encryptionAEAD = aead
 	log.Info("encryption key loaded successfully")
 }

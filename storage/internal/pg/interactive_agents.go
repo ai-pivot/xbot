@@ -103,35 +103,45 @@ func (s *interactiveAgentStore) Get(agentKey string) (*sqlite.InteractiveAgentRe
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("get interactive agent %s: %w", agentKey, err)
 	}
-	if addr, ok := sessionaddr.Parse(agentKey); ok && addr.Channel == sessionaddr.AgentChannel && addr.ChatID != "" && !strings.Contains(addr.ChatID, "/") {
+	if addr, ok := sessionaddr.Parse(agentKey); ok && addr.Channel == sessionaddr.AgentChannel && addr.ChatID != "" {
 		rest := addr.ChatID
-		role, inst := rest, ""
-		if r, i, hasColon := strings.Cut(rest, ":"); hasColon {
+		role, inst := "", ""
+		matched := false
+		if !strings.Contains(rest, "/") {
+			role = rest
+			if r, i, hasColon := strings.Cut(rest, ":"); hasColon {
+				role, inst = r, i
+			}
+			matched = true
+		} else if r, i, hasSlash := strings.Cut(rest, "/"); hasSlash && !strings.Contains(r, ":") && !strings.Contains(i, "/") {
 			role, inst = r, i
+			matched = true
 		}
-		candidates, ferr := s.FindByRoleInstance(role, inst)
-		if ferr != nil {
-			return nil, ferr
-		}
-		if len(candidates) == 0 && inst == "" {
-			candidates, ferr = s.FindByRoleInstance(role, "main")
+		if matched {
+			candidates, ferr := s.FindByRoleInstance(role, inst)
 			if ferr != nil {
 				return nil, ferr
 			}
-		}
-		var nonUnloaded []sqlite.InteractiveAgentRecord
-		for _, c := range candidates {
-			if c.Status != sqlite.InteractiveAgentUnloaded {
-				nonUnloaded = append(nonUnloaded, c)
+			if len(candidates) == 0 && inst == "" {
+				candidates, ferr = s.FindByRoleInstance(role, "main")
+				if ferr != nil {
+					return nil, ferr
+				}
 			}
-		}
-		if len(nonUnloaded) == 1 {
-			hit := nonUnloaded[0]
-			return &hit, nil
-		}
-		if len(nonUnloaded) == 0 && len(candidates) == 1 {
-			hit := candidates[0]
-			return &hit, nil
+			var nonUnloaded []sqlite.InteractiveAgentRecord
+			for _, c := range candidates {
+				if c.Status != sqlite.InteractiveAgentUnloaded {
+					nonUnloaded = append(nonUnloaded, c)
+				}
+			}
+			if len(nonUnloaded) == 1 {
+				hit := nonUnloaded[0]
+				return &hit, nil
+			}
+			if len(nonUnloaded) == 0 && len(candidates) == 1 {
+				hit := candidates[0]
+				return &hit, nil
+			}
 		}
 	}
 	return nil, sqlite.ErrInteractiveAgentNotFound
@@ -207,9 +217,13 @@ func (s *interactiveAgentStore) MarkUnloadedCascade(agentKey string) error {
 			SELECT $1::text
 			UNION ALL
 			SELECT a.agent_key FROM interactive_agents a
-			  JOIN tree t ON a.parent_channel = 'agent'
-			 AND (a.parent_chat_id = substr(t.key, length('agent:') + 1)
-			      OR a.parent_chat_id = t.key)
+			  JOIN tree t ON (
+			       (a.parent_channel = 'agent'
+			        AND (a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			             OR a.parent_chat_id = t.key))
+			    OR (a.parent_channel <> '' AND a.parent_chat_id <> ''
+			        AND (a.parent_channel || ':' || a.parent_chat_id) = substr(t.key, length('agent:') + 1))
+			  )
 		)
 		UPDATE interactive_agents SET status = $2, updated_at = $3
 		 WHERE agent_key IN (SELECT key FROM tree)`,

@@ -140,7 +140,7 @@ func (s *RunnerStore) List() ([]RunnerInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list runners: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var runners []RunnerInfo
 	for rows.Next() {
@@ -189,7 +189,7 @@ func (s *RunnerStore) Rename(oldName, newName string) error {
 	if err != nil {
 		return fmt.Errorf("rename runner: begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var count int
 	if err := tx.QueryRow("SELECT COUNT(*) FROM runners WHERE name = ?", oldName).Scan(&count); err != nil {
@@ -262,7 +262,7 @@ func (s *RunnerStore) Validate(token string) bool {
 	if err != nil {
 		return false
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var stored string
 		if err := rows.Scan(&stored); err != nil {

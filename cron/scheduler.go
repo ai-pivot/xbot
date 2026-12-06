@@ -155,8 +155,11 @@ func (s *Scheduler) cleanupExpiredJobs() {
 				nextRun, err = nextCronTime(job.CronExpr, now)
 				if err != nil {
 					log.WithError(err).WithField("job_id", job.ID).Warn("Failed to calculate next cron time, removing job")
-					s.cronSvc.RemoveJob(job.ID)
-					cleaned++
+					if remErr := s.cronSvc.RemoveJob(job.ID); remErr != nil {
+						log.WithError(remErr).WithField("job_id", job.ID).Warn("Failed to remove invalid cron job")
+					} else {
+						cleaned++
+					}
 					continue
 				}
 			} else {

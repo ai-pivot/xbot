@@ -70,13 +70,13 @@ const { useState, useEffect, useCallback, useRef, useMemo } = React
  *
  * 返回 disposable：插件停用时注销该面板（内核会调用 activate 的返回值）。
  */
-export function activate(ctx: unknown): void | (() => void) {
+export function activate(ctx: unknown): (() => void) | undefined {
   setCtx(ctx)
   return registerRunnerBarBadge()
 }
 
 /** 注册底栏徽章面板（无 `ui` 权限 / 无面板能力时静默跳过——bar 仍走 info_bar 视图）。 */
-function registerRunnerBarBadge(): void | (() => void) {
+function registerRunnerBarBadge(): (() => void) | undefined {
   const panels = getCtx()?.panels
   if (!panels) return
   return panels.register({
@@ -266,9 +266,13 @@ function initialForm(connectionMode: ConnectionMode = 'tunnel'): AddFlow {
 
 function omitKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
   if (!(key in rec)) return rec
-  const next = { ...rec }
-  delete next[key]
-  return next
+  const { [key]: _removed, ...rest } = rec
+  return rest
+}
+
+function stopPoller(pollers: Map<string, JobPoller>, name: string): void {
+  pollers.get(name)?.cancel()
+  pollers.delete(name)
 }
 
 // ---------- 面板 ----------
@@ -301,7 +305,7 @@ export default function SshRunnerPanel() {
   /** runner 注册表快照——connect 前 re-key（runner_create）时回传既有设置，避免重置。 */
   const runnersRef = useRef<RunnerInfo[]>([])
   const jobPollerRef = useRef<JobPoller | null>(null)
-  const connectPollersRef = useRef<Record<string, JobPoller>>({})
+  const connectPollersRef = useRef<Map<string, JobPoller>>(new Map())
   const sessionKeyRef = useRef('')
   const mountedRef = useRef(true)
   const autoConnectTriedRef = useRef<Set<string>>(new Set())
@@ -401,8 +405,8 @@ export default function SshRunnerPanel() {
       mountedRef.current = false
       jobPollerRef.current?.cancel()
       jobPollerRef.current = null
-      for (const poller of Object.values(pollers)) poller.cancel()
-      connectPollersRef.current = {}
+      for (const poller of pollers.values()) poller.cancel()
+      pollers.clear()
     }
   }, [])
 
@@ -464,7 +468,7 @@ export default function SshRunnerPanel() {
 
   /** connect 立即返回（supervisor 已武装）——轮询 status 直到 connected（带上限/可取消）。 */
   const startConnectPoll = useCallback((target: MachineTarget): void => {
-    connectPollersRef.current[target.name]?.cancel()
+    connectPollersRef.current.get(target.name)?.cancel()
     const name = target.name
     const finishBusy = (): void => {
       connectBusyRef.current.delete(name)
@@ -478,14 +482,14 @@ export default function SshRunnerPanel() {
           setRowStatus((prev) => ({ ...prev, [name]: { loading: false, status, error: null } }))
         },
         onConnected: (status) => {
-          delete connectPollersRef.current[name]
+          connectPollersRef.current.delete(name)
           finishBusy()
           if (!mountedRef.current) return
           setRowStatus((prev) => ({ ...prev, [name]: { loading: false, status, error: null } }))
           setRowError((prev) => omitKey(prev, name))
         },
         onExhausted: (last) => {
-          delete connectPollersRef.current[name]
+          connectPollersRef.current.delete(name)
           finishBusy()
           if (!mountedRef.current) return
           if (last !== null) {
@@ -508,7 +512,7 @@ export default function SshRunnerPanel() {
         },
       },
     )
-    connectPollersRef.current[name] = poller
+    connectPollersRef.current.set(name, poller)
   }, [])
 
   /** 连接目标：runner_create 拿 command → connect（后端会先杀老 runner）→ 轮询 status。 */
@@ -601,8 +605,7 @@ export default function SshRunnerPanel() {
   const onDisconnectRow = useCallback(
     (target: MachineTarget) => {
       void (async () => {
-        connectPollersRef.current[target.name]?.cancel()
-        delete connectPollersRef.current[target.name]
+        stopPoller(connectPollersRef.current, target.name)
         setConnectBusy((prev) => ({ ...prev, [target.name]: true }))
         try {
           await callRpc('xbot.ssh-runner.disconnect', { ssh: target.ssh, name: target.name })
@@ -726,20 +729,20 @@ export default function SshRunnerPanel() {
           return
         }
         if (!mountedRef.current) return
-        connectPollersRef.current[name]?.cancel()
-        connectPollersRef.current[name] = pollConnectStatus(
+        connectPollersRef.current.get(name)?.cancel()
+        connectPollersRef.current.set(name, pollConnectStatus(
           () => callRpc('xbot.ssh-runner.status', { ssh, name }),
           {
             onUpdate: (status) => {
               setFlow((prev) => (prev.phase === 'connecting' ? { ...prev, status } : prev))
             },
             onConnected: (status) => {
-              delete connectPollersRef.current[name]
+              connectPollersRef.current.delete(name)
               setFlow((prev) => (prev.phase === 'connecting' ? { ...prev, status } : prev))
               void finishAdd(name, ssh, connectionMode, autoConnect, true)
             },
             onExhausted: (last) => {
-              delete connectPollersRef.current[name]
+              connectPollersRef.current.delete(name)
               setFlow((prev) =>
                 prev.phase === 'connecting'
                   ? {
@@ -757,7 +760,7 @@ export default function SshRunnerPanel() {
               setFlow((prev) => (prev.phase === 'connecting' ? { ...prev, note: message } : prev))
             },
           },
-        )
+        ))
       })()
     },
     [finishAdd],
@@ -905,24 +908,21 @@ export default function SshRunnerPanel() {
   const cancelConnectWait = useCallback(() => {
     const current = flowRef.current
     if (current.phase !== 'connecting') return
-    connectPollersRef.current[current.name]?.cancel()
-    delete connectPollersRef.current[current.name]
+    stopPoller(connectPollersRef.current, current.name)
     setFlow({ ...current, error: t('connectCancelled', '已停止等待连接（后端仍在后台尝试重连）。') })
   }, [])
 
   const saveOnly = useCallback(() => {
     const current = flowRef.current
     if (current.phase !== 'connecting') return
-    connectPollersRef.current[current.name]?.cancel()
-    delete connectPollersRef.current[current.name]
+    stopPoller(connectPollersRef.current, current.name)
     void finishAdd(current.name, current.ssh, current.connectionMode, current.autoConnect, false)
   }, [finishAdd])
 
   const closeAdd = useCallback(() => {
     const current = flowRef.current
     if (current.phase === 'connecting' || current.phase === 'provisioning') {
-      connectPollersRef.current[current.name]?.cancel()
-      delete connectPollersRef.current[current.name]
+      stopPoller(connectPollersRef.current, current.name)
     }
     if (current.phase === 'confirm' || current.phase === 'provisioning' || current.phase === 'connecting') {
       // 关闭一次**未完成**的纳管 ⇒ 回滚本次登记的 runner 行（写入侧不留孤儿）。
@@ -1013,8 +1013,7 @@ export default function SshRunnerPanel() {
       const name = target.name
       setConfirmDelete(null)
       jobPollerRef.current?.cancel()
-      connectPollersRef.current[name]?.cancel()
-      delete connectPollersRef.current[name]
+      stopPoller(connectPollersRef.current, name)
       setDeleteState((prev) => ({ ...prev, [name]: { job: null, error: null } }))
       // 1) 断开：管道是 runner 的生命线。断开失败不阻断删除——后续 runner_delete
       //    会丢弃注册并断开连接；若卸载作业失败，下方会显示可读错误供重试。

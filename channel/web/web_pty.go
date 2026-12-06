@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -134,12 +135,16 @@ func (b *localPtyBackend) Close(streamID string) error {
 	if !ok {
 		return nil
 	}
-	proc.ptmx.Close()
+	if err := proc.ptmx.Close(); err != nil {
+		log.WithError(err).WithField("stream_id", streamID).Debug("Local PTY close failed")
+	}
 	select {
 	case <-proc.done:
 	case <-time.After(5 * time.Second):
 		if proc.cmd.Process != nil {
-			proc.cmd.Process.Kill() //nolint:errcheck
+			if err := proc.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				log.WithError(err).WithField("stream_id", streamID).Debug("Local PTY kill failed")
+			}
 		}
 	}
 	return nil
@@ -172,7 +177,8 @@ func (b *localPtyBackend) SetHandlers(streamID string, onData func([]byte), onEx
 	go func() {
 		exitCode := 0
 		if err := proc.cmd.Wait(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
 				exitCode = exitErr.ExitCode()
 			} else {
 				exitCode = -1
@@ -301,7 +307,9 @@ func (m *ptyManager) Stop() {
 	m.mu.Lock()
 	for tid, sess := range m.sessions {
 		if sess.backend != nil {
-			sess.backend.Close(sess.streamID)
+			if err := sess.backend.Close(sess.streamID); err != nil {
+				log.WithError(err).WithField("tid", tid).Debug("PTY stop close failed")
+			}
 		}
 		delete(m.sessions, tid)
 	}
@@ -397,7 +405,9 @@ func (m *ptyManager) Delete(tid string) {
 	sess.closed = true
 	sess.mu.Unlock()
 	if sess.backend != nil {
-		sess.backend.Close(sess.streamID)
+		if err := sess.backend.Close(sess.streamID); err != nil {
+			log.WithError(err).WithField("tid", tid).Debug("PTY delete close failed")
+		}
 	}
 }
 
@@ -691,7 +701,7 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer func() {
 			stopPreviewClose()
-			conn.Close()
+			_ = conn.Close()
 			sess.removeClient(client)
 		}()
 		for {
@@ -710,7 +720,9 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 					if err != nil {
 						continue
 					}
-					sess.backend.WriteStdin(sess.streamID, decoded) //nolint:errcheck
+					if err := sess.backend.WriteStdin(sess.streamID, decoded); err != nil {
+						log.WithError(err).WithField("tid", tid).Debug("PTY stdin write failed")
+					}
 				}
 			case "resize":
 				colsVal, ok := msg["cols"].(float64)
@@ -718,9 +730,13 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				if !ok || !ok2 {
 					continue
 				}
-				sess.backend.Resize(sess.streamID, uint16(colsVal), uint16(rowsVal)) //nolint:errcheck
+				if err := sess.backend.Resize(sess.streamID, uint16(colsVal), uint16(rowsVal)); err != nil {
+					log.WithError(err).WithField("tid", tid).Debug("PTY resize failed")
+				}
 			case "close":
-				sess.backend.Close(sess.streamID) //nolint:errcheck
+				if err := sess.backend.Close(sess.streamID); err != nil {
+					log.WithError(err).WithField("tid", tid).Debug("PTY client close failed")
+				}
 				return
 			}
 		}
@@ -728,7 +744,7 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	// Write pump: send channel → WS.
 	go func() {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		for msg := range client.send {
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return

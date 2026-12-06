@@ -221,7 +221,7 @@ func TestRemoteTransportReconnectResumesWhenInitialSyncIsLost(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		connection := connectionCount.Add(1)
 		var subscription protocol.WSClientMessage
 		if err := conn.ReadJSON(&subscription); err != nil {

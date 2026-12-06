@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -910,16 +911,16 @@ func SaveToFile(path string, cfg *Config) error {
 	}
 	tmp := f.Name()
 	if _, err := f.Write(finalData); err != nil {
-		f.Close()
-		os.Remove(tmp) // best-effort cleanup
+		_ = f.Close()
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("write temp config: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("close temp config: %w", err)
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		os.Remove(tmp)
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("chmod temp config: %w", err)
 	}
 	// Windows: concurrent renames onto the same target can transiently fail
@@ -955,10 +956,16 @@ func SaveToFile(path string, cfg *Config) error {
 		}
 	}
 	if renameErr != nil {
-		os.Remove(tmp) // best-effort cleanup
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("rename config: %w", renameErr)
 	}
 	return nil
+}
+
+func removeTempConfigFile(tmp string) {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to remove temp config file", "path", tmp, "error", err)
+	}
 }
 
 // configBackupKeep 是每个配置文件保留的时间戳备份数量上限。备份机制（2026-09-16）

@@ -19,7 +19,7 @@ func TestHealForeignWALDeletion_ReopenFailDoesNotDeadlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Create an isolated holder pointing at a path that cannot be reopened
 	// (parent is a regular file, so openRawConn fails every attempt).
@@ -61,13 +61,13 @@ func TestSharedWriteMuAndNormalizedPathKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db1: %v", err)
 	}
-	defer db1.Close()
+	defer func() { _ = db1.Close() }()
 
 	db2, err := Open(messyPath)
 	if err != nil {
 		t.Fatalf("open db2 with non-canonical path: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	if db1.holder != db2.holder {
 		t.Fatal("expected normalized paths to share the same connHolder")
@@ -85,7 +85,7 @@ func TestMemoryDBSingleConnectionPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open :memory: db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	if stats := db.Conn().Stats(); stats.MaxOpenConnections != 1 {
 		t.Fatalf("expected :memory: MaxOpenConnections=1, got %d", stats.MaxOpenConnections)
@@ -117,7 +117,7 @@ func TestSessionDBInitSchema_SkipsWriteWhenUpToDate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSessionDB: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Set query_only=ON to simulate read-only access on an up-to-date session DB.
 	if _, err := db.Conn().Exec("PRAGMA query_only = ON"); err != nil {
@@ -135,7 +135,7 @@ func TestDecayAgentLongTerm_FreshRowHeatPositiveAndMonotonic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewAgentMemoryService(db)
 	ctx := context.Background()
@@ -182,7 +182,7 @@ func TestAgentMemoryUpdateTrigger_ColumnScopedAndMigratesLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	// Replace with legacy unscoped trigger and verify EnsureAgentMemorySchema upgrades it.
 	if _, err := db.Conn().Exec(`

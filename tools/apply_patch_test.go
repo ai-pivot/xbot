@@ -187,8 +187,12 @@ func TestApplyPatch_BlankLineSeparatorsBetweenSections(t *testing.T) {
 
 	aPath := filepath.Join(ws, "a.txt")
 	bPath := filepath.Join(ws, "b.txt")
-	os.WriteFile(aPath, []byte("one\n\ntwo\n"), 0644)
-	os.WriteFile(bPath, []byte("foo\nbar\n"), 0644)
+	if err := os.WriteFile(aPath, []byte("one\n\ntwo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bPath, []byte("foo\nbar\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Contains both a bare empty line INSIDE hunk 1 (between "one" and "two")
 	// and a bare empty separator line BETWEEN a.txt and b.txt (and before End Patch).

@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -322,11 +323,11 @@ func (wc *WebChannel) handleFsRead(w http.ResponseWriter, r *http.Request) {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sniff := make([]byte, binarySniffSize)
 	n, err := f.Read(sniff)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}

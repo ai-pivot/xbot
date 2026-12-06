@@ -20,7 +20,7 @@ func TestEnsureAgentMemorySchema_TenantIndexesExist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	ctx := context.Background()
 	if err := NewAgentMemoryService(db).EnsureAgentMemorySchema(ctx); err != nil {
@@ -55,13 +55,19 @@ func TestEnsureAgentMemorySchema_TenantIndexesExist(t *testing.T) {
 			var id, parent, notused int
 			var detail string
 			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				t.Fatalf("scan plan: %v", err)
 			}
 			plan.WriteString(detail)
 			plan.WriteString("\n")
 		}
-		rows.Close()
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			t.Fatalf("iterate plan: %v", err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("close plan rows: %v", err)
+		}
 		t.Logf("%s plan:\n%s", tc.table, plan.String())
 		if !strings.Contains(plan.String(), tc.idx) {
 			t.Errorf("%s: query on tenant_id does not use %s:\n%s", tc.table, tc.idx, plan.String())

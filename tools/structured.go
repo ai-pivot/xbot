@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"strings"
 	"sync"
 
 	"xbot/protocol"
@@ -83,4 +84,57 @@ func structuredAppend() StructuredAppendFunc {
 	structuredMu.RLock()
 	defer structuredMu.RUnlock()
 	return structuredFn
+}
+
+var (
+	corrWaiterMu sync.Mutex
+	corrWaiters  = make(map[string][]chan string)
+)
+
+// RegisterCorrelationWaiter registers a one-shot reply waiter keyed by correlationID.
+// The returned cleanup function must always be called when the caller stops waiting.
+func RegisterCorrelationWaiter(correlationID string) (<-chan string, func()) {
+	ch := make(chan string, 1)
+	id := strings.TrimSpace(correlationID)
+	if id == "" {
+		return ch, func() {}
+	}
+	corrWaiterMu.Lock()
+	corrWaiters[id] = append(corrWaiters[id], ch)
+	corrWaiterMu.Unlock()
+	cleanup := func() {
+		corrWaiterMu.Lock()
+		defer corrWaiterMu.Unlock()
+		list := corrWaiters[id]
+		for i, c := range list {
+			if c == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(corrWaiters, id)
+		} else {
+			corrWaiters[id] = list
+		}
+	}
+	return ch, cleanup
+}
+
+// NotifyCorrelationReply resolves any waiters blocked on correlationID.
+func NotifyCorrelationReply(correlationID, reply string) {
+	id := strings.TrimSpace(correlationID)
+	if id == "" {
+		return
+	}
+	corrWaiterMu.Lock()
+	list := corrWaiters[id]
+	delete(corrWaiters, id)
+	corrWaiterMu.Unlock()
+	for _, ch := range list {
+		select {
+		case ch <- reply:
+		default:
+		}
+	}
 }

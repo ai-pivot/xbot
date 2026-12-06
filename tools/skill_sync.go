@@ -101,7 +101,10 @@ func syncSkillsAndAgents(ctx *ToolContext) {
 	}
 
 	// Sync embedded agents into target (skipped if external version already exists)
-	os.MkdirAll(targetAgentsDir, 0755)
+	if err := os.MkdirAll(targetAgentsDir, 0755); err != nil {
+		log.WithError(err).Warnf("skill sync: mkdir %s", targetAgentsDir)
+		return
+	}
 	for _, name := range ListEmbeddedAgents() {
 		dstAgent := filepath.Join(targetAgentsDir, name+".md")
 		if _, err := os.Stat(dstAgent); os.IsNotExist(err) {
@@ -109,7 +112,9 @@ func syncSkillsAndAgents(ctx *ToolContext) {
 			if err != nil {
 				continue
 			}
-			os.WriteFile(dstAgent, data, 0644)
+			if err := os.WriteFile(dstAgent, data, 0644); err != nil {
+				log.WithError(err).Warnf("skill sync: write %s", dstAgent)
+			}
 		}
 	}
 }
@@ -167,7 +172,7 @@ func fileChecksum(path string) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return ""
@@ -209,19 +214,30 @@ func syncFile(src, dst string) {
 	if err != nil {
 		return
 	}
-	defer srcF.Close()
+	defer func() { _ = srcF.Close() }()
 
 	dstF, err := os.Create(dst)
 	if err != nil {
 		log.WithError(err).Warnf("skill sync: create %s", dst)
 		return
 	}
-	defer dstF.Close()
+	dstClosed := false
+	defer func() {
+		if !dstClosed {
+			_ = dstF.Close()
+		}
+	}()
 
 	if _, err := io.Copy(dstF, srcF); err != nil {
 		log.WithError(err).Warnf("skill sync: copy %s → %s", src, dst)
 		return
 	}
+	if err := dstF.Close(); err != nil {
+		dstClosed = true
+		log.WithError(err).Warnf("skill sync: close %s", dst)
+		return
+	}
+	dstClosed = true
 
 	// Preserve source modtime so future checks skip unchanged files
 	_ = os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime())
@@ -245,6 +261,9 @@ func syncEmbeddedDir(embedDir, dstDir string) {
 		if err := os.MkdirAll(dstDir, 0o755); err != nil {
 			continue
 		}
-		os.WriteFile(filepath.Join(dstDir, e.Name()), data, 0o644)
+		dstPath := filepath.Join(dstDir, e.Name())
+		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
+			log.WithError(err).Warnf("skill sync: write %s", dstPath)
+		}
 	}
 }

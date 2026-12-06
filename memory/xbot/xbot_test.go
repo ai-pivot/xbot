@@ -92,7 +92,7 @@ func TestFts5SearchMultiTermRecall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.Exec(`CREATE VIRTUAL TABLE fts USING fts5(search_text)`); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func newTestMemory(t *testing.T) (*XbotMemory, *sql.DB) {
 	}
 	store := storage.NewSQLiteMemoryStoreFromConn(db)
 	m := New(42, 7, t.TempDir(), store)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return m, db
 }
 

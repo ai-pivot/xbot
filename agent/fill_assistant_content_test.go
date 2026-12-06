@@ -256,7 +256,9 @@ func TestHandleRunOutput_ProducesReplyRowShapeTheFillReliesOn(t *testing.T) {
 	out := &RunOutput{OutboundMsg: &channel.OutboundMsg{Content: finalReply}}
 	msg := bus.InboundMessage{Channel: "web", ChatID: "chat-1", Content: "回答我"}
 	msg.Metadata = map[string]string{"turn_id": "7"}
-	a.handleRunOutput(context.Background(), msg, out, sess, "")
+	if _, err := a.handleRunOutput(context.Background(), msg, out, sess, ""); err != nil {
+		t.Fatalf("handleRunOutput: %v", err)
+	}
 
 	// 下一个 turn 的 user 消息（让 turn 7 的回复行不再是全局最后一条 —— 验证
 	// 读路径按 turn 边界定界，而不是"全局最后一条"）。

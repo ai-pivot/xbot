@@ -54,7 +54,7 @@ func TestCLIEarlyExitFlag_DoesNotSwallowOtherArgs(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
 		{},
-		{"--versoin"},       // 拼错：必须落到未知 flag 报错，而不是被这里吞掉
+		{"--vrsion"},        // 拼错：必须落到未知 flag 报错，而不是被这里吞掉
 		{"--new"},           // 正常启动 flag
 		{"do something"},    // 位置参数 = prompt
 		{"setup", "--help"}, // 子命令帮助：不能在这里被拦

@@ -107,7 +107,9 @@ func TestRouter_DispatchByID(t *testing.T) {
 		MessageTpl: "Got event: {{.EventType}}",
 		Enabled:    true,
 	}
-	store.AddTrigger(trigger)
+	if err := store.AddTrigger(trigger); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	evt := Event{
 		Type:      "webhook",
@@ -157,11 +159,13 @@ func TestRouter_DispatchByID_Disabled(t *testing.T) {
 	router := NewRouter(store)
 	router.SetInjectFunc(func(msg Message) {})
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:        "trg_dis",
 		EventType: "webhook",
 		Enabled:   false,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	result, err := router.DispatchByID("trg_dis", Event{Type: "webhook"})
 	if err != nil {
@@ -177,7 +181,7 @@ func TestRouter_DispatchByID_OneShot(t *testing.T) {
 	router := NewRouter(store)
 	router.SetInjectFunc(func(msg Message) {})
 
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_one",
 		EventType:  "webhook",
 		Channel:    "feishu",
@@ -186,7 +190,9 @@ func TestRouter_DispatchByID_OneShot(t *testing.T) {
 		MessageTpl: "one-shot",
 		Enabled:    true,
 		OneShot:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	_, err := router.DispatchByID("trg_one", Event{Type: "webhook", Timestamp: time.Now()})
 	if err != nil {
@@ -212,9 +218,15 @@ func TestRouter_Dispatch_MultipleMatches(t *testing.T) {
 		mu.Unlock()
 	})
 
-	store.AddTrigger(&Trigger{ID: "t1", EventType: "webhook", Channel: "f", ChatID: "c1", SenderID: "u1", MessageTpl: "msg1", Enabled: true})
-	store.AddTrigger(&Trigger{ID: "t2", EventType: "webhook", Channel: "f", ChatID: "c2", SenderID: "u2", MessageTpl: "msg2", Enabled: true})
-	store.AddTrigger(&Trigger{ID: "t3", EventType: "other", Channel: "f", ChatID: "c3", SenderID: "u3", MessageTpl: "msg3", Enabled: true})
+	for _, tr := range []*Trigger{
+		{ID: "t1", EventType: "webhook", Channel: "f", ChatID: "c1", SenderID: "u1", MessageTpl: "msg1", Enabled: true},
+		{ID: "t2", EventType: "webhook", Channel: "f", ChatID: "c2", SenderID: "u2", MessageTpl: "msg2", Enabled: true},
+		{ID: "t3", EventType: "other", Channel: "f", ChatID: "c3", SenderID: "u3", MessageTpl: "msg3", Enabled: true},
+	} {
+		if err := store.AddTrigger(tr); err != nil {
+			t.Fatalf("AddTrigger(%s): %v", tr.ID, err)
+		}
+	}
 
 	results := router.Dispatch(Event{Type: "webhook", Timestamp: time.Now()})
 	if len(results) != 2 {
@@ -233,7 +245,7 @@ func TestRouter_Dispatch_SignatureVerification(t *testing.T) {
 	router.SetInjectFunc(func(msg Message) { injected++ })
 
 	secret := "my-secret"
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_sig",
 		EventType:  "webhook",
 		Channel:    "f",
@@ -242,7 +254,9 @@ func TestRouter_Dispatch_SignatureVerification(t *testing.T) {
 		MessageTpl: "signed",
 		Secret:     secret,
 		Enabled:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	body := []byte(`{"test":true}`)
 	mac := hmac.New(sha256.New, []byte(secret))

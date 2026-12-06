@@ -19,7 +19,11 @@ export function useSessionSelection(sessions: SessionInfo[], store: SessionStore
   const [mode, setMode] = useState(false)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState({ scope, ids: new Set<string>(), anchor: null as string | null })
-  const rows = useMemo(() => selectableSessionRows(sessions, store, search), [sessions, store.category, store.starredIds, store.collapsedGroups, search])
+  const { category, starredIds, collapsedGroups } = store
+  const rows = useMemo(
+    () => selectableSessionRows(sessions, { category, starredIds, collapsedGroups }, search),
+    [sessions, category, starredIds, collapsedGroups, search],
+  )
   const keys = useMemo(() => rows.map(sessionKey), [rows])
   const ids = useMemo(() => new Set(state.scope === scope ? keys.filter(k => state.ids.has(k)) : []), [state, scope, keys])
   const currentScope = useRef(scope)

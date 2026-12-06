@@ -18,7 +18,7 @@ func createV62Fixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("open raw: %v", err)
 	}
-	defer raw.Close()
+	defer func() { _ = raw.Close() }()
 	if _, err := raw.Exec(`
 		-- Canonical identity tables (v44→v62 era).
 		CREATE TABLE users (
@@ -210,7 +210,7 @@ func TestMigrateV62ToV63_CollapsesMultiUserToSingleOperator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open (triggers migration): %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	conn := db.Conn()
 
 	// Identity tables are gone.
@@ -243,11 +243,18 @@ func TestMigrateV62ToV63_CollapsesMultiUserToSingleOperator(t *testing.T) {
 	for rows.Next() {
 		var r settingRow
 		if err := rows.Scan(&r.sender, &r.key, &r.value); err != nil {
+			_ = rows.Close()
 			t.Fatalf("scan: %v", err)
 		}
 		got = append(got, r)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("iterate user_settings: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close user_settings rows: %v", err)
+	}
 	if len(got) != 2 {
 		t.Fatalf("user_settings rows = %d (%+v), want 2", len(got), got)
 	}
@@ -411,7 +418,7 @@ func TestMigrateV62ToV63_Idempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-open (second run): %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	var version int
 	if err := db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

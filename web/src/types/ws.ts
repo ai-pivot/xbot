@@ -39,7 +39,7 @@ export interface WSConnection {
   /** True while the active session's SSE stream is open. */
   connected: boolean
   /** Map a client operation to its REST endpoint. */
-  send: (msg: WSClientMessage) => Promise<SendMessageResponse | void>
+  send: (msg: WSClientMessage) => Promise<SendMessageResponse | undefined>
   /** Open one EventSource for a business chatID, closing the previous stream. */
   subscribe: (chatID: string, channel?: string) => void
   /** Close the active EventSource. */

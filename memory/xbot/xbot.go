@@ -129,8 +129,13 @@ func init() {
 // provider never receives a driver handle. baseDir holds the Markdown mirrors.
 func New(userID, tenantID int64, baseDir string, store storage.AgentMemoryStore) *XbotMemory {
 	if baseDir != "" {
-		os.MkdirAll(baseDir, 0o755)
-		os.MkdirAll(filepath.Join(baseDir, "notes"), 0o755)
+		if err := os.MkdirAll(baseDir, 0o755); err != nil {
+			log.WithError(err).WithField("dir", baseDir).Warn("xbot-memory: failed to create base dir")
+		}
+		notesDir := filepath.Join(baseDir, "notes")
+		if err := os.MkdirAll(notesDir, 0o755); err != nil {
+			log.WithError(err).WithField("dir", notesDir).Warn("xbot-memory: failed to create notes dir")
+		}
 	}
 	m := &XbotMemory{
 		userID:   userID,
@@ -575,7 +580,9 @@ func (m *XbotMemory) Memorize(ctx context.Context, input memory.MemorizeInput) (
 	// 1. Generate session summary → short-term memory
 	summary, topics := m.generateSessionSummary(ctx, client, model, input.Messages)
 	if summary != "" {
-		m.addShortTermMemory(summary, topics, "")
+		if err := m.addShortTermMemory(summary, topics, ""); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 2. Extract atomic memories → long-term memory
@@ -1452,7 +1459,9 @@ func (m *XbotMemory) PreCompress(ctx context.Context, input memory.PreCompressIn
 	// 2. Generate session summary → short-term memory
 	summary, topics := m.generateSessionSummary(ctx, client, model, input.MessagesToCompress)
 	if summary != "" {
-		m.addShortTermMemory(summary, topics, input.SessionID)
+		if err := m.addShortTermMemory(summary, topics, input.SessionID); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 3. Generate PreserveHints — high-importance memories that the
@@ -1490,7 +1499,9 @@ func (m *XbotMemory) PreCompress(ctx context.Context, input memory.PreCompressIn
 func (m *XbotMemory) PostCompress(ctx context.Context, input memory.PostCompressInput) error {
 	// 1. Save compaction summary as a short-term memory entry
 	if input.CompactionSummary != "" {
-		m.addShortTermMemory(input.CompactionSummary, "compaction_summary", input.SessionID)
+		if err := m.addShortTermMemory(input.CompactionSummary, "compaction_summary", input.SessionID); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 2. Update core summary

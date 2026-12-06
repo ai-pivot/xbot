@@ -75,7 +75,7 @@ func TestDiffCommand_NoCheckpointStoreAndEmptyTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	ag.checkpointStores.Store(qualifyChatID("cli", "chat-zero"), store)
 
 	gotZero := execDiffCommand(t, ag, "cli", "chat-zero", "/diff")

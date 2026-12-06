@@ -104,7 +104,7 @@ func seedUserChatsFixtures(t *testing.T, db *sql.DB) {
 
 func scanUserChatsRows(t *testing.T, rows *sql.Rows) []userChatsRow {
 	t.Helper()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []userChatsRow
 	for rows.Next() {
 		var id int64
@@ -214,7 +214,7 @@ func explainQueryPlan(t *testing.T, db *sql.DB, query string, args ...any) []str
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var lines []string
 	for rows.Next() {
 		var id, parent, notused int

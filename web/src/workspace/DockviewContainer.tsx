@@ -136,6 +136,8 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
   const seededRef = useRef(false)
   const tabManagerRef = useRef(tabManager)
   tabManagerRef.current = tabManager
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   // Collect live context values from the outer tree.
   const themeValue = useTheme()
@@ -170,7 +172,7 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
       pluginRuntime: pluginRuntimeValue,
       openTab: tabManager.openTab,
     }),
-    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager.openTab],
+    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager],
   )
 
   // Keep ctxRef in sync so isolated panel roots read the latest values.
@@ -254,7 +256,7 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
           closable: true,
         })
       }
-      onReady?.()
+      onReadyRef.current?.()
     }
 
     return () => {

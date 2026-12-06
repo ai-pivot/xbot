@@ -82,7 +82,7 @@ func copySessionTable(ctx context.Context, src *sql.DB, pool *pgxpool.Pool, tabl
 	if err != nil {
 		return 0, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	offset := w.msgOffset
 	if kind == "iter" {

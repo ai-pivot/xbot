@@ -91,7 +91,7 @@ func (c *APIClient) UploadMarkdownImage(ctx context.Context, data []byte, fileNa
 	if err != nil {
 		return "", &MediaUploadError{Op: "put", Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode/100 != 2 {
 		return "", &MediaUploadError{Op: "put", Err: fmt.Errorf("HTTP %d: %.200s", resp.StatusCode, body)}

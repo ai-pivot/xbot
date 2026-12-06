@@ -1098,7 +1098,7 @@ func (f *FeishuChannel) uploadImage(filePath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open file %s: %w", filePath, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	imageType := "message"
 	req := larkim.NewCreateImageReqBuilder().
@@ -1124,7 +1124,7 @@ func (f *FeishuChannel) uploadFile(filePath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open file %s: %w", filePath, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	fileName := filepath.Base(filePath)
 	fileType := f.detectFileType(filePath)
@@ -1365,7 +1365,9 @@ func (f *FeishuChannel) onMessage(ctx context.Context, event *larkim.P2MessageRe
 			f.sendTextReply(replyTo, messageID, "卡片序列化失败")
 			return nil
 		}
-		f.sendReplyMessage(replyTo, messageID, cardJSON)
+		if _, err := f.sendReplyMessage(replyTo, messageID, cardJSON); err != nil {
+			l.WithError(err).Warn("Failed to send models card")
+		}
 		return nil
 	}
 
@@ -1384,7 +1386,9 @@ func (f *FeishuChannel) onMessage(ctx context.Context, event *larkim.P2MessageRe
 			f.sendTextReply(replyTo, messageID, "卡片序列化失败")
 			return nil
 		}
-		f.sendReplyMessage(replyTo, messageID, cardJSON)
+		if _, err := f.sendReplyMessage(replyTo, messageID, cardJSON); err != nil {
+			l.WithError(err).Warn("Failed to send LLMs card")
+		}
 		return nil
 	}
 
@@ -2160,7 +2164,9 @@ func (f *FeishuChannel) sendAskUserCard(msg ch.OutboundMsg) (string, error) {
 	var questions []ch.AskQItem
 	if msg.Metadata != nil {
 		if qJSON := msg.Metadata["ask_questions"]; qJSON != "" {
-			json.Unmarshal([]byte(qJSON), &questions)
+			if err := json.Unmarshal([]byte(qJSON), &questions); err != nil {
+				return "", fmt.Errorf("ask_user card: invalid ask_questions JSON: %w", err)
+			}
 		}
 	}
 	if len(questions) == 0 {
@@ -2186,7 +2192,7 @@ func (f *FeishuChannel) sendAskUserCard(msg ch.OutboundMsg) (string, error) {
 		simpleCard := f.buildSimpleAskUserCard(questions)
 		simpleJSON, marshalErr := json.Marshal(simpleCard)
 		if marshalErr != nil {
-			return "", fmt.Errorf("marshal simplified ask_user card: %w (original error: %v)", marshalErr, err)
+			return "", fmt.Errorf("marshal simplified ask_user card: %w (original error: %w)", marshalErr, err)
 		}
 		msgID, err = f.sendNormalMessage(msg.ChatID, simpleJSON)
 		if err != nil {

@@ -248,7 +248,6 @@ test.describe('切换会话：切换开始即 loading，不得先渲染上一会
     const afterClick = samples.filter((s) => s.t >= clickT)
     const label = (u: string) => u.replace(/^https?:\/\/[^/]+/, '').split('?')[0]
 
-    // eslint-disable-next-line no-console
     console.log(
       'REQUEST TIMELINE (relative to real in-page click):\n' +
         reqs
@@ -308,7 +307,6 @@ test.describe('切换会话：切换开始即 loading，不得先渲染上一会
     const after = samples.filter((s) => s.t >= clickT)
     const first = after[0]
 
-    // eslint-disable-next-line no-console
     console.log(
       'SWITCH-BACK frames:\n' +
         after

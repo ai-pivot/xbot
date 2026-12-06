@@ -1,10 +1,25 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"xbot/internal/sessionaddr"
+	"xbot/storage/common"
+)
+
+var (
+	// ErrUnknownCallerScope indicates the caller's session channel/chat_id could not be established.
+	ErrUnknownCallerScope = errors.New("unknown caller session scope")
+	// ErrCrossRootAgentAddress indicates an attempt to address a sub-agent belonging to another top-level session tree.
+	ErrCrossRootAgentAddress = errors.New("sub-agent belongs to another session tree")
+	// ErrInvalidAgentAddress indicates an agent address lacks the required role/instance or physical key structure.
+	ErrInvalidAgentAddress = errors.New("invalid agent address")
+	// ErrAmbiguousAgentAddress indicates multiple active/registered sessions matched the logical role/instance in scope.
+	ErrAmbiguousAgentAddress = errors.New("ambiguous agent address")
+	// ErrSubAgentNotRegistered indicates no in-memory or non-unloaded persistent record matches the target in scope.
+	ErrSubAgentNotRegistered = errors.New("sub-agent not registered")
 )
 
 // structured_route.go —— 结构化消息的**地址解析**（逻辑地址 → 物理会话 key）。
@@ -198,7 +213,7 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 	}
 	callerScope := scopeForms(callerChannel, callerChatID)
 	if len(callerScope) == 0 {
-		return "", fmt.Errorf("refusing to resolve agent address %q: caller session scope is unknown (callerChannel=%q callerChatID=%q) — structured messages must be sent from a concrete session", chatID, callerChannel, callerChatID)
+		return "", fmt.Errorf("%w: refusing to resolve agent address %q: caller session scope is unknown (callerChannel=%q callerChatID=%q) — structured messages must be sent from a concrete session", ErrUnknownCallerScope, chatID, callerChannel, callerChatID)
 	}
 
 	// 同一顶层会话的子树内可互发（D-10 放宽，2026-10-22 用户拍板）：
@@ -209,13 +224,19 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 	// （web-5、别的用户）一律拒。地址里没有组织关系，所以这里**不校验层级**：
 	// 「只向上报、不许平级串」靠 CHARTCHECK 纪律 + 审计抽查，不靠地址校验。
 	// 顶层调用方（顶层会话 web:web-4）没有上级 → rootForms 为空，等价于只到直接子级。
+	// Root-scoped multi-level tree resolution: compute the top-level root session
+	// (e.g. web:web-4) regardless of caller depth so sub-agents at any level inside
+	// the same top-level chat can address each other, while blocking cross-root.
 	rootForms := map[string]struct{}{}
-	if pch, pchat := parseInteractiveKeyParent(callerChatID); pch != "" && pchat != "" {
+	var subtree []string
+	rootCh, rootChat := sessionaddr.Root(callerChannel, callerChatID)
+	if rootCh != "" && rootChat != "" && rootCh != "agent" {
+		rootForms = scopeForms(rootCh, rootChat)
+		subtree = subtreePrefixes(rootCh, rootChat)
+	} else if pch, pchat := parseInteractiveKeyParent(callerChatID); pch != "" && pchat != "" {
 		rootForms = scopeForms(pch, pchat)
+		subtree = subtreePrefixes(pch, pchat)
 	}
-	// 顶层调用方（顶层会话）额外覆盖**整棵子树**：分层改造后子代理组挂在调度方下面，
-	// 不是顶层会话的直接子级，只靠 rootForms 会让批复/催办全被挡（见 subtreePrefixes）。
-	subtree := subtreePrefixes(callerChannel, callerChatID)
 	inScope := func(forms map[string]struct{}) bool {
 		return scopeIntersects(forms, callerScope) ||
 			scopeIntersects(forms, rootForms) ||
@@ -226,7 +247,7 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 	if isPhysicalInteractiveKey(chatID) {
 		if !inScope(candidateScopeForms(chatID, "")) {
 			pch, pchat := parseInteractiveKeyParent(chatID)
-			return "", fmt.Errorf("refusing to address sub-agent session %q: its parent session is %q, which is outside the caller's session tree (%s + root %s) — cross-top-level-session addressing is not allowed", chatID, qualifyChatID(pch, pchat), joinScopeForms(callerScope), joinScopeForms(rootForms))
+			return "", fmt.Errorf("%w: refusing to address sub-agent session %q: its parent session is %q, which is outside the caller's session tree (%s + root %s) — cross-top-level-session addressing is not allowed", ErrCrossRootAgentAddress, chatID, qualifyChatID(pch, pchat), joinScopeForms(callerScope), joinScopeForms(rootForms))
 		}
 		return chatID, nil
 	}
@@ -235,7 +256,7 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 	// 它没有父会话信息，旧实现直接把它当 chatID 用 → 又回到「建野会话」的老坑。
 	role, instance, ok := strings.Cut(chatID, "/")
 	if !ok || role == "" {
-		return "", fmt.Errorf("invalid agent address %q: want \"role/instance\" or a full physical session key (like \"web:web-4/role:instance\"); a bare role name carries no parent session, so it cannot be resolved without creating a stray session — use session:<channel>:<chatID> to address a raw session", chatID)
+		return "", fmt.Errorf("%w %q: want \"role/instance\" or a full physical session key (like \"web:web-4/role:instance\"); a bare role name carries no parent session, so it cannot be resolved without creating a stray session — use session:<channel>:<chatID> to address a raw session", ErrInvalidAgentAddress, chatID)
 	}
 
 	var hits []string
@@ -268,30 +289,47 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 		// 于是内存里同时躺着 "web:web-4/tester:main" 和
 		// "agent:web:web-4/tester:main" 两个 key，对应两个真实会话）。
 		// 猜错就是把 report/decision 投进一个没人读的空壳 → 必须报错。
-		return "", fmt.Errorf("ambiguous agent address %q: %d sub-agent sessions match under the caller's scope (%s) — refusing to guess; address one of them by its physical key (session:<key>) or unload the stale duplicate", chatID, len(hits), strings.Join(hits, ", "))
+		return "", fmt.Errorf("%w %q: %d sub-agent sessions match under the caller's scope (%s) — refusing to guess; address one of them by its physical key (session:<key>) or unload the stale duplicate", ErrAmbiguousAgentAddress, chatID, len(hits), strings.Join(hits, ", "))
 	}
 	if len(hits) == 1 {
 		return hits[0], nil
 	}
 
-	// ② 进程重启后内存空了：用持久化注册表重建物理 key。agent_key 全局唯一
-	// （"agent:role/instance"），所以 DB 侧最多一条；父不匹配就只能报错。
+	// ② 进程重启后内存空了：用持久化注册表重建物理 key（支持 scoped agent_key 与
+	// legacy "agent:role/instance"，按 caller root 作用域过滤，跳过 unloaded 行）。
 	if a.multiSession != nil {
 		if svc := a.interactiveAgentSvc(); svc != nil {
-			if rec, err := svc.Get("agent:" + role + "/" + instance); err == nil && rec != nil &&
-				rec.RoleName == role && rec.Instance == instance {
-				switch {
-				case rec.ParentChannel == "" || rec.ParentChatID == "":
-					// 老版本写进来的空父键记录（2026-10-21 之前），无法判定归属。
-					foreign = append(foreign, fmt.Sprintf("%s (registry row has no parent session — written before 2026-10-21)", rec.AgentKey))
-				case inScope(candidateScopeForms("", qualifyChatID(rec.ParentChannel, rec.ParentChatID))):
-					rebuilt := interactiveKey(rec.ParentChannel, rec.ParentChatID, rec.RoleName, rec.Instance)
-					if rebuilt != "" {
-						return rebuilt, nil
+			if recs, err := svc.FindByRoleInstance(role, instance); err == nil {
+				var dbHits []string
+				for _, rec := range recs {
+					if rec.RoleName != role || rec.Instance != instance {
+						continue
 					}
-					return "", fmt.Errorf("sub-agent %q is registered but its session key cannot be rebuilt (parent=%s:%s)", chatID, rec.ParentChannel, rec.ParentChatID)
-				default:
-					foreign = append(foreign, fmt.Sprintf("%s (parent session %s:%s)", rec.AgentKey, rec.ParentChannel, rec.ParentChatID))
+					if rec.Status == common.InteractiveAgentUnloaded {
+						continue
+					}
+					switch {
+					case rec.ParentChannel == "" || rec.ParentChatID == "":
+						// 老版本写进来的空父键记录（2026-10-21 之前），无法判定归属。
+						foreign = append(foreign, fmt.Sprintf("%s (registry row has no parent session — written before 2026-10-21)", rec.AgentKey))
+					default:
+						rebuilt := interactiveKey(rec.ParentChannel, rec.ParentChatID, rec.RoleName, rec.Instance)
+						if inScope(candidateScopeForms(rebuilt, qualifyChatID(rec.ParentChannel, rec.ParentChatID))) {
+							if rebuilt == "" {
+								return "", fmt.Errorf("sub-agent %q is registered but its session key cannot be rebuilt (parent=%s:%s)", chatID, rec.ParentChannel, rec.ParentChatID)
+							}
+							dbHits = append(dbHits, rebuilt)
+						} else {
+							foreign = append(foreign, fmt.Sprintf("%s (parent session %s:%s)", rec.AgentKey, rec.ParentChannel, rec.ParentChatID))
+						}
+					}
+				}
+				dbHits = dedupeStrings(dbHits)
+				if len(dbHits) >= 2 {
+					return "", fmt.Errorf("%w %q: %d sub-agent sessions match under the caller's scope (%s) — refusing to guess; address one of them by its physical key (session:<key>) or unload the stale duplicate", ErrAmbiguousAgentAddress, chatID, len(dbHits), strings.Join(dbHits, ", "))
+				}
+				if len(dbHits) == 1 {
+					return dbHits[0], nil
 				}
 			}
 		}
@@ -299,9 +337,9 @@ func (a *Agent) ResolveStructuredTarget(callerChannel, callerChatID, channel, ch
 
 	if len(foreign) > 0 {
 		sort.Strings(foreign)
-		return "", fmt.Errorf("sub-agent %q belongs to other parent session(s): %s — it is outside the caller's session tree (caller %s, root %s); structured messages may only cross sessions under the same top-level session", chatID, strings.Join(foreign, ", "), joinScopeForms(callerScope), joinScopeForms(rootForms))
+		return "", fmt.Errorf("%w: sub-agent %q belongs to other parent session(s): %s — it is outside the caller's session tree (caller %s, root %s); structured messages may only cross sessions under the same top-level session", ErrCrossRootAgentAddress, chatID, strings.Join(foreign, ", "), joinScopeForms(callerScope), joinScopeForms(rootForms))
 	}
-	return "", fmt.Errorf("sub-agent %q is not registered (no in-memory instance and no registry row with parent) — refusing to create a stray session; spawn it first or address session:<channel>:<chatID>", chatID)
+	return "", fmt.Errorf("%w: sub-agent %q is not registered (no in-memory instance and no registry row with parent) — refusing to create a stray session; spawn it first or address session:<channel>:<chatID>", ErrSubAgentNotRegistered, chatID)
 }
 
 // dedupeStrings 去重并保持输入顺序（注册表重建值与内存 key 可能同形）。

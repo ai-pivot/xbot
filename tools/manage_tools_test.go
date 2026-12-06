@@ -60,9 +60,14 @@ func TestManageTools_WritePathByChannel(t *testing.T) {
 		}
 
 		// Verify content
-		data, _ := os.ReadFile(globalPath)
+		data, err := os.ReadFile(globalPath)
+		if err != nil {
+			t.Fatalf("read global config: %v", err)
+		}
 		var cfg MCPConfig
-		json.Unmarshal(data, &cfg)
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("unmarshal global config: %v", err)
+		}
 		if _, ok := cfg.MCPServers["cli-test"]; !ok {
 			t.Fatal("cli-test not found in global config")
 		}
@@ -77,9 +82,16 @@ func TestManageTools_WritePathByChannel(t *testing.T) {
 		globalCfg := MCPConfig{MCPServers: map[string]MCPServerConfig{
 			"shared-server": {URL: "http://shared.example.com/mcp"},
 		}}
-		globalData, _ := json.MarshalIndent(globalCfg, "", "  ")
-		os.MkdirAll(filepath.Dir(globalPath), 0o755)
-		os.WriteFile(globalPath, globalData, 0o644)
+		globalData, err := json.MarshalIndent(globalCfg, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(globalPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(globalPath, globalData, 0o644); err != nil {
+			t.Fatal(err)
+		}
 
 		tool := NewManageTools(tempDir, globalPath)
 		ctx := &ToolContext{
@@ -104,17 +116,27 @@ func TestManageTools_WritePathByChannel(t *testing.T) {
 		if _, err := os.Stat(userPath); err != nil {
 			t.Fatalf("expected user config at %s: %v", userPath, err)
 		}
-		data, _ := os.ReadFile(userPath)
+		data, err := os.ReadFile(userPath)
+		if err != nil {
+			t.Fatalf("read user config: %v", err)
+		}
 		var userCfg MCPConfig
-		json.Unmarshal(data, &userCfg)
+		if err := json.Unmarshal(data, &userCfg); err != nil {
+			t.Fatalf("unmarshal user config: %v", err)
+		}
 		if _, ok := userCfg.MCPServers["feishu-private"]; !ok {
 			t.Fatal("feishu-private not found in user config")
 		}
 
 		// Global config should NOT be modified
-		globalData2, _ := os.ReadFile(globalPath)
+		globalData2, err := os.ReadFile(globalPath)
+		if err != nil {
+			t.Fatalf("read global config: %v", err)
+		}
 		var globalCfg2 MCPConfig
-		json.Unmarshal(globalData2, &globalCfg2)
+		if err := json.Unmarshal(globalData2, &globalCfg2); err != nil {
+			t.Fatalf("unmarshal global config: %v", err)
+		}
 		if _, ok := globalCfg2.MCPServers["feishu-private"]; ok {
 			t.Fatal("feishu-private should NOT be in global config")
 		}
@@ -154,9 +176,14 @@ func TestManageTools_WritePathByChannel(t *testing.T) {
 		if _, err := os.Stat(globalPath); err != nil {
 			t.Fatalf("expected global config at %s: %v", globalPath, err)
 		}
-		data, _ := os.ReadFile(globalPath)
+		data, err := os.ReadFile(globalPath)
+		if err != nil {
+			t.Fatalf("read global config: %v", err)
+		}
 		var cfg MCPConfig
-		json.Unmarshal(data, &cfg)
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("unmarshal global config: %v", err)
+		}
 		if _, ok := cfg.MCPServers["cli-sandboxed"]; !ok {
 			t.Fatal("cli-sandboxed not found in global config")
 		}
@@ -182,9 +209,14 @@ func TestManageTools_WritePathByChannel(t *testing.T) {
 		if _, err := os.Stat(anonymousPath); err != nil {
 			t.Fatalf("expected anonymous config at %s: %v", anonymousPath, err)
 		}
-		data, _ := os.ReadFile(anonymousPath)
+		data, err := os.ReadFile(anonymousPath)
+		if err != nil {
+			t.Fatalf("read anonymous config: %v", err)
+		}
 		var cfg MCPConfig
-		json.Unmarshal(data, &cfg)
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("unmarshal anonymous config: %v", err)
+		}
 		if _, ok := cfg.MCPServers["anonymous-srv"]; !ok {
 			t.Fatal("anonymous-srv not found in anonymous config")
 		}
@@ -326,8 +358,13 @@ func TestManageTools_ListMCP(t *testing.T) {
 			},
 		},
 	}
-	data, _ := json.MarshalIndent(config, "", "  ")
-	os.WriteFile(mcpConfigPath, data, 0o644)
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mcpConfigPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// List again
 	result, err = tool.Execute(ctx, string(input))

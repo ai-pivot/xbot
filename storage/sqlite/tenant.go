@@ -45,7 +45,7 @@ func (s *TenantService) GetOrCreateTenantID(channel, chatID string) (int64, erro
 	if err != nil {
 		return 0, fmt.Errorf("begin transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now()
 
@@ -173,7 +173,7 @@ func (s *TenantService) ListTenants() ([]TenantInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list tenants: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var tenants []TenantInfo
 	for rows.Next() {
@@ -208,7 +208,7 @@ func (s *TenantService) SetTenantSubscription(channel, chatID, subscriptionID, m
 	if err != nil {
 		return fmt.Errorf("begin set tenant subscription: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Ensure tenant row exists (no-op if already present).
 	if _, err := tx.Exec(

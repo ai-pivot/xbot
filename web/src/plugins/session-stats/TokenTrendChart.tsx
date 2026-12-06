@@ -13,7 +13,7 @@
  *
  * 纯计算（分桶/摘要/路径/标签）全在 ./tokenTrend（纯函数、有单测）；本文件只做布局。
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Activity, TrendingUp } from 'lucide-react'
 import {
   buildAxis,
@@ -84,14 +84,14 @@ export function TokenTrendChart({ trend, height = DEFAULT_HEIGHT }: TokenTrendCh
   const plotW = Math.max(60, width - PAD.left - PAD.right)
   const plotH = Math.max(60, height - PAD.top - PAD.bottom)
   const bandW = plotW / Math.max(1, n)
-  const xFor = (i: number) => PAD.left + bandW * (i + 0.5)
+  const xFor = useCallback((i: number) => PAD.left + bandW * (i + 0.5), [bandW])
 
   const axis = useMemo(
     () => buildAxis(Math.max(0, ...buckets.map((b) => b.total)), 4),
     [buckets],
   )
-  const yFor = (v: number) => PAD.top + plotH - (v / axis.max) * plotH
-  const yForRate = (r: number) => PAD.top + plotH - r * plotH
+  const yFor = useCallback((v: number) => PAD.top + plotH - (v / axis.max) * plotH, [plotH, axis.max])
+  const yForRate = useCallback((r: number) => PAD.top + plotH - r * plotH, [plotH])
 
   // 只画覆盖区间（未覆盖区在左侧，用斜纹标注）。
   const areaStart = useMemo(() => buckets.findIndex((b) => b.covered), [buckets])
@@ -119,7 +119,7 @@ export function TokenTrendChart({ trend, height = DEFAULT_HEIGHT }: TokenTrendCh
     }
     if (run.length) rateRuns.push(run)
     return { base, cachedTop, inputTop, totalTop, rateRuns }
-  }, [spanIdx, buckets, axis.max, width, height])
+  }, [spanIdx, buckets, xFor, yFor, yForRate])
 
   const xTicks = useMemo(() => sampleIndices(n, 4), [n])
 

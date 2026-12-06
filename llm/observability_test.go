@@ -123,9 +123,11 @@ func TestTransportAttachesObservabilityHeaders(t *testing.T) {
 		TraceID:   "trace-abc",
 	})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/chat/completions", nil)
-	if _, err := transport.RoundTrip(req); err != nil {
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
 		t.Fatalf("RoundTrip: %v", err)
 	}
+	_ = resp.Body.Close()
 
 	want := map[string]string{
 		"X-Session-Id": "cli:/tmp/repo",
@@ -155,7 +157,9 @@ func TestTransportSkipsHeadersWithoutContext(t *testing.T) {
 		}),
 	}
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://localhost/v1/chat/completions", nil)
-	if _, err := transport.RoundTrip(req); err != nil {
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
 		t.Fatalf("RoundTrip: %v", err)
 	}
+	_ = resp.Body.Close()
 }

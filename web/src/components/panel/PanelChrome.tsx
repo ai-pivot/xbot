@@ -14,7 +14,7 @@
  *  - floating：bg-primary 90% 半透明毛玻璃 + backdrop-blur + var(--border) ring
  *    （glass 模式下 --bg-primary 被 AmbienceBackground 覆盖为半透明，浮窗自动玻璃化）
  */
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import { createElement, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ChevronRight, Inbox } from 'lucide-react'
 
 import { pluginIcon } from '@/plugin-runtime/pluginIcons'
@@ -87,7 +87,6 @@ export function PanelChrome({
 }: PanelChromeProps) {
   const isTouch = useIsTouch()
   const { t } = useI18n()
-  const Icon = pluginIcon(icon)
   const stop = (e: ReactPointerEvent) => e.stopPropagation()
 
   // 皮肤走 theme token（light/dark/glass 自适应）：docked = bg-secondary
@@ -114,9 +113,7 @@ export function PanelChrome({
       <header
         className={`group/header flex h-9 shrink-0 select-none items-center gap-2 px-3 transition-colors hover:bg-bg-tertiary/30 ${!collapsed ? 'border-b border-border-subtle' : ''}`}
       >
-        {/* eslint-disable-next-line react-hooks/static-components -- pluginIcon
-            返回 lucide 映射表中的稳定图标组件引用（无状态），规则误报。 */}
-        <Icon className="size-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+        {createElement(pluginIcon(icon), { className: 'size-3.5 shrink-0', style: { color: 'var(--text-muted)' } })}
         <span data-testid="panel-title" className="min-w-0 truncate text-xs font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
           {title}
         </span>

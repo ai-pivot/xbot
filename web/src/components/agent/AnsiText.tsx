@@ -60,6 +60,10 @@ function color256(n: number, palette: string[]): string {
   return palette[7]
 }
 
+const ESC = String.fromCharCode(0x1b)
+const BEL = String.fromCharCode(0x07)
+const LEADING_CLEAR_LINE_RE = new RegExp(`^(?:${ESC}\\[[0-9]*K)+`)
+
 /** Apply `\r` semantics per line. CRLF is just a line ending (normalize first);
  *  a lone `\r` returns the cursor to column 0, so the LAST redraw is what the
  *  user saw — later chunks replace the line (progress bars). A leading
@@ -75,17 +79,17 @@ function applyCarriageReturns(input: string): string {
       const last = chunks[chunks.length - 1]
       // trailing `\r` with nothing after it is not a redraw — keep the line
       if (last === '') return chunks[chunks.length - 2] ?? ''
-      // eslint-disable-next-line no-control-regex -- \x1b 是 ANSI 转义符本身
-      return last.replace(/^(?:\x1b\[[0-9]*K)+/, '')
+      return last.replace(LEADING_CLEAR_LINE_RE, '')
     })
     .join('\n')
 }
 
 /** Matches OSC (…BEL / …ESC\), CSI sequences, and any other single-char ESC. */
-// eslint-disable-next-line no-control-regex -- ANSI ESC/OSC/CSI 序列解析
-const ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]|\x1b./g
-// eslint-disable-next-line no-control-regex -- ANSI CSI 序列解析
-const CSI_RE = /^\x1b\[([0-9;?]*)([A-Za-z])$/
+const ESCAPE_RE = new RegExp(
+  `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}\\[[0-9;?]*[A-Za-z]|${ESC}.`,
+  'g',
+)
+const CSI_RE = new RegExp(`^${ESC}\\[([0-9;?]*)([A-Za-z])$`)
 
 /** Parse ANSI text into styled segments. Pure — exported for unit tests.
  *  `dark` selects the 16-color palette; 256/truecolor are theme-independent. */

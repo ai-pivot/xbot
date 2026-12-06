@@ -175,7 +175,9 @@ func (s *CheckpointStore) truncateToLocked(cutoff int) {
 
 	// Close current file
 	if s.file != nil {
-		s.file.Close()
+		if err := s.file.Close(); err != nil {
+			log.WithError(err).Warn("checkpoint truncate: failed to close file")
+		}
 		s.file = nil
 	}
 
@@ -192,7 +194,9 @@ func (s *CheckpointStore) truncateToLocked(cutoff int) {
 			if err != nil {
 				continue
 			}
-			f.Write(append(data, '\n'))
+			if _, err := f.Write(append(data, '\n')); err != nil {
+				log.WithError(err).Warn("checkpoint truncate: failed to write snapshot")
+			}
 		}
 	}
 	s.file = f
@@ -239,11 +243,15 @@ func (s *CheckpointStore) Close() error {
 func (s *CheckpointStore) Cleanup() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var closeErr error
 	if s.file != nil {
-		s.file.Close()
+		closeErr = s.file.Close()
 		s.file = nil
 	}
-	return os.RemoveAll(s.baseDir)
+	if err := os.RemoveAll(s.baseDir); err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // splitJSONLLines splits byte data into JSONL lines.

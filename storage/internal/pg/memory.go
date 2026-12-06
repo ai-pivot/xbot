@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -106,7 +107,7 @@ func (s *memoryStore) GetBlock(tenantID int64, blockName, userID string) (string
 		`SELECT content, char_limit FROM core_memory_blocks
 		 WHERE tenant_id = $1 AND block_name = $2 AND user_id = $3`,
 		tenantID, blockName, userID).Scan(&content, &charLimit)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 2000, nil
 	}
 	return content, charLimit, err
@@ -140,7 +141,7 @@ func (s *memoryStore) GetAllBlocks(tenantID int64, userID string) (map[string]st
 		}
 		result[name] = content
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *memoryStore) ClearBlock(tenantID int64, blockName, userID string) error {
@@ -167,7 +168,7 @@ func (s *memoryStore) ReadLongTerm(ctx context.Context, tenantID int64) (string,
 	var content string
 	err := s.pool.QueryRow(ctx,
 		`SELECT content FROM long_term_memory WHERE tenant_id = $1`, tenantID).Scan(&content)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	return content, err
@@ -190,7 +191,7 @@ func (s *memoryStore) GetState(ctx context.Context, tenantID int64) (int, error)
 	var lastConsolidated int
 	err := s.pool.QueryRow(ctx,
 		`SELECT last_consolidated FROM tenant_state WHERE tenant_id = $1`, tenantID).Scan(&lastConsolidated)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
 	return lastConsolidated, err
@@ -228,7 +229,7 @@ func (s *memoryStore) GetHistoryEntries(ctx context.Context, tenantID int64, lim
 		}
 		result = append(result, entry)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // GetHistoryEntriesInRange returns event_history rows within [start, end], newest
@@ -287,7 +288,7 @@ func (s *memoryStore) GetTokenState(ctx context.Context, tenantID int64) (int64,
 	err := s.pool.QueryRow(ctx,
 		`SELECT last_prompt_tokens, last_completion_tokens FROM tenant_state WHERE tenant_id = $1`,
 		tenantID).Scan(&promptTokens, &completionTokens)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil
 	}
 	return promptTokens, completionTokens, err

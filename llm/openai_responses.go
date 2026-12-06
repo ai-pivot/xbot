@@ -265,7 +265,7 @@ func toResponsesParams(model string, messages []ChatMessage, maxTokens int, mc *
 	}
 
 	p := responses.ResponseNewParams{
-		Model: openai.ResponsesModel(model),
+		Model: model,
 		Input: responses.ResponseNewParamsInputUnion{
 			OfInputItemList: responses.ResponseInputParam(inputItems),
 		},
@@ -662,7 +662,7 @@ func (o *OpenAILLM) generateStreamResponses(ctx context.Context, model string, m
 // converts them to xbot StreamEvents.
 func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestream.Stream[responses.ResponseStreamEventUnion], eventChan chan<- StreamEvent, startTime time.Time, messages []ChatMessage, model string, tools []ToolDefinition, thinkingMode string) {
 	defer close(eventChan)
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	// Connect context cancellation to stream.Close().
 	// Use a done channel to allow the goroutine to exit when the stream
@@ -673,7 +673,7 @@ func (o *OpenAILLM) processResponsesStream(ctx context.Context, stream *ssestrea
 		go func() {
 			select {
 			case <-ctxDone:
-				stream.Close()
+				_ = stream.Close()
 			case <-streamDone:
 			}
 		}()

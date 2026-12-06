@@ -58,7 +58,9 @@ func init() {
 // New creates a FlatMemory instance with file-based storage.
 // baseDir is the per-tenant memory directory (e.g. ~/.xbot/memory/cli:direct/).
 func New(tenantID int64, baseDir string) *FlatMemory {
-	os.MkdirAll(baseDir, 0o755)
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		log.WithError(err).WithField("dir", baseDir).Warn("flat-memory: failed to create base dir")
+	}
 	return &FlatMemory{
 		tenantID: tenantID,
 		baseDir:  baseDir,
@@ -77,7 +79,9 @@ func NewFromLegacy(tenantID int64, _ *vectordb.ToolIndexService) *FlatMemory {
 		}
 	}
 	baseDir := filepath.Join(home, "memory", fmt.Sprintf("tenant_%d", tenantID))
-	os.MkdirAll(baseDir, 0o755)
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		log.WithError(err).WithField("dir", baseDir).Warn("flat-memory: failed to create legacy base dir")
+	}
 	return &FlatMemory{
 		tenantID: tenantID,
 		baseDir:  baseDir,

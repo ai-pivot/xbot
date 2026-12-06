@@ -137,7 +137,7 @@ func (s *sqliteTenantStore) ListDistinctChannels() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var channels []string
 	for rows.Next() {
 		var ch string
@@ -538,7 +538,7 @@ func (s *sqliteConfigStore) ListPushTargetsBySender(senderID string) ([]PushTarg
 	if err != nil {
 		return nil, fmt.Errorf("list push targets: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]PushTarget, 0, 4)
 	for rows.Next() {
@@ -687,7 +687,7 @@ func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var users []WebUserInfo
 	for rows.Next() {
 		var u WebUserInfo
@@ -696,6 +696,9 @@ func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
 			continue
 		}
 		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	if users == nil {
 		users = []WebUserInfo{}

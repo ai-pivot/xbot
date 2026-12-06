@@ -52,7 +52,7 @@ func TestSSE_UnknownSessionRejectedNotMaterialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown session must be rejected with 404, got %d", resp.StatusCode)
@@ -74,7 +74,7 @@ func TestSSE_DefaultSessionStillAllowed(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("default session (chatID == senderID) must be allowed, got %d", resp.StatusCode)
 	}
@@ -105,7 +105,7 @@ func TestSessionStatus_UnknownSessionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown session must be rejected with 404, got %d", resp.StatusCode)
@@ -136,7 +136,7 @@ func TestSessionStatus_DefaultSessionAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		t.Fatalf("implicit default session must not be rejected, got %d", resp.StatusCode)
 	}

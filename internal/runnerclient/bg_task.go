@@ -3,6 +3,7 @@ package runnerclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -259,7 +260,7 @@ func (t *bgTask) runNative(m *bgTaskManager) (int, string) {
 	}
 	if dirWarn != "" {
 		// Never silently replace the dir: surface WHY in stderr.
-		fmt.Fprintf(&t.stderr, "[runner] %s\n", dirWarn)
+		_, _ = fmt.Fprintf(&t.stderr, "[runner] %s\n", dirWarn)
 	}
 
 	if len(t.req.Env) > 0 {
@@ -284,7 +285,8 @@ func (t *bgTask) runNative(m *bgTaskManager) (int, string) {
 
 	err := cmd.Run()
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			return exitErr.ExitCode(), "failed"
 		}
 		return -1, "failed"
@@ -387,7 +389,8 @@ func (t *bgTask) dockerRun(de *DockerExecutor, args []string, stdin string) (int
 
 	err := cmd.Run()
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			return exitErr.ExitCode(), "failed"
 		}
 		return -1, "failed"

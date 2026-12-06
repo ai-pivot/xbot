@@ -3,6 +3,8 @@ package agent
 import (
 	"container/heap"
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +12,7 @@ import (
 
 	"xbot/internal/sessionaddr"
 	log "xbot/logger"
+	"xbot/storage/common"
 	"xbot/tools"
 )
 
@@ -51,7 +54,8 @@ type StructuredQueueItem struct {
 	Priority      int
 	EnqueuedAt    time.Time
 
-	seq uint64 // 入队序号（同级 FIFO）
+	seq       uint64 // 入队序号（同级 FIFO）
+	mailboxID int64  // non-zero when persisted in agent_mailbox
 }
 
 // structuredHeap 实现 heap.Interface：优先级高者在前；同级 seq 小者在前。
@@ -165,6 +169,155 @@ func (a *Agent) peekStructuredQueue(sessionKey string) *StructuredQueue {
 	return q
 }
 
+// peekStructuredQueueLen 返回某会话当前排队消息数，无队列返回 0。
+func (a *Agent) peekStructuredQueueLen(sessionKey string) int {
+	q := a.peekStructuredQueue(sessionKey)
+	if q == nil {
+		return 0
+	}
+	return q.Len()
+}
+
+func (a *Agent) mailboxStore() common.MailboxStore {
+	if a == nil || a.multiSession == nil {
+		return nil
+	}
+	store := a.multiSession.Store()
+	if store == nil {
+		return nil
+	}
+	return store.Mailbox()
+}
+
+func (a *Agent) enqueueDurableMailbox(item *StructuredQueueItem) {
+	if item == nil || item.mailboxID > 0 {
+		return
+	}
+	mb := a.mailboxStore()
+	if mb == nil {
+		return
+	}
+	nowMS := time.Now().UnixMilli()
+	id, _, err := mb.EnqueueMailbox(common.MailboxItem{
+		Channel:        item.Channel,
+		ChatID:         item.ChatID,
+		SenderID:       item.SenderID,
+		SenderName:     item.SenderName,
+		Kind:           item.Kind,
+		CorrelationID:  item.CorrelationID,
+		IdempotencyKey: item.ID,
+		Priority:       item.Priority,
+		Content:        item.Content,
+		Status:         common.MailboxStatusPending,
+		DeliverAfter:   nowMS,
+	})
+	if err != nil {
+		log.WithError(err).WithFields(log.Fields{
+			"channel": item.Channel, "chat_id": item.ChatID,
+		}).Warn("structured delivery: EnqueueMailbox failed; continuing in-memory delivery")
+		return
+	}
+	item.mailboxID = id
+}
+
+func (a *Agent) ackMailboxIDs(ids ...int64) {
+	var valid []int64
+	for _, id := range ids {
+		if id > 0 {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return
+	}
+	mb := a.mailboxStore()
+	if mb == nil {
+		return
+	}
+	if err := mb.AckMailbox(valid, time.Now().UnixMilli()); err != nil {
+		log.WithError(err).WithField("count", len(valid)).Warn("structured delivery: AckMailbox failed")
+	}
+}
+
+func (a *Agent) enqueueIfSessionBusy(sessionKey string, item *StructuredQueueItem) bool {
+	if st, ok := a.bgSessionStates.Load(sessionKey); ok {
+		if ss, ok := st.(*bgSessionState); ok && ss != nil {
+			ss.deliveryMu.Lock()
+			busy := ss.busy.Load()
+			if busy {
+				a.structuredQueue(sessionKey).Push(item)
+				select {
+				case ss.notifyCh <- struct{}{}:
+				default:
+				}
+			}
+			ss.deliveryMu.Unlock()
+			return busy
+		}
+	}
+	return false
+}
+
+func (a *Agent) markSessionIdleAndDrainQueue(ss *bgSessionState, sessionKey string, flush bool) {
+	if ss == nil {
+		return
+	}
+	ss.deliveryMu.Lock()
+	ss.busy.Store(false)
+	hasQueued := a.peekStructuredQueueLen(sessionKey) > 0
+	ss.deliveryMu.Unlock()
+	if flush && hasQueued {
+		a.flushStructuredQueueAsUserMessage(sessionKey)
+	}
+}
+
+func (a *Agent) recoverPendingMailbox() error {
+	mb := a.mailboxStore()
+	if mb == nil {
+		return nil
+	}
+	dests, err := mb.ListPendingMailboxDestinations()
+	if err != nil {
+		return fmt.Errorf("list pending mailbox destinations: %w", err)
+	}
+	if len(dests) == 0 {
+		return nil
+	}
+	nowMS := time.Now().UnixMilli()
+	var errs []error
+	for _, dest := range dests {
+		if dest.Channel == "" || dest.ChatID == "" {
+			continue
+		}
+		rows, err := mb.ClaimReadyMailbox(dest.Channel, dest.ChatID, nowMS, 64)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("claim mailbox for %s:%s: %w", dest.Channel, dest.ChatID, err))
+			continue
+		}
+		for _, row := range rows {
+			item := &StructuredQueueItem{
+				ID:            row.IdempotencyKey,
+				Channel:       row.Channel,
+				ChatID:        row.ChatID,
+				SenderID:      row.SenderID,
+				SenderName:    row.SenderName,
+				Content:       row.Content,
+				Kind:          row.Kind,
+				CorrelationID: row.CorrelationID,
+				Priority:      row.Priority,
+				EnqueuedAt:    time.UnixMilli(row.CreatedAt),
+				mailboxID:     row.ID,
+			}
+			if !a.DeliverStructuredMessage(item) {
+				log.WithFields(log.Fields{
+					"mailbox_id": row.ID, "channel": row.Channel, "chat_id": row.ChatID,
+				}).Warn("recoverPendingMailbox: delivery returned false")
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // StructuredQueueLen 返回某会话待注入的结构化消息数量（诊断/测试）。
 func (a *Agent) StructuredQueueLen(channelName, chatID string) int {
 	v, ok := a.structuredQueues.Load(qualifyChatID(channelName, chatID))
@@ -200,20 +353,16 @@ func (a *Agent) DeliverStructuredMessage(item *StructuredQueueItem) bool {
 	if item == nil || item.Channel == "" || item.ChatID == "" {
 		return false
 	}
+	if item.CorrelationID != "" {
+		tools.NotifyCorrelationReply(item.CorrelationID, item.Content)
+	}
+	a.enqueueDurableMailbox(item)
 	if a.deliverStructuredToInteractiveSession(item, nil) {
 		return true
 	}
 	key := qualifyChatID(item.Channel, item.ChatID)
-	if st, ok := a.bgSessionStates.Load(key); ok {
-		if ss, ok := st.(*bgSessionState); ok && ss.busy.Load() {
-			a.structuredQueue(key).Push(item)
-			// best-effort 唤醒空闲等待中的 worker（busy 时由 Run 的 drain 消费）。
-			select {
-			case ss.notifyCh <- struct{}{}:
-			default:
-			}
-			return true
-		}
+	if a.enqueueIfSessionBusy(key, item) {
+		return true
 	}
 	metadata := map[string]string{
 		"structured_kind":     item.Kind,
@@ -226,6 +375,7 @@ func (a *Agent) DeliverStructuredMessage(item *StructuredQueueItem) bool {
 	// 结构化行已经在会话库中（调用方通过 persist 先落库）——空 content +
 	// structured_delivery 让 processMessage 跳过再次落 user 行。
 	a.injectInboundWithMetadata(item.Channel, item.ChatID, item.SenderID, "", metadata)
+	a.ackMailboxIDs(item.mailboxID)
 	return true
 }
 
@@ -243,19 +393,16 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 	if item == nil || item.Channel == "" || item.ChatID == "" {
 		return false
 	}
+	if item.CorrelationID != "" {
+		tools.NotifyCorrelationReply(item.CorrelationID, item.Content)
+	}
+	a.enqueueDurableMailbox(item)
 	if a.deliverStructuredToInteractiveSession(item, persist) {
 		return true
 	}
 	key := qualifyChatID(item.Channel, item.ChatID)
-	if st, ok := a.bgSessionStates.Load(key); ok {
-		if ss, ok := st.(*bgSessionState); ok && ss != nil && ss.busy.Load() {
-			a.structuredQueue(key).Push(item)
-			select {
-			case ss.notifyCh <- struct{}{}:
-			default:
-			}
-			return true
-		}
+	if a.enqueueIfSessionBusy(key, item) {
+		return true
 	}
 
 	content := item.Content // 仅在落库失败/未提供 persist 时内联
@@ -277,6 +424,7 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 		metadata["correlation_id"] = item.CorrelationID
 	}
 	a.injectInboundWithMetadata(item.Channel, item.ChatID, item.SenderID, content, metadata)
+	a.ackMailboxIDs(item.mailboxID)
 	return true
 }
 
@@ -316,6 +464,7 @@ func (a *Agent) deliverStructuredToInteractiveSession(item *StructuredQueueItem,
 				}).Warn("structured receipt: persist failed for a missing sub-agent session")
 			}
 		}
+		a.ackMailboxIDs(item.mailboxID)
 		log.WithFields(log.Fields{
 			"session_key": key,
 			"kind":        item.Kind,
@@ -358,7 +507,9 @@ func (a *Agent) deliverStructuredToInteractiveSession(item *StructuredQueueItem,
 			log.WithError(err).WithFields(log.Fields{
 				"session_key": key, "kind": item.Kind,
 			}).Warn("structured receipt: delivery to the sub-agent session failed")
+			return
 		}
+		a.ackMailboxIDs(item.mailboxID)
 	}()
 	return true
 }
@@ -480,6 +631,7 @@ func (a *Agent) flushStructuredQueueAsUserMessage(sessionKey string) int {
 	}
 	var parts []string
 	var first *StructuredQueueItem
+	var ackIDs []int64
 	n := 0
 	for {
 		item := q.Pop()
@@ -487,6 +639,9 @@ func (a *Agent) flushStructuredQueueAsUserMessage(sessionKey string) int {
 			break
 		}
 		n++
+		if item.mailboxID > 0 {
+			ackIDs = append(ackIDs, item.mailboxID)
+		}
 		if first == nil {
 			first = item
 		}
@@ -495,6 +650,7 @@ func (a *Agent) flushStructuredQueueAsUserMessage(sessionKey string) int {
 		}
 	}
 	if first == nil || len(parts) == 0 {
+		a.ackMailboxIDs(ackIDs...)
 		return n
 	}
 	content := strings.Join(parts, "\n\n---\n\n")
@@ -503,6 +659,7 @@ func (a *Agent) flushStructuredQueueAsUserMessage(sessionKey string) int {
 		"count": n, "correlation_id": first.CorrelationID,
 	}).Info("flushing queued structured messages as a user message (session went idle before drain)")
 	a.injectInboundWithMetadata(first.Channel, first.ChatID, first.SenderID, content, nil)
+	a.ackMailboxIDs(ackIDs...)
 	return n
 }
 
@@ -515,10 +672,14 @@ func (a *Agent) drainStructuredQueue(sessionKey string) []tools.BgNotification {
 	}
 	q := v.(*StructuredQueue)
 	var out []tools.BgNotification
+	var ackIDs []int64
 	for {
 		item := q.Pop()
 		if item == nil {
 			break
+		}
+		if item.mailboxID > 0 {
+			ackIDs = append(ackIDs, item.mailboxID)
 		}
 		out = append(out, &tools.StructuredNotice{
 			Key:           sessionKey,
@@ -529,5 +690,6 @@ func (a *Agent) drainStructuredQueue(sessionKey string) []tools.BgNotification {
 			Priority:      item.Priority,
 		})
 	}
+	a.ackMailboxIDs(ackIDs...)
 	return out
 }

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -24,7 +25,7 @@ func TestGroupService_CreateListMembers(t *testing.T) {
 		t.Fatalf("member_count = %d, want 3", g.MemberCount)
 	}
 
-	if _, err := svc.CreateGroup(ctx, "grp_test_1", "dup", "web-1", nil); err != ErrGroupExists {
+	if _, err := svc.CreateGroup(ctx, "grp_test_1", "dup", "web-1", nil); !errors.Is(err, ErrGroupExists) {
 		t.Fatalf("duplicate create error = %v, want ErrGroupExists", err)
 	}
 
@@ -73,7 +74,7 @@ func TestGroupService_CreateListMembers(t *testing.T) {
 	if ok, _ := svc.IsAliveMember(ctx, "grp_test_1", "agent:libu/main"); ok {
 		t.Fatalf("libu should not be a member")
 	}
-	if _, err := svc.ListMembers(ctx, "grp_missing"); err != ErrGroupNotFound {
+	if _, err := svc.ListMembers(ctx, "grp_missing"); !errors.Is(err, ErrGroupNotFound) {
 		t.Fatalf("missing group error = %v", err)
 	}
 }

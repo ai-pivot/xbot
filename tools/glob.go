@@ -159,7 +159,7 @@ func (t *GlobTool) executeInSandbox(ctx *ToolContext, pattern, path string) (*To
 		if output == "" {
 			return NewResultWithTips("No files matched the pattern.", "检查 glob 模式语法，或尝试更宽泛的匹配（如 **/*.go）。"), nil
 		}
-		return nil, fmt.Errorf("sandbox glob failed: %v, output: %s", err, output)
+		return nil, fmt.Errorf("sandbox glob failed: %w, output: %s", err, output)
 	}
 
 	if output == "" {

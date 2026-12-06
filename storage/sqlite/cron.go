@@ -96,7 +96,7 @@ func (s *CronService) ListJobsBySender(senderID string) ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -132,7 +132,7 @@ func (s *CronService) ListJobs() ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs by user_id: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -165,7 +165,7 @@ func (s *CronService) ListJobsByChannelChatID(channel, chatID string) ([]*CronJo
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs by channel/chat: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -205,7 +205,7 @@ func (s *CronService) ListAllJobs() ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query all cron jobs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {

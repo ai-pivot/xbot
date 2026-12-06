@@ -273,7 +273,9 @@ func (t *ConfigTool) modelAction(ctx *ToolContext, p configParams) (*ToolResult,
 		}
 		// Notify TUI to refresh status bar
 		if ctx.TUIControl != nil {
-			ctx.TUIControl("reload_settings", map[string]string{"key": "llm_model"})
+			if _, tuiErr := ctx.TUIControl("reload_settings", map[string]string{"key": "llm_model"}); tuiErr != nil {
+				log.WithError(tuiErr).Debug("config: TUI reload_settings notification failed (non-fatal)")
+			}
 		}
 		return NewResult(fmt.Sprintf("Switched session model to %s (sub: %s)", p.Model, p.SubID)), nil
 

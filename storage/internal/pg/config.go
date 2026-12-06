@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"xbot/event"
+	log "xbot/logger"
 	"xbot/storage/sqlite"
 )
 
@@ -56,11 +58,13 @@ func (s *configStore) ListSubscriptions(senderID string) ([]*sqlite.LLMSubscript
 			return nil, err
 		}
 		if cachedModelsStr.Valid && cachedModelsStr.String != "" {
-			json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels)
+			if err := json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels); err != nil {
+				log.WithError(err).WithField("sub_id", sub.ID).Warn("Failed to parse cached_models JSON")
+			}
 		}
 		result = append(result, sub)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *configStore) GetSubscription(id string) (*sqlite.LLMSubscription, error) {
@@ -76,7 +80,7 @@ func (s *configStore) GetSubscription(id string) (*sqlite.LLMSubscription, error
 		&sub.BaseURL, &sub.APIKey, &sub.Model, &sub.MaxContext,
 		&sub.MaxOutputTokens, &sub.ThinkingMode, &cachedModelsStr,
 		&sub.APIType, &sub.Enabled, &sub.CreatedAt, &sub.UpdatedAt)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -87,7 +91,9 @@ func (s *configStore) GetSubscription(id string) (*sqlite.LLMSubscription, error
 	// the NOT NULL column rejects (23502) the moment the caller writes the row
 	// back (see UpdateSubscription).
 	if cachedModelsStr.Valid && cachedModelsStr.String != "" {
-		json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels)
+		if err := json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels); err != nil {
+			log.WithError(err).WithField("sub_id", sub.ID).Warn("Failed to parse cached_models JSON")
+		}
 	}
 	return sub, nil
 }
@@ -107,13 +113,18 @@ func (s *configStore) GetDefaultSubscription(senderID string) (*sqlite.LLMSubscr
 		&sub.BaseURL, &sub.APIKey, &sub.Model, &sub.MaxContext,
 		&sub.MaxOutputTokens, &sub.ThinkingMode, &cachedModelsStr,
 		&sub.APIType, &sub.Enabled, &sub.CreatedAt, &sub.UpdatedAt)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if cachedModelsStr.Valid && cachedModelsStr.String != "" {
-		json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels)
+	if err != nil {
+		return nil, err
 	}
-	return sub, err
+	if cachedModelsStr.Valid && cachedModelsStr.String != "" {
+		if err := json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels); err != nil {
+			log.WithError(err).WithField("sub_id", sub.ID).Warn("Failed to parse cached_models JSON")
+		}
+	}
+	return sub, nil
 }
 
 func (s *configStore) AddSubscription(sub *sqlite.LLMSubscription) error {
@@ -164,7 +175,7 @@ func (s *configStore) SetDefaultSubscription(id string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var senderID string
 	if err := tx.QueryRow(ctx, `SELECT sender_id FROM user_llm_subscriptions WHERE id = $1`, id).Scan(&senderID); err != nil {
 		return err
@@ -198,7 +209,7 @@ func (s *configStore) GetUserProfile(senderID string) (string, string, error) {
 	var name, profile string
 	err := s.pool.QueryRow(ctx,
 		`SELECT name, profile FROM user_profiles WHERE sender_id = $1`, senderID).Scan(&name, &profile)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
 	return name, profile, err
@@ -230,7 +241,7 @@ func (s *configStore) GetUserSettings(channel, senderID string) (map[string]stri
 		}
 		result[k] = v
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *configStore) SetUserSetting(channel, senderID, key, value string) error {
@@ -259,7 +270,7 @@ func (s *configStore) RecordUsage(senderID, model string, inputTokens, outputTok
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx,
 		`INSERT INTO user_token_usage (sender_id, input_tokens, output_tokens, total_tokens, cached_tokens, conversation_count, llm_call_count)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -302,7 +313,7 @@ func (s *configStore) GetUsage(senderID string) (*sqlite.UserTokenUsage, error) 
 		 FROM user_token_usage WHERE sender_id = $1`, senderID).Scan(
 		&u.SenderID, &u.InputTokens, &u.OutputTokens, &u.TotalTokens,
 		&u.CachedTokens, &u.ConversationCount, &u.LLMCallCount)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return &sqlite.UserTokenUsage{SenderID: senderID}, nil
 	}
 	return u, err
@@ -328,7 +339,7 @@ func (s *configStore) GetAllUsage() ([]sqlite.UserTokenUsage, error) {
 		}
 		result = append(result, u)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 func (s *configStore) GetDailyUsage(senderID string, days int) ([]sqlite.DailyTokenUsage, error) {
 	ctx := context.Background()
@@ -352,7 +363,7 @@ func (s *configStore) GetDailyUsage(senderID string, days int) ([]sqlite.DailyTo
 		}
 		result = append(result, d)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // ── Cron ──
@@ -385,7 +396,7 @@ func (s *configStore) GetCronJob(id string) (*sqlite.CronJob, error) {
 		&job.ID, &job.Message, &job.Channel, &job.ChatID, &job.SenderID,
 		&job.CronExpr, &job.EverySeconds, &job.DelaySeconds, &job.At,
 		&job.NextRun, &job.LastTrigger, &job.OneShot)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return job, err
@@ -447,7 +458,7 @@ func scanCronJobs(rows pgxRows) ([]*sqlite.CronJob, error) {
 		}
 		result = append(result, job)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // ── Triggers ──
@@ -478,7 +489,7 @@ func (s *configStore) GetTrigger(id string) (*event.Trigger, error) {
 		 FROM event_triggers WHERE id = $1`, id).Scan(
 		&t.ID, &t.Name, &t.EventType, &t.Channel, &t.ChatID,
 		&t.SenderID, &t.MessageTpl, &t.Secret, &t.Enabled, &t.OneShot, &t.FireCount)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return t, err
@@ -533,7 +544,7 @@ func scanTriggers(rows pgxRows) ([]*event.Trigger, error) {
 		}
 		result = append(result, t)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // ── Sharing ──
@@ -578,7 +589,7 @@ func (s *configStore) GetSharedArtifact(token string) (*sqlite.SharedArtifact, e
 		 FROM shared_artifacts
 		 WHERE token = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
 		token).Scan(&a.Token, &a.PluginID, &a.ContentType, &a.Payload, &a.Title, &a.CreatedAt, &a.CreatedBy)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return a, err
@@ -611,7 +622,7 @@ func (s *configStore) ListSharedArtifactsByCreator(createdBy int64) ([]sqlite.Sh
 		}
 		result = append(result, a)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // ── Web UI authentication (web_users) ──
@@ -663,7 +674,7 @@ func (s *configStore) ListWebUsers() ([]WebUserInfo, error) {
 	if users == nil {
 		users = []WebUserInfo{}
 	}
-	return users, nil
+	return users, rows.Err()
 }
 
 func (s *configStore) DeleteWebUser(username string) error {
@@ -696,7 +707,7 @@ func (s *configStore) GetModel(subID, model string) (*sqlite.SubscriptionModel, 
 		 FROM subscription_models WHERE subscription_id = $1 AND model = $2`, subID, model).Scan(
 		&m.ID, &m.SubscriptionID, &m.Model, &m.MaxContext, &m.MaxOutputTokens,
 		&m.ThinkingMode, &m.APIType, &m.Enabled, &m.Vision, &m.VisionDetail)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return m, err
@@ -719,7 +730,7 @@ func (s *configStore) GetModels(subID string) ([]*sqlite.SubscriptionModel, erro
 		}
 		result = append(result, m)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 func (s *configStore) EnsureModel(subID, model string) error {
 	ctx := context.Background()
@@ -743,7 +754,7 @@ func (s *configStore) GetUserDefaultModel(senderID string) (*sqlite.UserDefaultM
 	err := s.pool.QueryRow(ctx,
 		`SELECT sender_id, subscription_id, model FROM user_default_model WHERE sender_id = $1`, senderID).Scan(
 		&m.SenderID, &m.SubscriptionID, &m.Model)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return m, err
@@ -779,11 +790,13 @@ func (s *configStore) ListAllSubscriptions() ([]*sqlite.LLMSubscription, error) 
 			return nil, err
 		}
 		if cachedModelsStr.Valid && cachedModelsStr.String != "" {
-			json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels)
+			if err := json.Unmarshal([]byte(cachedModelsStr.String), &sub.CachedModels); err != nil {
+				log.WithError(err).WithField("sub_id", sub.ID).Warn("Failed to parse cached_models JSON")
+			}
 		}
 		result = append(result, sub)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *configStore) GetDefault(senderID string) (*sqlite.LLMSubscription, error) {

@@ -148,11 +148,15 @@ func (s *NoneSandbox) Exec(ctx context.Context, spec ExecSpec) (*ExecResult, err
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		io.Copy(stdoutBuf, stdoutPipe)
+		if _, err := io.Copy(stdoutBuf, stdoutPipe); err != nil {
+			log.WithError(err).Debug("sandbox: stdout capture incomplete")
+		}
 	}()
 	go func() {
 		defer wg.Done()
-		io.Copy(stderrBuf, stderrPipe)
+		if _, err := io.Copy(stderrBuf, stderrPipe); err != nil {
+			log.WithError(err).Debug("sandbox: stderr capture incomplete")
+		}
 	}()
 
 	// Explicit cancellation watcher: kill the whole process group on context
@@ -223,8 +227,12 @@ func waitForPipeCapture(wg *sync.WaitGroup, stdoutPipe, stderrPipe io.Closer) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	stdoutPipe.Close()
-	stderrPipe.Close()
+	if err := stdoutPipe.Close(); err != nil {
+		log.WithError(err).Debug("sandbox: force-close stdout pipe failed")
+	}
+	if err := stderrPipe.Close(); err != nil {
+		log.WithError(err).Debug("sandbox: force-close stderr pipe failed")
+	}
 	select {
 	case <-done:
 	case <-time.After(200 * time.Millisecond):
@@ -260,8 +268,12 @@ func (s *NoneSandbox) execKeepAlive(ctx context.Context, cmd *exec.Cmd, timeout 
 			return
 		}
 		pipesClosed = true
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		if err := stdoutPipe.Close(); err != nil {
+			log.WithError(err).Debug("sandbox: close stdout pipe failed")
+		}
+		if err := stderrPipe.Close(); err != nil {
+			log.WithError(err).Debug("sandbox: close stderr pipe failed")
+		}
 	}
 
 	capture := func(dst *cappedBuffer, r io.Reader) {
@@ -467,7 +479,7 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if err != nil {
 		return fmt.Errorf("download request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
@@ -481,7 +493,12 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if err != nil {
 		return fmt.Errorf("create file: %w", err)
 	}
-	defer f.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
 	written, err := io.Copy(f, io.LimitReader(resp.Body, maxNoneDownloadSize))
 	if err != nil {
@@ -490,6 +507,11 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if written >= maxNoneDownloadSize {
 		return fmt.Errorf("downloaded file exceeds maximum size (%d bytes)", maxNoneDownloadSize)
 	}
+	if err := f.Close(); err != nil {
+		closed = true
+		return fmt.Errorf("close file: %w", err)
+	}
+	closed = true
 
 	log.WithFields(log.Fields{"url": url, "output_path": outputPath, "size": written}).Info("File downloaded (none sandbox)")
 	return nil
@@ -612,12 +634,18 @@ func setupPipes(cmd *exec.Cmd) (stdoutPipe, stderrPipe io.ReadCloser, err error)
 	}
 	stderrPipe, err = cmd.StderrPipe()
 	if err != nil {
-		stdoutPipe.Close()
+		if closeErr := stdoutPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stdout pipe failed")
+		}
 		return nil, nil, fmt.Errorf("stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		if closeErr := stdoutPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stdout pipe failed")
+		}
+		if closeErr := stderrPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stderr pipe failed")
+		}
 		// os/exec reports a failed chdir as "fork/exec <shell>: <err>", hiding
 		// the working directory. Keep the cwd in the message so the agent knows
 		// the real cause (issue #457). cmdbuilder.Build pre-validates Dir; this

@@ -78,7 +78,9 @@ func TestCardSessionBuildJSON_WithHeader(t *testing.T) {
 	}
 
 	var card map[string]any
-	json.Unmarshal(data, &card)
+	if err := json.Unmarshal(data, &card); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
 
 	header, ok := card["header"].(map[string]any)
 	if !ok {
@@ -366,7 +368,9 @@ func TestContainerNesting(t *testing.T) {
 		s.RegisterContainer(child)
 	}
 	s.RegisterContainer(cs)
-	s.AddElement("", cs)
+	if err := s.AddElement("", cs); err != nil {
+		t.Fatalf("AddElement failed: %v", err)
+	}
 
 	// Add markdown to first column
 	md := BuildMarkdown("## Column 1", nil)
@@ -402,7 +406,9 @@ func TestContainerNesting(t *testing.T) {
 	}
 
 	var card map[string]any
-	json.Unmarshal(data, &card)
+	if err := json.Unmarshal(data, &card); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
 
 	body := card["body"].(map[string]any)
 	elements := body["elements"].([]any)
@@ -637,7 +643,9 @@ func TestCardSendTool(t *testing.T) {
 	// Add an element
 	md := BuildMarkdown("test", nil)
 	md.ID = "test_md"
-	s.AddElement("", md)
+	if err := s.AddElement("", md); err != nil {
+		t.Fatalf("AddElement failed: %v", err)
+	}
 
 	var sentContent string
 	s.SendFunc = func(ch, chatID, content string, _ ...map[string]string) error {
@@ -687,7 +695,9 @@ func TestCardSendTool_WaitResponse(t *testing.T) {
 	s := b.CreateSession("test", "chat1", nil)
 	md := BuildMarkdown("test", nil)
 	md.ID = "test_md"
-	s.AddElement("", md)
+	if err := s.AddElement("", md); err != nil {
+		t.Fatalf("AddElement failed: %v", err)
+	}
 	s.SendFunc = func(ch, chatID, content string, _ ...map[string]string) error { return nil }
 
 	tool := &CardSendTool{builder: b}
@@ -720,7 +730,9 @@ func TestCardPreviewTool(t *testing.T) {
 
 	md := BuildMarkdown("hello", nil)
 	md.ID = "md1"
-	s.AddElement("", md)
+	if err := s.AddElement("", md); err != nil {
+		t.Fatalf("AddElement failed: %v", err)
+	}
 
 	tool := &CardPreviewTool{builder: b}
 	ctx := &ToolContext{}

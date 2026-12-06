@@ -65,7 +65,7 @@ func (s *UserTokenUsageService) addCachedTokensColumn(conn *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	hasCached := false
 	for rows.Next() {
 		var cid int
@@ -79,6 +79,12 @@ func (s *UserTokenUsageService) addCachedTokensColumn(conn *sql.DB) error {
 		if name == "cached_tokens" {
 			hasCached = true
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
 	}
 	if !hasCached {
 		_, err := conn.Exec("ALTER TABLE user_token_usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
@@ -102,7 +108,7 @@ func (s *UserTokenUsageService) RecordUsage(conn *sql.DB, senderID, model string
 	if err != nil {
 		return fmt.Errorf("begin tx for token usage: %w", err)
 	}
-	defer tx.Rollback() //nolint:errcheck
+	defer func() { _ = tx.Rollback() }()
 
 	// Cumulative per-user usage
 	_, err = tx.Exec(`
@@ -169,7 +175,7 @@ func (s *UserTokenUsageService) GetAllUsage() ([]UserTokenUsage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get all user token usage: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []UserTokenUsage
 	for rows.Next() {
@@ -202,7 +208,7 @@ func (s *UserTokenUsageService) GetDailyUsage(senderID string, days int) ([]Dail
 	if err != nil {
 		return nil, fmt.Errorf("get daily token usage: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []DailyTokenUsage
 	for rows.Next() {
@@ -240,7 +246,7 @@ func (s *UserTokenUsageService) GetDailyUsageSummary(senderID string, days int) 
 	if err != nil {
 		return nil, fmt.Errorf("get daily usage summary: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []DailyTokenUsage
 	for rows.Next() {

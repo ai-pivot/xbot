@@ -143,7 +143,7 @@ export class SSEConnectionImpl implements WSConnection {
     ) this.restartSource()
   }
 
-  async send(msg: WSClientMessage): Promise<SendMessageResponse | void> {
+  async send(msg: WSClientMessage): Promise<SendMessageResponse | undefined> {
     switch (msg.type) {
       case 'message':
         return this.sendMessageWithRetry(msg)
@@ -979,7 +979,7 @@ export class MultiSSEManager implements WSConnection {
     }
   }
 
-  async send(msg: WSClientMessage): Promise<SendMessageResponse | void> {
+  async send(msg: WSClientMessage): Promise<SendMessageResponse | undefined> {
     return this.primary.send(msg)
   }
 

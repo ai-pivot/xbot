@@ -504,8 +504,7 @@ export function SubFormModal(props: {
 
 export function ActionSheet(props: { title: string; onClose: () => void; items: Array<{ icon: string; label: string; danger?: boolean; onClick: () => void }> }) {
   const { t } = useI18n()
-  const es = useState(false)
-  const shown = es[0], setShown = es[1]
+  const [shown, setShown] = useState(false)
   const isMobile = useIsMobile()
   useEffect(function() {
     const frame = requestAnimationFrame(function() { setShown(true) })

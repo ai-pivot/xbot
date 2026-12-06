@@ -69,7 +69,7 @@ func TestSessionDBLookupIndexesFreshAndIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSessionDB reopen: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	assertSessionDBLookupIndexes(t, db2, "reopen #2 (idempotency)")
 	assertSingleSchemaVersion(t, db2, "reopen #2 (idempotency)")
 }
@@ -86,13 +86,13 @@ func TestSessionDBLookupIndexesBackfilledOnExistingDB(t *testing.T) {
 	if _, err := db.Conn().Exec(
 		"INSERT INTO session_messages (tenant_id, role, content) VALUES (7, 'user', 'legacy row')",
 	); err != nil {
-		db.Close()
+		_ = db.Close()
 		t.Fatalf("seed legacy row: %v", err)
 	}
 	// 退化成 v5 形态：三条索引不存在（模拟升级前的会话库）。
 	for _, name := range sessionDBLookupIndexNames {
 		if _, err := db.Conn().Exec("DROP INDEX IF EXISTS " + name); err != nil {
-			db.Close()
+			_ = db.Close()
 			t.Fatalf("drop %s: %v", name, err)
 		}
 	}
@@ -100,7 +100,7 @@ func TestSessionDBLookupIndexesBackfilledOnExistingDB(t *testing.T) {
 	present := sessionMessagesIndexNames(t, db.Conn())
 	for _, name := range sessionDBLookupIndexNames {
 		if present[name] {
-			db.Close()
+			_ = db.Close()
 			t.Fatalf("fixture must not have %s before reopen", name)
 		}
 	}
@@ -112,7 +112,7 @@ func TestSessionDBLookupIndexesBackfilledOnExistingDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSessionDB on legacy session db: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	assertSessionDBLookupIndexes(t, db2, "legacy backfill on open")
 	var content string
 	if err := db2.Conn().QueryRow(

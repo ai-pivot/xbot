@@ -82,7 +82,7 @@ func cleanPATH() error {
 	currentPath := os.Getenv("PATH")
 	// Also check the persistent user env var
 	cmd := exec.Command("powershell", "-Command",
-		fmt.Sprintf("[Environment]::GetEnvironmentVariable('Path', 'User')"))
+		"[Environment]::GetEnvironmentVariable('Path', 'User')")
 	output, err := cmd.Output()
 	if err != nil {
 		fmt.Println("  Could not read user PATH, skipping.")

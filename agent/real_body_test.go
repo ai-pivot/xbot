@@ -82,9 +82,15 @@ func TestRealBodyDiff926(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		f := w.(http.Flusher)
-		fmt.Fprint(w, "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
-		fmt.Fprint(w, "data: {\"id\":\"x\",\"choices\":[],\"usage\":{\"prompt_tokens\":596265,\"completion_tokens\":573}}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"); err != nil {
+			t.Errorf("write SSE chunk 1: %v", err)
+		}
+		if _, err := fmt.Fprint(w, "data: {\"id\":\"x\",\"choices\":[],\"usage\":{\"prompt_tokens\":596265,\"completion_tokens\":573}}\n\n"); err != nil {
+			t.Errorf("write SSE chunk 2: %v", err)
+		}
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			t.Errorf("write SSE done: %v", err)
+		}
 		f.Flush()
 	}))
 	defer srv.Close()

@@ -321,15 +321,15 @@ func openRawConn(path string, maxIdleConns int, maxIdleTime time.Duration) (*sql
 	}
 	if path == ":memory:" {
 		if _, err := conn.Exec("PRAGMA journal_mode=WAL"); err != nil {
-			conn.Close()
+			_ = conn.Close()
 			return nil, fmt.Errorf("set WAL mode: %w", err)
 		}
 		if _, err := conn.Exec("PRAGMA busy_timeout=10000"); err != nil {
-			conn.Close()
+			_ = conn.Close()
 			return nil, fmt.Errorf("set busy_timeout: %w", err)
 		}
 		if _, err := conn.Exec("PRAGMA foreign_keys=ON"); err != nil {
-			conn.Close()
+			_ = conn.Close()
 			return nil, fmt.Errorf("enable foreign keys: %w", err)
 		}
 	}
@@ -631,7 +631,7 @@ func (db *DB) CopyTenantDataFromMainDB(mainDBPath string, tenantID int64) error 
 	if err != nil {
 		return fmt.Errorf("pin session db connection: %w", err)
 	}
-	defer pinned.Close()
+	defer func() { _ = pinned.Close() }()
 
 	// ATTACH the main DB (copy source). Quote-escape: single quotes doubled
 	// (SQL string literal).
@@ -650,7 +650,7 @@ func (db *DB) CopyTenantDataFromMainDB(mainDBPath string, tenantID int64) error 
 	if err != nil {
 		return fmt.Errorf("begin migration tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Idempotent: clear the target first (interrupted migration re-run =
 	// re-clear + re-copy, same result).

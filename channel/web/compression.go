@@ -10,6 +10,7 @@ import (
 
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
+	log "xbot/logger"
 )
 
 // ── Compression middleware ──────────────────────────────────────────────────
@@ -90,7 +91,9 @@ func (w *compressResponseWriter) Flush() {
 		// For SSE: flush the compressor then the underlying writer.
 		// zstd/gzip Flush writes compressed data to the underlying writer.
 		if f, ok := w.encoder.(interface{ Flush() error }); ok {
-			f.Flush()
+			if err := f.Flush(); err != nil {
+				log.WithError(err).Debug("Compression encoder flush failed")
+			}
 		}
 	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
@@ -165,7 +168,9 @@ func (w *compressResponseWriter) acceptEncoding() string {
 // close releases the encoder back to the pool
 func (w *compressResponseWriter) close() {
 	if w.encoder != nil {
-		w.encoder.Close()
+		if err := w.encoder.Close(); err != nil {
+			log.WithError(err).Debug("Compression encoder close failed")
+		}
 		switch e := w.encoder.(type) {
 		case *zstd.Encoder:
 			zstdEncoderPool.Put(e)

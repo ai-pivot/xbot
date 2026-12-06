@@ -74,7 +74,7 @@ func (s *TriggerService) ListByEventType(eventType string) ([]*event.Trigger, er
 	if err != nil {
 		return nil, fmt.Errorf("query event triggers by type: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanTriggers(rows)
 }
 
@@ -88,7 +88,7 @@ func (s *TriggerService) ListBySender(senderID string) ([]*event.Trigger, error)
 	if err != nil {
 		return nil, fmt.Errorf("query event triggers by sender: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanTriggers(rows)
 }
 

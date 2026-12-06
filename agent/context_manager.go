@@ -164,7 +164,7 @@ func NewContextManager(cfg *ContextManagerConfig) ContextManager {
 // resolveContextMode determines the context mode from Config.
 func resolveContextMode(cfg Config) ContextMode {
 	if cfg.ContextMode != "" {
-		m := ContextMode(cfg.ContextMode)
+		m := cfg.ContextMode
 		if m == "auto" {
 			return ContextModePhase1
 		}

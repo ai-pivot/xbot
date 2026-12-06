@@ -12,7 +12,7 @@ func openTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("Open test DB: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -86,9 +86,15 @@ func TestDailyTokenUsage_MultiModel(t *testing.T) {
 	conn := db.Conn()
 
 	// Record usage for two models
-	svc.RecordUsage(conn, "user-multi", "gpt-4", 1000, 500, 200, 1, 2)
-	svc.RecordUsage(conn, "user-multi", "claude-4", 2000, 800, 600, 1, 3)
-	svc.RecordUsage(conn, "user-multi", "gpt-4", 500, 200, 100, 1, 1)
+	if err := svc.RecordUsage(conn, "user-multi", "gpt-4", 1000, 500, 200, 1, 2); err != nil {
+		t.Fatalf("RecordUsage gpt-4 #1: %v", err)
+	}
+	if err := svc.RecordUsage(conn, "user-multi", "claude-4", 2000, 800, 600, 1, 3); err != nil {
+		t.Fatalf("RecordUsage claude-4: %v", err)
+	}
+	if err := svc.RecordUsage(conn, "user-multi", "gpt-4", 500, 200, 100, 1, 1); err != nil {
+		t.Fatalf("RecordUsage gpt-4 #2: %v", err)
+	}
 
 	// Daily should have 2 records (one per model)
 	daily, err := svc.GetDailyUsage("user-multi", 1)

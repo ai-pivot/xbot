@@ -55,7 +55,7 @@ func TestCompactionAnchor_LegacyUTCBareSpansZonedMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	tenantSvc := sqlite.NewTenantService(db)
 	sessionSvc := sqlite.NewSessionService(db)
 	tenantID, err := tenantSvc.GetOrCreateTenantID("test", "chat-tz-funnel")
@@ -127,7 +127,7 @@ func TestCompactionAnchor_SpansFromDBDontDependOnHostTZ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	tenantSvc := sqlite.NewTenantService(db)
 	sessionSvc := sqlite.NewSessionService(db)
 	tenantID, err := tenantSvc.GetOrCreateTenantID("test", "chat-tz-invariant")

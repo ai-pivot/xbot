@@ -83,7 +83,9 @@ func (m *cliModel) loadPendingAskUser(chatID string) *PendingAskUser {
 	var pu PendingAskUser
 	if err := json.Unmarshal(data, &pu); err != nil {
 		log.WithError(err).WithField("chat_id", chatID).Warn("Failed to unmarshal pending ask_user, removing corrupt file")
-		os.Remove(path)
+		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
+			log.WithError(rmErr).WithField("chat_id", chatID).Warn("Failed to remove corrupt pending ask_user file")
+		}
 		return nil
 	}
 	return &pu

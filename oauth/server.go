@@ -200,14 +200,16 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 // handleHealth returns health status.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	if err := json.NewEncoder(w).Encode(map[string]any{
 		"status": "ok",
-	})
+	}); err != nil {
+		log.WithError(err).Debug("Failed to write OAuth health response")
+	}
 }
 
 func (s *Server) renderSuccess(w http.ResponseWriter, provider string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, `<!DOCTYPE html>
+	if _, err := fmt.Fprint(w, `<!DOCTYPE html>
 <html><head><title>授权成功</title>
 <style>body{font-family:sans-serif;max-width:500px;margin:50px auto;padding:20px;text-align:center}
 .success{color:#10b981;font-size:48px;margin-bottom:20px}
@@ -218,7 +220,9 @@ func (s *Server) renderSuccess(w http.ResponseWriter, provider string) {
 <h2>授权成功</h2>
 <p>您已成功授权 `+html.EscapeString(provider)+`。</p>
 <p>现在可以关闭此窗口并返回对话。</p>
-</div></body></html>`)
+</div></body></html>`); err != nil {
+		log.WithError(err).Debug("Failed to write OAuth success response")
+	}
 }
 
 // truncate safely truncates a string for logging.
@@ -232,7 +236,7 @@ func truncate(s string, maxLen int) string {
 func (s *Server) renderError(w http.ResponseWriter, title, detail string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusBadRequest)
-	fmt.Fprint(w, `<!DOCTYPE html>
+	if _, err := fmt.Fprint(w, `<!DOCTYPE html>
 <html><head><title>授权失败</title>
 <style>body{font-family:sans-serif;max-width:500px;margin:50px auto;padding:20px;text-align:center}
 .error{color:#ef4444;font-size:48px;margin-bottom:20px}
@@ -242,5 +246,7 @@ func (s *Server) renderError(w http.ResponseWriter, title, detail string) {
 <div class="error">✕</div>
 <h2>`+html.EscapeString(title)+`</h2>
 <p>`+html.EscapeString(detail)+`</p>
-</div></body></html>`)
+</div></body></html>`); err != nil {
+		log.WithError(err).Debug("Failed to write OAuth error response")
+	}
 }

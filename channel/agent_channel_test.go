@@ -163,10 +163,14 @@ func TestAgentChannelContextCancellation(t *testing.T) {
 	defer ac.Stop()
 
 	// Start a Send that will block on context cancellation
+	var (
+		sendReply string
+		sendErr   error
+	)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ac.Send(OutboundMsg{Content: "block"})
+		sendReply, sendErr = ac.Send(OutboundMsg{Content: "block"})
 	}()
 
 	// Wait for runFn to start
@@ -186,7 +190,9 @@ func TestAgentChannelContextCancellation(t *testing.T) {
 	// The blocked Send should eventually return
 	select {
 	case <-done:
-		// good
+		if sendErr == nil && sendReply != "cancelled" {
+			t.Fatalf("unexpected Send reply: %q", sendReply)
+		}
 	case <-time.After(testAsyncWait):
 		t.Fatal("Send never returned after Stop")
 	}

@@ -85,9 +85,13 @@ func (al *AuditLogger) Log(entry AuditEntry) {
 	defer al.mu.Unlock()
 
 	if al.usingRotate {
-		al.rw.Write(data)
+		if _, err := al.rw.Write(data); err != nil {
+			log.WithField("plugin", entry.PluginID).WithField("error", err).Debug("Failed to write audit log")
+		}
 	} else if al.file != nil {
-		al.file.Write(data)
+		if _, err := al.file.Write(data); err != nil {
+			log.WithField("plugin", entry.PluginID).WithField("error", err).Debug("Failed to write audit log")
+		}
 	}
 }
 
@@ -107,7 +111,9 @@ func (al *AuditLogger) Clear() error {
 		// Truncate the file if it exists
 		f, err := os.OpenFile(todayFile, os.O_WRONLY|os.O_TRUNC, 0600)
 		if err == nil {
-			f.Close()
+			if closeErr := f.Close(); closeErr != nil {
+				return fmt.Errorf("audit: close truncated file: %w", closeErr)
+			}
 		}
 		rw, err := newRotateWriterWithSuffix(al.path, "audit", ".jsonl")
 		if err != nil {
@@ -118,7 +124,12 @@ func (al *AuditLogger) Clear() error {
 	}
 
 	// Legacy single-file mode
-	al.file.Close()
+	if al.file != nil {
+		if closeErr := al.file.Close(); closeErr != nil {
+			log.WithField("path", al.path).WithField("error", closeErr).Warn("Failed to close audit log before clear")
+		}
+		al.file = nil
+	}
 	f, err := os.OpenFile(al.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("audit: reopen after clear: %w", err)
@@ -132,8 +143,13 @@ func (al *AuditLogger) Close() {
 	al.mu.Lock()
 	defer al.mu.Unlock()
 	if al.usingRotate {
-		al.rw.Close()
+		if err := al.rw.Close(); err != nil {
+			log.WithField("path", al.path).WithField("error", err).Warn("Failed to close rotating audit log")
+		}
 	} else if al.file != nil {
-		al.file.Close()
+		if err := al.file.Close(); err != nil {
+			log.WithField("path", al.path).WithField("error", err).Warn("Failed to close audit log")
+		}
+		al.file = nil
 	}
 }

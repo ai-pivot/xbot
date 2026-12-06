@@ -394,7 +394,7 @@ func readFileWithLimit(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
@@ -492,7 +492,7 @@ func (r *webImageResolver) httpGet(ctx context.Context, rawURL string) ([]byte, 
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch image: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("fetch image: status %d", resp.StatusCode)
 	}

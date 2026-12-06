@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -154,7 +155,7 @@ func (s *SessionService) withSplitHistoryWrite(fn func(historyQueryExecer) error
 	if err != nil {
 		return fmt.Errorf("acquire history read connection: %w", err)
 	}
-	defer readConn.Close()
+	defer func() { _ = readConn.Close() }()
 
 	store := &splitHistoryStore{ctx: ctx, pool: pool, read: readConn}
 	defer store.cleanup()
@@ -188,7 +189,7 @@ func (s *SessionService) withImmediateHistoryWrite(fn func(historyQueryExecer) e
 	if err != nil {
 		return fmt.Errorf("acquire history write connection: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("begin immediate history write: %w", err)
 	}
@@ -892,7 +893,7 @@ func getHistoryFromWith(queryer historyQueryer, tenantID, fromHistoryID, toHisto
 	if err != nil {
 		return nil, fmt.Errorf("query full session history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var records []HistoryRecord
 	for rows.Next() {
 		var record HistoryRecord
@@ -1307,15 +1308,17 @@ func replayForDisplayWindow(queryer historyQueryer, tenantID, beforeID, limit in
 		for rows.Next() {
 			count++
 			if err := rows.Scan(&minID, &minTurnID); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return nil, 0, fmt.Errorf("scan display tail bound: %w", err)
 			}
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, 0, fmt.Errorf("iterate display tail bound: %w", err)
 		}
-		rows.Close()
+		if err := rows.Close(); err != nil {
+			return nil, 0, fmt.Errorf("close display tail bound rows: %w", err)
+		}
 		if count < int(limit) {
 			minID = 0 // fewer messages than limit — cover everything
 			minTurnID = 0
@@ -1393,7 +1396,7 @@ func countDisplayRowsBefore(queryer historyQueryer, tenantID, beforeID int64) (i
 	if err != nil {
 		return 0, fmt.Errorf("query display markers: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var data string
 		if err := rows.Scan(&data); err != nil {
@@ -1630,7 +1633,7 @@ func latestCheckpointWith(queryer historyQueryer, tenantID int64) (HistoryRecord
 	if err != nil {
 		return HistoryRecord{}, false, fmt.Errorf("query replay checkpoints: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var record HistoryRecord
 		var rawData, createdAt string
@@ -1675,7 +1678,7 @@ func (s *SessionService) LatestAskControlRecord(tenantID int64) (int64, HistoryR
 		ORDER BY id DESC
 		LIMIT 1
 	`, tenantID).Scan(&id, &recordType)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", nil
 	}
 	if err != nil {

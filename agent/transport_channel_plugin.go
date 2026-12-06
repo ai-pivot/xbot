@@ -122,13 +122,18 @@ func (p *stdioPipes) stdoutRead() (json.RawMessage, error) {
 }
 
 func (p *stdioPipes) close() error {
+	var firstErr error
 	if closer, ok := p.stdin.(io.Closer); ok {
-		closer.Close()
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if closer, ok := p.stdout.(io.Closer); ok {
-		closer.Close()
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	return firstErr
 }
 
 // ChannelPluginTransportConfig holds configuration for creating a ChannelPluginTransport.
@@ -601,7 +606,12 @@ func (t *ChannelPluginTransport) handlePluginRPC(id, method string, raw json.Raw
 	var req struct {
 		Params json.RawMessage `json:"params"`
 	}
-	json.Unmarshal(raw, &req)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.writeRPCResponse(id, nil, fmt.Sprintf("invalid RPC payload: %v", err))
+			return
+		}
+	}
 
 	if t.dispatch == nil {
 		t.writeRPCResponse(id, nil, "no dispatch function")

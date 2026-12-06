@@ -222,7 +222,7 @@ func (m *Manager) executeHandler(ctx context.Context, h hookEntry, event Event, 
 			case h.builtin != nil:
 				name = "builtin:" + h.builtin.Name
 			case h.def != nil:
-				name = string(h.def.Type) + ":" + h.def.Command
+				name = h.def.Type + ":" + h.def.Command
 			}
 			log.Errorf("hooks: handler %q panicked: %v — skipping", name, r)
 			decision = nil // treat as skipped (Defer)

@@ -19,6 +19,7 @@ import (
 type pgxRows interface {
 	Next() bool
 	Scan(dest ...any) error
+	Err() error
 	Close()
 }
 
@@ -310,7 +311,7 @@ func (s *sessionStore) GetLastAssistantPreview(tenantID int64, maxRunes int) (st
 		 WHERE tenant_id = $1 AND content <> ''
 		   AND turn_id = (SELECT COALESCE(MAX(turn_id), 0) FROM iteration_history WHERE tenant_id = $1)
 		 ORDER BY iteration DESC LIMIT 1`, tenantID).Scan(&content)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {

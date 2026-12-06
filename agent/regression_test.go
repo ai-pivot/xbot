@@ -66,7 +66,9 @@ func TestContextWindowExceeded_UsesRunCompression(t *testing.T) {
 
 	// Simulate the context_window_exceeded path: runCompression is the same call
 	// that handleFinalResponse now makes after this fix.
-	state.runCompression(context.Background(), cm, 180000, 200000)
+	if err := state.runCompression(context.Background(), cm, 180000, 200000); err != nil {
+		t.Fatalf("runCompression: %v", err)
+	}
 
 	// Verify: TokenUsage reflects the compressed value — the FULL post-compress
 	// message estimate (system + summary + tail), NOT the summary-only
@@ -132,7 +134,9 @@ func TestContextWindowExceeded_SetsPhase(t *testing.T) {
 		sessionCtx:         &hooks.SessionContext{},
 	}
 
-	state.runCompression(context.Background(), cm, 180000, 200000)
+	if err := state.runCompression(context.Background(), cm, 180000, 200000); err != nil {
+		t.Fatalf("runCompression: %v", err)
+	}
 
 	// After runCompression completes, phase should be back to PhaseThinking
 	if state.structuredProgress.Phase != PhaseThinking {
@@ -177,7 +181,9 @@ func TestRunCompressionEmitsCompressingAndCompactedSnapshots(t *testing.T) {
 		sessionCtx:         &hooks.SessionContext{},
 	}
 
-	state.runCompression(context.Background(), cm, 180000, 200000)
+	if err := state.runCompression(context.Background(), cm, 180000, 200000); err != nil {
+		t.Fatalf("runCompression: %v", err)
+	}
 
 	var sawCompressing, sawCompacted bool
 	for _, ev := range events {
@@ -376,7 +382,9 @@ func TestCompressionUsesSessionConfig_NotSharedManager(t *testing.T) {
 
 	// runCompression creates newPhase1Manager(sessionConfig) internally.
 	// The "Context compaction: starting" log shows max_tokens from sessionConfig.
-	state.runCompression(context.Background(), nil, 190000, 200000)
+	if err := state.runCompression(context.Background(), nil, 190000, 200000); err == nil {
+		t.Fatal("expected runCompression to fail with empty mockLLM")
+	}
 
 	// Compaction will fail because mockLLM has no responses, but the config
 	// was already captured in the log. The key contract: sessionConfig (200k)
@@ -398,7 +406,7 @@ func TestResolveSubContext_UsesSubscriptionModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	subSvc := storage.NewSQLiteConfigStore(db)
 	f := NewLLMFactory(&llm.MockLLM{}, "default-model")
@@ -425,7 +433,9 @@ func TestResolveSubContext_UsesSubscriptionModels(t *testing.T) {
 	}
 
 	// Now override via subscription_models directly
-	subSvc.UpsertModel(subID, "test-model", 1000000, 8192, "", "")
+	if err := subSvc.UpsertModel(subID, "test-model", 1000000, 8192, "", ""); err != nil {
+		t.Fatalf("UpsertModel: %v", err)
+	}
 
 	// Verify resolveSubContext now uses the overridden value
 	if mc := f.resolveSubContextFor(subID, "test-model"); mc != 1000000 {
@@ -440,7 +450,9 @@ func TestResolveSubContext_UsesSubscriptionModels(t *testing.T) {
 	// Clean up subscription_models, verify fallback to subscription-level/model_contexts.
 	// Since v42 the subscription_models table is the sole per-model source (no JSON
 	// fallback), so zeroing the row yields 0 (→ resolveModelContext, which is 0 here).
-	subSvc.UpsertModel(subID, "test-model", 0, 0, "", "") // setting max_context to 0
+	if err := subSvc.UpsertModel(subID, "test-model", 0, 0, "", ""); err != nil { // setting max_context to 0
+		t.Fatalf("UpsertModel zero: %v", err)
+	}
 	if mc := f.resolveSubContextFor(subID, "test-model"); mc != 0 {
 		t.Errorf("resolveSubContext(fallback) = %d, want 0 (table-only, no JSON fallback)", mc)
 	}
@@ -455,7 +467,7 @@ func TestResolveSubContextFor_ReadsFromSubscriptionModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	subSvc := storage.NewSQLiteConfigStore(db)
 	f := NewLLMFactory(&llm.MockLLM{}, "default-model")
@@ -471,7 +483,9 @@ func TestResolveSubContextFor_ReadsFromSubscriptionModels(t *testing.T) {
 	}
 
 	// Set up subscription_models data for deepseek-v4-pro
-	subSvc.UpsertModel(subGLM.ID, "deepseek-v4-pro", 1000000, 8192, "", "")
+	if err := subSvc.UpsertModel(subGLM.ID, "deepseek-v4-pro", 1000000, 8192, "", ""); err != nil {
+		t.Fatalf("UpsertModel deepseek: %v", err)
+	}
 
 	// Verify resolveSubContextFor reads 1M from subscription_models
 	if mc := f.resolveSubContextFor(subGLM.ID, "deepseek-v4-pro"); mc != 1000000 {
@@ -490,7 +504,7 @@ func TestResolveContextConfig_UsesSessionThenUserDefaultWithoutSideEffects(t *te
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	subSvc := storage.NewSQLiteConfigStore(db)
 	tenantSvc := storage.NewSQLiteTenantStore(db)

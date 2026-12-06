@@ -78,15 +78,21 @@ func TestCheckpointGit_FullWorkspaceRewindAndExcludes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCheckpointStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Initial workspace state.
 	mainPath := filepath.Join(workDir, "main.go")
 	removePath := filepath.Join(workDir, "remove_me.txt")
 	keepPath := filepath.Join(workDir, "keep_t1.txt")
-	os.WriteFile(mainPath, []byte("package main\n// v0\n"), 0644)
-	os.WriteFile(removePath, []byte("initial remove_me\n"), 0644)
-	os.WriteFile(keepPath, []byte("initial keep_t1\n"), 0644)
+	for p, data := range map[string]string{
+		mainPath:   "package main\n// v0\n",
+		removePath: "initial remove_me\n",
+		keepPath:   "initial keep_t1\n",
+	} {
+		if err := os.WriteFile(p, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Capture before Turn 1.
 	if err := store.CaptureTurn(1, workDir); err != nil {
@@ -95,9 +101,15 @@ func TestCheckpointGit_FullWorkspaceRewindAndExcludes(t *testing.T) {
 
 	// Simulate Shell / external tool changes during Turn 1.
 	addedT1 := filepath.Join(workDir, "added_t1.txt")
-	os.WriteFile(mainPath, []byte("package main\n// v1\n"), 0644)
-	os.WriteFile(addedT1, []byte("created in turn 1\n"), 0644)
-	os.Remove(removePath)
+	if err := os.WriteFile(mainPath, []byte("package main\n// v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(addedT1, []byte("created in turn 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(removePath); err != nil {
+		t.Fatal(err)
+	}
 
 	// Capture before Turn 2.
 	if err := store.CaptureTurn(2, workDir); err != nil {
@@ -106,14 +118,26 @@ func TestCheckpointGit_FullWorkspaceRewindAndExcludes(t *testing.T) {
 
 	// Simulate Shell changes during Turn 2: modify, add nested, delete, rename, plus excluded node_modules.
 	addedT2 := filepath.Join(workDir, "sub", "added_t2.txt")
-	os.MkdirAll(filepath.Dir(addedT2), 0755)
-	os.WriteFile(addedT2, []byte("created in turn 2\n"), 0644)
-	os.WriteFile(mainPath, []byte("package main\n// v2\n"), 0644)
-	os.Remove(keepPath)
+	if err := os.MkdirAll(filepath.Dir(addedT2), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(addedT2, []byte("created in turn 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainPath, []byte("package main\n// v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(keepPath); err != nil {
+		t.Fatal(err)
+	}
 
 	nodeModFile := filepath.Join(workDir, "node_modules", "pkg", "index.js")
-	os.MkdirAll(filepath.Dir(nodeModFile), 0755)
-	os.WriteFile(nodeModFile, []byte("module.exports = 1;\n"), 0644)
+	if err := os.MkdirAll(filepath.Dir(nodeModFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nodeModFile, []byte("module.exports = 1;\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Rewind to before Turn 2.
 	res2, err := store.Rewind(2)
@@ -179,12 +203,14 @@ func TestCheckpointGit_RenameRewind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	origPath := filepath.Join(workDir, "alpha.go")
 	renamedPath := filepath.Join(workDir, "beta.go")
 	content := "package main\n\nfunc Alpha() string { return \"same content for rename detection\" }\n"
-	os.WriteFile(origPath, []byte(content), 0644)
+	if err := os.WriteFile(origPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatalf("CaptureTurn(1): %v", err)
@@ -223,12 +249,16 @@ func TestCheckpointGit_NeverTouchesProjectGit(t *testing.T) {
 
 	trackedFile := filepath.Join(workDir, "app.go")
 	stagedFile := filepath.Join(workDir, "staged.txt")
-	os.WriteFile(trackedFile, []byte("package main\n// commit 1\n"), 0644)
+	if err := os.WriteFile(trackedFile, []byte("package main\n// commit 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	runCmd(t, workDir, gitBin, "add", "app.go")
 	runCmd(t, workDir, gitBin, "commit", "-m", "initial commit")
 
 	// Also create a staged-but-uncommitted file to verify project .git/index is untouched.
-	os.WriteFile(stagedFile, []byte("staged content\n"), 0644)
+	if err := os.WriteFile(stagedFile, []byte("staged content\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	runCmd(t, workDir, gitBin, "add", "staged.txt")
 
 	gitDir := filepath.Join(workDir, ".git")
@@ -240,20 +270,26 @@ func TestCheckpointGit_NeverTouchesProjectGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatalf("CaptureTurn(1): %v", err)
 	}
 
-	os.WriteFile(trackedFile, []byte("package main\n// modified by agent\n"), 0644)
-	os.WriteFile(filepath.Join(workDir, "untracked.txt"), []byte("new\n"), 0644)
+	if err := os.WriteFile(trackedFile, []byte("package main\n// modified by agent\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "untracked.txt"), []byte("new\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := store.CaptureTurn(2, workDir); err != nil {
 		t.Fatalf("CaptureTurn(2): %v", err)
 	}
 
-	os.WriteFile(trackedFile, []byte("package main\n// turn 2 edit\n"), 0644)
+	if err := os.WriteFile(trackedFile, []byte("package main\n// turn 2 edit\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := store.TurnDiff(1, 2); err != nil {
 		t.Fatalf("TurnDiff(1, 2): %v", err)
@@ -295,20 +331,26 @@ func TestCheckpointGit_TurnDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	f := filepath.Join(workDir, "hello.go")
-	os.WriteFile(f, []byte("package main\n\nconst Version = 1\n"), 0644)
+	if err := os.WriteFile(f, []byte("package main\n\nconst Version = 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatalf("CaptureTurn(1): %v", err)
 	}
 
-	os.WriteFile(f, []byte("package main\n\nconst Version = 2\n"), 0644)
+	if err := os.WriteFile(f, []byte("package main\n\nconst Version = 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(2, workDir); err != nil {
 		t.Fatalf("CaptureTurn(2): %v", err)
 	}
 
-	os.WriteFile(f, []byte("package main\n\nconst Version = 3\n"), 0644)
+	if err := os.WriteFile(f, []byte("package main\n\nconst Version = 3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Diff between Turn 1 and Turn 2.
 	diff12, err := store.TurnDiff(1, 2)
@@ -343,7 +385,7 @@ func TestCheckpointGit_CapturedTurnsAndLatestTurnIdx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Empty store.
 	if got := store.LatestTurnIdx(); got != -1 {
@@ -354,15 +396,21 @@ func TestCheckpointGit_CapturedTurnsAndLatestTurnIdx(t *testing.T) {
 	}
 
 	f := filepath.Join(workDir, "a.txt")
-	os.WriteFile(f, []byte("v1\n"), 0644)
+	if err := os.WriteFile(f, []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(f, []byte("v2\n"), 0644)
+	if err := os.WriteFile(f, []byte("v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(3, workDir); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(f, []byte("v3\n"), 0644)
+	if err := os.WriteFile(f, []byte("v3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(2, workDir); err != nil {
 		t.Fatal(err)
 	}
@@ -406,22 +454,32 @@ func TestCheckpointGit_RewindEarliestGTEAndTruncatesBothLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	f := filepath.Join(workDir, "data.txt")
-	os.WriteFile(f, []byte("turn1\n"), 0644)
+	if err := os.WriteFile(f, []byte("turn1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatal(err)
 	}
-	store.Write(FileSnapshot{TurnIdx: 1, FilePath: f, Existed: true, ContentB64: encodeB64("turn1\n")})
+	if err := store.Write(FileSnapshot{TurnIdx: 1, FilePath: f, Existed: true, ContentB64: encodeB64("turn1\n")}); err != nil {
+		t.Fatal(err)
+	}
 
-	os.WriteFile(f, []byte("turn3_before\n"), 0644)
+	if err := os.WriteFile(f, []byte("turn3_before\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CaptureTurn(3, workDir); err != nil {
 		t.Fatal(err)
 	}
-	store.Write(FileSnapshot{TurnIdx: 3, FilePath: f, Existed: true, ContentB64: encodeB64("turn3_before\n")})
+	if err := store.Write(FileSnapshot{TurnIdx: 3, FilePath: f, Existed: true, ContentB64: encodeB64("turn3_before\n")}); err != nil {
+		t.Fatal(err)
+	}
 
-	os.WriteFile(f, []byte("turn3_after\n"), 0644)
+	if err := os.WriteFile(f, []byte("turn3_after\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Rewind(2) has no exact turn 2; should match earliest >= 2 (turn 3).
 	res, err := store.Rewind(2)
@@ -452,7 +510,7 @@ func TestCheckpointGit_GracefulFallbackWithoutGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Simulate missing git binary.
 	store.gitLookPath = func() (string, error) {
@@ -460,7 +518,9 @@ func TestCheckpointGit_GracefulFallbackWithoutGit(t *testing.T) {
 	}
 
 	f := filepath.Join(workDir, "fallback.go")
-	os.WriteFile(f, []byte("original\n"), 0644)
+	if err := os.WriteFile(f, []byte("original\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// CaptureTurn silently succeeds and does not create shadow.git.
 	if err := store.CaptureTurn(1, workDir); err != nil {
@@ -485,7 +545,9 @@ func TestCheckpointGit_GracefulFallbackWithoutGit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(f, []byte("modified\n"), 0644)
+	if err := os.WriteFile(f, []byte("modified\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := store.Rewind(1)
 	if err != nil {

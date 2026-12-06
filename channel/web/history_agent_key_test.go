@@ -106,7 +106,7 @@ func postHistory(t *testing.T, baseURL string, cookie *http.Cookie, chatID strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)

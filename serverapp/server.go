@@ -366,7 +366,7 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 			} else {
 				log.WithField("provider", provName).Info("OSS provider configured")
 			}
-			webCh.SetCallbacks(buildWebCallbacks(cfg, ag, pushSvc))
+			webCh.SetCallbacks(buildWebCallbacksWithWeb(cfg, ag, pushSvc, webCh))
 			// Wire BgTaskManager real-time output push → WebChannel bg_task_output
 			// WS events. BackgroundPanel subscribes to these for live xterm updates
 			// (replaces 2s polling). sessionKey format is "channel:chatID".
@@ -1174,7 +1174,9 @@ func Run(args []string) error {
 
 	// 5. 关闭 Agent（取消后台子代理、停插件、停 cron、等 lifecycleWG、关闭 multiSession 及所有 DB）。
 	if ag != nil {
-		ag.Close()
+		if err := ag.Close(); err != nil {
+			log.WithError(err).Warn("Agent close error")
+		}
 	}
 
 	// 6. 关闭沙箱（释放 runner 连接等资源）。
@@ -1288,7 +1290,9 @@ func resumePendingTurns(ag *agent.Agent, store storage.Storage, sigCh chan os.Si
 		}
 		if hasReply {
 			log.WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Info("Turn already completed, skipping resume")
-			store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID)
+			if err := store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID); err != nil {
+				log.WithError(err).WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Warn("Failed to clear completed pending resume record")
+			}
 			continue
 		}
 		log.WithFields(log.Fields{

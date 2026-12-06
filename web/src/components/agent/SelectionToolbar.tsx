@@ -116,11 +116,13 @@ export function SelectionToolbar({ editor, hidden = false, linkEditSignal = 0 }:
 
   // Ctrl/Cmd+K signal from MessageInput (selection already prepared by caller)
   const linkEditSignalRef = useRef(0)
+  const linkHrefRef = useRef(markState.linkHref)
+  linkHrefRef.current = markState.linkHref
   useEffect(() => {
     if (!editor || linkEditSignal === linkEditSignalRef.current) return
     linkEditSignalRef.current = linkEditSignal
     if (linkEditSignal === 0) return
-    setUrl(markState.linkHref || '')
+    setUrl(linkHrefRef.current || '')
     setMode('link')
     requestAnimationFrame(() => inputRef.current?.focus())
     // markState.linkHref intentionally read at open time (signal-driven, not reactive)

@@ -34,7 +34,7 @@ func TestWriteGate_SerializesWriteTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := NewSessionService(db)
 
 	const workers = 8
@@ -77,7 +77,7 @@ func TestWriteGate_AllWritersSucceedConcurrently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := NewSessionService(db)
 
 	const workers = 16

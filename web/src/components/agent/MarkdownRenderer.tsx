@@ -191,7 +191,7 @@ const CodeBlock = memo(function CodeBlock({
   // highlightSync() returns immediately (synchronous, no async gap).
   const hljsReady = useHljsReady();
   const html = useMemo(
-    () => (isInline ? null : highlightSync(text, lang)),
+    () => (!isInline && hljsReady ? highlightSync(text, lang) : null),
     // Re-compute when text/lang changes, or when hljs finishes loading
     // (transitions from plain-text → highlighted on the first code block).
     [text, lang, isInline, hljsReady],
@@ -200,7 +200,7 @@ const CodeBlock = memo(function CodeBlock({
   // Kick off hljs load on first block render (no-op if already loaded/loading).
   useEffect(() => {
     if (!isInline) ensureHljsLoaded();
-  }, []);
+  }, [isInline]);
 
   // Mermaid diagrams: render to SVG instead of syntax-highlighted source.
   // All hooks above must run unconditionally before any early return.

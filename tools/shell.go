@@ -553,7 +553,9 @@ func remoteSandboxExecAsync(
 		case <-ctx.Done():
 			// Try to kill the task on the runner before returning.
 			killCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			rs.KillBg(killCtx, spec.SessionKey, taskID)
+			if killErr := rs.KillBg(killCtx, spec.SessionKey, taskID); killErr != nil {
+				log.WithError(killErr).WithField("task_id", taskID).Warn("Failed to kill remote background task on cancel")
+			}
 			cancel()
 			return -1, ctx.Err()
 		case <-time.After(pollInterval):

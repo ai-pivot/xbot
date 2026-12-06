@@ -631,7 +631,7 @@ export const MessageList = memo(function MessageList({
           return v?.itemSizeCache?.get(item.key) ?? item.size ?? 0
         },
       }) as unknown as typeof defaultMeasureElement,
-    [],
+    [scheduleMeasureFlush],
   )
   rowsRef.current = rows
   // ── loadMore 触发状态机（2026-09-13「一次手势 11 次请求」请求风暴根治）─────
@@ -1298,7 +1298,7 @@ export const MessageList = memo(function MessageList({
         )
       }
     })
-  }, [virtualizer, cancelPendingFollow])
+  }, [virtualizer])
 
   // Scroll-to-top sentinel ref — used by IntersectionObserver to detect
   // when the user scrolls to the top and trigger loadMore.
@@ -1649,7 +1649,7 @@ export const MessageList = memo(function MessageList({
     if (newMessagesAdded) {
       // User sent a message (optimistic, not yet persisted) — always resume
       // following and scroll to bottom, even if the user had scrolled up.
-      const lastRow = rows[rows.length - 1]
+      const lastRow = rowsRef.current[rowsRef.current.length - 1]
       if (lastRow?.role === 'user' && lastRow?.persisted === false) {
         resumeFollowing()
         scheduleFollow()

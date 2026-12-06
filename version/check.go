@@ -84,9 +84,15 @@ func parseSemver(v string) (major, minor, patch int) {
 	if m == nil {
 		return -1, -1, -1
 	}
-	fmt.Sscanf(m[1], "%d", &major)
-	fmt.Sscanf(m[2], "%d", &minor)
-	fmt.Sscanf(m[3], "%d", &patch)
+	if _, err := fmt.Sscanf(m[1], "%d", &major); err != nil {
+		return -1, -1, -1
+	}
+	if _, err := fmt.Sscanf(m[2], "%d", &minor); err != nil {
+		return -1, -1, -1
+	}
+	if _, err := fmt.Sscanf(m[3], "%d", &patch); err != nil {
+		return -1, -1, -1
+	}
 	return
 }
 
@@ -232,7 +238,7 @@ func fetchRelease(ctx context.Context, apiURL string) *githubRelease {
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil
@@ -267,7 +273,7 @@ func fetchReleaseList(ctx context.Context, apiURL string) []githubRelease {
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil

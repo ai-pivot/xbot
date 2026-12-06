@@ -27,7 +27,7 @@ func TestOpen_ZeroByteExistingFileStartsNormally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("0 字节既有文件是「新库」的正常形态，必须能正常启动: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var v int
 	if err := db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&v); err != nil {
@@ -47,7 +47,7 @@ func TestOpen_NonSQLiteFileIsNeverModified(t *testing.T) {
 	}
 
 	if db, err := Open(p); err == nil {
-		db.Close() // 能否打开交给驱动；关键在下面的字节比对
+		_ = db.Close() // 能否打开交给驱动；关键在下面的字节比对
 	}
 
 	got, err := os.ReadFile(p)
@@ -72,7 +72,9 @@ func TestOpen_MissingDBWithBackupStillStarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("有备份也不能阻塞启动（supervisor 会崩溃循环）: %v", err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	got, err := os.ReadFile(backup)
 	if err != nil || string(got) != string(backupContent) {

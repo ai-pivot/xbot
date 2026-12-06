@@ -350,7 +350,9 @@ func TestResolveWritePath_CurrentDir_EscapeWorkspace(t *testing.T) {
 
 	// 路径穿越也应被拒绝
 	ctx.CurrentDir = filepath.Join(workspace, "sub")
-	os.MkdirAll(ctx.CurrentDir, 0755)
+	if err := os.MkdirAll(ctx.CurrentDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	_, err = ResolveWritePath(ctx, "../../etc/passwd")
 	if err == nil {
 		t.Fatal("expected error for path traversal, got nil")

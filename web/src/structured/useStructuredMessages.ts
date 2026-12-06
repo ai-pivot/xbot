@@ -138,10 +138,13 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
   const cursorRef = useRef(0)
   const rawRef = useRef<StructuredMessage[]>([])
   const pendingRef = useRef<Set<string>>(new Set())
-  const scopeKey = `${scope.channel ?? ''}:${scope.chat_id ?? ''}`
+  const stableScope = useMemo(
+    () => ({ channel: scope.channel, chat_id: scope.chat_id }),
+    [scope.channel, scope.chat_id],
+  )
 
   const loadFirstPage = useCallback(async () => {
-    if (!scope.chat_id) return
+    if (!stableScope.chat_id) return
     setLoading(true)
     setError(null)
     try {
@@ -150,7 +153,7 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
       let cursor = 0
       let more = true
       for (let page = 0; page < 5 && more; page++) {
-        const res = await fetchStructuredMessages(scope, { cursor, limit: 200 })
+        const res = await fetchStructuredMessages(stableScope, { cursor, limit: 200 })
         acc = mergeMessages(acc, res.items)
         more = res.has_more
         cursor = res.next_cursor
@@ -164,37 +167,37 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
     } finally {
       setLoading(false)
     }
-  }, [scopeKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stableScope])
 
   useEffect(() => {
     void loadFirstPage()
   }, [loadFirstPage])
 
   const loadMore = useCallback(async () => {
-    if (!scope.chat_id || loading) return
+    if (!stableScope.chat_id || loading) return
     try {
-      const res = await fetchStructuredMessages(scope, { cursor: cursorRef.current, limit: 200 })
+      const res = await fetchStructuredMessages(stableScope, { cursor: cursorRef.current, limit: 200 })
       cursorRef.current = res.next_cursor
       setHasMore(res.has_more)
       setRawMessages((prev) => mergeMessages(prev, res.items))
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败')
     }
-  }, [scopeKey, loading]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stableScope, loading])
 
   const refreshInbox = useCallback(async () => {
-    if (!scope.chat_id) return
+    if (!stableScope.chat_id) return
     setInboxLoading(true)
     setInboxError(null)
     try {
-      const res = await fetchInbox(scope, { limit: 100 })
+      const res = await fetchInbox(stableScope, { limit: 100 })
       setInbox(res)
     } catch (e) {
       setInboxError(e instanceof Error ? e.message : '收件箱加载失败')
     } finally {
       setInboxLoading(false)
     }
-  }, [scopeKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stableScope])
 
   useEffect(() => {
     void refreshInbox()
@@ -229,20 +232,20 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
   const backfill = useCallback(async () => {
     let after = rawRef.current.reduce((mx, m) => Math.max(mx, m.message_id), 0)
     for (let i = 0; i < 20; i++) {
-      const res = await fetchStructuredMessages(scope, { after_id: after, limit: 200 })
+      const res = await fetchStructuredMessages(stableScope, { after_id: after, limit: 200 })
       if (!res.items.length) break
       setRawMessages((prev) => mergeMessages(prev, res.items))
       after = res.next_cursor
       if (!res.has_more) break
     }
-  }, [scopeKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stableScope])
 
   // SSE 增量：按 message_id 去重；重连后走 backfill 按 id 补齐。
   useEffect(() => {
-    if (!scope.chat_id) return
+    if (!stableScope.chat_id) return
     const q = new URLSearchParams()
-    if (scope.channel) q.set('channel', scope.channel)
-    q.set('chat_id', scope.chat_id)
+    if (stableScope.channel) q.set('channel', stableScope.channel)
+    q.set('chat_id', stableScope.chat_id)
     const es = new EventSource(backendStreamUrl(`/api/sse?${q.toString()}`))
     // 服务端以「命名事件」发送：`id:..\nevent:structured_message\ndata:...`
     // （见 channel/web/web_sse.go writeSSEEvent）。EventSource 只把默认 message
@@ -274,7 +277,7 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
       void refreshInbox()
     }
     return () => es.close()
-  }, [scopeKey, refreshInbox]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stableScope, backfill, refreshInbox, scheduleInboxRefresh])
 
   const answer = useCallback(
     async (correlationId: string, answers: StructuredAnswerInput[], cancelled: boolean) => {
@@ -288,8 +291,8 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
           answers,
           cancelled,
           idempotency_key: idem,
-          channel: scope.channel,
-          chat_id: scope.chat_id,
+          channel: stableScope.channel,
+          chat_id: stableScope.chat_id,
         })
         setRawMessages((prev) =>
           mergeMessages(prev, [
@@ -315,7 +318,7 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
         pendingRef.current.delete(correlationId)
       }
     },
-    [scopeKey, refreshInbox], // eslint-disable-line react-hooks/exhaustive-deps
+    [stableScope, refreshInbox],
   )
 
   const decide = useCallback(
@@ -346,8 +349,8 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
           correlation_id: target.correlation_id,
           reply_to: String(target.message_id),
           idempotency_key: `web:${key}`,
-          channel: scope.channel,
-          chat_id: scope.chat_id,
+          channel: stableScope.channel,
+          chat_id: stableScope.chat_id,
         })
         setRawMessages((prev) => mergeMessages(prev, [res.message]))
         void refreshInbox()
@@ -360,7 +363,7 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
         pendingRef.current.delete(key)
       }
     },
-    [scopeKey, refreshInbox], // eslint-disable-line react-hooks/exhaustive-deps
+    [stableScope, refreshInbox],
   )
 
   return useMemo(

@@ -15,7 +15,7 @@ func TestTenantSession_AddMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("test", "chat1")
 	if err != nil {
@@ -58,7 +58,7 @@ func TestTenantSession_GetHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("test", "chat1")
 	if err != nil {
@@ -98,7 +98,7 @@ func TestTenantSession_Clear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("test", "chat1")
 	if err != nil {
@@ -134,7 +134,7 @@ func TestTenantSession_LastConsolidated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("test", "chat1")
 	if err != nil {
@@ -172,7 +172,7 @@ func TestTenantSession_String(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("feishu", "chat123")
 	if err != nil {
@@ -195,7 +195,7 @@ func TestLoadPersistedCWD_AcceptsValidDir(t *testing.T) {
 	if err := os.MkdirAll(cwdDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(filepath.Join(config.XbotHome(), "session_cwd"))
+	defer func() { _ = os.RemoveAll(filepath.Join(config.XbotHome(), "session_cwd")) }()
 
 	// Use a real directory
 	validPath := t.TempDir()

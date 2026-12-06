@@ -52,7 +52,7 @@ func TestFreshDBSchemaUnion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open fresh db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	conn := db.Conn()
 
 	wantTables := []string{
@@ -92,7 +92,7 @@ func unionHasColumn(t *testing.T, conn *sql.DB, table, column string) bool {
 	if err != nil {
 		t.Fatalf("pragma table_info(%s): %v", table, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, typ string
@@ -116,7 +116,7 @@ func TestSchemaGoDDLMatchesArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open fresh db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	declared, err := declaredTables("schema.go", "agent_memory.go")
 	if err != nil {
@@ -190,7 +190,7 @@ func TestOAuthDDLMatchesOAuthPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open fresh db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	for _, col := range cols {
 		if !unionHasColumn(t, db.Conn(), "oauth_tokens", col) {
 			t.Errorf("oauth/storage.go declares oauth_tokens column %q but storage/sqlite's oauth_tokens lacks it", col)
@@ -251,7 +251,7 @@ func TestEnsureAgentMemorySchemaIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-Open after Close: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	if err := NewAgentMemoryService(db2).EnsureAgentMemorySchema(ctx); err != nil {
 		t.Fatalf("EnsureAgentMemorySchema on reopened db: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestExistingDBCatchesUpMissingTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-Open existing v76 db: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	for _, name := range []string{
 		"oauth_tokens",
 		"xbot_short_term_memories",

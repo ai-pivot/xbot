@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 
 	"xbot/llm"
 	"xbot/memory"
@@ -53,8 +54,14 @@ type CompressPipelineParams struct {
 	RealPromptTokens int64
 	// TokenTracker receives the ResetAfterCompress call.
 	TokenTracker *TokenTracker
-	// Persistence receives the RewriteAfterCompress call.
+	// Persistence receives the RewriteAfterCompressAt call.
 	Persistence *PersistenceBridge
+	// AfterIteration is the causal iteration index before this compression
+	// (0 = before first iteration, k = after iteration k).
+	AfterIteration int
+	// OnCompaction is invoked after persistence succeeds with the [Compacted context]
+	// marker content and afterIter.
+	OnCompaction func(summary string, afterIter int)
 	// OffloadStore is cleaned after compression (nil = skip).
 	OffloadStore *OffloadStore
 	// OffloadSessionKey is the key for offload store cleaning.
@@ -160,7 +167,7 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 				persistView = append(persistView, msg)
 			}
 		}
-		historyID, persistErr := params.Persistence.RewriteAfterCompress(persistView, len(newMessages))
+		historyID, persistErr := params.Persistence.RewriteAfterCompressAt(persistView, len(newMessages), params.AfterIteration)
 		if persistErr != nil {
 			return nil, persistErr
 		}
@@ -174,6 +181,18 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 	}
 	if params.SyncMessages != nil {
 		newMessages = params.SyncMessages(newMessages)
+	}
+	if params.OnCompaction != nil {
+		compactContent := ""
+		for _, msg := range newMessages {
+			if msg.Role == "user" && strings.HasPrefix(strings.TrimSpace(msg.Content), "[Compacted context]") {
+				compactContent = msg.Content
+				break
+			}
+		}
+		if compactContent != "" {
+			params.OnCompaction(compactContent, params.AfterIteration)
+		}
 	}
 
 	// Smart cleanup: only clean mask/offload entries that are NOT referenced
@@ -193,7 +212,7 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 
 	return &CompressPipelineResult{
 		NewMessages:    newMessages,
-		NewTokenCount:  int64(newTokenCount),
+		NewTokenCount:  newTokenCount,
 		CompressOutput: result,
 	}, nil
 }

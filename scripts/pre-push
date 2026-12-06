@@ -53,13 +53,27 @@ else
 fi
 
 # ── 3. Lint (golangci-lint) ────────────────────────────────
-section "Lint (golangci-lint)"
+section "Lint (golangci-lint: root + Windows + plugin modules)"
+ROOT="$(git rev-parse --show-toplevel)"
 if command -v golangci-lint &>/dev/null; then
-    if golangci-lint run ./... 2>&1; then
-        ok "golangci-lint: passed"
+    if golangci-lint run --config "${ROOT}/.golangci.yml" --timeout 5m ./... 2>&1; then
+        ok "golangci-lint (root): passed"
     else
-        fail "golangci-lint: failed"
+        fail "golangci-lint (root): failed"
     fi
+    if GOOS=windows golangci-lint run --config "${ROOT}/.golangci.yml" --timeout 5m ./... 2>&1; then
+        ok "golangci-lint (Windows): passed"
+    else
+        fail "golangci-lint (Windows): failed"
+    fi
+    for mod in "${ROOT}/plugin/protocol" "${ROOT}"/plugins/*/; do
+        [ -f "${mod}/go.mod" ] || continue
+        if (cd "${mod}" && golangci-lint run --config "${ROOT}/.golangci.yml" --timeout 5m ./...) 2>&1; then
+            ok "golangci-lint (${mod#${ROOT}/}): passed"
+        else
+            fail "golangci-lint (${mod#${ROOT}/}): failed"
+        fi
+    done
 else
     skip "golangci-lint not found (install: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)"
 fi

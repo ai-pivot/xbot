@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -48,14 +49,14 @@ const maxJSONLineBytes = 16 * 1024 * 1024
 func (j *jsonLineReader) readLine() ([]byte, error) {
 	line, err := readBoundedLine(j.r, maxJSONLineBytes)
 	if err != nil && len(line) == 0 {
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("plugin process exited (EOF)")
 		}
 		return nil, fmt.Errorf("read from plugin: %w", err)
 	}
 	line = bytes.TrimRight(line, "\r\n")
 	if len(line) == 0 {
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("plugin process exited (EOF)")
 		}
 		return nil, fmt.Errorf("empty line from plugin")
@@ -71,13 +72,13 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 		if len(buf)+len(frag) > maxBytes {
 			// Drain remainder of oversized line so subsequent reads stay aligned
 			// if the caller keeps reading, or fail cleanly on EOF/error.
-			for err == bufio.ErrBufferFull {
+			for errors.Is(err, bufio.ErrBufferFull) {
 				_, err = r.ReadSlice('\n')
 			}
 			return nil, fmt.Errorf("line exceeds maximum size (%d bytes)", maxBytes)
 		}
 		buf = append(buf, frag...)
-		if err == bufio.ErrBufferFull {
+		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		return buf, err
@@ -99,7 +100,7 @@ func WriteJSON(w io.Writer, v any) error {
 func ReadJSON(r io.Reader, v any) error {
 	line, err := readBoundedLine(bufio.NewReader(r), maxJSONLineBytes)
 	if err != nil && len(line) == 0 {
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return fmt.Errorf("EOF")
 		}
 		return err

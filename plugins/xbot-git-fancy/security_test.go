@@ -13,7 +13,7 @@ func TestGitDiff_RejectsTraversalAndEscapingSymlink(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("TOP_SECRET"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(outside)
+	defer func() { _ = os.Remove(outside) }()
 
 	// Path traversal via ..
 	if _, err := gitDiff(dir, "../secret_outside.txt", ""); err == nil {

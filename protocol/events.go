@@ -170,11 +170,12 @@ type ProgressEvent struct {
 	// Populated from Anthropic's message_delta usage events (OpenAI/DeepSeek only
 	// provide usage at stream end). When >0, TUI displays token count instead of
 	// char count for streaming progress.
-	StreamTokens     int64           `json:"stream_tokens,omitempty"`
-	StreamStats      *StreamStats    `json:"stream_stats,omitempty"`
-	IterationHistory []ProgressEvent `json:"iteration_history,omitempty"`
-	HistoryCompacted bool            `json:"history_compacted,omitempty"`
-	CWD              string          `json:"cwd,omitempty"`
+	StreamTokens     int64               `json:"stream_tokens,omitempty"`
+	StreamStats      *StreamStats        `json:"stream_stats,omitempty"`
+	IterationHistory []ProgressEvent     `json:"iteration_history,omitempty"`
+	Compactions      []HistoryCompaction `json:"compactions,omitempty"`
+	HistoryCompacted bool                `json:"history_compacted,omitempty"`
+	CWD              string              `json:"cwd,omitempty"`
 
 	// ResyncRequired signals the client to reload from DB instead of consuming
 	// a huge incremental iterationHistory. Set by GetActiveProgress when the

@@ -24,6 +24,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	log "xbot/logger"
 )
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
@@ -144,7 +146,7 @@ func (wc *WebChannel) handlePluginFileUpload(w http.ResponseWriter, r *http.Requ
 		httpJSON(w, http.StatusBadRequest, fmt.Sprintf("missing file: %v", err))
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	filename := filepath.Base(header.Filename)
 	if !validatePluginFileName(filename) {
@@ -171,14 +173,19 @@ func (wc *WebChannel) handlePluginFileUpload(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	written, err := io.Copy(out, file)
-	out.Close()
+	closeErr := out.Close()
 	if err != nil {
-		os.Remove(tmpPath)
+		removeTempPluginFile(tmpPath)
 		httpJSON(w, http.StatusInternalServerError, fmt.Sprintf("write: %v", err))
 		return
 	}
+	if closeErr != nil {
+		removeTempPluginFile(tmpPath)
+		httpJSON(w, http.StatusInternalServerError, fmt.Sprintf("close: %v", closeErr))
+		return
+	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
-		os.Remove(tmpPath)
+		removeTempPluginFile(tmpPath)
 		httpJSON(w, http.StatusInternalServerError, fmt.Sprintf("rename: %v", err))
 		return
 	}
@@ -192,8 +199,7 @@ func (wc *WebChannel) handlePluginFileUpload(w http.ResponseWriter, r *http.Requ
 		ContentType: contentTypeFor(filename),
 		ModTime:     time.Now().UTC().Format(time.RFC3339),
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": meta})
+	writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "data": meta})
 }
 
 // handlePluginFiles — GET/DELETE /api/plugin-files/{plugin_id}[/{filename}]
@@ -239,8 +245,7 @@ func (wc *WebChannel) pluginFileList(w http.ResponseWriter, pluginID string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": []PluginFileMeta{}})
+			writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "data": []PluginFileMeta{}})
 			return
 		}
 		httpJSON(w, http.StatusInternalServerError, fmt.Sprintf("read dir: %v", err))
@@ -264,8 +269,7 @@ func (wc *WebChannel) pluginFileList(w http.ResponseWriter, pluginID string) {
 		})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].ModTime > files[j].ModTime })
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": files})
+	writePluginJSON(w, http.StatusOK, map[string]any{"ok": true, "data": files})
 }
 
 // pluginFileServe — GET /api/plugin-files/{plugin_id}/{filename}
@@ -293,13 +297,24 @@ func (wc *WebChannel) pluginFileDelete(w http.ResponseWriter, pluginID, filename
 		httpJSON(w, http.StatusInternalServerError, fmt.Sprintf("delete: %v", err))
 		return
 	}
+	writePluginJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func removeTempPluginFile(tmpPath string) {
+	if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
+		log.WithError(err).WithField("path", tmpPath).Debug("Failed to remove temporary plugin file")
+	}
+}
+
+func writePluginJSON(w http.ResponseWriter, code int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	w.WriteHeader(code)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		log.WithError(err).Debug("Failed to encode plugin files JSON response")
+	}
 }
 
 // httpJSON writes a simple JSON error response.
 func httpJSON(w http.ResponseWriter, code int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+	writePluginJSON(w, code, map[string]any{"ok": false, "error": msg})
 }

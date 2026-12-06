@@ -238,7 +238,7 @@ func (t *ViewImageTool) fetchURL(ctx *ToolContext, rawURL string) ([]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("fetch image: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch image: status %d", resp.StatusCode)
 	}

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -21,7 +22,7 @@ func TestSplitHistoryWrite_ReadPhaseHoldsNoWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := NewSessionService(db)
 
 	err = svc.withSplitHistoryWrite(func(store historyQueryExecer) error {
@@ -39,7 +40,7 @@ func TestSplitHistoryWrite_ReadPhaseHoldsNoWriteLock(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 			return fmt.Errorf("read phase must NOT hold the SQLite write lock: %w", err)
 		}
@@ -60,7 +61,7 @@ func TestSplitHistoryWrite_WritePhaseTakesLockOnFirstExec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := NewSessionService(db)
 
 	// 校验失败（纯读）路径：不应留下任何写事务/连接占用。
@@ -72,7 +73,7 @@ func TestSplitHistoryWrite_WritePhaseTakesLockOnFirstExec(t *testing.T) {
 		}
 		return wantErr
 	})
-	if err != wantErr {
+	if !errors.Is(err, wantErr) {
 		t.Fatalf("fn error must propagate unchanged, got %v", err)
 	}
 

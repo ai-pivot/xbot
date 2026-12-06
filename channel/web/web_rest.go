@@ -453,7 +453,7 @@ func (wc *WebChannel) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, json.RawMessage(result))
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (wc *WebChannel) rpcIdentityFromRequest(r *http.Request) RPCIdentity {
@@ -577,7 +577,7 @@ func (wc *WebChannel) handleSettingsPOST(w http.ResponseWriter, r *http.Request)
 			jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"settings": json.RawMessage(result)})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": result})
 		return
 	}
 	for key, value := range body.Settings {

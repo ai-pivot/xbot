@@ -25,7 +25,7 @@ func TestPGStorage_Smoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPGStorage: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// 2. TenantStore
 	// Unique per run: the PG database is persistent (a fixed chat id would make

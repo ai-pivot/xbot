@@ -17,9 +17,15 @@ func TestReplayForDisplaySkipsCorruptedCompressRecord(t *testing.T) {
 	_, svc, tenantID := newHistoryTestService(t)
 
 	// Normal messages around the corrupted record.
-	svc.AppendMessage(tenantID, llm.NewUserMessage("before corruption"))
-	svc.AppendMessage(tenantID, llm.NewAssistantMessage("answer before corruption"))
-	svc.AppendMessage(tenantID, llm.NewUserMessage("after corruption"))
+	if _, err := svc.AppendMessage(tenantID, llm.NewUserMessage("before corruption")); err != nil {
+		t.Fatalf("append before corruption: %v", err)
+	}
+	if _, err := svc.AppendMessage(tenantID, llm.NewAssistantMessage("answer before corruption")); err != nil {
+		t.Fatalf("append answer before corruption: %v", err)
+	}
+	if _, err := svc.AppendMessage(tenantID, llm.NewUserMessage("after corruption")); err != nil {
+		t.Fatalf("append after corruption: %v", err)
+	}
 
 	// Insert a corrupted compress record directly (bypasses AppendControl's
 	// json.Marshal — record_data is invalid JSON, e.g. a torn write).
@@ -31,7 +37,9 @@ func TestReplayForDisplaySkipsCorruptedCompressRecord(t *testing.T) {
 		t.Fatalf("seed corrupted compress record: %v", err)
 	}
 
-	svc.AppendMessage(tenantID, llm.NewAssistantMessage("answer after corruption"))
+	if _, err := svc.AppendMessage(tenantID, llm.NewAssistantMessage("answer after corruption")); err != nil {
+		t.Fatalf("append answer after corruption: %v", err)
+	}
 
 	// Full-history display replay must tolerate the corrupted record.
 	res, err := svc.ReplayForDisplay(tenantID)

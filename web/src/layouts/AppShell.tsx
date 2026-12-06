@@ -253,7 +253,7 @@ export function AppShell() {
   // 经轻量事件请求展开——面板已展开时 no-op）。
   const openPanel = useCallback((panel: SidebarPanel) => {
     window.dispatchEvent(new CustomEvent('xbot:panel-request', { detail: { id: `core.${panel}` } }))
-  }, [tabManager])
+  }, [])
   // Memoize so the context value is stable — prevents DockviewContainer's
   // ctxValue from changing on every AppShell render (e.g. sidebar toggle),
   // which would force panel.update() on ALL dockview panels.

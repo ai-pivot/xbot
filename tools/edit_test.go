@@ -641,7 +641,7 @@ func TestFileCreateTool_LocalMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	ctx := &ToolContext{
 		Ctx:            t.Context(),

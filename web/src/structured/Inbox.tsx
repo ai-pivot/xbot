@@ -121,9 +121,8 @@ export function Inbox({
       bumpHistoryEpoch()
       // 成功后这条已被 store 移除；清掉草稿与展开态即可。
       setDraft((cur) => {
-        const next = { ...cur }
-        delete next[messageId]
-        return next
+        const { [messageId]: _removed, ...rest } = cur
+        return rest
       })
       setExpanded((cur) => (cur === messageId ? null : cur))
     } catch {

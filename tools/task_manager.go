@@ -1133,7 +1133,7 @@ func (m *BackgroundTaskManager) SendAsyncMessage(n *AsyncMessageNotification) {
 		return
 	}
 	defer func() {
-		recover() // send on closed channel panics — safe to ignore during shutdown
+		_ = recover() // send on closed channel panics — safe to ignore during shutdown
 	}()
 	select {
 	case m.NotifyCh <- n:
@@ -1173,7 +1173,7 @@ func (m *BackgroundTaskManager) SendSubAgentNotify(n *SubAgentBgNotify) {
 		return
 	}
 	defer func() {
-		recover() // send on closed channel panics — safe to ignore during shutdown
+		_ = recover() // send on closed channel panics — safe to ignore during shutdown
 	}()
 	select {
 	case m.NotifyCh <- n:
@@ -1193,7 +1193,7 @@ func (m *BackgroundTaskManager) SendCronFired(c *CronFired) {
 		return
 	}
 	defer func() {
-		recover()
+		_ = recover()
 	}()
 	select {
 	case m.NotifyCh <- c:

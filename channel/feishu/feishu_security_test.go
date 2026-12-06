@@ -168,7 +168,7 @@ func TestEnsureStreamCard_ConcurrentRaceCleansUpDuplicate(t *testing.T) {
 		case <-bothCreating:
 		case <-time.After(2 * time.Second):
 		}
-		writeJSON(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"card_id": "card_" + string(rune('0'+n))}})
+		writeJSON(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"card_id": "card_" + string('0'+n)}})
 	})
 	mux.HandleFunc("/open-apis/cardkit/v1/cards/", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -186,7 +186,7 @@ func TestEnsureStreamCard_ConcurrentRaceCleansUpDuplicate(t *testing.T) {
 			return
 		}
 		n := replyCount.Add(1)
-		writeJSON(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"message_id": "om_reply_" + string(rune('0'+n))}})
+		writeJSON(w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"message_id": "om_reply_" + string('0'+n)}})
 	})
 
 	srv := httptest.NewServer(mux)

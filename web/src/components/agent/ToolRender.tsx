@@ -47,14 +47,18 @@ interface ToolRenderProps {
   hideArgs?: boolean
 }
 
-/** Try to parse the tool's args as JSON. Returns null on failure. */
-export function parseArgs(tool: WebToolProgress): Record<string, unknown> | null {
-  if (!tool.args) return null
+function parseArgsRaw(raw?: string): Record<string, unknown> | null {
+  if (!raw) return null
   try {
-    return JSON.parse(tool.args)
+    return JSON.parse(raw)
   } catch {
     return null
   }
+}
+
+/** Try to parse the tool's args as JSON. Returns null on failure. */
+export function parseArgs(tool: WebToolProgress): Record<string, unknown> | null {
+  return parseArgsRaw(tool.args)
 }
 
 /** Extract the command from a Shell label: "Shell: <command>" */
@@ -920,8 +924,9 @@ interface TodoEntry {
 }
 
 function TodoWriteRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
-  const args = parseArgs(tool)
+  const rawArgs = tool.args
   const todos = useMemo<TodoEntry[]>(() => {
+    const args = parseArgsRaw(rawArgs)
     const raw = args?.todos
     if (!Array.isArray(raw)) return []
     return raw.map((t) => {
@@ -935,7 +940,7 @@ function TodoWriteRender({ tool, summary }: { tool: WebToolProgress; summary: st
       }
       return { text: typeof r.text === 'string' ? r.text : '', status }
     })
-  }, [tool.args])
+  }, [rawArgs])
 
   if (todos.length === 0) {
     return (

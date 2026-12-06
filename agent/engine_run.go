@@ -85,6 +85,7 @@ type runState struct {
 	compressRetryCount int
 	compressAttempts   int
 	lastCompressIter   int
+	curIteration       int
 
 	// selfCompactRequested: set by the compact_context tool result (agent-
 	// initiated compaction — config agent.allow_self_compact, default off).
@@ -606,6 +607,7 @@ func (s *runState) buildOutput(ob *channel.OutboundMsg) *RunOutput {
 
 // beginIteration updates state at the start of each loop iteration.
 func (s *runState) beginIteration(i int) {
+	s.curIteration = i
 	s.localIterCount++
 	// Consistency check: iteration must be strictly sequential (1, 2, 3, ...).
 	// 1-based: the first iteration is 1. structuredProgress.Iteration starts
@@ -994,9 +996,9 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 			// per-session/per-model usage aggregation (cache hit rate, input/
 			// cached split). Same guard as the tracker — zero usage means the
 			// stream was cancelled mid-flight (no valid data point).
-			s.iterInputTokens += int64(response.Usage.PromptTokens)
-			s.iterOutputTokens += int64(response.Usage.CompletionTokens)
-			s.iterCachedTokens += int64(response.Usage.CacheHitTokens)
+			s.iterInputTokens += response.Usage.PromptTokens
+			s.iterOutputTokens += response.Usage.CompletionTokens
+			s.iterCachedTokens += response.Usage.CacheHitTokens
 		}
 		// Record stream timing stats (TTFT, TPOT, total duration, chunk count)
 		s.tokenTracker.RecordStreamStats(response.StreamStats)
@@ -1073,6 +1075,12 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		return nil, fmt.Errorf("input too long")
 	}
 
+	afterIter := 0
+	if iteration > 1 {
+		afterIter = iteration - 1
+	} else if s.curIteration > 1 {
+		afterIter = s.curIteration - 1
+	}
 	pipelineResult, compressErr := ApplyCompress(ctx, CompressPipelineParams{
 		CM:        cm,
 		Messages:  s.messages,
@@ -1082,8 +1090,19 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		// RealPromptTokens: 0 (intentional) — the input-too-long ERROR path
 		// carries no usage; compactMessages takes the conservative flatten
 		// fallback for unknown token counts (Never-Estimate-Tokens rule).
-		TokenTracker:      s.tokenTracker,
-		Persistence:       s.persistence,
+		TokenTracker:   s.tokenTracker,
+		Persistence:    s.persistence,
+		AfterIteration: afterIter,
+		OnCompaction: func(summary string, after int) {
+			if s.cfg.OnCompaction != nil {
+				s.cfg.OnCompaction(protocol.CompactionEvent{
+					TurnID:         s.cfg.TurnID,
+					AfterIteration: after,
+					Content:        summary,
+					Timestamp:      time.Now().Unix(),
+				})
+			}
+		},
 		OffloadStore:      s.cfg.OffloadStore,
 		OffloadSessionKey: s.offloadSessionKey,
 		OffloadOwnerKey:   s.sessionKey,
@@ -1202,9 +1221,9 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 			// per-session/per-model usage aggregation (cache hit rate, input/
 			// cached split). Same guard as the tracker — zero usage means the
 			// stream was cancelled mid-flight (no valid data point).
-			s.iterInputTokens += int64(response.Usage.PromptTokens)
-			s.iterOutputTokens += int64(response.Usage.CompletionTokens)
-			s.iterCachedTokens += int64(response.Usage.CacheHitTokens)
+			s.iterInputTokens += response.Usage.PromptTokens
+			s.iterOutputTokens += response.Usage.CompletionTokens
+			s.iterCachedTokens += response.Usage.CacheHitTokens
 		}
 		s.tokenTracker.RecordStreamStats(response.StreamStats)
 		s.localInputTokens += int(response.Usage.PromptTokens)
@@ -1236,7 +1255,7 @@ func (s *runState) handleLLMError(ctx context.Context, err error, partialResp *l
 	}
 	// Emit AgentError event (notification, non-blocking)
 	if s.cfg.HookManager != nil {
-		s.cfg.HookManager.Emit(ctx, &hooks.AgentErrorEvent{
+		emitHookNotification(ctx, s.cfg.HookManager, &hooks.AgentErrorEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -1924,7 +1943,7 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 
 	// Emit PreCompact event (notification, non-blocking)
 	if s.cfg.HookManager != nil {
-		s.cfg.HookManager.Emit(ctx, &hooks.PreCompactEvent{
+		emitHookNotification(ctx, s.cfg.HookManager, &hooks.PreCompactEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -2020,8 +2039,19 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 			}
 			return 0
 		}(),
-		TokenTracker:      s.tokenTracker,
-		Persistence:       s.persistence,
+		TokenTracker:   s.tokenTracker,
+		Persistence:    s.persistence,
+		AfterIteration: max(0, s.curIteration-1),
+		OnCompaction: func(summary string, after int) {
+			if s.cfg.OnCompaction != nil {
+				s.cfg.OnCompaction(protocol.CompactionEvent{
+					TurnID:         s.cfg.TurnID,
+					AfterIteration: after,
+					Content:        summary,
+					Timestamp:      time.Now().Unix(),
+				})
+			}
+		},
 		OffloadStore:      s.cfg.OffloadStore,
 		OffloadSessionKey: s.offloadSessionKey,
 		OffloadOwnerKey:   s.sessionKey,
@@ -2088,7 +2118,7 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 
 	// Emit PostCompact event (notification, non-blocking)
 	if s.cfg.HookManager != nil {
-		s.cfg.HookManager.Emit(ctx, &hooks.PostCompactEvent{
+		emitHookNotification(ctx, s.cfg.HookManager, &hooks.PostCompactEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -2928,7 +2958,7 @@ func (s *runState) maybeContinueTurn(ctx context.Context, response *llm.LLMRespo
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
 			},
 		}
-		s.cfg.HookManager.Emit(ctx, event)
+		emitHookNotification(ctx, s.cfg.HookManager, event)
 		if event.Continue && event.Reason != "" {
 			s.recordAssistantMsg(ctx, response)
 			_ = s.injectSyntheticToolPair(ctx, iteration,

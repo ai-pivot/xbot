@@ -40,7 +40,7 @@ func createV67ConcurrencyFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("open raw: %v", err)
 	}
-	defer raw.Close()
+	defer func() { _ = raw.Close() }()
 	if _, err := raw.Exec(`
 		CREATE TABLE schema_version (version INTEGER PRIMARY KEY);
 		INSERT INTO schema_version (version) VALUES (67);
@@ -81,7 +81,7 @@ func TestMigrateV67ToV68_ConsolidatesConcurrencyRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type row struct{ channel, sender, value string }
 	var got []row

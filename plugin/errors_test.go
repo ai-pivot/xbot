@@ -105,10 +105,10 @@ func TestPermissionErrorMigration(t *testing.T) {
 		t.Errorf("Error() = %q, want action", msg)
 	}
 
-	// Type assertion still works (existing tests use this pattern)
-	pe, ok := err.(*PermissionError)
-	if !ok {
-		t.Fatal("type assertion to *PermissionError should still work")
+	// errors.As extracts *PermissionError cleanly
+	var pe *PermissionError
+	if !errors.As(err, &pe) {
+		t.Fatal("errors.As to *PermissionError should work")
 	}
 	if pe.PluginID != "test-plugin" {
 		t.Errorf("PluginID = %q, want %q", pe.PluginID, "test-plugin")

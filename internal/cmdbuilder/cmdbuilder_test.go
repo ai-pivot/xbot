@@ -122,7 +122,9 @@ func TestWriteFileAsUser_WithRunAs(t *testing.T) {
 func TestReadFileAsUser_NoRunAs(t *testing.T) {
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "test.txt")
-	os.WriteFile(path, []byte("hello"), 0644)
+	if err := os.WriteFile(path, []byte("hello"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 
 	data, err := ReadFileAsUser("", path)
 	if err != nil {

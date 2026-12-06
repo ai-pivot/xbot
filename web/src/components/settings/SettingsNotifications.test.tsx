@@ -13,8 +13,8 @@ describe('SettingsNotifications service-worker gating', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, data: { enable: false, include_preview: false } }))))
-    vi.stubGlobal('PushManager', class {})
-    vi.stubGlobal('Notification', class { static permission = 'default' })
+    vi.stubGlobal('PushManager', function PushManager() {})
+    vi.stubGlobal('Notification', { permission: 'default' })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
       value: { register, getRegistration, ready: new Promise(() => {}) },

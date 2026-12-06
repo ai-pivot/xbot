@@ -292,7 +292,9 @@ func (app *cliApp) refreshRemoteValuesCache(subscriptionID string) {
 
 	// Sync model contexts via RPC.
 	if app.client != nil {
-		app.client.SetModelContexts(app.cfg.Agent.ModelContexts)
+		if err := app.client.SetModelContexts(app.cfg.Agent.ModelContexts); err != nil {
+			log.WithError(err).Warn("Failed to sync model contexts")
+		}
 	}
 }
 
@@ -1004,7 +1006,7 @@ func writeCLIUsageTo(w io.Writer) {
 		"  --sidebar-width N   Set sidebar width (16-40, default 20)",
 		"  --no-sidebar       Disable sidebar",
 	} {
-		fmt.Fprintln(w, line)
+		_, _ = fmt.Fprintln(w, line)
 	}
 }
 
@@ -1030,7 +1032,7 @@ func cliEarlyExitFlag(args []string, stdout io.Writer) (handled bool, code int) 
 		}
 		switch a {
 		case "--version", "-v", "-V":
-			fmt.Fprintln(stdout, version.Version)
+			_, _ = fmt.Fprintln(stdout, version.Version)
 			return true, 0
 		case "--help", "-h":
 			writeCLIUsageTo(stdout)
@@ -1411,7 +1413,11 @@ func main() {
 
 	// Shutdown pprof server on exit
 	if pprofServer != nil {
-		defer pprofServer.Shutdown(context.Background())
+		defer func() {
+			if err := pprofServer.Shutdown(context.Background()); err != nil {
+				log.WithError(err).Debug("Failed to shut down pprof server")
+			}
+		}()
 	}
 
 	// 用工作目录绝对路径作为 ChatID，不同目录有不同的会话
@@ -1545,10 +1551,18 @@ func main() {
 
 			// ── LLM config changes applied via RPC (unified local/remote path) ──
 			if llmFieldChanged {
-				app.client.SetDefaultThinkingMode(app.cfg.LLM.ThinkingMode)
-				app.client.SetModelContexts(app.cfg.Agent.ModelContexts)
-				app.client.SetGlobalMaxTokens(app.cfg.LLM.MaxOutputTokens)
-				app.client.SetRetryConfig(llm.DefaultRetryConfig())
+				if err := app.client.SetDefaultThinkingMode(app.cfg.LLM.ThinkingMode); err != nil {
+					log.WithError(err).Warn("Failed to update default thinking mode")
+				}
+				if err := app.client.SetModelContexts(app.cfg.Agent.ModelContexts); err != nil {
+					log.WithError(err).Warn("Failed to update model contexts")
+				}
+				if err := app.client.SetGlobalMaxTokens(app.cfg.LLM.MaxOutputTokens); err != nil {
+					log.WithError(err).Warn("Failed to update global max tokens")
+				}
+				if err := app.client.SetRetryConfig(llm.DefaultRetryConfig()); err != nil {
+					log.WithError(err).Warn("Failed to update retry config")
+				}
 			}
 
 			// NOTE: Do NOT call refreshRemoteValuesCache("") here.
@@ -1926,12 +1940,14 @@ func main() {
 			if err := json.Unmarshal(env.Payload, &ev); err != nil {
 				return
 			}
-			cliCh.Send(channel.OutboundMsg{
+			if _, err := cliCh.Send(channel.OutboundMsg{
 				Channel:  ev.Channel,
 				ChatID:   ev.ChatID,
 				Content:  ev.Content,
 				Metadata: ev.Metadata,
-			})
+			}); err != nil {
+				log.WithError(err).Debug("Failed to deliver outbound event to CLI channel")
+			}
 		})
 		// Handle ask_user events separately (WaitingUser=true, Questions JSON in metadata)
 		app.client.Subscribe(protocol.EventPattern{Type: "ask_user"}, func(env protocol.EventEnvelope) {
@@ -1943,12 +1959,14 @@ func main() {
 			if ev.RequestID != "" {
 				meta["request_id"] = ev.RequestID
 			}
-			cliCh.Send(channel.OutboundMsg{
+			if _, err := cliCh.Send(channel.OutboundMsg{
 				Channel:     ev.Channel,
 				ChatID:      ev.ChatID,
 				WaitingUser: true,
 				Metadata:    meta,
-			})
+			}); err != nil {
+				log.WithError(err).Debug("Failed to deliver ask_user event to CLI channel")
+			}
 		})
 		// Handle ask_user_resolved broadcasts (answered/cancelled/rewound/
 		// cleared from any client): drop the disk cache so a resolved prompt
@@ -2140,7 +2158,9 @@ func main() {
 	}
 
 	// BindChat: subscribe to events for the initial chatID.
-	app.client.BindChat(chatID)
+	if err := app.client.BindChat(chatID); err != nil {
+		log.WithError(err).Warn("Failed to bind initial chat")
+	}
 
 	// Plugin widgets: subscribe to push events for widget zone content.
 	remoteCache := cli.NewRemotePluginCache(chatID, func(method string, params any) (json.RawMessage, error) {
@@ -2330,7 +2350,11 @@ func main() {
 		if shareWorkspace == "" {
 			shareWorkspace = app.workDir
 		}
-		cliCh.StartWithRunner(shareURL, shareToken, shareWorkspace)
+		if err := cliCh.StartWithRunner(shareURL, shareToken, shareWorkspace); err != nil {
+			log.WithError(err).Error("CLI channel error")
+			app.Close()
+			return
+		}
 	} else {
 		if err := cliCh.Start(); err != nil {
 			log.WithError(err).Error("CLI channel error")
@@ -2410,7 +2434,7 @@ func seedThinkingModeToSettings(app *cliApp) {
 		log.WithError(err).Warn("seed thinking_mode: open db failed")
 		return
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.Conn().Exec(`INSERT INTO user_settings (channel, sender_id, key, value, updated_at)
 		VALUES ('cli','cli_user','thinking_mode',?,?)
 		ON CONFLICT(channel, sender_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
@@ -3086,7 +3110,7 @@ func (m *backendSubscriptionManager) Update(id string, sub *channel.Subscription
 }
 
 func (m *backendSubscriptionManager) UpdatePerModelConfig(id, model string, pmc channel.PerModelConfig) error {
-	return m.client.UpdatePerModelConfig(id, model, protocol.PerModelConfig(pmc))
+	return m.client.UpdatePerModelConfig(id, model, pmc)
 }
 
 func (m *backendSubscriptionManager) SetModelEnabled(id, model string, enabled bool) error {

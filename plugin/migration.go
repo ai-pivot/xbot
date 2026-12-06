@@ -270,7 +270,7 @@ func RunMigrations(ctx context.Context, pluginID string, currentVersion string, 
 					WithField("migration", id).
 					WithField("error", rollbackErr).
 					Error("Rollback failed — storage may be inconsistent")
-				return fmt.Errorf("migration %s failed: %v; rollback also failed: %w", id, err, rollbackErr)
+				return fmt.Errorf("migration %s failed: %w; rollback also failed: %w", id, err, rollbackErr)
 			}
 			return fmt.Errorf("migration %s failed (rolled back): %w", id, err)
 		}
@@ -286,7 +286,7 @@ func RunMigrations(ctx context.Context, pluginID string, currentVersion string, 
 			// Remove from rec since we'll restore the backup
 			rec.Applied = rec.Applied[:len(rec.Applied)-1]
 			if rollbackErr := restoreStorage(storage, backup); rollbackErr != nil {
-				return fmt.Errorf("migration %s succeeded but record save failed: %v; rollback also failed: %w",
+				return fmt.Errorf("migration %s succeeded but record save failed: %w; rollback also failed: %w",
 					id, err, rollbackErr)
 			}
 			return fmt.Errorf("migration %s succeeded but record save failed (rolled back): %w", id, err)

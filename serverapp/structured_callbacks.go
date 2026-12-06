@@ -343,7 +343,30 @@ type structuredReader interface {
 	GetStructuredMessageByID(tenantID, id int64) (*common.StructuredMessage, error)
 }
 
-func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSelector, protocol.StructuredMessageInput) (*protocol.StructuredMessage, bool, error), answerFn func(string, web.SessionSelector, protocol.StructuredAnswerInput) (*protocol.StructuredMessage, bool, error), inboxFn func(web.SessionSelector, int64, int) ([]protocol.StructuredMessage, bool, int64, error), countFn func(web.SessionSelector) (int, error), listFn func(web.SessionSelector, string, int64, int64, int) ([]protocol.StructuredMessage, bool, int64, error), resolveFn func(string, web.SessionSelector, protocol.StructuredResolveInput) (*protocol.StructuredResolveResult, error), deleteFn func(web.SessionSelector, []int64) (int, error)) {
+type structuredHandlerSet struct {
+	Append  func(string, web.SessionSelector, protocol.StructuredMessageInput) (*protocol.StructuredMessage, bool, error)
+	Answer  func(string, web.SessionSelector, protocol.StructuredAnswerInput) (*protocol.StructuredMessage, bool, error)
+	Inbox   func(web.SessionSelector, int64, int) ([]protocol.StructuredMessage, bool, int64, error)
+	Count   func(web.SessionSelector) (int, error)
+	List    func(web.SessionSelector, string, int64, int64, int) ([]protocol.StructuredMessage, bool, int64, error)
+	Resolve func(string, web.SessionSelector, protocol.StructuredResolveInput) (*protocol.StructuredResolveResult, error)
+	Delete  func(web.SessionSelector, []int64) (int, error)
+}
+
+func structuredCallbacks(ag *agent.Agent) structuredHandlerSet {
+	return structuredCallbacksWithBroadcaster(ag, nil)
+}
+
+func structuredCallbacksWithBroadcaster(ag *agent.Agent, broadcaster structuredBroadcaster) structuredHandlerSet {
+	var (
+		appendFn  func(string, web.SessionSelector, protocol.StructuredMessageInput) (*protocol.StructuredMessage, bool, error)
+		answerFn  func(string, web.SessionSelector, protocol.StructuredAnswerInput) (*protocol.StructuredMessage, bool, error)
+		inboxFn   func(web.SessionSelector, int64, int) ([]protocol.StructuredMessage, bool, int64, error)
+		countFn   func(web.SessionSelector) (int, error)
+		listFn    func(web.SessionSelector, string, int64, int64, int) ([]protocol.StructuredMessage, bool, int64, error)
+		resolveFn func(string, web.SessionSelector, protocol.StructuredResolveInput) (*protocol.StructuredResolveResult, error)
+		deleteFn  func(web.SessionSelector, []int64) (int, error)
+	)
 	sessionOf := func(sel web.SessionSelector) (storage.SessionStore, int64, error) {
 		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
 		if err != nil {
@@ -433,14 +456,19 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		// 目标卡片按 reply_to（兼容 payload.target_message_id）精确定位；取不到才退回
 		// structuredContent（老客户端/无卡片的自由批复）。
 		content := structuredContent(input.Kind, input.Payload, input.Text)
+		var decisionTargetCardID int64
 		if input.Kind == "decision" {
 			targetID, perr := strconv.ParseInt(structuredFirstNonEmpty(input.ReplyTo,
 				structuredPayloadString(input.Payload, "target_message_id")), 10, 64)
 			if perr == nil && targetID > 0 {
+				decisionTargetCardID = targetID
 				if card, cerr := svc.GetStructuredMessageByID(tenantID, targetID); cerr == nil && card != nil {
 					content = userNoticeResolutionText(card, card.ID, card.Kind,
 						decisionVerdictStatus(structuredPayloadString(input.Payload, "verdict")),
 						decisionComment(input.Payload), nil, nil)
+					if strings.TrimSpace(input.CorrelationID) == "" && strings.TrimSpace(card.CorrelationID) != "" {
+						input.CorrelationID = strings.TrimSpace(card.CorrelationID)
+					}
 				}
 			}
 		}
@@ -502,6 +530,11 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		// 例外：卡片的 origin 就是 sel 本身（御前自己发的 report / ask_user），
 		// 此时「回流到 sel」正是用户期望，走原逻辑，不重定向。
 		if created && input.Kind == "decision" {
+			if broadcaster != nil && decisionTargetCardID > 0 {
+				if updatedCard, uerr := svc.GetStructuredMessageByID(tenantID, decisionTargetCardID); uerr == nil && updatedCard != nil {
+					broadcaster.BroadcastStructured(sel.Channel, sel.ChatID, toProtocolStructured(*updatedCard))
+				}
+			}
 			if originSession, reroute := decisionRerouteTarget(svc, tenantID, row, sel); reroute {
 				status := decisionVerdictStatus(structuredPayloadString(input.Payload, "verdict"))
 				var cardID int64
@@ -524,6 +557,9 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 					log.WithFields(log.Fields{
 						"card_id": cardID, "origin_session": originSession,
 					}).Warn("decision: failed to deliver feedback to the originating agent")
+				}
+				if strings.TrimSpace(cardCorrelation) != "" {
+					tools.NotifyCorrelationReply(strings.TrimSpace(cardCorrelation), content)
 				}
 				return toProtocolStructured(*row), false, nil
 			}
@@ -553,6 +589,8 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		}
 		if deliver {
 			ag.DeliverStructuredMessage(item)
+		} else if created && strings.TrimSpace(row.CorrelationID) != "" {
+			tools.NotifyCorrelationReply(strings.TrimSpace(row.CorrelationID), row.Content)
 		}
 		return toProtocolStructured(*row), !created, nil
 	}
@@ -680,6 +718,17 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 				}).Warn("Failed to deliver user notice feedback to the originating agent")
 			}
 		}
+		if res.Created && strings.TrimSpace(row.CorrelationID) != "" {
+			tools.NotifyCorrelationReply(strings.TrimSpace(row.CorrelationID), content)
+		}
+		if res.Created && broadcaster != nil {
+			if updatedCard, uerr := svc.GetStructuredMessageByID(tenantID, input.MessageID); uerr == nil && updatedCard != nil {
+				broadcaster.BroadcastStructured(sel.Channel, sel.ChatID, toProtocolStructured(*updatedCard))
+			}
+			if res.Written != nil {
+				broadcaster.BroadcastStructured(sel.Channel, sel.ChatID, toProtocolStructured(*res.Written))
+			}
+		}
 		if res.Written != nil {
 			indexActivity(tenantID, sel, res.Written, content)
 		}
@@ -719,6 +768,9 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		if err != nil || msg == nil {
 			return 0, dup, err
 		}
+		if broadcaster != nil {
+			broadcaster.BroadcastStructured(channel, realChatID, msg)
+		}
 		return msg.MessageID, dup, nil
 	})
 
@@ -737,6 +789,9 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		if err != nil || msg == nil {
 			return 0, dup, err
 		}
+		if broadcaster != nil {
+			broadcaster.BroadcastStructured(channel, chatID, msg)
+		}
 		return msg.MessageID, dup, nil
 	})
 
@@ -750,7 +805,15 @@ func structuredCallbacks(ag *agent.Agent) (appendFn func(string, web.SessionSele
 		}
 		return svc.DeleteStructuredMessages(tenantID, ids)
 	}
-	return
+	return structuredHandlerSet{
+		Append:  appendFn,
+		Answer:  answerFn,
+		Inbox:   inboxFn,
+		Count:   countFn,
+		List:    listFn,
+		Resolve: resolveFn,
+		Delete:  deleteFn,
+	}
 }
 
 // userNoticeOrigin 从卡片信封里取出回流目标（origin.session / origin.agent）。

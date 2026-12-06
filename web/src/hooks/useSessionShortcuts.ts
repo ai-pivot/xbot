@@ -73,9 +73,12 @@ function writeOverrides(overrides: Overrides) {
 
 function setBinding(action: SessionShortcutAction, binding: string | null) {
   const overrides = parseOverrides(readRaw())
-  if (binding === getSessionShortcutDefaults()[action]) delete overrides[action]
-  else overrides[action] = binding
-  writeOverrides(overrides)
+  if (binding === getSessionShortcutDefaults()[action]) {
+    const { [action]: _removed, ...rest } = overrides
+    writeOverrides(rest)
+  } else {
+    writeOverrides({ ...overrides, [action]: binding })
+  }
 }
 
 const resetAll = () => writeOverrides({})

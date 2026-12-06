@@ -21,8 +21,8 @@ func TestLogprobCollection(t *testing.T) {
 	if base == "" || model == "" {
 		t.Skip("RL_TEST_BASE_URL/RL_TEST_MODEL not set")
 	}
-	os.Setenv("XBOT_LLM_LOGPROBS", "1")
-	os.Setenv("XBOT_LLM_TOP_LOGPROBS", "3")
+	t.Setenv("XBOT_LLM_LOGPROBS", "1")
+	t.Setenv("XBOT_LLM_TOP_LOGPROBS", "3")
 
 	c := llm.NewOpenAILLM(llm.OpenAIConfig{
 		BaseURL: base, APIKey: key, DefaultModel: model, MaxTokens: 16,

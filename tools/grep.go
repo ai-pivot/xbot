@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -355,20 +356,19 @@ func (t *GrepTool) executeInSandbox(ctx *ToolContext, pattern, path, include str
 		// Parse grep output using regex for precise separator handling.
 		// Try match-line format first (filename:linenumber:content), then
 		// context-line format (filename-linenumber-content from grep -C).
-		var filePath, rest string
-		var lineNum int
-		if m := grepMatchLineRe.FindStringSubmatch(line); m != nil {
-			filePath = m[1]
-			fmt.Sscanf(m[2], "%d", &lineNum)
-			rest = m[3]
-		} else if m := grepContextLineRe.FindStringSubmatch(line); m != nil {
-			filePath = m[1]
-			fmt.Sscanf(m[2], "%d", &lineNum)
-			rest = m[3]
-		} else {
+		m := grepMatchLineRe.FindStringSubmatch(line)
+		if m == nil {
+			m = grepContextLineRe.FindStringSubmatch(line)
+		}
+		if m == nil {
 			// Skip lines that don't match either format (e.g., "--" group separators)
 			continue
 		}
+		lineNum, err := strconv.Atoi(m[2])
+		if err != nil {
+			continue
+		}
+		filePath, rest := m[1], m[3]
 
 		if filePath != currentFile {
 			if currentFile != "" {
@@ -397,7 +397,7 @@ func searchFile(ctx context.Context, path string, re *regexp.Regexp, contextLine
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	// Read all lines
 	var lines []string

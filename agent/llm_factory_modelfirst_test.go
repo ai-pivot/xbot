@@ -20,7 +20,7 @@ func newModelFirstTestFactory(t *testing.T) (*LLMFactory, storage.SubscriptionBa
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	subSvc := storage.NewSQLiteConfigStore(db)
 	tenantSvc := storage.NewSQLiteTenantStore(db)
 	f := NewLLMFactory(&llm.MockLLM{}, "system-default-model")
@@ -139,7 +139,7 @@ func TestResolveLLM_ThinkingMode_GlobalUserSetting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db2: %v", err)
 	}
-	t.Cleanup(func() { db2.Close() })
+	t.Cleanup(func() { _ = db2.Close() })
 	settingsSvc := NewSettingsService(storage.NewSQLiteConfigStore(db2))
 	f.SetSettingsService(settingsSvc)
 
@@ -216,7 +216,7 @@ func TestResolveLLM_NonCLIChannel_InheritsTierConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db2: %v", err)
 	}
-	t.Cleanup(func() { db2.Close() })
+	t.Cleanup(func() { _ = db2.Close() })
 	settingsSvc := NewSettingsService(storage.NewSQLiteConfigStore(db2))
 	f.SetSettingsService(settingsSvc)
 

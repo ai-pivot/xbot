@@ -219,7 +219,7 @@ func (s *AgentMemoryService) columnExists(ctx context.Context, conn *sql.DB, tab
 	if err != nil {
 		return false, fmt.Errorf("pragma table_info(%s): %w", table, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var cid int
 		var name, typ string
@@ -275,7 +275,7 @@ func (s *AgentMemoryService) SearchAgentShortTermMemories(ctx context.Context, q
 	if err != nil {
 		return nil, fmt.Errorf("search agent short-term memories: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []agentmem.ShortTermMemory
 	for rows.Next() {
 		var m agentmem.ShortTermMemory
@@ -395,7 +395,7 @@ func (s *AgentMemoryService) SearchAgentLongTermMemories(ctx context.Context, q 
 	if err != nil {
 		return nil, fmt.Errorf("search agent long-term memories: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanAgentLongTerm(rows)
 }
 
@@ -473,7 +473,7 @@ func (s *AgentMemoryService) SupersedeAgentLongTerm(ctx context.Context, q agent
 		if err != nil {
 			return nil, fmt.Errorf("find stale agent long-term memories: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		var ids []int64
 		for rows.Next() {
 			var id int64
@@ -524,7 +524,7 @@ func (s *AgentMemoryService) ListAgentLongTermMemories(ctx context.Context, q ag
 	if err != nil {
 		return nil, fmt.Errorf("list agent long-term memories: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanAgentLongTerm(rows)
 }
 
@@ -626,7 +626,7 @@ func (s *AgentMemoryService) ListAgentLongTermMissingSearchText(ctx context.Cont
 	if err != nil {
 		return nil, fmt.Errorf("list agent memories missing search_text: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanAgentLongTerm(rows)
 }
 
@@ -697,7 +697,7 @@ func (s *AgentMemoryService) AddAgentLongTermMemoryWithSupersede(ctx context.Con
 			if qerr != nil {
 				return nil
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			var ids []int64
 			for rows.Next() {
 				var staleID int64

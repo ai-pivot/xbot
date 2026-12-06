@@ -130,17 +130,19 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       onRemove.dispose()
     }
   }, [containerApi, isPlaceholderMainAgent])
-  const sessionOwnedByPeerPanel = useMemo(() => {
-    if (!isPlaceholderMainAgent || !activeSession?.chatID) return false
-    return (containerApi?.panels ?? []).some((p) => {
-      if (p.id === api?.id) return false
-      const pp = p.params as PanelParams | undefined
-      return (
-        !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID
-      )
-    })
-    // panelSetVersion: 面板增删后重新判定（session tab 关闭 ⇒ 占位回到引导态）。
-  }, [containerApi, api, isPlaceholderMainAgent, activeSession?.chatID, panelSetVersion])
+  // panelSetVersion 递增触发重渲染，以便在 dockview 增删面板后重新读取 containerApi.panels。
+  const sessionOwnedByPeerPanel = Boolean(
+    isPlaceholderMainAgent &&
+      activeSession?.chatID &&
+      (containerApi?.panels ?? []).some((p) => {
+        if (p.id === api?.id) return false
+        const pp = p.params as PanelParams | undefined
+        return (
+          !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID
+        )
+      }),
+  )
+  void panelSetVersion
   const chatID = params.agentChatID
     ? (params.agentChatID ?? null)
     : isSubAgent
@@ -442,23 +444,25 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   //   判据收在纯函数 `gateGapReload`（含判别力单测）：同形状跨 reset 只重载一次；
   //   形状变化（洞下界前移）才是新缺口；token 变小 = 被 reset 复位，不是新 gap。
   const gapReloadSeenRef = useRef<GapReloadSeen>({ key: '', sig: '', token: 0 })
+  const { gapReloadToken, gapReloadSig, reset: resetAgentChat } = agentChat
+  const { markHistoryStale } = chat
   useEffect(() => {
     const key = `${messageChannel}:${chatID ?? ''}:${params.agentChatID ?? ''}`
-    const token = agentChat.gapReloadToken ?? 0
-    const sig = agentChat.gapReloadSig ?? ''
+    const token = gapReloadToken ?? 0
+    const sig = gapReloadSig ?? ''
     const decision = gateGapReload(gapReloadSeenRef.current, { key, token, sig })
     gapReloadSeenRef.current = decision.next
     if (!decision.reload) return
     console.warn('[SESSION_RELOAD] 出现无法追赶的 gap ⇒ 重新加载会话', { chatID, token, sig })
-    chat.markHistoryStale() // ⇒ historyReady=false：本地视图不可信，只渲染 loading 屏
-    agentChat.reset()       // 丢弃带洞的本地窗口（等价于页面刷新时的状态复位）
+    markHistoryStale() // ⇒ historyReady=false：本地视图不可信，只渲染 loading 屏
+    resetAgentChat()   // 丢弃带洞的本地窗口（等价于页面刷新时的状态复位）
     setResumeLoading(true)
     void reloadChat()
   }, [
-    agentChat.gapReloadToken,
-    agentChat.gapReloadSig,
-    agentChat.reset,
-    chat.markHistoryStale,
+    gapReloadToken,
+    gapReloadSig,
+    resetAgentChat,
+    markHistoryStale,
     reloadChat,
     messageChannel,
     chatID,
@@ -772,6 +776,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     promptTokens: null,
   })
 
+  const { refresh: refreshSessionContext } = sessionContext
   useEffect(() => {
     if (isSubAgent) return
     const key = chatID ? `${messageChannel}:${chatID}` : ''
@@ -784,8 +789,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     }
     if (exactPromptTokens === null || exactPromptTokens === progressTokenRef.current.promptTokens) return
     progressTokenRef.current.promptTokens = exactPromptTokens
-    void sessionContext.refresh()
-  }, [chatID, isSubAgent, messageChannel, progressPromptTokens, sessionContext.refresh])
+    void refreshSessionContext()
+  }, [chatID, isSubAgent, messageChannel, progressPromptTokens, refreshSessionContext])
 
   // Keep sendMessageRef before rewindTo so rewindTo can call sendMessage
   // (which increments followResetToken for scroll-follow behavior)

@@ -84,7 +84,7 @@ function useSplitRatio(storageKey: string, initialTopPct = 40): { topPct: number
     el.addEventListener('pointermove', onMove)
     el.addEventListener('pointerup', onUp)
     el.addEventListener('pointercancel', onUp)
-  }, [topPct])
+  }, [topPct, storageKey])
 
   return { topPct, onDragStart }
 }

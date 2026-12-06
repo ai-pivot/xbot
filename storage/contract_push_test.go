@@ -11,7 +11,7 @@ import (
 func testPushStoreContract(t *testing.T, factory StorageFactory) {
 	t.Run("UpsertListDelete", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		ps := s.Config()
 		sender := "web-push-" + t.Name()
 
@@ -96,7 +96,7 @@ func testPushStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("TouchAndDeleteByID", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		ps := s.Config()
 		sender := "web-push-touch-" + t.Name()
 
@@ -138,7 +138,7 @@ func testPushStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SettingsRoundTrip", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		ps := s.Config()
 
 		// Fresh DB: no settings row yet (the push service seeds it from config).

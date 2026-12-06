@@ -10,6 +10,7 @@ import (
 	"time"
 	"xbot/internal/sessionaddr"
 
+	"github.com/google/uuid"
 	"xbot/bus"
 	"xbot/llm"
 	log "xbot/logger"
@@ -118,6 +119,9 @@ type SendMessageParams struct {
 	Payload        string `json:"payload,omitempty"`
 	ReplyTo        string `json:"reply_to,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	CorrelationID  string `json:"correlation_id,omitempty"`
+	WaitReply      bool   `json:"wait_reply,omitempty"`
+	TimeoutSec     int    `json:"timeout_sec,omitempty"`
 }
 
 func (t *SendMessageTool) Parameters() []llm.ToolParam {
@@ -134,6 +138,9 @@ func (t *SendMessageTool) Parameters() []llm.ToolParam {
 			"ask_user 要点（2026-11-11 实测过空选项 bug）：① options 的每一项必须是 {id,label} 对象，`label` 才是渲染出来的文字；传纯字符串数组服务端会归一化，但显式写对象最稳。② multi_select=true 才渲染复选框，false/缺省是单选。③ allow_other=true 会额外给一个自由输入框。④ 每个 question 的 `id` 用于回传答案，同一 payload 内必须唯一；缺省时服务端会用问题文本前 24 字补。⑤ 只问真正需要用户拍板的事，options 建议 2–6 个。"},
 		{Name: "reply_to", Type: "string", Description: "Required for kind=decision: the message_id being approved/rejected."},
 		{Name: "idempotency_key", Type: "string", Description: "Optional. Same key twice = only one row (safe against double-clicks / retries)."},
+		{Name: "correlation_id", Type: "string", Description: "Optional correlation key used to pair requests with replies (e.g. ask_user / report / agent RPC)."},
+		{Name: "wait_reply", Type: "boolean", Description: "Optional. When true, blocks up to timeout_sec waiting for the target agent's reply or structured answer/decision matching correlation_id."},
+		{Name: "timeout_sec", Type: "integer", Description: "Optional timeout in seconds when wait_reply=true (default 30, max 300)."},
 	}
 }
 
@@ -173,7 +180,7 @@ func (t *SendMessageTool) Execute(ctx *ToolContext, raw string) (*ToolResult, er
 	// Dispatch by address prefix using HasPrefix for robustness.
 	switch {
 	case strings.HasPrefix(addr, "agent:"):
-		return t.sendToAgent(ctx, addr, params.Message)
+		return t.sendToAgentWithParams(ctx, addr, params.Message, params)
 
 	case strings.HasPrefix(addr, "group:"):
 		return t.sendToGroup(ctx, addr, params.Message)
@@ -333,9 +340,24 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 	}
 	caller := CallerScope{Channel: ctx.Channel, ChatID: ctx.ChatID, SessionKey: ctx.CallerSessionKey}
 	idem := strings.TrimSpace(p.IdempotencyKey)
+	corrID := strings.TrimSpace(p.CorrelationID)
+	if p.WaitReply && corrID == "" {
+		if kind == "ask_user" {
+			corrID = "ask-" + uuid.NewString()
+		} else {
+			corrID = "card-" + uuid.NewString()
+		}
+	}
+	var waitCh <-chan string
+	var cancelWait func()
+	if p.WaitReply && corrID != "" {
+		waitCh, cancelWait = RegisterCorrelationWaiter(corrID)
+		defer cancelWait()
+	}
 	id, dup, err := fn(target.SenderID, caller, target.Channel, target.ChatID, protocol.StructuredMessageInput{
 		Kind:           kind,
 		Payload:        payload,
+		CorrelationID:  corrID,
 		Text:           p.Message,
 		IdempotencyKey: idem,
 		OriginSession:  target.OriginSession,
@@ -344,6 +366,24 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 	})
 	if err != nil {
 		return nil, fmt.Errorf("user card (kind=%s → %s:%s) failed: %w", kind, target.Channel, target.ChatID, err)
+	}
+
+	if p.WaitReply && waitCh != nil {
+		baseCtx := ctx.Ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		timeout := waitReplyTimeout(p.TimeoutSec, AgentRPCTimeout)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case reply := <-waitCh:
+			return NewResult(reply), nil
+		case <-timer.C:
+			return NewResult(fmt.Sprintf("卡片已提交到用户看板：%s #%d（%s:%s，等待用户回复超时 %s）", kind, id, target.Channel, target.ChatID, timeout)), nil
+		case <-baseCtx.Done():
+			return nil, baseCtx.Err()
+		}
 	}
 
 	note := ""
@@ -412,25 +452,11 @@ func rootSessionOf(ctx *ToolContext) (channel, chatID string) {
 	if key == "" {
 		key = sessionaddr.Key(strings.TrimSpace(ctx.Channel), strings.TrimSpace(ctx.ChatID))
 	}
-	i := strings.Index(key, ":")
-	if i <= 0 || i == len(key)-1 {
+	addr, ok := sessionaddr.Parse(key)
+	if !ok {
 		return "", ""
 	}
-	channel, chatID = key[:i], key[i+1:]
-	// ⛔ 2026-11-04 P0 防御：RootSessionKey 必须是**用户可见根会话**。
-	// 若上游（spawn/restore/嵌套 SubAgent）把子代理的 interactive key
-	// `agent:web:web-4/court.shoufu:main` 误当根 key 传下来，这里剥回 `web:web-4`，
-	// 否则 SendMessage(to="user") 会报 "cannot resolve the user's session"。
-	// 真正的修复在 agent/interactive.go 的 rootSessionAddress；这里是最后一道闸。
-	if j := strings.Index(chatID, "/"); j > 0 {
-		chatID = chatID[:j]
-		if channel == "agent" {
-			if k := strings.Index(chatID, ":"); k > 0 {
-				channel, chatID = chatID[:k], chatID[k+1:]
-			}
-		}
-	}
-	return channel, chatID
+	return sessionaddr.Root(addr.Channel, addr.ChatID)
 }
 
 func firstNonEmptyString(values ...string) string {
@@ -542,15 +568,28 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 		}
 	}
 	idempotency := strings.TrimSpace(p.IdempotencyKey)
+	corrID := strings.TrimSpace(p.CorrelationID)
+	if corrID == "" {
+		corrID = idempotency
+	}
+	if p.WaitReply && corrID == "" {
+		corrID = "corr-" + uuid.NewString()
+	}
 
 	caller := CallerScope{}
 	if ctx != nil {
 		caller = CallerScope{Channel: ctx.Channel, ChatID: ctx.ChatID, SessionKey: ctx.CallerSessionKey}
 	}
+	var waitCh <-chan string
+	var cancelWait func()
+	if p.WaitReply && (kind == "ask_user" || kind == "report") && corrID != "" {
+		waitCh, cancelWait = RegisterCorrelationWaiter(corrID)
+		defer cancelWait()
+	}
 	id, dup, err := fn(sender, caller, channel, chatID, protocol.StructuredMessageInput{
 		Kind:           kind,
 		Payload:        payload,
-		CorrelationID:  idempotency,
+		CorrelationID:  corrID,
 		ReplyTo:        replyTo,
 		IdempotencyKey: idempotency,
 		Text:           p.Message,
@@ -559,6 +598,24 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 	})
 	if err != nil {
 		return nil, fmt.Errorf("structured send (kind=%s → %s:%s) failed: %w", kind, channel, chatID, err)
+	}
+
+	if p.WaitReply && waitCh != nil {
+		baseCtx := ctx.Ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		timeout := waitReplyTimeout(p.TimeoutSec, AgentRPCTimeout)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case reply := <-waitCh:
+			return NewResult(reply), nil
+		case <-timer.C:
+			return NewResult(fmt.Sprintf("%s 已提交：message #%d（%s:%s，等待回复超时 %s）", kind, id, channel, chatID, timeout)), nil
+		case <-baseCtx.Done():
+			return nil, baseCtx.Err()
+		}
 	}
 
 	note := ""
@@ -605,13 +662,54 @@ func structuredTarget(addr string) (channel, chatID string, err error) {
 // sendToAgent sends a message to a single agent via Dispatcher.
 // The agent must have been registered as an AgentChannel (by SubAgent or CreateChat).
 // If the caller is in a group, the target must also be a member of the same group.
+func waitReplyTimeout(timeoutSec int, fallback time.Duration) time.Duration {
+	if timeoutSec <= 0 {
+		return fallback
+	}
+	if timeoutSec > 300 {
+		timeoutSec = 300
+	}
+	return time.Duration(timeoutSec) * time.Second
+}
+
 func (t *SendMessageTool) sendToAgent(ctx *ToolContext, addr, message string) (*ToolResult, error) {
+	return t.sendToAgentWithParams(ctx, addr, message, SendMessageParams{})
+}
+
+func (t *SendMessageTool) sendToAgentWithParams(ctx *ToolContext, addr, message string, p SendMessageParams) (*ToolResult, error) {
 	// Group membership check: if caller is in a group, target must be a fellow member.
 	if ctx.GroupID != "" {
 		if !isInGroup(ctx, addr) {
 			return nil, fmt.Errorf("cross-group messaging not allowed: you are in group %s but %s is not a member", ctx.GroupID, addr)
 		}
 	}
+
+	baseCtx := ctx.Ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
+	if ctx.InteractiveSendReviveFn != nil {
+		handled, reply, err := ctx.InteractiveSendReviveFn(baseCtx, InteractiveSendRequest{
+			Caller:        CallerScope{Channel: ctx.Channel, ChatID: ctx.ChatID, SessionKey: ctx.CallerSessionKey},
+			TargetAddr:    addr,
+			SenderID:      firstNonEmptyString(ctx.OriginUserID, ctx.SenderID, "agent"),
+			Content:       message,
+			CorrelationID: strings.TrimSpace(p.CorrelationID),
+			WaitReply:     p.WaitReply,
+			Timeout:       waitReplyTimeout(p.TimeoutSec, AgentRPCTimeout),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("agent send failed: %w", err)
+		}
+		if handled {
+			if reply == "" {
+				return NewResult(fmt.Sprintf("Message delivered to %s.", addr)), nil
+			}
+			return NewResult(reply), nil
+		}
+	}
+
 	if ctx.MessageSender == nil {
 		return nil, fmt.Errorf("message sending not available in this context")
 	}
@@ -619,10 +717,7 @@ func (t *SendMessageTool) sendToAgent(ctx *ToolContext, addr, message string) (*
 	// 旧实现整段等目标 agent 的回复（最多 AgentRPCTimeout=30s），目标忙/卡住时工具就卡死。
 	// 现在只在 SendMessageAwaitReply（2s）窗口内顺手拿回复；拿不到就立即回"已投递"，
 	// 投递在后台继续（独立 ctx，绝不用工具 ctx —— 工具返回后它会被取消）。
-	baseCtx := ctx.Ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
+	// 当 wait_reply=true 时显式等待最多 timeout_sec（默认 AgentRPCTimeout=30s）。
 	type sendOutcome struct {
 		reply string
 		err   error
@@ -630,7 +725,11 @@ func (t *SendMessageTool) sendToAgent(ctx *ToolContext, addr, message string) (*
 	outcomeCh := make(chan sendOutcome, 1)
 	go func() {
 		detached := *ctx
-		rCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), AgentRPCTimeout)
+		rpcTimeout := AgentRPCTimeout
+		if p.WaitReply {
+			rpcTimeout = waitReplyTimeout(p.TimeoutSec, AgentRPCTimeout)
+		}
+		rCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), rpcTimeout)
 		defer cancel()
 		detached.Ctx = rCtx
 		reply, err := sendMessageWithCtx(&detached, addr, "", message)
@@ -659,6 +758,12 @@ func (t *SendMessageTool) sendToAgent(ctx *ToolContext, addr, message string) (*
 		}
 		outcomeCh <- sendOutcome{reply: reply, err: err}
 	}()
+	await := SendMessageAwaitReply
+	if p.WaitReply {
+		await = waitReplyTimeout(p.TimeoutSec, AgentRPCTimeout)
+	}
+	timer := time.NewTimer(await)
+	defer timer.Stop()
 	select {
 	case out := <-outcomeCh:
 		if out.err != nil {
@@ -668,7 +773,19 @@ func (t *SendMessageTool) sendToAgent(ctx *ToolContext, addr, message string) (*
 			return nil, fmt.Errorf("agent %s returned empty response (session may have ended)", addr)
 		}
 		return NewResult(out.reply), nil
-	case <-time.After(SendMessageAwaitReply):
+	case <-timer.C:
+		if p.WaitReply {
+			return NewResult(fmt.Sprintf(
+				"Message delivered to %s, still running (timed out after %s waiting for reply); reply will arrive asynchronously.",
+				addr, await)), nil
+		}
+		return NewResult(fmt.Sprintf(
+			"Message delivered to %s. It is still working, so no reply yet — keep going; any reply arrives asynchronously.",
+			addr)), nil
+	case <-baseCtx.Done():
+		if p.WaitReply {
+			return nil, baseCtx.Err()
+		}
 		return NewResult(fmt.Sprintf(
 			"Message delivered to %s. It is still working, so no reply yet — keep going; any reply arrives asynchronously.",
 			addr)), nil

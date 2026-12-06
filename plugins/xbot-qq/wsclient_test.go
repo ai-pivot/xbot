@@ -41,7 +41,7 @@ func wsTestServer(t *testing.T, handler func(r *http.Request, conn net.Conn, br 
 			t.Errorf("hijack: %v", err)
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = fmt.Fprintf(brw, "HTTP/1.1 101 Switching Protocols\r\n"+
 			"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
 			"Sec-WebSocket-Accept: %s\r\n\r\n", wsAccept(r.Header.Get("Sec-WebSocket-Key")))
@@ -74,7 +74,7 @@ func TestWSDialAndTextFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if err := conn.WriteMessage([]byte("hello")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -114,7 +114,7 @@ func TestWSHandlesPingAndFragmentation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatalf("deadline: %v", err)
@@ -150,7 +150,7 @@ func TestWSRejectsBadAccept(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = fmt.Fprintf(brw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"+
 			"Connection: Upgrade\r\nSec-WebSocket-Accept: bogus\r\n\r\n")
 		_ = brw.Flush()

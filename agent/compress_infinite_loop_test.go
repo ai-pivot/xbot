@@ -100,7 +100,9 @@ func TestRunCompression_PostCompressCheckUsesFullEstimate_NotSummaryOnly(t *test
 		llm.NewUserMessage("do a long task"),
 	}, 190000)
 
-	state.runCompression(context.Background(), cm, 190000, 200000)
+	if err := state.runCompression(context.Background(), cm, 190000, 200000); err != nil {
+		t.Fatalf("runCompression: %v", err)
+	}
 
 	// 压缩后产出 113k > 91.8k（触发线）→ aggressiveTruncate 必须执行：
 	// system + notice + 最后 6 条 tail = 8 条消息。
@@ -142,7 +144,9 @@ func TestRunCompression_GivesUpWhenUnshrinkable_NoInfiniteRetry(t *testing.T) {
 	}, 190000)
 
 	// 第一次压缩（模拟 maybeCompress 触发路径）。
-	state.runCompression(context.Background(), cm, 190000, 200000)
+	if err := state.runCompression(context.Background(), cm, 190000, 200000); err != nil {
+		t.Fatalf("runCompression: %v", err)
+	}
 
 	// 压缩后真实 prompt_tokens 依然超线（模拟下一次 API 调用的返回值）。
 	state.tokenTracker.RecordLLMCall(190000, 100)

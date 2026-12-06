@@ -450,6 +450,10 @@ export function useChatMessages({
   // fires → ws.setLastSeq → restartSource → connected changes → ...
   const wsRef = useRef(ws)
   wsRef.current = ws
+  const onSendSuccessRef = useRef(onSendSuccess)
+  onSendSuccessRef.current = onSendSuccess
+  const onSendFailRef = useRef(onSendFail)
+  onSendFailRef.current = onSendFail
 
   const reload = useCallback(async () => {
     const w = wsRef.current
@@ -586,7 +590,7 @@ export function useChatMessages({
     } finally {
       if (gen === reloadGenRef.current) setLoading(false)
     }
-  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, activeMessageCacheKey])
+  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, activeMessageCacheKey, store, syncMessages])
 
   // Load older messages (scroll-up pagination).
   const loadMore = useCallback(async (): Promise<boolean> => {
@@ -655,7 +659,7 @@ export function useChatMessages({
     } finally {
       setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID])
+  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
 
   // Load history when the chatID changes, on first enable, **or when historyEpoch
   // 递增**（收件箱里处置过卡片 ⇒ 本会话的回答/决策行已落库，但前端还是旧快照）。
@@ -759,7 +763,7 @@ export function useChatMessages({
       syncMessages()
     })
     return off
-  }, [ws, chatID, channel, activeMessageCacheKey, liveEventsEnabled])
+  }, [ws, chatID, channel, activeMessageCacheKey, liveEventsEnabled, reload, store, syncMessages])
 
   const sendMessage = useCallback(
     async (content: string, attachments?: Attachments, requestID?: string, interrupt?: boolean): Promise<boolean> => {
@@ -794,12 +798,12 @@ export function useChatMessages({
               // which is a no-op when no pendingUser exists (we skipped
               // optimistic rendering), and the turn_started/user_echo will
               // arrive via SSE to render the message normally.
-              onSendSuccess?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
+              onSendSuccessRef.current?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
             }
             return true
           })
           .catch((error: unknown) => {
-            onSendFail?.(rid)
+            onSendFailRef.current?.(rid)
             toast.error(error instanceof Error ? error.message : 'message send failed')
             return false
           })
@@ -857,7 +861,7 @@ export function useChatMessages({
           // Two renders with different scroll heights = visible jitter.
           // Calling onSendSuccess first lets both updates land in the same
           // React batch (React 18 automatic batching for promises).
-          onSendSuccess?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
+          onSendSuccessRef.current?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
           if (optimisticID && resp) {
             const sentID = optimisticID
             const respTurnID = resp.turn_id
@@ -892,12 +896,12 @@ export function useChatMessages({
             syncMessages()
           }
           // 状态机乐观行同步移除。
-          onSendFail?.(rid)
+          onSendFailRef.current?.(rid)
           toast.error(error instanceof Error ? error.message : 'message send failed')
           return false
         })
     },
-    [ws, channel],
+    [ws, channel, store, syncMessages],
   )
 
   const [cancelling, setCancelling] = useState(false)

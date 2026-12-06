@@ -590,8 +590,10 @@ const CommittedTurn = memo(function CommittedTurn({ contiguous, compactionByIter
       for (const n of its) invalidateIter(n)
       for (const k of keys) invalidateKey(k)
     }
+    const flush = stableFlush.current
+    const timers = verifyTimers.current
     const scheduleInvalidationFlush = () => {
-      frameScheduler.schedule(stableFlush.current)
+      frameScheduler.schedule(flush)
     }
     const io = new IntersectionObserver(
       (entries) => {
@@ -671,11 +673,11 @@ const CommittedTurn = memo(function CommittedTurn({ contiguous, compactionByIter
       ioRef.current = null
       roRef.current = null
       // 取消未落的合并 flush（并清空 pending，防跨 effect 生命周期残留）。
-      frameScheduler.cancel(stableFlush.current)
+      frameScheduler.cancel(flush)
       pendingIterRef.current = new Set()
       pendingKeyRef.current = new Set()
-      for (const t of verifyTimers.current.values()) window.clearTimeout(t)
-      verifyTimers.current.clear()
+      for (const t of timers.values()) window.clearTimeout(t)
+      timers.clear()
       settleSchedulerRef.current?.cancelAll()
     }
   }, [scheduleSettleSample, tracker, invalidateKey, invalidateIter])

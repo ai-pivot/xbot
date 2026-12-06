@@ -54,12 +54,14 @@ func TestWebhookServer_PingRateLimitedAndMinimalFields(t *testing.T) {
 		Host:      "localhost",
 		RateLimit: 2,
 	})
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:        "trg_ping_rl",
 		Name:      "SuperSecretInternalName",
 		EventType: "webhook",
 		Enabled:   true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	for i := 0; i < 2; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/hooks/trg_ping_rl/ping", nil)
@@ -93,7 +95,7 @@ func TestRouter_DispatchByID_OneShotConcurrentSingleFire(t *testing.T) {
 	router.SetInjectFunc(func(msg Message) {
 		fires.Add(1)
 	})
-	store.AddTrigger(&Trigger{
+	if err := store.AddTrigger(&Trigger{
 		ID:         "trg_oneshot_race",
 		EventType:  "webhook",
 		Channel:    "web",
@@ -102,7 +104,9 @@ func TestRouter_DispatchByID_OneShotConcurrentSingleFire(t *testing.T) {
 		MessageTpl: "once",
 		Enabled:    true,
 		OneShot:    true,
-	})
+	}); err != nil {
+		t.Fatalf("AddTrigger: %v", err)
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {

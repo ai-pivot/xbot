@@ -407,9 +407,19 @@ function CodeUI({ code, widgetId, onAction, className, streaming = false, onErro
   // container — the createRoot subtree (charts, hooks, state) survives intact,
   // zero recompilation/re-render. On unmount: move host to hidden pool
   // container (NOT root.unmount). The subtree stays alive, just detached.
+  const mountPropsRef = useRef({ className, widgetId, streaming, tick, failed })
+  mountPropsRef.current = { className, widgetId, streaming, tick, failed }
+
   useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return
+    const {
+      className: initialClassName,
+      widgetId: initialWidgetId,
+      streaming: initialStreaming,
+      tick: initialTick,
+      failed: initialFailed,
+    } = mountPropsRef.current
     // Acquire from pool or create new
     const key = codeHash(codeRef.current || '')
     poolKeyRef.current = key
@@ -424,8 +434,8 @@ function CodeUI({ code, widgetId, onAction, className, streaming = false, onErro
     } else {
       // Create new host + root
       const host = document.createElement('div')
-      host.className = `sandboxed-ui w-full ${className ?? ''}`
-      host.dataset.widgetId = widgetId ?? ''
+      host.className = `sandboxed-ui w-full ${initialClassName ?? ''}`
+      host.dataset.widgetId = initialWidgetId ?? ''
       container.appendChild(host)
       hostRef.current = host
       rootRef.current = createRoot(host)
@@ -441,11 +451,11 @@ function CodeUI({ code, widgetId, onAction, className, streaming = false, onErro
           UIErrorBoundary,
           {
             fallback: '⚠️ Render error — check the generated UI syntax',
-            streaming,
-            resetKey: tick,
+            streaming: initialStreaming,
+            resetKey: initialTick,
             slot: slotRef.current,
           },
-          React.createElement(UIHost, { slot: slotRef.current, failed })
+          React.createElement(UIHost, { slot: slotRef.current, failed: initialFailed })
         )
       )
     })

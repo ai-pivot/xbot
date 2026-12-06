@@ -76,6 +76,7 @@ func (wc *WebChannel) handleSSE(w http.ResponseWriter, r *http.Request) {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid SSE resume cursor")
 		return
 	}
+	clientEpoch := strings.TrimSpace(r.URL.Query().Get("epoch"))
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		jsonErrorResponse(w, http.StatusInternalServerError, "streaming unsupported")
@@ -101,7 +102,12 @@ func (wc *WebChannel) handleSSE(w http.ResponseWriter, r *http.Request) {
 		enc.Reset(w)
 		sseWriter = enc
 		sseEncFlush = func() error { return enc.Flush() }
-		sseEncClose = func() { enc.Close(); sseZstdPool.Put(enc) }
+		sseEncClose = func() {
+			if err := enc.Close(); err != nil {
+				log.WithError(err).Debug("SSE zstd encoder close failed")
+			}
+			sseZstdPool.Put(enc)
+		}
 		w.Header().Set("Content-Encoding", "zstd")
 		w.Header().Add("Vary", "Accept-Encoding")
 	} else if strings.Contains(acceptEnc, "gzip") {
@@ -109,7 +115,12 @@ func (wc *WebChannel) handleSSE(w http.ResponseWriter, r *http.Request) {
 		enc.Reset(w)
 		sseWriter = enc
 		sseEncFlush = func() error { return enc.Flush() }
-		sseEncClose = func() { enc.Close(); sseGzipPool.Put(enc) }
+		sseEncClose = func() {
+			if err := enc.Close(); err != nil {
+				log.WithError(err).Debug("SSE gzip encoder close failed")
+			}
+			sseGzipPool.Put(enc)
+		}
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Add("Vary", "Accept-Encoding")
 	}
@@ -136,11 +147,13 @@ func (wc *WebChannel) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// event is either below the fresh baseline or delivered after subscription.
 	wc.hub.seqMu.Lock()
 	streamLastSeq := wc.getEventStream(routeKey).lastSeq()
+	epochMismatch := hasResumeCursor && clientEpoch != "" && clientEpoch != ServerEpoch()
 	// Keep >= (not >): cursor == streamLastSeq is ambiguous across a server
 	// restart where both epochs ended at the same seq (e.g., seq 1). Guarded by
 	// TestSSEResumeAtHighWaterForcesAuthoritativeResync.
-	forceResync := hasResumeCursor && lastSeq > 0 && lastSeq >= streamLastSeq
-	if !hasResumeCursor {
+	// Also force resync on ?epoch= mismatch even when streamLastSeq > lastSeq.
+	forceResync := epochMismatch || (hasResumeCursor && lastSeq > 0 && lastSeq >= streamLastSeq)
+	if !hasResumeCursor || epochMismatch {
 		client.lastSentSeq = streamLastSeq
 	} else if client.lastSentSeq > streamLastSeq {
 		// The server restarted and its in-memory sequence restarted from zero.
@@ -537,6 +550,7 @@ func (wc *WebChannel) catchUpSSE(ctx context.Context, client *Client, initial []
 			pending = append(pending, protocol.WSMessage{
 				Type:         protocol.MsgTypeResyncRequired,
 				Seq:          evictedThrough,
+				Epoch:        ServerEpoch(),
 				Channel:      sel.Channel,
 				ChatID:       sel.ChatID,
 				RouteChannel: sel.Channel,
@@ -558,7 +572,11 @@ func (wc *WebChannel) catchUpSSE(ctx context.Context, client *Client, initial []
 		pending = nil
 	}
 	// 批次上限已到：返回让 sseWriteLoopCore 回到 select（处理 heartbeat 和
-	// 新事件）。剩余 replay 事件由下次调用继续发送。
+	// 新事件），并触发 statelessSig 以立即继续发送剩余 replay 批次而不错过尾部。
+	select {
+	case client.statelessSig <- struct{}{}:
+	default:
+	}
 	return false, nil
 }
 
@@ -850,6 +868,7 @@ func writeSSECursor(client *Client, seq uint64) error {
 func writeSSEResyncRequired(client *Client, sel SessionSelector) error {
 	msg := protocol.WSMessage{
 		Type:         protocol.MsgTypeResyncRequired,
+		Epoch:        ServerEpoch(),
 		Channel:      sel.Channel,
 		ChatID:       sel.ChatID,
 		RouteChannel: sel.Channel,

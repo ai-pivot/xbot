@@ -91,11 +91,13 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
 
   const selection = useSessionSelection(filteredSessions, store, search)
 
+  const { sessions, subAgents, activateSession } = store
+
   // 主会话点击：desktop 打开/聚焦 agent tab（session-per-tab）+ 侧栏高亮。
   const handleSelect = useCallback(
     (id: string, channel: string) => {
       const selector = { channel: channel || 'web', chatID: id }
-      const matched = findSessionInTree(store.sessions, selector) ?? store.subAgents.find((sa) => sameSession(sa, selector))
+      const matched = findSessionInTree(sessions, selector) ?? subAgents.find((sa) => sameSession(sa, selector))
       if (matched && isSubAgentSession(matched)) {
         const fullKey = matched.fullKey || matched.agentChatID || matched.chatID
         const parsed = parseAgentChatID(fullKey)
@@ -116,7 +118,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
         })
         return
       }
-      const session = matched ?? store.sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
+      const session = matched ?? sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
       tabManager.openTab({
         type: 'agent',
         title: session?.label ?? id,
@@ -124,9 +126,9 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
         closable: true,
         data: { filePath: id, channel: channel || 'web' },
       })
-      store.activateSession(id, channel)
+      activateSession(id, channel)
     },
-    [store.sessions, store.subAgents, store.activateSession, tabManager],
+    [sessions, subAgents, activateSession, tabManager],
   )
 
   const handleExport = useCallback(async (session: SessionInfo, format: ExportFormat) => {

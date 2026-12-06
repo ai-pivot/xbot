@@ -1048,6 +1048,66 @@ export function useSessionStoreImpl(): SessionStore {
   //     unconditional poll gives HTTP the last word.
   const sseIntentsRef = useRef(new Map<string, { ts: number; busy: boolean }>())
 
+  /** Drop one cached AskUser prompt (state + timestamp bookkeeping). The server
+   * is the single authority for "is this prompt still pending" — the local Map
+   * is only a hint and MUST be invalidated when the server says so. */
+  const dropAskUserPrompt = useCallback((key: string) => {
+    askUserPromptTsRef.current.delete(key)
+    setAskUserPrompts((prev) => {
+      if (!prev.has(key)) return prev
+      const next = new Map(prev)
+      next.delete(key)
+      return next
+    })
+  }, [])
+
+  /** Reconcile the cached AskUser prompts against a session-tree response.
+   *
+   * The server row reports status 'waiting_input' ONLY while an AskUser prompt
+   * is pending (the turn is paused). A locally cached prompt whose row now
+   * reports another status is STALE — it was answered/cancelled in another
+   * channel/tab, rewound, or the backend canceled it because the session went
+   * busy ("busy ⇒ 不存在 AskUser"). Without this pass the local Map acted as
+   * the authority and stale prompts survived reconnects / session switches
+   * ("有时候走前端缓存，不该弹的时候弹出").
+   *
+   * Rows absent from the response (pagination window, deleted session) are NOT
+   * judged — only a row that says something authoritative counts, so a prompt
+   * for a not-yet-loaded session is never dropped by accident.
+   *
+   * requestStartedAt guards the opposite race: a response that was REQUESTED
+   * before a prompt was stored cannot invalidate it (the server may not have
+   * registered the prompt yet when it answered the request). Such a prompt is
+   * re-evaluated by the next refresh instead.
+   */
+  const reconcileAskUserPrompts = useCallback((sessions: SessionInfo[], requestStartedAt: number) => {
+    if (askUserPromptTsRef.current.size === 0) return
+    const seen = new Set<string>()
+    const pending = new Set<string>()
+    const visit = (nodes: SessionInfo[]) => {
+      for (const node of nodes) {
+        const key = sessionKey(node)
+        seen.add(key)
+        if (node.status === 'waiting_input') pending.add(key)
+        visit(node.children || [])
+      }
+    }
+    visit(sessions)
+    setAskUserPrompts((prev) => {
+      let next: Map<string, AskUserPrompt> | null = null
+      for (const key of prev.keys()) {
+        if (pending.has(key)) continue
+        if (!seen.has(key)) continue
+        const ts = askUserPromptTsRef.current.get(key)
+        if (ts !== undefined && ts > requestStartedAt) continue
+        next = next ?? new Map(prev)
+        next.delete(key)
+        askUserPromptTsRef.current.delete(key)
+      }
+      return next ?? prev
+    })
+  }, [])
+
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current
     const requestStartedAt = Date.now()
@@ -1103,7 +1163,7 @@ export function useSessionStoreImpl(): SessionStore {
     } finally {
       if (seq === refreshSeqRef.current && initialLoad) setLoading(false)
     }
-  }, [])
+  }, [reconcileAskUserPrompts])
 
   const loadMore = useCallback(async () => {
     // loadMore uses its own sequence counter so it is NOT cancelled by a
@@ -1330,66 +1390,6 @@ export function useSessionStoreImpl(): SessionStore {
       // SSE-driven status (e.g. 'idle') instead of a stale 'running'.
       sessionsRef.current = next
       return next
-    })
-  }, [])
-
-  /** Drop one cached AskUser prompt (state + timestamp bookkeeping). The server
-   * is the single authority for "is this prompt still pending" — the local Map
-   * is only a hint and MUST be invalidated when the server says so. */
-  const dropAskUserPrompt = useCallback((key: string) => {
-    askUserPromptTsRef.current.delete(key)
-    setAskUserPrompts((prev) => {
-      if (!prev.has(key)) return prev
-      const next = new Map(prev)
-      next.delete(key)
-      return next
-    })
-  }, [])
-
-  /** Reconcile the cached AskUser prompts against a session-tree response.
-   *
-   * The server row reports status 'waiting_input' ONLY while an AskUser prompt
-   * is pending (the turn is paused). A locally cached prompt whose row now
-   * reports another status is STALE — it was answered/cancelled in another
-   * channel/tab, rewound, or the backend canceled it because the session went
-   * busy ("busy ⇒ 不存在 AskUser"). Without this pass the local Map acted as
-   * the authority and stale prompts survived reconnects / session switches
-   * ("有时候走前端缓存，不该弹的时候弹出").
-   *
-   * Rows absent from the response (pagination window, deleted session) are NOT
-   * judged — only a row that says something authoritative counts, so a prompt
-   * for a not-yet-loaded session is never dropped by accident.
-   *
-   * requestStartedAt guards the opposite race: a response that was REQUESTED
-   * before a prompt was stored cannot invalidate it (the server may not have
-   * registered the prompt yet when it answered the request). Such a prompt is
-   * re-evaluated by the next refresh instead.
-   */
-  const reconcileAskUserPrompts = useCallback((sessions: SessionInfo[], requestStartedAt: number) => {
-    if (askUserPromptTsRef.current.size === 0) return
-    const seen = new Set<string>()
-    const pending = new Set<string>()
-    const visit = (nodes: SessionInfo[]) => {
-      for (const node of nodes) {
-        const key = sessionKey(node)
-        seen.add(key)
-        if (node.status === 'waiting_input') pending.add(key)
-        visit(node.children || [])
-      }
-    }
-    visit(sessions)
-    setAskUserPrompts((prev) => {
-      let next: Map<string, AskUserPrompt> | null = null
-      for (const key of prev.keys()) {
-        if (pending.has(key)) continue
-        if (!seen.has(key)) continue
-        const ts = askUserPromptTsRef.current.get(key)
-        if (ts !== undefined && ts > requestStartedAt) continue
-        next = next ?? new Map(prev)
-        next.delete(key)
-        askUserPromptTsRef.current.delete(key)
-      }
-      return next ?? prev
     })
   }, [])
 
@@ -1768,7 +1768,7 @@ export function useSessionStoreImpl(): SessionStore {
           break
       }
     })
-  }, [setStatus, applySubAgentLifecycle, addUnread, markRead])
+  }, [setStatus, applySubAgentLifecycle, addUnread, markRead, dropAskUserPrompt, refresh])
 
   // PhaseDone arrives via SSE faster than session(idle) (which fires after
   // Run() fully exits). Listen for it to clear running state immediately.

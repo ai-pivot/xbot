@@ -203,6 +203,7 @@ func (rs *RemoteSandbox) handleWebSocket(w http.ResponseWriter, r *http.Request)
 		log.WithError(err).Error("WebSocket upgrade failed")
 		return
 	}
+	defer func() { _ = conn.Close() }()
 
 	// Set up ping/pong keep-alive.
 	const (
@@ -210,11 +211,17 @@ func (rs *RemoteSandbox) handleWebSocket(w http.ResponseWriter, r *http.Request)
 		pingPeriod = 30 * time.Second
 		writeWait  = 10 * time.Second
 	)
-	conn.SetReadDeadline(time.Now().Add(pongWait))
+	if err := conn.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
+		log.WithError(err).Error("Failed to set initial WebSocket read deadline")
+		return
+	}
 	// Reset read deadline when we receive a pong (response to our pings).
 	// Do NOT set SetPingHandler — the default auto-replies pong to the runner's pings.
 	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(pongWait))
+		if err := conn.SetReadDeadline(time.Now().Add(pongWait)); err != nil {
+			log.WithError(err).Debug("Failed to reset WebSocket read deadline on pong")
+			return err
+		}
 		return nil
 	})
 
@@ -327,16 +334,17 @@ func (rs *RemoteSandbox) handleWebSocket(w http.ResponseWriter, r *http.Request)
 	okBody, err := json.Marshal(map[string]string{"status": "ok"})
 	if err != nil {
 		log.WithError(err).Error("Failed to marshal register_ok body")
-		conn.Close()
 		return
 	}
 	okMsg, err := json.Marshal(RunnerMessage{Type: "register_ok", Body: okBody})
 	if err != nil {
 		log.WithError(err).Error("Failed to marshal register_ok message")
-		conn.Close()
 		return
 	}
-	conn.WriteMessage(websocket.TextMessage, okMsg)
+	if err := conn.WriteMessage(websocket.TextMessage, okMsg); err != nil {
+		log.WithError(err).Error("Failed to send register_ok message")
+		return
+	}
 
 	log.WithFields(log.Fields{
 		"runner_name": runnerName,
@@ -347,16 +355,19 @@ func (rs *RemoteSandbox) handleWebSocket(w http.ResponseWriter, r *http.Request)
 	// If the runner declares LLM capability, update its record (queried by
 	// injectProxyLLM to decide whether to proxy LLM calls to the runner).
 	if reg.LLMProvider != "" && rs.store != nil {
-		rs.store.UpdateLLM(runnerName, RunnerLLMSettings{
+		if err := rs.store.UpdateLLM(runnerName, RunnerLLMSettings{
 			Provider: reg.LLMProvider,
 			Model:    reg.LLMModel,
 			// APIKey and BaseURL are not needed here — the runner holds them locally
-		})
-		log.WithFields(log.Fields{
-			"runner_name":  runnerName,
-			"llm_provider": reg.LLMProvider,
-			"llm_model":    reg.LLMModel,
-		}).Info("Runner LLM capability recorded")
+		}); err != nil {
+			log.WithError(err).WithField("runner_name", runnerName).Warn("Failed to record runner LLM capability")
+		} else {
+			log.WithFields(log.Fields{
+				"runner_name":  runnerName,
+				"llm_provider": reg.LLMProvider,
+				"llm_model":    reg.LLMModel,
+			}).Info("Runner LLM capability recorded")
+		}
 	}
 
 	// Notify runner status change
@@ -555,7 +566,7 @@ func (rs *RemoteSandbox) writePump(rc *runnerConnection, pingPeriod, writeWait t
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
-		rc.wsConn.Close()
+		_ = rc.wsConn.Close()
 		close(rc.done)
 	}()
 
@@ -582,20 +593,20 @@ func (rs *RemoteSandbox) writePump(rc *runnerConnection, pingPeriod, writeWait t
 
 // sendRegisterError sends a registration error to the runner and closes the connection.
 func (rs *RemoteSandbox) sendRegisterError(conn *websocket.Conn, code, message string) {
+	defer func() { _ = conn.Close() }()
 	errBody, err := json.Marshal(ErrorResponse{Code: code, Message: message})
 	if err != nil {
 		log.WithError(err).Error("Failed to marshal error response")
-		conn.Close()
 		return
 	}
 	errMsg, err := json.Marshal(RunnerMessage{Type: "error", Body: errBody})
 	if err != nil {
 		log.WithError(err).Error("Failed to marshal error message")
-		conn.Close()
 		return
 	}
-	conn.WriteMessage(websocket.TextMessage, errMsg)
-	conn.Close()
+	if err := conn.WriteMessage(websocket.TextMessage, errMsg); err != nil {
+		log.WithError(err).Debug("Failed to send register error to runner")
+	}
 }
 
 // generateID generates a unique request ID.

@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -250,7 +251,7 @@ func (s *OutboundSender) Send(ctx context.Context, chatID, content string) (*Sen
 			if err != nil {
 				// 限频 → 立刻熔断，并且**不再继续后续片**（继续发只会加深风控）。
 				// 已发出的片算部分内容，剩余交给调用方按普通消息补发。
-				if ae, ok := err.(*APIError); ok && (ae.IsRateLimited() || ae.IsPassiveQuotaExceeded()) {
+				if isStreamBreakerError(err) {
 					s.streamDisabled = true
 					s.logErr("ERROR: stream rate-limited (%v) — 熔断：本进程内停用流式，后续走普通 messages", err)
 					return last, err
@@ -465,7 +466,7 @@ func (s *OutboundSender) SendStreamDelta(ctx context.Context, chatID, delta stri
 	}
 	sent, err := s.api.StreamC2C(ctx, userOpenID, body)
 	if err != nil {
-		if ae, ok := err.(*APIError); ok && (ae.IsRateLimited() || ae.IsPassiveQuotaExceeded()) {
+		if isStreamBreakerError(err) {
 			s.streamDisabled = true
 			s.logErr("ERROR: stream delta rate-limited (%v) — 熔断：后续走普通 messages", err)
 		}
@@ -631,4 +632,9 @@ func (s *OutboundSender) SendFiles(ctx context.Context, chatID string, files [][
 		sent++
 	}
 	return sent, nil
+}
+
+func isStreamBreakerError(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && (ae.IsRateLimited() || ae.IsPassiveQuotaExceeded())
 }

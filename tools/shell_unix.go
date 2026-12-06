@@ -3,12 +3,15 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	log "xbot/logger"
 )
 
 // defaultShell returns the user's login shell from /etc/passwd.
@@ -78,7 +81,9 @@ func killProcessTree(proc *os.Process) {
 	// /proc scan to keep ordinary Shell calls free of that overhead.
 	if _, err := os.Stat("/proc/" + strconv.Itoa(proc.Pid)); err != nil {
 		_ = syscall.Kill(-proc.Pid, syscall.SIGKILL)
-		proc.Kill()
+		if killErr := proc.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			log.WithError(killErr).WithField("pid", proc.Pid).Debug("kill reaped process fallback failed")
+		}
 		return
 	}
 	// Collect descendants BEFORE sending any signal (see doc comment).
@@ -88,7 +93,9 @@ func killProcessTree(proc *os.Process) {
 	if err := syscall.Kill(-proc.Pid, syscall.SIGKILL); err != nil {
 		// ESRCH here just means the group is already empty — still try the
 		// per-pid kills below, and the direct kill as a last resort.
-		proc.Kill()
+		if killErr := proc.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			log.WithError(killErr).WithField("pid", proc.Pid).Debug("direct process kill fallback failed")
+		}
 	}
 	for _, pid := range victims {
 		if pid == proc.Pid {

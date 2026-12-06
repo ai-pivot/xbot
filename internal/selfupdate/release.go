@@ -72,7 +72,7 @@ func httpGetRelease(client *http.Client, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return io.ReadAll(io.LimitReader(resp.Body, 512<<20))
@@ -242,7 +242,7 @@ func InstallTarGz(dest string, data []byte, stampPath, ver string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer func() { _ = os.RemoveAll(staging) }()
 	if err := extractTarGz(data, staging); err != nil {
 		return fmt.Errorf("extract tarball: %w", err)
 	}
@@ -285,7 +285,7 @@ func extractTarGz(data []byte, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	tr := tar.NewReader(gzr)
 	var totalWritten int64
 	for {
@@ -361,9 +361,12 @@ func writeFileMode(path string, r io.Reader, mode os.FileMode, maxBytes int64) (
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
 	n, err := io.Copy(f, io.LimitReader(r, maxBytes+1))
 	if err != nil {
+		_ = f.Close()
+		return n, err
+	}
+	if err := f.Close(); err != nil {
 		return n, err
 	}
 	if n > maxBytes {
