@@ -27,7 +27,7 @@ import {
   useState,
   type ComponentPropsWithoutRef,
 } from "react";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import { usePreviewResource, usePreviewResourceLink } from "@/hooks/usePreviewResource";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -40,9 +40,11 @@ import { MermaidDiagram, MermaidSourceBlock } from './MermaidDiagram'
 import { openLightbox } from './Lightbox'
 import { useCodeWordWrap } from '@/hooks/useCodeWordWrap'
 import { useIsTouch } from '@/hooks/useIsMobile'
+import { commands } from '@/lib/commandRouter'
 import { cn } from '@/lib/utils'
 import { stripFrontmatter } from '@/lib/markdown'
 import { codeFenceAfterLine, protectBareURLs } from '@/lib/markdownSource'
+import { detectInlineFileLink, parseFileDeepLink, useWorkspaceActions } from '@/workspace/workspaceActions'
 import { MarkdownSelectionBoundary } from './MarkdownSelectionBoundary'
 
 
@@ -179,6 +181,7 @@ const CodeBlock = memo(function CodeBlock({
   // so they are shown as plain source until streaming ends — only then does
   // MermaidDiagram mount and render the complete diagram exactly once.
   const streaming = useContext(StreamingContext);
+  const workspace = useWorkspaceActions();
 
   // Synchronous highlighting: compute the highlighted HTML during render
   // (via useMemo), not in a post-render useEffect. This shares the streaming
@@ -215,6 +218,37 @@ const CodeBlock = memo(function CodeBlock({
 
   // Inline code: short, no newline, no language fence.
   if (isInline) {
+    const fileLink = detectInlineFileLink(text);
+    if (fileLink) {
+      return (
+        <code
+          role="button"
+          tabIndex={0}
+          data-file-chip={fileLink.filePath}
+          title={fileLink.line ? `${fileLink.filePath}:${fileLink.line}` : fileLink.filePath}
+          onClick={(e) => {
+            if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+            if (workspace.openFile(text, { split: e.metaKey || e.ctrlKey })) {
+              e.stopPropagation();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              workspace.openFile(text, { split: e.metaKey || e.ctrlKey });
+            }
+          }}
+          className="cursor-pointer rounded-md border border-border-subtle px-1.5 py-0.5 font-mono text-[0.84em] underline decoration-dotted decoration-accent/40 underline-offset-2 transition-colors hover:border-accent/60 hover:text-accent"
+          style={{
+            backgroundColor: "var(--md-inline-code-bg)",
+            color: "var(--md-inline-code-text)",
+          }}
+          {...props}
+        >
+          {children}
+        </code>
+      );
+    }
     return (
       <code
         className="rounded-md border border-border-subtle px-1.5 py-0.5 font-mono text-[0.84em]"
@@ -331,9 +365,52 @@ function MarkdownImage({ node: _node, alt, ...props }: ComponentPropsWithoutRef<
   )
 }
 
-/** Protected links require an explicit bounded fetch; never navigate to an unauthenticated API URL. */
+/** Protected links require an explicit bounded fetch; local workspace links & xbot:// URIs route into panels. */
 function MarkdownResourceLink({ node: _node, children, ...props }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  const resource = usePreviewResourceLink(props.href || '')
+  const rawHref = props.href || ''
+  const workspace = useWorkspaceActions()
+  const isCmdLink = rawHref !== '' && commands.parseUri(rawHref) !== null
+  const localFileTarget =
+    !isCmdLink &&
+    rawHref !== '' &&
+    !/^(?:https?:|mailto:|tel:|#|\/api\/|\/s\/)/i.test(rawHref) &&
+    (rawHref.startsWith('file://') ? parseFileDeepLink(rawHref) : detectInlineFileLink(rawHref))
+  const resource = usePreviewResourceLink(rawHref)
+  if (isCmdLink) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        className="underline decoration-accent/60 underline-offset-2 transition-colors hover:text-accent"
+        style={{ color: 'var(--md-link)' }}
+        onClick={(event) => {
+          event.preventDefault()
+          void commands.navigate(rawHref)
+          props.onClick?.(event)
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
+  if (!resource.protectedResource && localFileTarget) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        data-testid="md-file-link"
+        className="cursor-pointer underline decoration-dotted decoration-accent/60 underline-offset-2 transition-colors hover:text-accent"
+        style={{ color: 'var(--md-link)' }}
+        onClick={(event) => {
+          event.preventDefault()
+          workspace.openFile(rawHref, { split: event.metaKey || event.ctrlKey })
+          props.onClick?.(event)
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
   return <>
     <a target="_blank" rel="noopener noreferrer" className="underline" style={{ color: 'var(--md-link)' }}
       {...props} href={resource.src || (resource.protectedResource ? '#' : undefined)} download={resource.protectedResource && resource.src ? (props.download || true) : props.download}
@@ -524,6 +601,11 @@ function clipTextNodes(root: HTMLElement, visibleChars: number, sourceCache: Rea
   }
 }
 
+function safeMarkdownUrlTransform(url: string): string {
+  if (/^(?:file|xbot):/i.test(url)) return url
+  return defaultUrlTransform(url)
+}
+
 const ParsedMarkdown = memo(function ParsedMarkdown({
   content,
   streaming,
@@ -548,6 +630,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
         components={COMPONENTS}
+        urlTransform={safeMarkdownUrlTransform}
       >
         {src}
       </Markdown>

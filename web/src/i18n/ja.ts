@@ -25,6 +25,7 @@ const ja: Translations = {
     closeRight: '右側のタブを閉じる',
     closeOthers: '他のタブを閉じる',
     closeAll: 'すべてのタブを閉じる',
+    splitRight: '右に分割して開く',
   },
   sidebar: {
     newSession: '新規セッション',
@@ -410,6 +411,10 @@ const ja: Translations = {
       promoteHint: '不阻塞本轮对话',
       bgTask: 'バックグラウンドタスク',
       bgSuccessTitle: 'コマンドをバックグラウンドへ移動しました',
+      openFile: 'ファイルを開く',
+      splitRight: '右に分割',
+      openDiff: '差分を開く',
+      openBgLog: 'ライブログを開く',
 
       // 注入型（synthetic）通知工具卡片：bg task / 子代理完成、cron、插话等。
       // 后端把这些字段放进 toolHints（tools.SyntheticToolHints，模型不可见）。
@@ -1142,6 +1147,8 @@ const ja: Translations = {
     debugDumpActive: '每个 LLM 请求体写入',
     diffPrev: '上一个差异',
     diffNext: '下一个差异',
+    diffSideBySide: '並べて比較',
+    diffInline: 'インライン表示',
     diffEmpty: 'このタブは復元されたレイアウト由来の可能性があります（diff 内容は永続化されません）。Git パネルからファイルを開き直してください。',
     diffEmptyHint: 'このタブは復元されたレイアウト由来の可能性があります（diff 内容は永続化されません）。Git パネルからファイルを開き直してください。',
     resizeFromEdge: '{{edge}}からパネルサイズを変更',
@@ -1254,6 +1261,18 @@ const ja: Translations = {
       title: 'マーケット',
       description: 'スキル・エージェント・プラグインを閲覧・検索・インストール',
     },
+  },
+  palette: {
+    title: 'コマンド・ファイル検索',
+    trigger: '検索 / コマンド',
+    placeholderAll: 'ファイル (:行番号)・タブ・セッション検索、または > コマンド…',
+    placeholderFiles: 'ファイル名と任意の :行番号 を入力 (例: ToolRender:140)…',
+    groupTabs: '開いているタブ',
+    groupFiles: 'ワークスペースファイル',
+    groupCommands: 'コマンド',
+    groupSessions: 'セッション',
+    splitHint: '右に分割して開く',
+    empty: '一致するファイルまたはコマンドがありません',
   },
 }
 

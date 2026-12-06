@@ -53,6 +53,7 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
               initialHighlight: params.initialHighlight,
               fileLanguage: params.fileLanguage,
               fileViewMode: params.fileViewMode,
+              revealNonce: params.revealNonce,
             }
         : params.type === 'agent'
           ? {
@@ -195,6 +196,42 @@ function useTabManagerImpl(): TabManager {
         const panel = api.getPanel(panelId)
         const params = panel?.params as PanelParams | undefined
         if (params && tabLogicalKeyFromParams(params) === key) {
+          if (
+            input.type === 'file' &&
+            input.data &&
+            (input.data.initialLine !== undefined ||
+              input.data.initialHighlight !== undefined ||
+              input.data.fileViewMode !== undefined ||
+              input.data.editorId !== undefined ||
+              input.data.revealNonce !== undefined)
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                editorId: input.data.editorId ?? params.editorId,
+                initialLine: input.data.initialLine,
+                initialHighlight: input.data.initialHighlight,
+                fileViewMode: input.data.fileViewMode ?? params.fileViewMode,
+                revealNonce: input.data.revealNonce ?? params.revealNonce,
+              },
+            })
+            resync()
+          } else if (
+            input.type === 'diff' &&
+            input.data &&
+            (input.data.original !== undefined || input.data.modified !== undefined)
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                original: input.data.original ?? params.original,
+                modified: input.data.modified ?? params.modified,
+                diffScope: input.data.diffScope ?? params.diffScope,
+                editorId: input.data.editorId ?? params.editorId,
+              },
+            })
+            resync()
+          }
           panel?.api.setActive()
           return tabId
         }
@@ -260,6 +297,7 @@ function useTabManagerImpl(): TabManager {
       initialHighlight: input.type === 'file' ? input.data?.initialHighlight : undefined,
       fileLanguage: input.type === 'file' ? input.data?.fileLanguage : undefined,
       fileViewMode: input.type === 'file' ? input.data?.fileViewMode : undefined,
+      revealNonce: input.type === 'file' ? input.data?.revealNonce : undefined,
       panelId: input.type === 'panel' ? input.data?.panelId : undefined,
     }
     // File/work tabs open in the same group as Agent, as a sibling tab
@@ -297,7 +335,7 @@ function useTabManagerImpl(): TabManager {
       panel.api.setActive()
     }
     return tabId
-  }, [])
+  }, [resync])
 
   // Keep the ref in sync so bindApi can flush queued tabs through openTab.
   openTabInternalRef.current = openTab
@@ -355,9 +393,41 @@ function useTabManagerImpl(): TabManager {
     const panelId = panelIdByTab.current.get(id)
     const panel = panelId ? api?.getPanel(panelId) : undefined
     if (!api || !panel) return
+
+    // Reuse an existing right-hand work group so repeated Split-Right clicks
+    // keep a clean 2-column (Agent || Workspace) layout instead of creating N columns.
+    const existingRightPanel = rightGroupPanelIdRef.current
+      ? api.getPanel(rightGroupPanelIdRef.current)
+      : undefined
+    const groups = Array.isArray(api.groups) ? api.groups : []
+    const fallbackRightGroup = groups.length > 1
+      ? groups.find((g) => g !== panel.group)
+      : undefined
+    const targetRightGroup =
+      existingRightPanel && existingRightPanel.group && existingRightPanel.group !== panel.group
+        ? existingRightPanel.group
+        : fallbackRightGroup
+
+    if (targetRightGroup) {
+      panel.api.moveTo({ group: targetRightGroup, position: 'center' })
+      rightGroupPanelIdRef.current = panel.id
+      panel.api.setActive()
+      return
+    }
+    if (existingRightPanel && existingRightPanel.group === panel.group && groups.length > 1) {
+      panel.api.setActive()
+      return
+    }
+    // Single panel in the sole group cannot split right against nothing.
+    if (groups.length <= 1 && (panel.group?.panels?.length ?? 0) <= 1) {
+      panel.api.setActive()
+      return
+    }
+
     // Move the panel into a brand-new group to the right of its current group.
     panel.api.moveTo({ group: panel.group, position: 'right' })
-    rightGroupPanelIdRef.current = panelId ?? null
+    rightGroupPanelIdRef.current = panel.id
+    panel.api.setActive()
   }, [])
 
   const resetWorkGroup = useCallback(() => {

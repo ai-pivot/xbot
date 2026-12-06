@@ -21,8 +21,9 @@ import { AnsiText } from './AnsiText'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ArgsView } from './ToolCallBlock'
 import { SweepText } from './SweepText'
-import { ToolRender } from './ToolRender'
+import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
 import { getToolIcon } from './toolIcons'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { isToolInProgress } from './statusVisual'
 import { syntheticShortName, syntheticSubject } from './SyntheticToolCard'
 import { useI18n } from '@/providers/i18n'
@@ -30,7 +31,7 @@ import { useRegionActions, useTurnID } from './RegionActionsContext'
 import { syntheticKindOf } from './SyntheticToolCard'
 import { CATEGORY_COLOR, syntheticKindBadge, syntheticKindColor, toolCategory } from './toolVisuals'
 
-import { Check, Loader2, Minus, RefreshCw, X } from 'lucide-react'
+import { Check, Columns2, ExternalLink, Loader2, Minus, RefreshCw, X } from 'lucide-react'
 import type { WebToolProgress } from '@/types/shared'
 import i18n from '@/i18n'
 
@@ -69,6 +70,13 @@ interface FoldedToolGroupProps {
 
 /** Extract a short parameter hint from the tool label (text after ": "). */
 function toolParam(tool: WebToolProgress): string {
+  if (tool.name === 'ApplyPatch') {
+    const paths = extractApplyPatchPaths(tool)
+    if (paths.length > 0) {
+      const firstBase = paths[0].split('/').pop() || paths[0]
+      return paths.length > 1 ? `${firstBase} +${paths.length - 1}` : paths[0]
+    }
+  }
   const label = tool.label || ''
   const idx = label.indexOf(': ')
   return idx >= 0 ? label.slice(idx + 2) : ''
@@ -272,7 +280,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
         ) : pending ? (
           <span className="size-1.5 rounded-full" style={{ border: '1.5px solid var(--text-muted)' }} />
         ) : (
-          <span className="flex size-3.5 items-center justify-center rounded-full" style={{ color: okColor, border: `1.5px solid ${okColor}` }}><Check className="size-2.5" strokeWidth={3.5} /></span>
+          <span className="tool-pill-check flex size-3.5 items-center justify-center rounded-full" style={{ color: okColor, border: `1.5px solid ${okColor}` }}><Check className="size-2.5" strokeWidth={3.5} /></span>
         )}
       </span>
       {/* 图标槽位：真工具（12px glyph）与假工具（16px 字母头像）都塞进**同一个 16px 方槽** ——
@@ -342,12 +350,16 @@ function ToolPopoverDetail({
   tool,
   toolsFolded,
   iterationNumber,
+  onClose,
 }: {
   tool: WebToolProgress
   toolsFolded?: boolean
   iterationNumber?: number
+  onClose?: () => void
 }) {
   const { t } = useI18n()
+  const workspace = useWorkspaceActions()
+  const filePath = useMemo(() => primaryFilePathOfTool(tool), [tool])
   const status = singleStatus(tool)
   const color = statusColorVar(status)
   const running = status === 'running'
@@ -373,9 +385,41 @@ function ToolPopoverDetail({
           {subject}
         </code>
       )}
-      {tool.elapsedMs > 0 && (
-        <span className="ml-auto shrink-0 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
-      )}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {filePath && (
+          <>
+            <button
+              type="button"
+              data-testid="popover-open-file"
+              title={t('agent.tool.openFile')}
+              onClick={() => {
+                workspace.openFile(filePath)
+                onClose?.()
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <ExternalLink className="size-2.5" />
+              <span>{t('agent.tool.openFile')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="popover-split-file"
+              title={t('agent.tool.splitRight')}
+              aria-label={t('agent.tool.splitRight')}
+              onClick={() => {
+                workspace.openFile(filePath, { split: true })
+                onClose?.()
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <Columns2 className="size-2.5" />
+            </button>
+          </>
+        )}
+        {tool.elapsedMs > 0 && (
+          <span className="shrink-0 pl-1 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
+        )}
+      </div>
     </div>
   )
   // 详情区（summary / 参数 / fancy 渲染）——`toolsFolded` 时这些字段尚未下发。
@@ -487,14 +531,20 @@ function LazyPillPopover({
   content,
   testId,
   toolName,
+  quickFilePath,
 }: {
   children: ReactNode
-  content: ReactNode
+  content: ReactNode | ((close: () => void) => ReactNode)
   testId: string
   /** 内部工具名（稳定标识）：E2E/测试按它定位，绝不依赖可见文案（会随 i18n 变化）。 */
   toolName?: string
+  /** 若是文件类工具，Cmd/Ctrl+Click pill 直接在右侧分屏打开文件，不弹浮窗。 */
+  quickFilePath?: string | null
 }) {
   const [open, setOpen] = useState(false)
+  const workspace = useWorkspaceActions()
+  const close = useCallback(() => setOpen(false), [])
+  const resolvedContent = typeof content === 'function' ? content(close) : content
   if (!open) {
     return (
       <span
@@ -502,14 +552,26 @@ function LazyPillPopover({
         data-tool-name={toolName}
         role="button"
         tabIndex={0}
-        onClick={() => setOpen(true)}
+        onClick={(e) => {
+          if (quickFilePath && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            e.stopPropagation()
+            workspace.openFile(quickFilePath, { split: true })
+            return
+          }
+          setOpen(true)
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
+            if (quickFilePath && (e.metaKey || e.ctrlKey)) {
+              workspace.openFile(quickFilePath, { split: true })
+              return
+            }
             setOpen(true)
           }
         }}
-        className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-85"
+        className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-90"
         // ⚠️ 上限**必须是不含百分比**的确定值：wrapper 的包含块是 flex item（内容尺寸 = indefinite），
         // 百分比（`50%`）在里面无法解析 ⇒ Chrome 把整个 `min()` 当作 `none` ⇒ **上限等于没有**
         // （2026-09-15 真机仍一行一个的根因；`50vw` 是视口单位，永远可解析）。
@@ -522,12 +584,12 @@ function LazyPillPopover({
   return (
     <Popover open onOpenChange={(o) => { if (!o) setOpen(false) }}>
       <PopoverTrigger asChild>
-        <span data-testid={testId} data-tool-name={toolName} className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-85" style={{ maxWidth: 'calc(50% - 6px)' /* 容器相对：任何面板宽度都一行 ≥2 个（50vw 在窄面板里会退化成一行一个） */ }}>
+        <span data-testid={testId} data-tool-name={toolName} className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-90" style={{ maxWidth: 'calc(50% - 6px)' /* 容器相对：任何面板宽度都一行 ≥2 个（50vw 在窄面板里会退化成一行一个） */ }}>
           {children}
         </span>
       </PopoverTrigger>
       <PopoverContent align="start" className={POPOVER_CLASS}>
-        {content}
+        {resolvedContent}
       </PopoverContent>
     </Popover>
   )
@@ -557,13 +619,15 @@ const MergedPills = memo(function MergedPills({
           key={`${tool.name}-${i}`}
           testId="tool-pill"
           toolName={tool.name}
-          content={
+          quickFilePath={primaryFilePathOfTool(tool)}
+          content={(close) => (
             <ToolPopoverDetail
               tool={tool}
               toolsFolded={toolsFolded}
               iterationNumber={tool.iteration ?? iterationNumber}
+              onClose={close}
             />
-          }
+          )}
         >
           {toolPill(tool, t)}
         </LazyPillPopover>

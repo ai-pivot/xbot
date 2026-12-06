@@ -22,6 +22,7 @@ const zhCN = {
     closeRight: '关闭右侧标签页',
     closeOthers: '关闭其他标签页',
     closeAll: '关闭所有标签页',
+    splitRight: '在右侧拆分打开',
   },
   sidebar: {
     newSession: '新会话',
@@ -407,6 +408,10 @@ const zhCN = {
       promoteHint: '不阻塞本轮对话',
       bgTask: '后台任务',
       bgSuccessTitle: '命令在后台继续执行，输出完成后自动注入对话',
+      openFile: '打开文件',
+      splitRight: '右侧分屏',
+      openDiff: '全屏对比',
+      openBgLog: '查看实时日志',
 
       // 注入型（synthetic）通知工具卡片：bg task / 子代理完成、cron、插话等。
       // 后端把这些字段放进 toolHints（tools.SyntheticToolHints，模型不可见）。
@@ -1138,6 +1143,8 @@ const zhCN = {
     debugDumpActive: '每个 LLM 请求体写入',
     diffPrev: '上一个差异',
     diffNext: '下一个差异',
+    diffSideBySide: '切换为并排对比',
+    diffInline: '切换为行内对比',
     diffEmpty: '该 tab 可能来自刷新后的持久化布局（diff 内容不持久化）。请从 Git 面板重新点击文件打开 diff。',
     diffEmptyHint: '该 tab 可能来自刷新后的持久化布局（diff 内容不持久化）。请从 Git 面板重新点击文件打开 diff。',
     resizeFromEdge: '从{{edge}}调整面板大小',
@@ -1250,6 +1257,18 @@ const zhCN = {
       title: '市场',
       description: '浏览、搜索并安装技能、代理、插件',
     },
+  },
+  palette: {
+    title: '全局命令与文件速跳',
+    trigger: '速跳 / 命令',
+    placeholderAll: '搜索文件 (:行号)、标签页、会话或输入 > 运行命令…',
+    placeholderFiles: '输入文件路径与可选 :行号 (如 ToolRender:140)…',
+    groupTabs: '已打开标签页',
+    groupFiles: '工作区文件',
+    groupCommands: '命令与导航',
+    groupSessions: '会话',
+    splitHint: '右侧分屏打开',
+    empty: '无匹配文件或命令',
   },
 }
 

@@ -13,6 +13,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { MarkdownRenderer } from '@/components/agent/MarkdownRenderer'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
+import { ExternalLink } from 'lucide-react'
 
 import type {
   AskOption,
@@ -507,6 +509,7 @@ export function ReportCard({
   onDecide: DecideFn
 }) {
   const payload = (message.payload ?? {}) as Partial<ReportPayload>
+  const workspace = useWorkspaceActions()
   const decision = (message.payload?.decision ?? null) as DecisionPayload | null
   const [comments, setComments] = useState('')
   const [modifyOpen, setModifyOpen] = useState(false)
@@ -537,11 +540,17 @@ export function ReportCard({
       {payload.evidence?.length ? (
         <ul className="mt-2 space-y-0.5">
           {payload.evidence.map((ev, i) => (
-            <li key={`${ev.path}-${i}`} className="flex gap-1.5 text-[13px]">
+            <li key={`${ev.path}-${i}`} className="flex items-center gap-1.5 text-[13px]">
               <span className="shrink-0 text-slate-500 dark:text-slate-400">证据</span>
-              <code className="break-all rounded bg-black/10 px-1 text-slate-700 dark:bg-white/10 dark:text-slate-200">
-                {ev.path}
-              </code>
+              <button
+                type="button"
+                data-testid="report-evidence-link"
+                onClick={(e) => workspace.openFile(ev.path, { split: e.metaKey || e.ctrlKey })}
+                className="group inline-flex min-w-0 cursor-pointer items-center gap-1 rounded bg-black/10 px-1.5 py-px text-left text-slate-700 transition-colors hover:bg-violet-500/15 hover:text-violet-700 dark:bg-white/10 dark:text-slate-200 dark:hover:text-violet-300"
+              >
+                <code className="break-all font-mono">{ev.path}</code>
+                <ExternalLink className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100" />
+              </button>
             </li>
           ))}
         </ul>

@@ -7,23 +7,32 @@
  *
  * 与 FilePanel 同层（workspace panel），不依赖任何插件 view。
  */
-import { Suspense, lazy, useEffect, useMemo, useRef } from 'react'
-import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, Columns2, ExternalLink, Loader2, Rows2 } from 'lucide-react'
 
 import { languageOf } from '@/components/file/fileTypes'
 import { attachEditor } from '@/plugin-runtime/editorRegistry'
 import type { MonacoDiffEditorHandle } from '@/components/file/MonacoEditor'
 import type { PanelProps } from '@/workspace/panels/types'
 import { useI18n } from '@/providers/i18n'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
 
 const MonacoDiffEditor = lazy(() =>
   import('@/components/file/MonacoEditor').then(m => ({ default: m.MonacoDiffEditor })))
 
 /** VSCode 式 diff 导航按钮组（header 内——编辑器外 DOM，不被 monaco 捕获点击）。 */
-function DiffNavButtons({ editorRef }: { editorRef: React.RefObject<MonacoDiffEditorHandle | null> }) {
+function DiffNavButtons({
+  editorRef,
+  sideBySide,
+  onToggleSideBySide,
+}: {
+  editorRef: React.RefObject<MonacoDiffEditorHandle | null>
+  sideBySide: boolean
+  onToggleSideBySide: () => void
+}) {
   const { t } = useI18n()
   const btn =
-    'flex h-6 w-6 items-center justify-center rounded text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary'
+    'flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary'
   // stopPropagation + preventDefault：阻止点击冒泡/默认行为触达编辑器区域
   //（移动端任何到达 monaco 的事件都可能 focus → 弹软键盘）。
   const nav = (e: React.MouseEvent, dir: 1 | -1) => {
@@ -32,7 +41,22 @@ function DiffNavButtons({ editorRef }: { editorRef: React.RefObject<MonacoDiffEd
     editorRef.current?.goDiff(dir)
   }
   return (
-    <div className="ml-auto flex items-center gap-0.5 rounded-md border border-border bg-bg-secondary/90 p-0.5">
+    <div className="flex items-center gap-0.5 rounded-md border border-border bg-bg-secondary/90 p-0.5">
+      <button
+        type="button"
+        data-testid="diff-toggle-side-by-side"
+        onClick={(e) => {
+          e.stopPropagation()
+          e.preventDefault()
+          onToggleSideBySide()
+        }}
+        title={sideBySide ? t('panel.diffInline') : t('panel.diffSideBySide')}
+        aria-pressed={sideBySide}
+        className={btn}
+      >
+        {sideBySide ? <Rows2 className="size-3.5" /> : <Columns2 className="size-3.5" />}
+      </button>
+      <div className="h-4 w-px bg-border" />
       <button type="button" onClick={(e) => nav(e, -1)} title={t('panel.diffPrev')} className={btn}>
         <ChevronUp className="size-3.5" />
       </button>
@@ -46,7 +70,9 @@ function DiffNavButtons({ editorRef }: { editorRef: React.RefObject<MonacoDiffEd
 
 export function DiffPanel({ params, api }: PanelProps) {
   const { t } = useI18n()
+  const workspace = useWorkspaceActions()
   const editorRef = useRef<MonacoDiffEditorHandle | null>(null)
+  const [sideBySide, setSideBySide] = useState(true)
   const language = useMemo(
     () => languageOf(params.diffPath || params.title || ''),
     [params.diffPath, params.title],
@@ -92,7 +118,31 @@ export function DiffPanel({ params, api }: PanelProps) {
             {params.diffScope}
           </span>
         )}
-        <DiffNavButtons editorRef={editorRef} />
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {params.diffPath && (
+            <button
+              type="button"
+              data-testid="diffpanel-open-file"
+              onClick={(e) => {
+                workspace.openFile(params.diffPath!, { split: e.metaKey || e.ctrlKey })
+              }}
+              title={t('agent.tool.openFile')}
+              className="flex cursor-pointer items-center gap-1 rounded-md border border-border bg-bg-secondary/90 px-2 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <ExternalLink className="size-3" />
+              <span>{t('agent.tool.openFile')}</span>
+            </button>
+          )}
+          <DiffNavButtons
+            editorRef={editorRef}
+            sideBySide={sideBySide}
+            onToggleSideBySide={() => {
+              const next = !sideBySide
+              setSideBySide(next)
+              editorRef.current?.setRenderSideBySide(next)
+            }}
+          />
+        </div>
       </div>
       <div className="min-h-0 flex-1">
         <Suspense
@@ -108,6 +158,7 @@ export function DiffPanel({ params, api }: PanelProps) {
             original={params.original ?? ''}
             modified={params.modified ?? ''}
             language={language}
+            renderSideBySide={sideBySide}
             height="100%"
             key={params.diffKey}
           />

@@ -69,6 +69,8 @@ export interface TabData {
   fileLanguage?: string
   /** 覆盖初始视图（openFileTab opts.viewMode）。 */
   fileViewMode?: 'editor' | 'preview'
+  /** 单调递增值：重复打开同一文件新行号时强制 FilePanel 重新定位并触发高亮动画。 */
+  revealNonce?: number
   /** 原生 diff tab 去重逻辑键（ctx.ui.openDiffTab 传入）。 */
   diffKey?: string
   /** diff 旧内容（左/上侧）。 */

@@ -1680,3 +1680,74 @@
   50%  { opacity: 1; }
   100% { transform: translateX(380%); opacity: 0.35; }
 }
+
+/* ── Monaco target-line spotlight (agent tool / grep / diff jump-to-line) ── */
+@keyframes xbotLineSpotlight {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 34%, transparent);
+    box-shadow: inset 3px 0 0 0 var(--accent);
+  }
+  45% {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: inset 3px 0 0 0 var(--accent);
+  }
+  100% {
+    background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--accent) 75%, transparent);
+  }
+}
+
+.monaco-editor .view-overlays .plugin-line-highlight,
+.plugin-line-highlight {
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.monaco-editor .view-overlays .xbot-line-spotlight,
+.xbot-line-spotlight {
+  animation: xbotLineSpotlight 1.5s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+/* ── Kinetic tool pill shimmer + spring completion check pop ────────────── */
+@keyframes toolPillSheen {
+  0%   { transform: translateX(-140%); }
+  100% { transform: translateX(240%); }
+}
+
+@keyframes pillCheckPop {
+  0%   { transform: scale(0.72); opacity: 0.65; }
+  60%  { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.tool-pill[data-tool-status="running"] {
+  position: relative;
+}
+
+.tool-pill[data-tool-status="running"]::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--pill-hue) 20%, transparent),
+    transparent
+  );
+  animation: toolPillSheen 1.6s ease-in-out infinite;
+}
+
+.tool-pill[data-tool-status="done"] .tool-pill-check {
+  animation: pillCheckPop 220ms cubic-bezier(0.34, 1.56, 0.64, 1) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .monaco-editor .view-overlays .xbot-line-spotlight,
+  .xbot-line-spotlight,
+  .tool-pill[data-tool-status="running"]::after,
+  .tool-pill[data-tool-status="done"] .tool-pill-check {
+    animation: none !important;
+  }
+}

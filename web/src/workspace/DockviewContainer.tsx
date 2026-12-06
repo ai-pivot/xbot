@@ -65,6 +65,7 @@ import { CwdContext } from '@/providers/CwdProvider'
 import { AuthContext } from '@/providers/AuthProvider'
 import { SessionStoreContext } from '@/hooks/useSessionStore'
 import { useOptionalPluginRuntime, PluginRuntimeContext } from '@/plugin-runtime'
+import { WorkspaceActionsContext, workspaceActions, useWorkspaceActions } from '@/workspace/workspaceActions'
 import { PluginView } from '@/plugin-runtime/PluginView'
 import { RightSidebarControlContext, useRightSidebarControl } from '@/components/sidebar/RightSidebarControl'
 import { useDockviewContext } from '@/workspace/types'
@@ -157,6 +158,7 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
   // null inside panels, so plugin views (e.g. iteration-stats) only rendered
   // on mobile (which stays inside the PluginRuntimeProvider tree).
   const pluginRuntimeValue = useOptionalPluginRuntime()
+  const workspaceActionsValue = useWorkspaceActions()
 
   // Single aggregated value — new reference when any sub-value changes.
   const ctxValue = useMemo<DockviewContextValue>(
@@ -171,8 +173,9 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
       tabManager,
       pluginRuntime: pluginRuntimeValue,
       openTab: tabManager.openTab,
+      workspaceActions: workspaceActionsValue,
     }),
-    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager],
+    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager, workspaceActionsValue],
   )
 
   // Keep ctxRef in sync so isolated panel roots read the latest values.
@@ -290,15 +293,17 @@ export function withDockviewProviders(node: ReactElement, ctx: DockviewContextVa
   return createElement(
     DockviewContext.Provider,
     { value: ctx },
-    createElement(ThemeContext.Provider, { value: ctx.theme },
-      createElement(I18nContext.Provider, { value: ctx.i18n },
-        createElement(WSContext.Provider, { value: ctx.ws },
-          createElement(CwdContext.Provider, { value: ctx.cwd },
-            createElement(AuthContext.Provider, { value: ctx.auth },
-              createElement(SessionStoreContext.Provider, { value: ctx.sessionStore },
-                createElement(RightSidebarControlContext.Provider, { value: ctx.rightSidebar },
-                  createElement(PluginRuntimeContext.Provider, { value: ctx.pluginRuntime },
-                    createElement(TooltipProvider, { delayDuration: 200, children: node }),
+    createElement(WorkspaceActionsContext.Provider, { value: ctx.workspaceActions ?? workspaceActions },
+      createElement(ThemeContext.Provider, { value: ctx.theme },
+        createElement(I18nContext.Provider, { value: ctx.i18n },
+          createElement(WSContext.Provider, { value: ctx.ws },
+            createElement(CwdContext.Provider, { value: ctx.cwd },
+              createElement(AuthContext.Provider, { value: ctx.auth },
+                createElement(SessionStoreContext.Provider, { value: ctx.sessionStore },
+                  createElement(RightSidebarControlContext.Provider, { value: ctx.rightSidebar },
+                    createElement(PluginRuntimeContext.Provider, { value: ctx.pluginRuntime },
+                      createElement(TooltipProvider, { delayDuration: 200, children: node }),
+                    ),
                   ),
                 ),
               ),

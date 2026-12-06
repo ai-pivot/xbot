@@ -312,4 +312,146 @@ describe('openTab: 认领未绑定会话的占位 agent tab', () => {
     expect(panels).toHaveLength(2)
     expect(panels.map((p) => p.params.sessionId)).toEqual(['chat-1', 'chat-2'])
   })
+
+  it('re-opening an open file tab updates initialLine/initialHighlight/revealNonce without duplicating the tab', () => {
+    const { result } = renderHook(() => useTabManager())
+    const panels: Array<{
+      id: string
+      group?: { id: string; panels: unknown[] }
+      params: Record<string, unknown>
+      update: (p: { params: Record<string, unknown> }) => void
+      api: { setActive: () => void; setTitle: (t: string) => void; moveTo: (o: unknown) => void }
+    }> = []
+    const g1 = { id: 'g1', panels }
+    const fakeApi = {
+      panels,
+      groups: [g1],
+      activePanel: undefined as unknown,
+      onDidAddPanel: () => ({ dispose: () => {} }),
+      onDidRemovePanel: () => ({ dispose: () => {} }),
+      onDidActivePanelChange: () => ({ dispose: () => {} }),
+      addPanel: (opts: { id: string; params: Record<string, unknown> }) => {
+        const panel = {
+          id: opts.id,
+          group: g1,
+          params: opts.params,
+          update: (p: { params: Record<string, unknown> }) => {
+            panel.params = p.params
+          },
+          api: {
+            setActive: () => { fakeApi.activePanel = panel },
+            setTitle: () => {},
+            moveTo: () => {},
+          },
+        }
+        panels.push(panel)
+        return panel
+      },
+      getPanel: (id: string) => panels.find((p) => p.id === id),
+      toJSON: () => ({}),
+      fromJSON: () => {},
+    }
+    act(() => result.current.bindApi(fakeApi as never))
+
+    let t1 = ''
+    act(() => {
+      t1 = result.current.openTab({
+        type: 'file',
+        title: 'a.go',
+        icon: 'file',
+        closable: true,
+        data: { filePath: 'pkg/a.go', initialLine: 10, initialHighlight: { startLine: 10 }, revealNonce: 1 },
+      })
+    })
+    expect(panels).toHaveLength(1)
+    expect(panels[0].params.initialLine).toBe(10)
+
+    let t2 = ''
+    act(() => {
+      t2 = result.current.openTab({
+        type: 'file',
+        title: 'a.go',
+        icon: 'file',
+        closable: true,
+        data: { filePath: 'pkg/a.go', initialLine: 42, initialHighlight: { startLine: 42, endLine: 48 }, revealNonce: 2 },
+      })
+    })
+    expect(t2).toBe(t1)
+    expect(panels).toHaveLength(1)
+    expect(panels[0].params.initialLine).toBe(42)
+    expect(panels[0].params.initialHighlight).toEqual({ startLine: 42, endLine: 48 })
+    expect(panels[0].params.revealNonce).toBe(2)
+  })
+
+  it('splitRight reuses an existing right-hand work group instead of opening N columns', () => {
+    const { result } = renderHook(() => useTabManager())
+    type FakeGroup = { id: string; panels: unknown[] }
+    const g1: FakeGroup = { id: 'g1', panels: [] }
+    const g2: FakeGroup = { id: 'g2', panels: [] }
+    const groups: FakeGroup[] = [g1]
+    const panels: Array<{
+      id: string
+      group: FakeGroup
+      params: Record<string, unknown>
+      update: (p: { params: Record<string, unknown> }) => void
+      api: { setActive: () => void; setTitle: () => void; moveTo: (o: { group?: FakeGroup; position?: string }) => void }
+    }> = []
+    const moveCalls: Array<{ panelId: string; targetGroupId?: string; position?: string }> = []
+    const fakeApi = {
+      panels,
+      groups,
+      activePanel: undefined as unknown,
+      onDidAddPanel: () => ({ dispose: () => {} }),
+      onDidRemovePanel: () => ({ dispose: () => {} }),
+      onDidActivePanelChange: () => ({ dispose: () => {} }),
+      addPanel: (opts: { id: string; params: Record<string, unknown> }) => {
+        const panel = {
+          id: opts.id,
+          group: g1,
+          params: opts.params,
+          update: (p: { params: Record<string, unknown> }) => { panel.params = p.params },
+          api: {
+            setActive: () => { fakeApi.activePanel = panel },
+            setTitle: () => {},
+            moveTo: (o: { group?: FakeGroup; position?: string }) => {
+              moveCalls.push({ panelId: panel.id, targetGroupId: o.group?.id, position: o.position })
+              if (o.position === 'right') {
+                if (!groups.includes(g2)) groups.push(g2)
+                panel.group = g2
+                g1.panels = g1.panels.filter((x) => x !== panel)
+                g2.panels.push(panel)
+              } else if (o.position === 'center' && o.group) {
+                panel.group.panels = panel.group.panels.filter((x) => x !== panel)
+                panel.group = o.group
+                o.group.panels.push(panel)
+              }
+            },
+          },
+        }
+        panels.push(panel)
+        g1.panels.push(panel)
+        return panel
+      },
+      getPanel: (id: string) => panels.find((p) => p.id === id),
+      toJSON: () => ({}),
+      fromJSON: () => {},
+    }
+    act(() => result.current.bindApi(fakeApi as never))
+
+    let f1 = ''
+    let f2 = ''
+    act(() => {
+      result.current.openTab({ type: 'agent', title: 'Agent', icon: 'bot', closable: false })
+      f1 = result.current.openTab({ type: 'file', title: 'a.ts', icon: 'file', closable: true, data: { filePath: 'a.ts' } })
+      f2 = result.current.openTab({ type: 'file', title: 'b.ts', icon: 'file', closable: true, data: { filePath: 'b.ts' } })
+    })
+
+    act(() => result.current.splitRight(f1))
+    expect(groups).toHaveLength(2)
+    expect(moveCalls[0].position).toBe('right')
+
+    act(() => result.current.splitRight(f2))
+    expect(groups).toHaveLength(2)
+    expect(moveCalls[1]).toEqual({ panelId: `dv-${f2}`, targetGroupId: 'g2', position: 'center' })
+  })
 })

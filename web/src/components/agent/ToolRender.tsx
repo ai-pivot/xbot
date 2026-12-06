@@ -20,7 +20,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   FileText, ChevronRight, CheckCircle2, Circle, FastForward, Loader2,
-  Image as ImageIcon, ExternalLink, Copy, Check,
+  Image as ImageIcon, ExternalLink, Copy, Check, Columns2, FileDiff, AlertTriangle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { WebToolProgress } from '@/types/shared'
@@ -28,13 +28,14 @@ import { postAPI } from '@/lib/api'
 import { appResourceUrl } from '@/lib/appUrl'
 import { dispatchBgTaskPromoted } from '@/lib/sessionEvents'
 import { ToolCallBlock } from './ToolCallBlock'
-import { DiffView, extractDiffSource } from './DiffView'
+import { DiffView, codexPatchToUnifiedDiff, extractDiffSource } from './DiffView'
 import { CodeView } from './CodeView'
 import { AnsiText } from './AnsiText'
 import { isToolInProgress } from './statusVisual'
 import { useOptionalPluginRuntime } from '@/plugin-runtime'
 import { GenUIPanel } from './GenUIPanel'
 import { useToolSession } from './ToolSessionContext'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { useI18n } from '@/providers/i18n'
 import { InterruptCard, SyntheticToolCard, isSyntheticToolName } from './SyntheticToolCard'
 
@@ -70,12 +71,76 @@ function shellCommand(tool: WebToolProgress): string {
   return label
 }
 
+/** 从 ApplyPatch 的 toolHints/args/summary 提取所有涉及的文件路径。 */
+export function extractApplyPatchPaths(tool: WebToolProgress): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  const push = (p: string) => {
+    const clean = p.trim()
+    if (clean && !seen.has(clean)) {
+      seen.add(clean)
+      paths.push(clean)
+    }
+  }
+  const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  if (diff) {
+    for (const raw of diff.split('\n')) {
+      if (raw.startsWith('+++ ')) {
+        push(raw.slice(4).replace(/^b\//, ''))
+      }
+    }
+  }
+  const args = parseArgs(tool)
+  const patchText = (typeof args?.patch === 'string' ? args.patch : typeof args?.input === 'string' ? args.input : '')
+  if (patchText) {
+    for (const raw of patchText.split('\n')) {
+      const m = /^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/.exec(raw)
+      if (m?.[1]) push(m[1])
+      const mv = /^\*\*\* Move to:\s*(.+)$/.exec(raw)
+      if (mv?.[1]) push(mv[1])
+    }
+  }
+  if (paths.length === 0 && tool.summary) {
+    for (const raw of tool.summary.split('\n')) {
+      const m = /^[AMD]\s+(.+)$/.exec(raw.trim())
+      if (m?.[1]) push(m[1])
+      const rm = /^R\s+.+?\s*->\s*(.+)$/.exec(raw.trim())
+      if (rm?.[1]) push(rm[1])
+    }
+  }
+  return paths
+}
+
+/** 获取文件类工具（Read/FileCreate/FileReplace/ApplyPatch）的主文件路径，供 pill / 浮层深链复用。 */
+export function primaryFilePathOfTool(tool: WebToolProgress): string | null {
+  const name = tool.name || ''
+  if (name === 'ApplyPatch') {
+    return extractApplyPatchPaths(tool)[0] ?? null
+  }
+  if (name !== 'Read' && name !== 'FileCreate' && name !== 'FileReplace') {
+    return null
+  }
+  const args = parseArgs(tool)
+  if (typeof args?.path === 'string' && args.path.trim()) return args.path.trim()
+  const label = tool.label || ''
+  const prefix = `${name}: `
+  if (label.startsWith(prefix)) {
+    const rest = label.slice(prefix.length).trim()
+    return rest || null
+  }
+  return null
+}
+
 /** Extract the path from tool labels: "Read: <path>" etc. */
 function filePathFromLabel(tool: WebToolProgress): string {
+  if (tool.name === 'ApplyPatch') {
+    const first = extractApplyPatchPaths(tool)[0]
+    if (first) return first
+  }
   const args = parseArgs(tool)
   if (args?.path) return args.path as string
   const label = tool.label || ''
-  const prefixes = ['FileCreate: ', 'FileReplace: ', 'Read: ', 'Grep: ', 'Glob: ']
+  const prefixes = ['FileCreate: ', 'FileReplace: ', 'ApplyPatch: ', 'Read: ', 'Grep: ', 'Glob: ']
   for (const prefix of prefixes) {
     if (label.startsWith(prefix)) return label.slice(prefix.length)
   }
@@ -143,6 +208,8 @@ export const ToolRender = memo(function ToolRender({ tool, hideArgs = false }: T
       return <FileCreateRender tool={tool} summary={summary} />
     case 'FileReplace':
       return <FileReplaceRender tool={tool} summary={summary} />
+    case 'ApplyPatch':
+      return <ApplyPatchRender tool={tool} summary={summary} />
     case 'Read':
       return <ReadRender tool={tool} summary={summary} detail={detail} />
     case 'Grep':
@@ -425,6 +492,8 @@ export function parseShell(tool: WebToolProgress, summary: string, detail: strin
 
 function ShellRender({ tool, summary, detail }: { tool: WebToolProgress; summary: string; detail: string }) {
   const { t } = useI18n()
+  const session = useToolSession()
+  const workspace = useWorkspaceActions()
   const { command, output, exitCode, timeout, promoted, bgTask } = parseShell(tool, summary, detail)
   const elapsed = elapsedBadge(tool.elapsedMs)
   const isError = exitCode != null && exitCode !== 0
@@ -480,14 +549,28 @@ function ShellRender({ tool, summary, detail }: { tool: WebToolProgress; summary
           {timeout && <Badge tone="red">timeout</Badge>}
           {promoted && <Badge tone="accent">{t('agent.tool.promotedBadge')}</Badge>}
           {bgTask && (
-            <span title={t('agent.tool.bgTask', { id: bgTask })}>
+            <button
+              type="button"
+              data-testid="shell-open-bgtask"
+              title={t('agent.tool.bgTask', { id: bgTask })}
+              onClick={(e) => {
+                workspace.openBackgroundTask({
+                  taskID: bgTask,
+                  command,
+                  channel: session.channel,
+                  chatID: session.chatID ?? undefined,
+                  split: e.metaKey || e.ctrlKey,
+                })
+              }}
+              className="cursor-pointer transition-transform hover:scale-[1.03] active:scale-95"
+            >
               <Badge tone="accent">
                 <span className="inline-flex items-center gap-1">
                   <span aria-hidden>⧉</span>
                   {bgTask}
                 </span>
               </Badge>
-            </span>
+            </button>
           )}
           {elapsed && <Badge>{elapsed}</Badge>}
         </div>
@@ -513,6 +596,8 @@ type PromoteState = 'idle' | 'promoting' | 'done' | 'error'
 function ShellPromoteBar({ tool }: { tool: WebToolProgress }) {
   const { t } = useI18n()
   const session = useToolSession()
+  const workspace = useWorkspaceActions()
+  const command = shellCommand(tool)
   const [state, setState] = useState<PromoteState>('idle')
   const [taskID, setTaskID] = useState<string | null>(null)
   const callID = tool.callID ?? ''
@@ -552,7 +637,25 @@ function ShellPromoteBar({ tool }: { tool: WebToolProgress }) {
         <span className="shell-promote-done-glow" aria-hidden />
         <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
         <span className="truncate text-text-secondary">{t('agent.tool.runningInBackground')}</span>
-        {taskID && <code className="shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-accent">{taskID}</code>}
+        {taskID && (
+          <button
+            type="button"
+            data-testid="shell-open-bgtask"
+            title={t('agent.tool.openBgLog')}
+            onClick={(e) => {
+              workspace.openBackgroundTask({
+                taskID,
+                command,
+                channel: session.channel,
+                chatID: session.chatID ?? undefined,
+                split: e.metaKey || e.ctrlKey,
+              })
+            }}
+            className="shrink-0 cursor-pointer rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-accent transition-colors hover:bg-accent/15 hover:underline"
+          >
+            {taskID}
+          </button>
+        )}
       </div>
     )
   }
@@ -639,21 +742,75 @@ export function parseRead(summary: string, detail: string): ReadParsed | null {
   return { code: out.join('\n'), startLine: startLine < 0 ? 1 : startLine, notice, lineCount: out.length }
 }
 
+function ClickableFileBar({
+  path,
+  line,
+  extra,
+  testIdPrefix = 'tool',
+}: {
+  path: string
+  line?: number
+  extra?: ReactNode
+  testIdPrefix?: string
+}) {
+  const { t } = useI18n()
+  const workspace = useWorkspaceActions()
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {path ? (
+        <button
+          type="button"
+          data-testid={`${testIdPrefix}-open-file`}
+          title={t('agent.tool.openFile')}
+          onClick={(e) => workspace.openFile(path, { line, split: e.metaKey || e.ctrlKey })}
+          className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-text-primary transition-colors hover:text-accent hover:underline"
+        >
+          <code>{path}</code>
+        </button>
+      ) : null}
+      {extra}
+      {path ? (
+        <button
+          type="button"
+          data-testid={`${testIdPrefix}-split-file`}
+          title={t('agent.tool.splitRight')}
+          aria-label={t('agent.tool.splitRight')}
+          onClick={() => workspace.openFile(path, { line, split: true })}
+          className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-accent"
+        >
+          <Columns2 className="size-3" />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 function ReadRender({ tool, summary, detail }: { tool: WebToolProgress; summary: string; detail: string }) {
   const path = filePathFromLabel(tool)
+  const workspace = useWorkspaceActions()
   const parsed = useMemo(() => parseRead(summary, detail), [summary, detail])
   const lang = useMemo(() => langFromPath(path), [path])
 
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
-      <div className="flex min-w-0 items-center gap-1.5">
-        {/* No icon — the ToolCard header above already shows the tool icon. */}
-        <code className="min-w-0 flex-1 truncate font-mono text-text-primary">{path}</code>
-        {parsed && <Badge tone="accent">{parsed.lineCount} lines</Badge>}
-        {lang && <Badge>{lang}</Badge>}
-      </div>
+      <ClickableFileBar
+        path={path}
+        line={parsed?.startLine}
+        extra={
+          <>
+            {parsed && <Badge tone="accent">{parsed.lineCount} lines</Badge>}
+            {lang && <Badge>{lang}</Badge>}
+          </>
+        }
+      />
       {parsed && (
-        <CodeView code={parsed.code} language={lang} startLine={parsed.startLine} notice={parsed.notice ?? undefined} />
+        <CodeView
+          code={parsed.code}
+          language={lang}
+          startLine={parsed.startLine}
+          notice={parsed.notice ?? undefined}
+          onLineClick={path ? (line, split) => workspace.openFile(path, { line, split }) : undefined}
+        />
       )}
       {!parsed && <div className="text-text-muted">—</div>}
     </div>
@@ -683,10 +840,7 @@ function FileCreateRender({ tool, summary }: { tool: WebToolProgress; summary: s
   // preview. No icon — ToolCard has it.
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <code className="min-w-0 flex-1 truncate font-mono text-text-primary">{path}</code>
-        {lang && <Badge>{lang}</Badge>}
-      </div>
+      <ClickableFileBar path={path} extra={lang ? <Badge>{lang}</Badge> : undefined} />
       {content ? (
         <div className="overflow-hidden rounded-md" style={{ border: '1px solid var(--border)' }}>
           <div className="max-h-64 overflow-auto py-1.5 pl-2 pr-3" style={{ borderLeft: '3px solid var(--status-running)' }}>
@@ -706,6 +860,8 @@ function FileCreateRender({ tool, summary }: { tool: WebToolProgress; summary: s
 // ── FileReplace ────────────────────────────────────────────────────────
 
 function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
+  const { t } = useI18n()
+  const workspace = useWorkspaceActions()
   const path = filePathFromLabel(tool)
   const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
   const args = parseArgs(tool)
@@ -725,10 +881,35 @@ function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: 
   }
 
   // No diff hint (live streaming before hints arrive, or legacy history):
-  // path line + simple -/+ fallback. No icon — ToolCard has it.
+  // path line + simple -/+ fallback with instant Monaco Diff button.
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
-      {path && <code className="min-w-0 truncate font-mono text-text-primary">{path}</code>}
+      {path && (
+        <ClickableFileBar
+          path={path}
+          extra={
+            oldStr && newStr ? (
+              <button
+                type="button"
+                data-testid="tool-open-diff"
+                title={t('agent.tool.openDiff')}
+                aria-label={t('agent.tool.openDiff')}
+                onClick={(e) =>
+                  workspace.openDiff({
+                    path,
+                    original: oldStr,
+                    modified: newStr,
+                    split: e.metaKey || e.ctrlKey,
+                  })
+                }
+                className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-accent"
+              >
+                <FileDiff className="size-3" />
+              </button>
+            ) : undefined
+          }
+        />
+      )}
       {oldStr && newStr ? (
         <div className="overflow-hidden rounded-md" style={{ border: '1px solid var(--border)' }}>
           <pre className="overflow-auto whitespace-pre px-2 py-1 font-mono text-[12px] leading-5 text-red-700 dark:text-red-400 bg-red-500/10">
@@ -742,6 +923,55 @@ function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: 
         summary && <div className="text-text-muted"><AnsiText text={summary} /></div>
       )}
       {!path && !oldStr && !summary && <div className="text-text-muted">—</div>}
+    </div>
+  )
+}
+
+// ── ApplyPatch ─────────────────────────────────────────────────────────
+
+function ApplyPatchRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
+  const hintDiff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  const args = parseArgs(tool)
+  const rawPatch =
+    typeof args?.patch === 'string'
+      ? args.patch
+      : typeof args?.input === 'string'
+        ? args.input
+        : ''
+  const effectiveDiff = useMemo(
+    () => hintDiff || (rawPatch ? codexPatchToUnifiedDiff(rawPatch) : ''),
+    [hintDiff, rawPatch],
+  )
+  const paths = useMemo(() => extractApplyPatchPaths(tool), [tool])
+
+  const syntaxMarker = '\n\n⚠️ Instant syntax check:\n'
+  const markerIdx = summary.indexOf(syntaxMarker)
+  const syntaxDiag = markerIdx >= 0 ? summary.slice(markerIdx + syntaxMarker.length).trim() : ''
+
+  return (
+    <div className="flex flex-col gap-1.5 py-1 text-xs">
+      {effectiveDiff ? (
+        <DiffView diff={effectiveDiff} />
+      ) : (
+        <div className="flex flex-col gap-1">
+          {paths.map((p) => (
+            <ClickableFileBar key={p} path={p} />
+          ))}
+          {paths.length === 0 && summary && (
+            <div className="text-text-muted"><AnsiText text={summary} /></div>
+          )}
+          {paths.length === 0 && !summary && <div className="text-text-muted">—</div>}
+        </div>
+      )}
+      {syntaxDiag && (
+        <div
+          data-testid="apply-patch-syntax-diag"
+          className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <pre className="min-w-0 flex-1 whitespace-pre-wrap font-mono leading-5">{syntaxDiag}</pre>
+        </div>
+      )}
     </div>
   )
 }
@@ -816,6 +1046,8 @@ function splitHighlight(text: string, pattern: string, isRegex: boolean): { text
 }
 
 function GrepRender({ tool, summary, detail }: { tool: WebToolProgress; summary: string; detail: string }) {
+  const { t } = useI18n()
+  const workspace = useWorkspaceActions()
   const { files, total } = useMemo(() => parseGrepResult(summary, detail), [summary, detail])
   const pattern = grepPattern(tool)
   const isRegex = parseArgs(tool)?.is_regex === true
@@ -835,13 +1067,57 @@ function GrepRender({ tool, summary, detail }: { tool: WebToolProgress; summary:
             style={{ backgroundColor: 'var(--bg-secondary)', borderBottom: '1px solid var(--border)' }}
           >
             <FileText className="h-3 w-3 shrink-0 text-text-muted" />
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-primary">{f.path}</span>
+            <button
+              type="button"
+              data-testid="grep-open-file"
+              title={t('agent.tool.openFile')}
+              onClick={(e) =>
+                workspace.openFile(f.path, {
+                  line: f.matches[0]?.line,
+                  split: e.metaKey || e.ctrlKey,
+                })
+              }
+              className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-[11px] text-text-primary transition-colors hover:text-accent hover:underline"
+            >
+              <span>{f.path}</span>
+            </button>
             <Badge tone="accent">{f.matches.length}</Badge>
+            <button
+              type="button"
+              data-testid="grep-split-file"
+              title={t('agent.tool.splitRight')}
+              aria-label={t('agent.tool.splitRight')}
+              onClick={() =>
+                workspace.openFile(f.path, {
+                  line: f.matches[0]?.line,
+                  split: true,
+                })
+              }
+              className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-accent"
+            >
+              <Columns2 className="size-3" />
+            </button>
           </div>
-          <div className="max-h-56 overflow-auto px-2 py-1" style={{ backgroundColor: 'var(--bg-primary)' }}>
+          <div className="max-h-56 overflow-auto px-1 py-1" style={{ backgroundColor: 'var(--bg-primary)' }}>
             {f.matches.map((m, j) => (
-              <div key={j} className="flex items-start gap-2 font-mono text-[11px] leading-5">
-                <span className="w-9 shrink-0 select-none text-right text-text-muted">{m.line}</span>
+              <div
+                key={j}
+                data-testid="grep-match-row"
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  if (typeof window !== 'undefined' && window.getSelection()?.toString()) return
+                  workspace.openFile(f.path, { line: m.line, split: e.metaKey || e.ctrlKey })
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    workspace.openFile(f.path, { line: m.line, split: e.metaKey || e.ctrlKey })
+                  }
+                }}
+                className="group/match flex cursor-pointer items-start gap-2 rounded px-1 font-mono text-[11px] leading-5 transition-colors hover:bg-accent/[0.08]"
+              >
+                <span className="w-9 shrink-0 select-none text-right text-text-muted transition-colors group-hover/match:text-accent">{m.line}</span>
                 <span className="min-w-0 flex-1 whitespace-pre-wrap break-all text-text-secondary">
                   {splitHighlight(m.text, pattern, isRegex).map((seg, k) =>
                     seg.hit ? (
@@ -851,6 +1127,7 @@ function GrepRender({ tool, summary, detail }: { tool: WebToolProgress; summary:
                     ),
                   )}
                 </span>
+                <span aria-hidden className="shrink-0 select-none text-[10px] text-accent opacity-0 transition-opacity group-hover/match:opacity-100">↵</span>
               </div>
             ))}
           </div>
@@ -879,6 +1156,8 @@ export function parseGlobResult(summary: string): { files: string[]; declaredCou
 }
 
 function GlobRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
+  const { t } = useI18n()
+  const workspace = useWorkspaceActions()
   const label = tool.label || ''
   const pattern = label.startsWith('Glob: ')
     ? label.slice(6)
@@ -894,17 +1173,43 @@ function GlobRender({ tool, summary }: { tool: WebToolProgress; summary: string 
       </div>
       {files.length > 0 && (
         <div className="overflow-hidden rounded-md" style={{ border: '1px solid var(--border)' }}>
-          <div className="max-h-56 overflow-auto px-2 py-1" style={{ backgroundColor: 'var(--bg-primary)' }}>
+          <div className="max-h-56 overflow-auto px-1 py-1" style={{ backgroundColor: 'var(--bg-primary)' }}>
             {files.map((f, i) => {
               const slash = f.lastIndexOf('/')
               const dir = slash >= 0 ? f.slice(0, slash + 1) : ''
               const base = slash >= 0 ? f.slice(slash + 1) : f
               return (
-                <div key={i} className="flex items-center gap-1 font-mono text-[11px] leading-5">
-                  <FileText className="h-3 w-3 shrink-0 text-text-muted" />
+                <div
+                  key={i}
+                  data-testid="glob-file-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={(e) => workspace.openFile(f, { split: e.metaKey || e.ctrlKey })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      workspace.openFile(f, { split: e.metaKey || e.ctrlKey })
+                    }
+                  }}
+                  className="group/glob flex cursor-pointer items-center gap-1 rounded px-1.5 font-mono text-[11px] leading-5 transition-colors hover:bg-accent/[0.08]"
+                >
+                  <FileText className="h-3 w-3 shrink-0 text-text-muted group-hover/glob:text-accent" />
                   {dir && <span className="max-w-[55%] shrink-0 truncate text-text-muted" title={dir}>{dir}</span>}
                   {dir && <ChevronRight className="h-3 w-3 shrink-0 text-text-muted/60" />}
-                  <span className="min-w-0 flex-1 truncate text-text-primary" title={f}>{base}</span>
+                  <span className="min-w-0 flex-1 truncate text-text-primary group-hover/glob:text-accent" title={f}>{base}</span>
+                  <button
+                    type="button"
+                    data-testid="glob-split-file"
+                    title={t('agent.tool.splitRight')}
+                    aria-label={t('agent.tool.splitRight')}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      workspace.openFile(f, { split: true })
+                    }}
+                    className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-0 transition-opacity hover:bg-bg-hover hover:text-accent group-hover/glob:opacity-100"
+                  >
+                    <Columns2 className="size-3" />
+                  </button>
                 </div>
               )
             })}

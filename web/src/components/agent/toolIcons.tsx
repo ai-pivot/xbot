@@ -7,7 +7,7 @@
  * Icon style: 14–16px, color `var(--text-muted)`, shrink-0.
  */
 import {
-  SquareTerminal, FileText, Search, FolderSearch, FilePlus, FilePen,
+  SquareTerminal, FileText, Search, FolderSearch, FilePlus, FilePen, FileDiff,
   Globe, Download, Sparkles, Wrench, FolderOpen,
   Clock, MessageSquare, Users, Settings, ListTodo, Edit, Zap,
   Layers, HelpCircle, Upload, type LucideIcon,
@@ -16,12 +16,14 @@ import {
 const TOOL_ICON_MAP: Record<string, LucideIcon> = {
   // File operations
   Shell:        SquareTerminal,
+  Terminal:     SquareTerminal,
   Read:         FileText,
   Grep:         Search,
   Glob:         FolderSearch,
   Cd:           FolderOpen,
   FileCreate:   FilePlus,
   FileReplace:  FilePen,
+  ApplyPatch:   FileDiff,
   Edit:         Edit,
 
   // Network

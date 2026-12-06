@@ -25,6 +25,7 @@ const en: Translations = {
     closeRight: 'Close Tabs to the Right',
     closeOthers: 'Close Other Tabs',
     closeAll: 'Close All Tabs',
+    splitRight: 'Split Right',
   },
   sidebar: {
     newSession: 'New session',
@@ -410,6 +411,10 @@ const en: Translations = {
       promoteHint: 'Run in background without blocking this turn',
       bgTask: 'Background task',
       bgSuccessTitle: 'Command moved to background',
+      openFile: 'Open File',
+      splitRight: 'Split Right',
+      openDiff: 'Open Diff',
+      openBgLog: 'Open Live Log',
 
       // 注入型（synthetic）通知工具卡片：bg task / 子代理完成、cron、插话等。
       // 后端把这些字段放进 toolHints（tools.SyntheticToolHints，模型不可见）。
@@ -1144,6 +1149,8 @@ const en: Translations = {
     debugDumpActive: 'LLM request bodies written to',
     diffPrev: 'Previous diff',
     diffNext: 'Next diff',
+    diffSideBySide: 'Side-by-side view',
+    diffInline: 'Inline view',
     diffEmpty: 'This tab likely came from a restored layout (diff content is not persisted). Reopen the file from the Git panel.',
     diffEmptyHint: 'This tab likely came from a restored layout (diff content is not persisted). Reopen the file from the Git panel.',
     resizeFromEdge: 'Resize panel from {{edge}}',
@@ -1256,6 +1263,18 @@ const en: Translations = {
       title: 'Market',
       description: 'Browse, search, and install skills, agents, and plugins',
     },
+  },
+  palette: {
+    title: 'Command & File Spotlight',
+    trigger: 'Go to / Commands',
+    placeholderAll: 'Search files (:line), tabs, sessions, or > commands…',
+    placeholderFiles: 'Go to file with optional :line (e.g. ToolRender:140)…',
+    groupTabs: 'Open Tabs',
+    groupFiles: 'Workspace Files',
+    groupCommands: 'Commands',
+    groupSessions: 'Sessions',
+    splitHint: 'Split Right',
+    empty: 'No matching files or commands',
   },
 }
 

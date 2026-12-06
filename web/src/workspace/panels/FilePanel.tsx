@@ -67,6 +67,7 @@ export function FilePanel({ params, api }: PanelProps) {
   const monacoRef = useRef<typeof monacoNs | null>(null)
   const decorationsRef = useRef<monacoNs.editor.IEditorDecorationsCollection | null>(null)
   const initialAppliedRef = useRef<string | null>(null)
+  const [editorMountTick, setEditorMountTick] = useState(0)
 
   // Directory of the markdown file — used to resolve relative image paths.
   const baseDir = useMemo(() => {
@@ -80,12 +81,12 @@ export function FilePanel({ params, api }: PanelProps) {
     return parentPath(absPath)
   }, [filePath, cwd.cwd])
 
-  // Re-seed the view mode if the file ever changes (dockview reuses a panel
-  // instance when its params update). Image files ignore `mode` entirely.
+  // Re-seed the view mode if the file or explicit reveal target changes (dockview
+  // reuses a panel instance when its params update). Image files ignore `mode`.
   useEffect(() => {
     setMode(params.fileViewMode ?? defaultViewMode(fileName))
     setLanguageOverride(params.fileLanguage)
-  }, [fileName, params.fileViewMode, params.fileLanguage])
+  }, [fileName, params.fileViewMode, params.fileLanguage, params.revealNonce])
 
   const editorId = params.editorId
   const contentRef = useRef(content)
@@ -142,31 +143,38 @@ export function FilePanel({ params, api }: PanelProps) {
     return attachEditor(editorId, controller)
   }, [editorId, isImage, fileName, setContent, api])
 
-  // 初始定位（opts.line / opts.highlight）：内容加载 + editor 挂载后执行一次。
+  // 初始定位与高亮（initialLine / initialHighlight / revealNonce）：
+  // 等待内容加载完成 AND Monaco 实例已挂载；已挂载面板被再次跳转到新行号时同样重新触发。
   useEffect(() => {
-    if (!editorId || loading || !editorRef.current) return
-    const mark = `${editorId}:${filePath}`
+    if (loading || !editorRef.current || !monacoRef.current) return
+    const hasTarget = Boolean(
+      (params.initialLine && params.initialLine > 0) || params.initialHighlight,
+    )
+    if (!hasTarget) return
+    const mark = `${filePath}:${params.initialLine ?? ''}:${params.initialHighlight?.startLine ?? ''}:${params.initialHighlight?.endLine ?? ''}:${params.revealNonce ?? ''}`
     if (initialAppliedRef.current === mark) return
     initialAppliedRef.current = mark
     const ed = editorRef.current
     const monaco = monacoRef.current
-    if (!monaco) return
-    if (params.initialLine && params.initialLine > 0) {
-      ed.revealLineInCenter(params.initialLine)
-      ed.setPosition({ lineNumber: params.initialLine, column: 1 })
+    const startLine = params.initialHighlight?.startLine ?? params.initialLine ?? 1
+    const endLine = params.initialHighlight?.endLine ?? startLine
+    const focusLine = params.initialLine && params.initialLine > 0 ? params.initialLine : startLine
+    if (endLine > startLine) {
+      ed.revealLinesInCenter(startLine, endLine)
+    } else {
+      ed.revealLineInCenter(focusLine)
     }
-    if (params.initialHighlight) {
-      const { startLine, endLine } = params.initialHighlight
-      const col = ed.createDecorationsCollection([
-        {
-          range: new monaco.Range(startLine, 1, endLine ?? startLine, 1),
-          options: { isWholeLine: true, className: 'plugin-line-highlight' },
-        },
-      ])
-      decorationsRef.current = col
-      if (!params.initialLine) ed.revealLineInCenter(startLine)
-    }
-  }, [editorId, loading, filePath, params.initialLine, params.initialHighlight])
+    ed.setPosition({ lineNumber: focusLine, column: 1 })
+
+    const col = decorationsRef.current ?? ed.createDecorationsCollection([])
+    decorationsRef.current = col
+    col.set([
+      {
+        range: new monaco.Range(startLine, 1, endLine, 1),
+        options: { isWholeLine: true, className: 'plugin-line-highlight xbot-line-spotlight' },
+      },
+    ])
+  }, [loading, filePath, editorMountTick, params.initialLine, params.initialHighlight, params.revealNonce])
 
   // Image files are preview-only and have no text content.
   if (isImage) {
@@ -220,6 +228,7 @@ export function FilePanel({ params, api }: PanelProps) {
             onEditorMount={(ed, monaco) => {
               editorRef.current = ed
               monacoRef.current = monaco
+              setEditorMountTick((n) => n + 1)
             }}
           />
         )}

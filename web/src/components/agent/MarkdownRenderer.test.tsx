@@ -11,6 +11,7 @@ import { createRef } from 'react'
 import '@testing-library/jest-dom'
 
 import { MarkdownRenderer } from '@/components/agent/MarkdownRenderer'
+import { WorkspaceActionsContext, type WorkspaceActions } from '@/workspace/workspaceActions'
 import { MarkdownSelectionBoundary } from './MarkdownSelectionBoundary'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -611,5 +612,38 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
 
     expect(resetScheduled).toBe(0) // 卸载后不再起定时器
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('makes workspace inline file chips and file:// links clickable deep-links', () => {
+    const openFile = vi.fn(() => true)
+    const actions: WorkspaceActions = {
+      hasOpener: true,
+      openFile,
+      openDiff: vi.fn(() => false),
+      openBackgroundTask: vi.fn(() => false),
+    }
+    const { container } = render(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <MarkdownRenderer
+          content={
+            'Inspect `web/src/App.tsx:42` and `localhost:3000`, or jump to [patch](file:///repo/tools/apply_patch.go#L18).'
+          }
+        />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    const chip = container.querySelector('[data-file-chip="web/src/App.tsx"]')!
+    expect(chip).not.toBeNull()
+    fireEvent.click(chip)
+    expect(openFile).toHaveBeenCalledWith('web/src/App.tsx:42', { split: false })
+
+    // Non-file host:port code span must NOT become an interactive file chip
+    const codes = Array.from(container.querySelectorAll('code'))
+    const localhostChip = codes.find((el) => el.textContent === 'localhost:3000')!
+    expect(localhostChip.getAttribute('data-file-chip')).toBeNull()
+
+    const link = container.querySelector('[data-testid="md-file-link"]')!
+    fireEvent.click(link, { ctrlKey: true })
+    expect(openFile).toHaveBeenCalledWith('file:///repo/tools/apply_patch.go#L18', { split: true })
   })
 })

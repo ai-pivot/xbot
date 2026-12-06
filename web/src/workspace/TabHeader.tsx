@@ -8,7 +8,7 @@
  *     on hover only (always visible on touch devices — no hover there).
  */
 import type { ComponentType, SVGProps } from 'react'
-import { X, Bot, FileText, SquareTerminal, ListVideo, Box, FileDiff, Folder } from 'lucide-react'
+import { X, Bot, FileText, SquareTerminal, ListVideo, Box, FileDiff, Folder, Columns2 } from 'lucide-react'
 import type { DockviewPanelApi } from 'dockview'
 import type { PanelParams } from '@/types/tab'
 import { cn } from '@/lib/utils'
@@ -105,12 +105,35 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
           {isActive && (
             <span
               aria-hidden
-              className="pointer-events-none absolute inset-x-3 -bottom-px h-[1.5px] rounded-full"
-              style={{ background: 'color-mix(in srgb, var(--accent) 80%, transparent)' }}
+              className="pointer-events-none absolute inset-x-3 -bottom-px h-[2px] rounded-full transition-opacity duration-200"
+              style={{
+                background: 'color-mix(in srgb, var(--accent) 88%, transparent)',
+                boxShadow: '0 0 8px color-mix(in srgb, var(--accent) 45%, transparent)',
+              }}
             />
           )}
           <Icon aria-hidden className={cn('size-3.5 shrink-0 transition-colors', isActive ? 'text-accent' : 'text-text-muted group-hover:text-text-secondary')} />
           <span className="min-w-0 flex-1 truncate leading-none">{params.title}</span>
+          {params.closable && tabManager && (
+            <button
+              type="button"
+              data-testid="tab-split-right"
+              aria-label={t('tabs.splitRight')}
+              title={t('tabs.splitRight')}
+              className={cn(
+                'flex size-[18px] shrink-0 items-center justify-center rounded-md text-text-muted',
+                'transition-[color,background-color,opacity] duration-150 hover:bg-bg-tertiary hover:text-accent',
+                'focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+                isActive ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
+              )}
+              onClick={(e) => {
+                e.stopPropagation()
+                tabManager.splitRight(params.tabId)
+              }}
+            >
+              <Columns2 aria-hidden className="size-3" />
+            </button>
+          )}
           {params.closable && (
             <button
               type="button"
@@ -132,6 +155,12 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
         </div>
       </TouchContextMenuTrigger>
       <ContextMenuContent>
+        <ContextMenuItem
+          disabled={!tabManager}
+          onSelect={() => tabManager?.splitRight(params.tabId)}
+        >
+          {t('tabs.splitRight')}
+        </ContextMenuItem>
         <ContextMenuItem
           disabled={!params.closable}
           onSelect={() => tabManager?.closeTab(params.tabId)}

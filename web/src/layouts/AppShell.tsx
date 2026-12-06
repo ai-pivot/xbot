@@ -13,7 +13,7 @@
  * header（☰ + 连接点 + 会话名 / TopRail / 上下文环 + ⚙）承担折叠与设置入口。
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, PanelLeft, Settings } from 'lucide-react'
+import { Loader2, PanelLeft, Search, Settings } from 'lucide-react'
 
 import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
@@ -52,6 +52,12 @@ type PluginViewHook = (
 import { pushMobileWorkView } from '@/workspace/mobileWorkView'
 import { useSessionStore } from '@/hooks/useSessionStore'
 import { useWSConnection } from '@/hooks/useWSConnection'
+import { useCwd } from '@/providers/CwdProvider'
+import {
+  WorkspaceActionsContext,
+  createTabWorkspaceActionHandler,
+  registerWorkspaceActionHandler,
+} from '@/workspace/workspaceActions'
 import { useI18n } from '@/providers/i18n'
 import { useLayoutPersistence } from '@/hooks/useLayoutPersistence'
 import { syncSettingToServer, SETTINGS_SYNCED_EVENT } from '@/lib/userSettings'
@@ -59,6 +65,7 @@ import { commands } from '@/lib/commandRouter'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
 import type { SettingsCategory } from '@/components/settings/SettingsDialog'
 import { UpdateReminder } from '@/components/UpdateReminder'
+import { CommandPalette, type PaletteMode } from '@/components/workspace/CommandPalette'
 
 // 内置面板（core.*）注册——模块级幂等调用（同 id 覆盖，与
 // registerBuiltinLayoutItems 在 App.tsx 模块级注册的模式一致）。
@@ -81,6 +88,9 @@ export function AppShell() {
   const { t } = useI18n()
   const tabManager = useTabManager()
   const ws = useWSConnection()
+  const cwd = useCwd()
+  const cwdRef = useRef(cwd.cwd)
+  cwdRef.current = cwd.cwd
   const [connected, setConnected] = useState(ws.connected)
   const sessionStore = useSessionStore()
   // WSProvider keeps its context value stable, so connection changes do not
@@ -101,6 +111,8 @@ export function AppShell() {
     return adaptiveLeftWidth()
   })
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>('all')
   // 命令路由指定的设置分类（xbot://settings.open?section=llm）。
   const [settingsSection, setSettingsSection] = useState<SettingsCategory | undefined>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -167,11 +179,51 @@ export function AppShell() {
             document.querySelector<HTMLElement>('[contenteditable="true"], textarea')?.focus()
           },
         },
+        {
+          id: 'commandPalette.open',
+          titleKey: 'palette.title',
+          category: 'navigation',
+          keybinding: 'ctrl+k',
+          handler: () => {
+            setPaletteMode('all')
+            setPaletteOpen(true)
+          },
+        },
+        {
+          id: 'commandPalette.files',
+          titleKey: 'palette.placeholderFiles',
+          category: 'navigation',
+          keybinding: 'ctrl+p',
+          handler: () => {
+            setPaletteMode('files')
+            setPaletteOpen(true)
+          },
+        },
       ]),
     [sessionStore, tabManager, isMobile],
   )
 
   useNewSessionShortcut(() => commands.execute('session.new'), !isMobile)
+
+  // 全局 Omni-Palette 快捷键：Cmd/Ctrl+K (全部) 与 Cmd/Ctrl+P (快速跳文件)
+  useEffect(() => {
+    if (isMobile) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      const key = e.key.toLowerCase()
+      if (key === 'k') {
+        e.preventDefault()
+        setPaletteMode('all')
+        setPaletteOpen((prev) => !prev)
+      } else if (key === 'p') {
+        e.preventDefault()
+        setPaletteMode('files')
+        setPaletteOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [isMobile])
 
   // 桥接插件 editor-view API：PluginUI.openViewTab/openFileTab（React 树外）
   // 经模块级注册器走到 tabManager.openTab（VSCode webviewPanel 语义）。
@@ -182,7 +234,23 @@ export function AppShell() {
       const { type, title, icon, closable, data } = input
       if (isMobile) {
         if (type === 'file' && data?.filePath) {
-          pushMobileWorkView({ kind: 'file', title, filePath: data.filePath as string })
+          const d = data as {
+            editorId?: string
+            initialLine?: number
+            initialHighlight?: { startLine: number; endLine?: number }
+            fileLanguage?: string
+            fileViewMode?: 'editor' | 'preview'
+          }
+          pushMobileWorkView({
+            kind: 'file',
+            title,
+            filePath: data.filePath as string,
+            editorId: d.editorId,
+            initialLine: d.initialLine,
+            initialHighlight: d.initialHighlight,
+            fileLanguage: d.fileLanguage,
+            fileViewMode: d.fileViewMode,
+          })
         } else if (type === 'plugin' && data?.viewId) {
           const d = data as {
             viewId: string
@@ -248,6 +316,22 @@ export function AppShell() {
       registerEditorTabOpener(null)
     }
   }, [tabManager, isMobile])
+
+  // 统一工作区深链操作（Agent 工具卡片/Diff/Grep/Markdown/命令面板 → 打开/分屏编辑器或 Diff）
+  const workspaceActionsValue = useMemo(
+    () =>
+      createTabWorkspaceActionHandler({
+        openTab: tabManager.openTab,
+        splitRight: tabManager.splitRight,
+        getCwd: () => cwdRef.current,
+        isMobile,
+      }),
+    [tabManager.openTab, tabManager.splitRight, isMobile],
+  )
+  useEffect(() => {
+    registerWorkspaceActionHandler(workspaceActionsValue)
+    return () => registerWorkspaceActionHandler(null)
+  }, [workspaceActionsValue])
 
   // 布局 v4：openPanel 展开对应 core.* 面板（停靠/浮动归 PanelLayout 持有，
   // 经轻量事件请求展开——面板已展开时 no-op）。
@@ -336,6 +420,7 @@ export function AppShell() {
   if (isMobile) return <MobileAppShell />
 
   return (
+    <WorkspaceActionsContext.Provider value={workspaceActionsValue}>
     <PanelDockProvider tabManager={tabManager}>
       {/* fixed inset-0 — same iOS PWA standalone full-bleed guarantee as
           MobileAppShell (100dvh/height:100% stop at the safe area there). */}
@@ -411,6 +496,21 @@ export function AppShell() {
             </Suspense>
             <button
               type="button"
+              data-testid="command-palette-trigger"
+              aria-label={t('palette.title')}
+              title={`${t('palette.title')} (⌘K / ⌘P)`}
+              onClick={() => {
+                setPaletteMode('all')
+                setPaletteOpen(true)
+              }}
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/75 px-2 py-1 text-[11px] text-text-secondary transition-spring hover:border-border hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+            >
+              <Search className="size-3 text-accent" />
+              <span className="hidden sm:inline">{t('palette.trigger')}</span>
+              <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9.5px] text-text-muted">⌘K</kbd>
+            </button>
+            <button
+              type="button"
               aria-label={t('layout.openSettings')}
               title={t('settings.title')}
               onClick={() => setSettingsOpen(true)}
@@ -432,8 +532,16 @@ export function AppShell() {
           initialSection={settingsSection}
         />
       </Suspense>
+      <CommandPalette
+        open={paletteOpen}
+        mode={paletteMode}
+        onOpenChange={setPaletteOpen}
+        onModeChange={setPaletteMode}
+        tabManager={tabManager}
+      />
       </div>
     </PanelDockProvider>
+    </WorkspaceActionsContext.Provider>
   )
 }
 

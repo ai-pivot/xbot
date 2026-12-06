@@ -3,16 +3,22 @@
  *
  * 数据源：useSessionStore().activeSession（channel + chatID）。
  */
-import { useMemo } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 
 import { useSessionStore } from '@/hooks/useSessionStore'
+import { setStructuredRouteNavigator } from '@/workspace/workspaceActions'
 import { Inbox } from './Inbox'
 import { StructuredMessageStream } from './StructuredMessageStream'
 import { useStructuredMessages } from './useStructuredMessages'
 
 export function StructuredWorkspace() {
   const { activeSession } = useSessionStore()
+  const navigate = useNavigate()
+  useEffect(() => {
+    setStructuredRouteNavigator(() => navigate('/'))
+    return () => setStructuredRouteNavigator(null)
+  }, [navigate])
   // 支持深链/测试显式指定会话：/structured?channel=web&chat_id=chat_x
   const [params] = useSearchParams()
   const queryChannel = params.get('channel')

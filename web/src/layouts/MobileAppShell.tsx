@@ -13,7 +13,7 @@
  * 切回会话时重建空 store → 依赖 fetchHistory + hydration 恢复，API 竞态下
  * 迭代可能少。保持挂载则流式状态持续更新，切回立即显示完整历史。
  */
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Search, Settings, SquareTerminal, Wrench } from 'lucide-react'
 
 import { AgentPanel } from '@/workspace/panels/AgentPanel'
@@ -54,6 +54,7 @@ import { useTheme } from '@/hooks/useTheme'
 import { useWSConnection } from '@/providers/WSProvider'
 import { useTerminal } from '@/hooks/useTerminal'
 import { closeMobileWorkView, pushMobileWorkView, useMobileWorkView, type MobileWorkView } from '@/workspace/mobileWorkView'
+import { WorkspaceActionsContext, createTabWorkspaceActionHandler } from '@/workspace/workspaceActions'
 // 宿主深链：`?xbot_panel=<id>` ⇒ 直达内置面板（原生壳「终端/文件/任务」入口用；纯解析在 panelRequest）
 import { mobileViewForPanel, parsePanelQuery } from '@/workspace/panelRequest'
 // 面板**本体**渲染（与宿主嵌入模式 `EmbedPanelShell` 共用同一份实现，⛔ 别在此另写 switch）
@@ -238,6 +239,18 @@ export function MobileAppShell() {
   }), [])
 
   const pluginRuntime = useOptionalPluginRuntime()
+  const cwdRef = useRef(cwd.cwd)
+  cwdRef.current = cwd.cwd
+  const workspaceActionsValue = useMemo(
+    () =>
+      createTabWorkspaceActionHandler({
+        openTab: mobileTabManager.openTab,
+        splitRight: mobileTabManager.splitRight,
+        getCwd: () => cwdRef.current,
+        isMobile: true,
+      }),
+    [mobileTabManager.openTab, mobileTabManager.splitRight],
+  )
 
   const ctxValue = useMemo<DockviewContextValue>(() => ({
     theme,
@@ -248,7 +261,8 @@ export function MobileAppShell() {
     sessionStore,
     rightSidebar,
     pluginRuntime,
-  }), [auth, cwd, i18n, pluginRuntime, rightSidebar, sessionStore, theme, ws])
+    workspaceActions: workspaceActionsValue,
+  }), [auth, cwd, i18n, pluginRuntime, rightSidebar, sessionStore, theme, ws, workspaceActionsValue])
 
   const agentTitle = subAgentView
     ? (subAgentView.subAgentRole ?? 'SubAgent')
@@ -350,6 +364,7 @@ export function MobileAppShell() {
   const headerNavLabel = view === 'agent' && !subAgentView ? t('sidebar.sessions') : t('common.back')
 
   return (
+    <WorkspaceActionsContext.Provider value={workspaceActionsValue}>
     <DockviewContext.Provider value={ctxValue}>
       <RightSidebarControlContext.Provider value={rightSidebar}>
         {/* fixed inset-0 (NOT h-dvh / h-full): iOS PWA standalone stops BOTH
@@ -509,6 +524,7 @@ export function MobileAppShell() {
         </div>
       </RightSidebarControlContext.Provider>
     </DockviewContext.Provider>
+    </WorkspaceActionsContext.Provider>
   )
 }
 
