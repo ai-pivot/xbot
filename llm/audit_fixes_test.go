@@ -159,3 +159,53 @@ func TestRetryLLM_CancelInterruptsBackoffAndAcquire(t *testing.T) {
 		t.Fatalf("backoff ignored ctx cancellation, took %v", elapsed)
 	}
 }
+
+type dummyToolDef struct{}
+
+func (dummyToolDef) Name() string        { return "Read" }
+func (dummyToolDef) Description() string { return "read file" }
+func (dummyToolDef) Parameters() []ToolParam {
+	return []ToolParam{{Name: "path", Type: "string", Description: "path", Required: true}}
+}
+
+func TestToolChoiceNone_AllProviders(t *testing.T) {
+	ctxNone := WithToolChoiceNone(context.Background())
+	tools := []ToolDefinition{dummyToolDef{}}
+	msgs := []ChatMessage{{Role: "user", Content: "summarize"}}
+
+	// 1. OpenAI Chat Completions
+	o := NewOpenAILLM(OpenAIConfig{BaseURL: "http://127.0.0.1:1", APIKey: "k"})
+	p := o.buildParams(ctxNone, "gpt-4o", msgs, tools, "", true)
+	rawOAI, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("marshal openai params: %v", err)
+	}
+	if !strings.Contains(string(rawOAI), `"tool_choice":"none"`) {
+		t.Fatalf("openai params missing tool_choice=none: %s", rawOAI)
+	}
+
+	// 2. Anthropic
+	var seenAnthropic map[string]any
+	aSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenAnthropic)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer aSrv.Close()
+	a := NewAnthropicLLM(AnthropicConfig{BaseURL: aSrv.URL, APIKey: "k"})
+	if _, err := a.Generate(ctxNone, "claude-sonnet-4-20250514", msgs, tools, ""); err != nil {
+		t.Fatalf("anthropic Generate: %v", err)
+	}
+	tc, ok := seenAnthropic["tool_choice"].(map[string]any)
+	if !ok || tc["type"] != "none" {
+		t.Fatalf("anthropic missing tool_choice={type:none}: %v", seenAnthropic["tool_choice"])
+	}
+
+	// 3. Google Gemini
+	g := NewGoogleLLM(GoogleConfig{BaseURL: "http://127.0.0.1:1", APIKey: "k"})
+	gReq := g.toGeminiRequest(ctxNone, "gemini-2.5-pro", msgs, tools, "")
+	if gReq.ToolConfig == nil || gReq.ToolConfig.FunctionCallingConfig.Mode != "NONE" {
+		t.Fatalf("gemini missing ToolConfig.Mode=NONE: %+v", gReq.ToolConfig)
+	}
+}

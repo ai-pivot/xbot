@@ -462,6 +462,11 @@ func (o *OpenAILLM) generateResponses(ctx context.Context, model string, message
 	// Build tools
 	if len(tools) > 0 {
 		params.Tools = toResponsesTools(tools)
+		if IsToolChoiceNone(ctx) {
+			params.ToolChoice = responses.ResponseNewParamsToolChoiceUnion{
+				OfToolChoiceMode: openai.Opt(responses.ToolChoiceOptionsNone),
+			}
+		}
 	}
 
 	// Note: buildThinkingOptions is NOT called here — it injects Chat
@@ -622,6 +627,11 @@ func (o *OpenAILLM) generateStreamResponses(ctx context.Context, model string, m
 	// Build tools
 	if len(tools) > 0 {
 		params.Tools = toResponsesTools(tools)
+		if IsToolChoiceNone(ctx) {
+			params.ToolChoice = responses.ResponseNewParamsToolChoiceUnion{
+				OfToolChoiceMode: openai.Opt(responses.ToolChoiceOptionsNone),
+			}
+		}
 	}
 
 	// Note: buildThinkingOptions is NOT called here — it injects Chat

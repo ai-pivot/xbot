@@ -689,6 +689,11 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 
 	if len(tools) > 0 {
 		p.Tools = toOpenAITools(tools)
+		if IsToolChoiceNone(ctx) {
+			p.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{
+				OfAuto: param.NewOpt("none"),
+			}
+		}
 	}
 	// 2026-12-02：逐 token logprob 采集（GRPO/RL 训练用）。
 	// 默认关闭；开启后服务端会为每个生成 token 返回 logprob（+top-K 候选）。

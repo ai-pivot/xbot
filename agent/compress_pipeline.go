@@ -5,7 +5,34 @@ import (
 
 	"xbot/llm"
 	"xbot/memory"
+	"xbot/tools"
 )
+
+// compactionCacheTools carries the active conversation's tool-definition context
+// into compactMessages so the verbatim compaction request keeps the exact same
+// tool-schema prefix as the main conversation (true KV/radix cache hit) while
+// enforcing tool_choice="none" via llm.WithToolChoiceNone.
+type compactionCacheTools struct {
+	Tools      *tools.Registry
+	SessionKey string
+	TenantID   int64
+	PermUsers  *PermUsersConfig
+	Channel    string
+}
+
+type compactionCacheToolsKey struct{}
+
+func withCompactionCacheTools(ctx context.Context, ct compactionCacheTools) context.Context {
+	return context.WithValue(ctx, compactionCacheToolsKey{}, ct)
+}
+
+func compactionCacheToolsFrom(ctx context.Context) (compactionCacheTools, bool) {
+	if ctx == nil {
+		return compactionCacheTools{}, false
+	}
+	v, ok := ctx.Value(compactionCacheToolsKey{}).(compactionCacheTools)
+	return v, ok && v.Tools != nil
+}
 
 // CompressPipelineParams holds the inputs for a compression pipeline execution.
 type CompressPipelineParams struct {
@@ -51,6 +78,16 @@ type CompressPipelineParams struct {
 	Memory memory.MemoryProvider
 	// SessionID is the current session ID (for memory PreCompress/PostCompress).
 	SessionID string
+
+	// --- Prompt-cache alignment for verbatim compaction ---
+	// When CacheTools is set, verbatim compaction forwards the exact same tool
+	// definitions as the main loop together with llm.WithToolChoiceNone(ctx) so
+	// provider prefix/radix caches stay warm instead of missing at token 0.
+	CacheTools      *tools.Registry
+	CacheSessionKey string
+	CacheTenantID   int64
+	CachePermUsers  *PermUsersConfig
+	CacheChannel    string
 }
 
 // CompressPipelineResult holds the outputs of a compression pipeline execution.
@@ -79,10 +116,21 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 	var result *CompressResult
 	var err error
 
+	compressCtx := ctx
+	if params.CacheTools != nil {
+		compressCtx = withCompactionCacheTools(ctx, compactionCacheTools{
+			Tools:      params.CacheTools,
+			SessionKey: params.CacheSessionKey,
+			TenantID:   params.CacheTenantID,
+			PermUsers:  params.CachePermUsers,
+			Channel:    params.CacheChannel,
+		})
+	}
+
 	if params.UseManual {
-		result, err = params.CM.ManualCompress(ctx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
+		result, err = params.CM.ManualCompress(compressCtx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
 	} else {
-		result, err = params.CM.Compress(ctx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
+		result, err = params.CM.Compress(compressCtx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
 	}
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -570,4 +571,22 @@ func StripThinkBlocks(content string) string {
 	// Remove <thinking>...</thinking> blocks
 	content = thinkingBlockRegex.ReplaceAllString(content, "")
 	return strings.TrimSpace(content)
+}
+
+type toolChoiceNoneKey struct{}
+
+// WithToolChoiceNone instructs LLM providers to include the passed tools in the
+// prompt prefix (preserving KV/radix cache alignment) while disallowing tool
+// invocations via provider-native tool_choice="none".
+func WithToolChoiceNone(ctx context.Context) context.Context {
+	return context.WithValue(ctx, toolChoiceNoneKey{}, true)
+}
+
+// IsToolChoiceNone reports whether ctx requests tool_choice="none".
+func IsToolChoiceNone(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(toolChoiceNoneKey{}).(bool)
+	return v
 }

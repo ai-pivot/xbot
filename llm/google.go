@@ -115,11 +115,20 @@ type geminiThinkConfig struct {
 	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
 }
 
+type geminiToolConfig struct {
+	FunctionCallingConfig geminiFunctionCallingConfig `json:"functionCallingConfig"`
+}
+
+type geminiFunctionCallingConfig struct {
+	Mode string `json:"mode"` // "AUTO" | "ANY" | "NONE"
+}
+
 type geminiRequest struct {
-	Contents          []geminiContent  `json:"contents"`
-	SystemInstruction *geminiContent   `json:"systemInstruction,omitempty"`
-	Tools             []geminiTool     `json:"tools,omitempty"`
-	GenerationConfig  *geminiGenConfig `json:"generationConfig,omitempty"`
+	Contents          []geminiContent   `json:"contents"`
+	SystemInstruction *geminiContent    `json:"systemInstruction,omitempty"`
+	Tools             []geminiTool      `json:"tools,omitempty"`
+	ToolConfig        *geminiToolConfig `json:"toolConfig,omitempty"`
+	GenerationConfig  *geminiGenConfig  `json:"generationConfig,omitempty"`
 }
 
 type geminiUsage struct {
@@ -380,6 +389,11 @@ func (g *GoogleLLM) toGeminiRequest(ctx context.Context, model string, messages 
 			})
 		}
 		req.Tools = []geminiTool{{FunctionDeclarations: decls}}
+		if IsToolChoiceNone(ctx) {
+			req.ToolConfig = &geminiToolConfig{
+				FunctionCallingConfig: geminiFunctionCallingConfig{Mode: "NONE"},
+			}
+		}
 	}
 
 	gc := &geminiGenConfig{}

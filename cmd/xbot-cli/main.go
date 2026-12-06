@@ -767,7 +767,7 @@ func (a *cliApp) buildPaletteExternalCommands() []cli.PaletteExternalCommand {
 	return cmds
 }
 
-func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOutputTokens int, ephemeral bool, thinkingModeOverride string) *cliApp {
+func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOutputTokens int, ephemeral bool, thinkingModeOverride, modelOverride string) *cliApp {
 	cfg := config.Load()
 
 	// If --server was not specified on the command line, fall back to config.
@@ -819,6 +819,10 @@ func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOu
 	if thinkingModeOverride != "" {
 		cfg.LLM.ThinkingMode = thinkingModeOverride
 		log.WithField("thinking_mode", thinkingModeOverride).Info("CLI --thinking-mode override applied")
+	}
+	if modelOverride != "" {
+		cfg.LLM.Model = modelOverride
+		log.WithField("model", modelOverride).Info("CLI --model override applied")
 	}
 
 	llmClient, err := createLLM(cfg.LLM, llm.RetryConfig{
@@ -1166,6 +1170,8 @@ func main() {
 		flagMaxContext   int           // --max-context N (override max context tokens)
 		flagMaxTokens    int           // --max-tokens N (override max output tokens)
 		flagThinkingMode string        // --thinking-mode <json> (override LLM thinking_mode, e.g. {"thinking":{"type":"enabled"},"reasoning_effort":"max"})
+		flagModel        string        // --model <name> (override LLM model for this run)
+		flagOutputFormat string        // --output-format text|json|stream-json (non-interactive stdout format)
 		flagExportFile   string        // --export-session <file> export session JSON and exit
 		flagImportFile   string        // --import-session <file> import session JSON before running
 		flagExportAfter  string        // --export-after <file> export session JSON after task completes (bench)
@@ -1206,9 +1212,20 @@ func main() {
 				flagThinkingMode = os.Args[i+1]
 				i++
 			}
+		case "--model":
+			if len(os.Args) > i+1 {
+				flagModel = os.Args[i+1]
+				i++
+			}
+		case "--output-format":
+			if len(os.Args) > i+1 {
+				flagOutputFormat = os.Args[i+1]
+				i++
+			}
 		case "-p":
 			if len(os.Args) > i+1 {
 				prompt = os.Args[i+1]
+				i++
 			}
 		case "--server":
 			if len(os.Args) > i+1 {
@@ -1312,7 +1329,7 @@ func main() {
 	// 导出模式：--export-session <file> 导出当前会话后退出。
 	// 与 prompt / TUI 互斥，单独处理。
 	if flagExportFile != "" {
-		app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode)
+		app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode, flagModel)
 		defer app.Close()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1358,7 +1375,12 @@ func main() {
 
 	// 非交互模式
 	if prompt != "" {
-		code := executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode)
+		outFmt, fmtErr := parseOutputFormat(flagOutputFormat)
+		if fmtErr != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", fmtErr)
+			os.Exit(2)
+		}
+		code := executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode, flagModel, outFmt)
 		if code != 0 {
 			os.Exit(code)
 		}
@@ -1377,7 +1399,7 @@ func main() {
 	if flagLocal {
 		flagServer = ""
 	}
-	app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode)
+	app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode, flagModel)
 	if flagLocal {
 		fmt.Println("Backend: in-process (channel transport)")
 	} else if app.client != nil && app.client.IsRemote() {
@@ -2404,8 +2426,8 @@ func seedThinkingModeToSettings(app *cliApp) {
 // 用于 bench：加载既定上下文后跑单轮 prompt）。
 // exportAfter 非空时，任务完成后自动把会话历史导出到该文件（bench 跑完
 // 直接拿历史，无需重跑导出命令；ephemeral 内存 DB 在进程内导出即可）。
-func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride string) int {
-	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride) // non-interactive always uses local backend
+func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride, modelOverride string, outFmt HeadlessOutputFormat) int {
+	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride, modelOverride) // non-interactive always uses local backend
 	defer app.Close()
 
 	// 2026-12-04：`--export-rl` 在 -p 模式下靠 XBOT_RL_DUMP 落盘（iteration snapshot
@@ -2449,33 +2471,29 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		fmt.Fprintf(os.Stderr, "Imported %d messages from %s\n", n, importFile)
 	}
 
-	// Subscribe to outbound events to print to stdout
+	// Subscribe to outbound (and progress in stream-json mode) events to print to stdout
 	done := make(chan struct{})
 	var once sync.Once
-	var outMu sync.Mutex
-	var prevContent string
+	hw := newHeadlessWriter(os.Stdout, outFmt, absWorkDir, app.cfg.LLM.Model)
+	hw.EmitInit()
+	if outFmt == OutputFormatStreamJSON {
+		app.client.Subscribe(protocol.EventPattern{Type: "progress"}, func(env protocol.EventEnvelope) {
+			hw.EmitProgress(env.Payload)
+		})
+	}
 	app.client.Subscribe(protocol.EventPattern{Type: "outbound"}, func(env protocol.EventEnvelope) {
 		var ev protocol.OutboundEvent
 		if err := json.Unmarshal(env.Payload, &ev); err != nil {
 			return
 		}
-		outMu.Lock()
-		content := ev.Content
-		if strings.HasPrefix(content, prevContent) {
-			if delta := content[len(prevContent):]; delta != "" {
-				fmt.Print(delta)
-			}
-		} else if content != "" {
-			fmt.Print(content)
-		}
-		prevContent = content
-		outMu.Unlock()
+		hw.EmitOutbound(ev.Content)
 		// First complete (non-partial) outbound message signals done
 		once.Do(func() { close(done) })
 	})
 
 	// Send message through unified RPC path (same as interactive mode)
 	if err := app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil); err != nil {
+		hw.EmitResult(false, false, err.Error())
 		fmt.Fprintf(os.Stderr, "send inbound failed: %v\n", err)
 		return 1
 	}
@@ -2492,9 +2510,10 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	interrupted := false
 	select {
 	case <-done:
-		fmt.Println()
+		hw.EmitResult(true, false, "")
 	case <-sigCh:
 		interrupted = true
+		hw.EmitResult(false, true, "interrupted")
 		fmt.Fprintln(os.Stderr, "\nInterrupted — exporting partial result...")
 	}
 

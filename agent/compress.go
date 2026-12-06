@@ -825,6 +825,20 @@ Output the structured working state directly.`
 	}
 
 	compressCfg := compressRunConfig(client, model, compactionMsgs, maxOutputTokens)
+	runCtx := ctx
+	if verbatimFits {
+		if ct, ok := compactionCacheToolsFrom(ctx); ok {
+			// Preserve the exact tool schema prefix of the live conversation so
+			// OpenAI / Anthropic / SGLang / vLLM radix caches hit on compaction,
+			// while disabling tool calls natively via tool_choice="none".
+			compressCfg.Tools = ct.Tools
+			compressCfg.SessionKey = ct.SessionKey
+			compressCfg.TenantID = ct.TenantID
+			compressCfg.PermUsers = ct.PermUsers
+			compressCfg.Channel = ct.Channel
+			runCtx = llm.WithToolChoiceNone(ctx)
+		}
+	}
 
 	log.Ctx(ctx).WithFields(log.Fields{
 		"original_tokens":  originalTokens,
@@ -832,9 +846,10 @@ Output the structured working state directly.`
 		"to_compress":      len(toCompress),
 		"tail_messages":    len(tail),
 		"available_budget": availableBudget,
+		"cache_tools":      verbatimFits && llm.IsToolChoiceNone(runCtx),
 	}).Info("Context compaction: calling engine.Run() for LLM compression")
 
-	output := Run(ctx, compressCfg)
+	output := Run(runCtx, compressCfg)
 	if output.Error != nil {
 		return nil, fmt.Errorf("compaction engine.Run failed: %w", output.Error)
 	}

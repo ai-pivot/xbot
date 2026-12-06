@@ -4428,6 +4428,19 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		return a.handleCancelledRun(ctx, msg, &RunOutput{}, tenantSession)
 	}
 
+	// Capture a Git-shadow workspace snapshot before the turn starts so /rewind
+	// can restore changes made by Shell, ApplyPatch, or FileReplace alike
+	// without touching the repository's own .git directory.
+	if cfg.TurnID > 0 && cfg.WorkingDir != "" && (cfg.SandboxMode == "" || cfg.SandboxMode == "none") {
+		if raw, ok := a.checkpointStores.Load(key); ok {
+			if store, ok := raw.(*tools.CheckpointStore); ok && store != nil {
+				if err := store.CaptureTurn(int(cfg.TurnID), cfg.WorkingDir); err != nil {
+					log.Ctx(ctx).WithError(err).Debug("checkpoint: git-shadow CaptureTurn skipped")
+				}
+			}
+		}
+	}
+
 	out := Run(ctx, cfg)
 
 	// Auto-memorize: lightweight incremental consolidation after each turn.

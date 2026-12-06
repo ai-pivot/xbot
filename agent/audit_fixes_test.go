@@ -10,6 +10,7 @@ import (
 
 	"xbot/bus"
 	"xbot/llm"
+	"xbot/tools"
 )
 
 func TestRLDump_FirstCompactionSwitchesToTrace2(t *testing.T) {
@@ -171,5 +172,51 @@ func TestFormatProjectContext_EscapesCDATA(t *testing.T) {
 	}
 	if !strings.Contains(out, "]]]]><![CDATA[>") {
 		t.Fatalf("expected escaped CDATA sequence in output: %s", out)
+	}
+}
+
+type captureToolsLLM struct {
+	seenTools      []llm.ToolDefinition
+	seenChoiceNone bool
+}
+
+func (m *captureToolsLLM) Generate(ctx context.Context, model string, messages []llm.ChatMessage, defs []llm.ToolDefinition, thinkingMode string) (*llm.LLMResponse, error) {
+	m.seenTools = append([]llm.ToolDefinition(nil), defs...)
+	m.seenChoiceNone = llm.IsToolChoiceNone(ctx)
+	return &llm.LLMResponse{
+		Content:      "## Summary\nKept everything intact.",
+		FinishReason: llm.FinishReasonStop,
+	}, nil
+}
+
+func (m *captureToolsLLM) ListModels() []string { return []string{"test-model"} }
+
+func TestCompactMessages_VerbatimPreservesToolsWithToolChoiceNone(t *testing.T) {
+	reg := tools.NewRegistry()
+	reg.RegisterCore(&tools.ReadTool{})
+
+	mock := &captureToolsLLM{}
+	ctx := withCompactionCacheTools(context.Background(), compactionCacheTools{
+		Tools:      reg,
+		SessionKey: "cli:test",
+	})
+	msgs := []llm.ChatMessage{
+		llm.NewSystemMessage("system instructions"),
+		llm.NewUserMessage("turn 1"),
+		llm.NewAssistantMessage("answer 1"),
+		llm.NewUserMessage("turn 2"),
+	}
+	res, err := compactMessages(ctx, msgs, mock, "test-model", 200_000, 10_000, 4096)
+	if err != nil {
+		t.Fatalf("compactMessages: %v", err)
+	}
+	if res == nil || len(res.LLMView) == 0 {
+		t.Fatal("expected non-empty compaction result")
+	}
+	if !mock.seenChoiceNone {
+		t.Fatal("expected verbatim compaction to set llm.WithToolChoiceNone(ctx)")
+	}
+	if len(mock.seenTools) == 0 {
+		t.Fatal("expected verbatim compaction to preserve session tool definitions for KV-cache hit")
 	}
 }

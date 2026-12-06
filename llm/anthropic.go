@@ -161,14 +161,18 @@ type anthropicImageSource struct {
 	MediaType string `json:"media_type"` // "image/png" | "image/jpeg" | "image/gif" | "image/webp"
 	Data      string `json:"data"`       // base64 payload (no data: prefix)
 }
+type anthropicToolChoice struct {
+	Type string `json:"type"` // "auto" | "any" | "none" | "tool"
+}
 type anthropicReq struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	Messages  []anthropicMessage `json:"messages"`
-	System    any                `json:"system,omitempty"`
-	Tools     []anthropicTool    `json:"tools,omitempty"`
-	Stream    bool               `json:"stream,omitempty"`
-	Thinking  *anthropicThinking `json:"thinking,omitempty"`
+	Model      string               `json:"model"`
+	MaxTokens  int                  `json:"max_tokens"`
+	Messages   []anthropicMessage   `json:"messages"`
+	System     any                  `json:"system,omitempty"`
+	Tools      []anthropicTool      `json:"tools,omitempty"`
+	ToolChoice *anthropicToolChoice `json:"tool_choice,omitempty"`
+	Stream     bool                 `json:"stream,omitempty"`
+	Thinking   *anthropicThinking   `json:"thinking,omitempty"`
 }
 type anthropicUsage struct {
 	InputTokens              int `json:"input_tokens"`
@@ -466,6 +470,9 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 	}
 	if len(tools) > 0 {
 		body.Tools = toAnthropicTools(tools)
+		if IsToolChoiceNone(ctx) {
+			body.ToolChoice = &anthropicToolChoice{Type: "none"}
+		}
 	}
 	body.Thinking = parseAnthropicThinking(thinkingMode)
 	reqBody, err := json.Marshal(body)
@@ -589,6 +596,9 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 	}
 	if len(tools) > 0 {
 		body.Tools = toAnthropicTools(tools)
+		if IsToolChoiceNone(ctx) {
+			body.ToolChoice = &anthropicToolChoice{Type: "none"}
+		}
 	}
 	body.Thinking = parseAnthropicThinking(thinkingMode)
 	reqBody, err := json.Marshal(body)

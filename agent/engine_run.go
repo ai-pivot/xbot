@@ -1090,6 +1090,11 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		MaskStore:         s.cfg.MaskStore,
 		AccumulateUsage:   s.accumulateCompressUsage,
 		SyncMessages:      s.syncMessages,
+		CacheTools:        s.cfg.Tools,
+		CacheSessionKey:   s.sessionKey,
+		CacheTenantID:     s.cfg.TenantID,
+		CachePermUsers:    s.cfg.PermUsers,
+		CacheChannel:      s.cfg.Channel,
 	})
 	if compressErr != nil {
 		log.Ctx(ctx).WithError(compressErr).Warn("Forced context compression after input-too-long failed")
@@ -2025,6 +2030,11 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 		SyncMessages:      s.syncMessages,
 		Memory:            s.cfg.Memory,
 		SessionID:         s.cfg.ChatID,
+		CacheTools:        s.cfg.Tools,
+		CacheSessionKey:   s.sessionKey,
+		CacheTenantID:     s.cfg.TenantID,
+		CachePermUsers:    s.cfg.PermUsers,
+		CacheChannel:      s.cfg.Channel,
 	})
 	if compressErr != nil {
 		log.Ctx(ctx).WithError(compressErr).Warn("Auto context compaction failed")
