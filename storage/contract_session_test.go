@@ -377,9 +377,9 @@ func testSessionStoreContract(t *testing.T, factory StorageFactory) {
 		if !sawCmd {
 			t.Errorf("display projection dropped the command row (SQLite includes command rows)")
 		}
-		// Count mirrors SQLite's displayMessageCountQuery: message rows only.
-		if total != 3 {
-			t.Errorf("total = %d, want 3 (Q1, A1, Q2)", total)
+		// Count mirrors SQLite's displayMessageCountQuery: displayable message and command rows.
+		if total != 4 {
+			t.Errorf("total = %d, want 4 (Q1, A1, ls -la, Q2)", total)
 		}
 	})
 

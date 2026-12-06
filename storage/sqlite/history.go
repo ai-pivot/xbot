@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -280,6 +281,34 @@ func appendMessageWith(execer historyExecer, tenantID int64, msg llm.ChatMessage
 	if err != nil {
 		return 0, fmt.Errorf("read inserted history id: %w", err)
 	}
+	if !msg.DisplayOnly && !msg.Internal {
+		switch {
+		case msg.Role == "user":
+			if _, err := appendTimelineBlockWith(execer, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockUser,
+				HistoryID:   historyID,
+				SummaryJSON: marshalTimelineJSON(timelineSummaryPayload{Role: "user", Content: content}, "{}"),
+				CreatedAt:   ts,
+			}); err != nil {
+				return 0, err
+			}
+		case msg.Role == "assistant" && len(msg.ToolCalls) == 0 && strings.TrimSpace(content) != "":
+			if _, err := appendTimelineBlockWith(execer, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockAssistantReply,
+				HistoryID:   historyID,
+				SummaryJSON: marshalTimelineJSON(timelineSummaryPayload{Role: "assistant", Content: content}, "{}"),
+				CreatedAt:   ts,
+			}); err != nil {
+				return 0, err
+			}
+		}
+	}
 	return historyID, nil
 }
 
@@ -304,19 +333,31 @@ func (s *SessionService) AppendCommandMessage(tenantID int64, role, content stri
 	lock := s.db.historyLock(tenantID)
 	lock.Lock()
 	defer lock.Unlock()
-	conn, err := s.conn()
-	if err != nil {
-		return 0, err
-	}
-	res, err := conn.Exec(`
-		INSERT INTO session_messages
-		(tenant_id, role, content, display_only, record_type, created_at, turn_id)
-		VALUES (?, ?, ?, 1, 'command', ?, 0)
-	`, tenantID, role, content, canonicalTimestamp(time.Now()))
-	if err != nil {
-		return 0, fmt.Errorf("insert command history row: %w", err)
-	}
-	return res.LastInsertId()
+	now := time.Now()
+	var historyID int64
+	err := s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		res, err := store.Exec(`
+			INSERT INTO session_messages
+			(tenant_id, role, content, display_only, record_type, created_at, turn_id)
+			VALUES (?, ?, ?, 1, 'command', ?, 0)
+		`, tenantID, role, content, canonicalTimestamp(now))
+		if err != nil {
+			return fmt.Errorf("insert command history row: %w", err)
+		}
+		historyID, err = res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("read inserted command history id: %w", err)
+		}
+		_, err = appendTimelineBlockWith(store, tenantID, TimelineBlock{
+			TenantID:    tenantID,
+			BlockKind:   TimelineBlockCommand,
+			HistoryID:   historyID,
+			SummaryJSON: marshalTimelineJSON(timelineSummaryPayload{Role: role, Content: content}, "{}"),
+			CreatedAt:   now,
+		})
+		return err
+	})
+	return historyID, err
 }
 
 func (s *SessionService) AppendMessage(tenantID int64, msg llm.ChatMessage) (int64, error) {
@@ -473,6 +514,10 @@ func appendControlWith(store historyQueryExecer, tenantID int64, recordType Hist
 }
 
 func (s *SessionService) AppendContextSnapshot(tenantID int64, recordType HistoryRecordType, messages []llm.ChatMessage) (int64, error) {
+	return s.AppendContextSnapshotAt(tenantID, recordType, 0, 0, messages)
+}
+
+func (s *SessionService) AppendContextSnapshotAt(tenantID int64, recordType HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error) {
 	lock := s.db.historyLock(tenantID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -504,7 +549,7 @@ func (s *SessionService) AppendContextSnapshot(tenantID int64, recordType Histor
 		if replay.PendingAskUser != nil && activeMessageIndex(active, replay.PendingAskUser.ToolHistoryID) < 0 {
 			return fmt.Errorf("%s snapshot removes pending AskUser tool target %d", recordType, replay.PendingAskUser.ToolHistoryID)
 		}
-		historyID, err = appendSnapshotWith(store, tenantID, recordType, ContextSnapshot{
+		historyID, err = appendSnapshotWith(store, tenantID, recordType, turnID, afterIter, ContextSnapshot{
 			Version: contextSnapshotVersion, Messages: active, HistoryIDs: historyIDs,
 			PendingAskUser: clonePendingAskUser(replay.PendingAskUser),
 		})
@@ -527,22 +572,43 @@ func clonePendingAskUser(pending *PendingAskUser) *PendingAskUser {
 	return &clone
 }
 
-func appendSnapshotWith(execer historyExecer, tenantID int64, recordType HistoryRecordType, snapshot ContextSnapshot) (int64, error) {
+func appendSnapshotWith(execer historyExecer, tenantID int64, recordType HistoryRecordType, turnID uint64, afterIter int, snapshot ContextSnapshot) (int64, error) {
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return 0, fmt.Errorf("marshal %s history data: %w", recordType, err)
 	}
+	var markerContents []string
+	for i, msg := range snapshot.Messages {
+		if i < len(snapshot.HistoryIDs) && snapshot.HistoryIDs[i] == 0 &&
+			strings.HasPrefix(msg.Content, "[Compacted context]") {
+			markerContents = append(markerContents, msg.Content)
+		}
+	}
+	now := time.Now()
 	result, err := execer.Exec(`
 		INSERT INTO session_messages
-		(tenant_id, role, content, display_only, record_type, record_data, created_at)
-		VALUES (?, 'control', '', 1, ?, ?, ?)
-	`, tenantID, recordType, string(raw), canonicalTimestamp(time.Now()))
+		(tenant_id, role, content, display_only, record_type, record_data, created_at, turn_id, iteration)
+		VALUES (?, 'control', ?, 1, ?, ?, ?, ?, ?)
+	`, tenantID, strconv.Itoa(len(markerContents)), recordType, string(raw), canonicalTimestamp(now), int64(turnID), afterIter)
 	if err != nil {
 		return 0, fmt.Errorf("append %s history record: %w", recordType, err)
 	}
 	historyID, err := result.LastInsertId()
 	if err != nil {
 		return 0, fmt.Errorf("read inserted history id: %w", err)
+	}
+	for _, mc := range markerContents {
+		if _, err := appendTimelineBlockWith(execer, tenantID, TimelineBlock{
+			TenantID:    tenantID,
+			TurnID:      turnID,
+			Iteration:   afterIter,
+			BlockKind:   TimelineBlockCompaction,
+			HistoryID:   historyID,
+			SummaryJSON: marshalTimelineJSON(timelineSummaryPayload{Role: "system", Content: mc, AfterIteration: afterIter}, "{}"),
+			CreatedAt:   now,
+		}); err != nil {
+			return 0, err
+		}
 	}
 	return historyID, nil
 }
@@ -846,6 +912,10 @@ func getHistoryFromWith(queryer historyQueryer, tenantID, fromHistoryID, toHisto
 		}
 		record.CreatedAt = internal.ParseTimestamp(createdAt)
 		record.Data = json.RawMessage(rawData)
+		if turnID.Valid && turnID.Int64 > 0 {
+			record.TurnID = uint64(turnID.Int64)
+		}
+		record.Iteration = iterCol
 		if record.Type == HistoryRecordMessage || record.Type == HistoryRecordCommand {
 			record.Message = llm.ChatMessage{ID: record.HistoryID, Role: role, Content: content,
 				DisplayOnly: displayOnly != 0, Internal: internalOnly != 0,
@@ -1007,6 +1077,10 @@ func (s *SessionService) RewindToHistoryID(tenantID, historyID int64) (llm.ChatM
 		// engine_run_tools.go), so the message_id-based delete alone never matches
 		// them and they leak across rewind. Delete by turn_id (the authoritative
 		// association), with a message_id fallback for legacy rows carrying a real id.
+		_, _ = store.Exec(`DELETE FROM session_timeline WHERE tenant_id = ? AND (
+			history_id >= ?
+			OR (turn_id > 0 AND turn_id IN (SELECT turn_id FROM session_messages WHERE tenant_id = ? AND id >= ? AND turn_id > 0))
+		)`, tenantID, historyID, tenantID, historyID)
 		_, _ = store.Exec(`DELETE FROM iteration_history WHERE tenant_id = ? AND (
 			turn_id IN (SELECT turn_id FROM session_messages WHERE tenant_id = ? AND id >= ? AND turn_id > 0)
 			OR message_id IN (SELECT id FROM session_messages WHERE tenant_id = ? AND id >= ?)
@@ -1134,6 +1208,12 @@ func replayDisplayRecords(records []HistoryRecord) (*ReplayResult, error) {
 					// 下游 `compactionIteration`（按 created_at 定位「压缩发生在哪个迭代
 					// 之后」）会因 ts.IsZero() 永远回落 ⇒ 内联渲染永不生效。
 					msg.Timestamp = record.CreatedAt
+					if record.TurnID > 0 {
+						msg.TurnID = record.TurnID
+					}
+					if record.Iteration > 0 {
+						msg.Iteration = record.Iteration
+					}
 					result.Messages = append(result.Messages, msg)
 				}
 			}
@@ -1201,10 +1281,10 @@ const displayTurnStartQuery = `SELECT COALESCE(MAX(id), 0) FROM session_messages
 	WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0 AND role = 'user' AND id <= ?`
 
 const displayMessageCountQuery = `SELECT COUNT(*) FROM session_messages
-	WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0 AND id < ?`
+	WHERE tenant_id = ? AND ((record_type = 'message' AND display_only = 0) OR record_type = 'command') AND id < ?`
 
 const displayMarkerRecordsQuery = `SELECT COALESCE(record_data, '') FROM session_messages
-	WHERE tenant_id = ? AND record_type IN ('compress', 'prune') AND id < ?`
+	WHERE tenant_id = ? AND record_type IN ('compress', 'prune') AND content = '' AND id < ?`
 
 func replayForDisplayWindow(queryer historyQueryer, tenantID, beforeID, limit int64) (*ReplayResult, int, error) {
 	// Normalize beforeID: 0 (unbounded) becomes MaxInt64 so every id matches.
@@ -1299,7 +1379,15 @@ func countDisplayRowsBefore(queryer historyQueryer, tenantID, beforeID int64) (i
 	if err != nil {
 		return 0, fmt.Errorf("count display messages: %w", err)
 	}
-	// Markers: each compress/prune record contributes its new-message
+	var cachedMarkers int
+	if err := queryer.QueryRow(`
+		SELECT COALESCE(SUM(CAST(content AS INTEGER)), 0) FROM session_messages
+		WHERE tenant_id = ? AND record_type IN ('compress', 'prune') AND content <> '' AND id < ?
+	`, tenantID, beforeID).Scan(&cachedMarkers); err != nil {
+		return 0, fmt.Errorf("count cached display markers: %w", err)
+	}
+	total += cachedMarkers
+	// Legacy markers (content = ''): fall back to decoding record_data JSON.
 	// summary rows (history_id == 0 + [Compacted context] prefix).
 	rows, err := queryer.Query(displayMarkerRecordsQuery, tenantID, beforeID)
 	if err != nil {

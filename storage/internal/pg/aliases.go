@@ -46,6 +46,24 @@ type AgentActivity = common.AgentActivity
 type GroupStore = common.GroupStore
 type ActivityStore = common.ActivityStore
 type RunnerStore = common.RunnerStore
+type MailboxStore = common.MailboxStore
+type MailboxItem = common.MailboxItem
+type MailboxDestination = common.MailboxDestination
+type TimelineStore = common.TimelineStore
+type TimelineBlock = common.TimelineBlock
+type TimelineBlockKind = common.TimelineBlockKind
+
+const (
+	TimelineBlockUser           = common.TimelineBlockUser
+	TimelineBlockAssistantIter  = common.TimelineBlockAssistantIter
+	TimelineBlockAssistantReply = common.TimelineBlockAssistantReply
+	TimelineBlockCompaction     = common.TimelineBlockCompaction
+	TimelineBlockCommand        = common.TimelineBlockCommand
+
+	MailboxStatusPending = common.MailboxStatusPending
+	MailboxStatusAcked   = common.MailboxStatusAcked
+)
+
 type GroupRow = common.GroupRow
 type GroupMemberRow = common.GroupMemberRow
 type GroupMessageRow = common.GroupMessageRow
@@ -64,6 +82,7 @@ const (
 	HistoryRecordAskQuestion = common.HistoryRecordAskQuestion
 	HistoryRecordAskAnswer   = common.HistoryRecordAskAnswer
 	HistoryRecordMask        = common.HistoryRecordMask
+	HistoryRecordNotice      = common.HistoryRecordNotice
 
 	InteractiveAgentIdle        = common.InteractiveAgentIdle
 	InteractiveAgentRunning     = common.InteractiveAgentRunning

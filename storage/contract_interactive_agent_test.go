@@ -232,4 +232,38 @@ func testInteractiveAgentStoreContract(t *testing.T, factory StorageFactory) {
 			}
 		}
 	})
+
+	t.Run("FindByRoleInstanceAndScopedParents", func(t *testing.T) {
+		s := factory(t)
+		store := s.InteractiveAgents()
+		suffix := uniqueChatID(t)
+		role := "reviewer-" + suffix
+		inst := "main"
+
+		keyA := "agent:web:chatA-" + suffix + "/" + role + ":" + inst
+		keyB := "agent:web:chatB-" + suffix + "/" + role + ":" + inst
+		for _, rec := range []sqlite.InteractiveAgentRecord{
+			{AgentKey: keyA, ParentChannel: "web", ParentChatID: "chatA-" + suffix, RoleName: role, Instance: inst, Status: sqlite.InteractiveAgentIdle},
+			{AgentKey: keyB, ParentChannel: "web", ParentChatID: "chatB-" + suffix, RoleName: role, Instance: inst, Status: sqlite.InteractiveAgentIdle},
+		} {
+			if err := store.Upsert(rec); err != nil {
+				t.Fatalf("Upsert %s: %v", rec.AgentKey, err)
+			}
+		}
+
+		matches, err := store.FindByRoleInstance(role, inst)
+		if err != nil {
+			t.Fatalf("FindByRoleInstance: %v", err)
+		}
+		if len(matches) != 2 {
+			t.Fatalf("FindByRoleInstance count = %d, want 2: %+v", len(matches), matches)
+		}
+		gotKeys := map[string]bool{}
+		for _, m := range matches {
+			gotKeys[m.AgentKey] = true
+		}
+		if !gotKeys[keyA] || !gotKeys[keyB] {
+			t.Fatalf("FindByRoleInstance keys = %v, want %s and %s", gotKeys, keyA, keyB)
+		}
+	})
 }

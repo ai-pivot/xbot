@@ -204,7 +204,8 @@ func (s *SessionService) Clear(tenantID int64) error {
 	if err != nil {
 		return err
 	}
-	// Delete iteration_history first (no FK cascade when foreign_keys=OFF).
+	// Delete dependent tables first (no FK cascade when foreign_keys=OFF).
+	_, _ = conn.Exec("DELETE FROM session_timeline WHERE tenant_id = ?", tenantID)
 	_, _ = conn.Exec("DELETE FROM iteration_history WHERE tenant_id = ?", tenantID)
 	result, err := conn.Exec("DELETE FROM session_messages WHERE tenant_id = ?", tenantID)
 	if err != nil {
@@ -587,29 +588,31 @@ func RedactIterationTools(raw string) string {
 
 // AppendIterationHistory inserts a single iteration record linked to a message.
 func (s *SessionService) AppendIterationHistory(tenantID int64, msgID int64, turnID uint64, rec IterationRecord) error {
-	conn, err := s.conn()
-	if err != nil {
-		return err
-	}
-	// 写入侧脱敏：iteration_history **不走 appendMessageWith**（独立 INSERT，见本函数），
-	// 所以 content / reasoning / tools 必须在这里各脱一次（W5 的 sqlite 侧写入点）。
-	// 2026-11-10 用户裁定：存储原版（脱敏只在出站层）。
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
 	content := rec.Content
 	reasoning := rec.Reasoning
 	tools := RedactIterationTools(rec.Tools)
-	// ⚠️ 时间表示铁律（2026-10-14「压缩分隔条堆一摞」事故）：created_at 必须
-	// 显式写带时区偏移的 canonical 形态（与 session_messages 的 Go 写侧同款），
-	// ⛔ 绝不依赖 DDL 默认 —— `CURRENT_TIMESTAMP` 产出的是 **UTC 裸串**，与本仓
-	// 其它表「RFC3339 带本地偏移」混存；读侧一旦按 local 猜裸串 = 8 小时级错位，
-	// 压缩标记整体"晚于"迭代时间线 ⇒ compactionAnchor 退化（全部分隔条堆到
-	// 最后一个 turn 末尾）。判据见 iteration_created_at_tz_test.go。
-	if _, err := conn.Exec(`
-		INSERT INTO iteration_history (message_id, tenant_id, turn_id, iteration, content, reasoning, tools, tokens, ttft_ms, tokens_per_sec, total_ms, tpot_ms, input_tokens, cached_tokens, model, subscription_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msgID, tenantID, turnID, rec.Iteration, content, reasoning, tools, rec.Tokens, rec.TTFTMs, rec.TokensPerSec, rec.TotalMs, rec.TPOTMs, rec.InputTokens, rec.CachedTokens, rec.Model, rec.SubscriptionID, canonicalTimestamp(time.Now())); err != nil {
-		return fmt.Errorf("append iteration_history: %w", err)
-	}
-	return nil
+	now := time.Now()
+	return s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		if _, err := store.Exec(`
+			INSERT INTO iteration_history (message_id, tenant_id, turn_id, iteration, content, reasoning, tools, tokens, ttft_ms, tokens_per_sec, total_ms, tpot_ms, input_tokens, cached_tokens, model, subscription_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, msgID, tenantID, turnID, rec.Iteration, content, reasoning, tools, rec.Tokens, rec.TTFTMs, rec.TokensPerSec, rec.TotalMs, rec.TPOTMs, rec.InputTokens, rec.CachedTokens, rec.Model, rec.SubscriptionID, canonicalTimestamp(now)); err != nil {
+			return fmt.Errorf("append iteration_history: %w", err)
+		}
+		tlRec := rec
+		tlRec.MessageID = msgID
+		tlRec.TurnID = turnID
+		tlRec.Tools = tools
+		tlRec.CreatedAt = now
+		summaryJSON, detailJSON := buildIterationTimelinePayloads(tlRec)
+		if _, err := upsertIterationTimelineWith(store, tenantID, turnID, rec.Iteration, summaryJSON, detailJSON, now); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // AppendIterationHistories writes many iteration records, in order.
@@ -691,6 +694,11 @@ func (s *SessionService) AppendIterationTool(tenantID int64, turnID uint64, iter
 		return false, fmt.Errorf("append iteration tool: update: %w", err)
 	}
 	rows, _ := result.RowsAffected()
+	if rows > 0 {
+		if err := syncIterationTimelineFromHistory(conn, tenantID, turnID, iteration); err != nil {
+			return false, err
+		}
+	}
 	return rows > 0, nil
 }
 

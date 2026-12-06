@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,7 +42,38 @@ func (s *sessionStore) AddMessageWithID(tenantID int64, msg llm.ChatMessage) (in
 	ctx := context.Background()
 	var id int64
 	err := s.pool.QueryRow(ctx, s.insertMessageSQL()+" RETURNING id", s.messageArgs(tenantID, msg)...).Scan(&id)
-	return id, err
+	if err != nil {
+		return 0, err
+	}
+	if !msg.DisplayOnly && !msg.Internal {
+		switch {
+		case msg.Role == "user":
+			if _, tlErr := s.insertTimelineBlockWith(ctx, s.pool.QueryRow, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockUser,
+				HistoryID:   id,
+				SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: "user", Content: msg.Content}, "{}"),
+				CreatedAt:   msg.Timestamp,
+			}); tlErr != nil {
+				return 0, tlErr
+			}
+		case msg.Role == "assistant" && len(msg.ToolCalls) == 0 && strings.TrimSpace(msg.Content) != "":
+			if _, tlErr := s.insertTimelineBlockWith(ctx, s.pool.QueryRow, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockAssistantReply,
+				HistoryID:   id,
+				SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: "assistant", Content: msg.Content}, "{}"),
+				CreatedAt:   msg.Timestamp,
+			}); tlErr != nil {
+				return 0, tlErr
+			}
+		}
+	}
+	return id, nil
 }
 
 func (s *sessionStore) insertMessageSQL() string {
@@ -166,7 +199,7 @@ func (s *sessionStore) GetMessagesCount(tenantID int64) (int, error) {
 // Divergence this closes (2026-10-20): PG's projection used to read raw rows and
 // therefore rendered display-only artefacts — a forked session showed the source
 // session's ⏰ cron notifications in its history, which SQLite never does.
-const displayRowPredicate = `(COALESCE(record_type, 'message') = 'command' OR COALESCE(display_only, false) = false)`
+const displayRowPredicate = `(COALESCE(record_type, 'message') = 'command' OR (COALESCE(record_type, 'message') = 'message' AND COALESCE(display_only, false) = false))`
 
 // displayHistoryBefore returns the rows the UI may render, newest `limit` before
 // beforeID, in chronological order.
@@ -226,6 +259,8 @@ func (s *sessionStore) displayHistoryBefore(tenantID int64, beforeID int64, limi
 
 func (s *sessionStore) Clear(tenantID int64) error {
 	ctx := context.Background()
+	_, _ = s.pool.Exec(ctx, `DELETE FROM session_timeline WHERE tenant_id = $1`, tenantID)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM iteration_history WHERE tenant_id = $1`, tenantID)
 	_, err := s.pool.Exec(ctx, `DELETE FROM session_messages WHERE tenant_id = $1`, tenantID)
 	return err
 }
@@ -401,6 +436,12 @@ func (s *sessionStore) AppendIterationHistories(tenantID int64, recs []sqlite.It
 	if err := br.Close(); err != nil {
 		return fmt.Errorf("append iteration_history: %w", err)
 	}
+	for _, rec := range recs {
+		summaryJSON, detailJSON := buildPGIterationTimelinePayloads(rec)
+		if _, err := s.upsertIterationTimelineWith(ctx, tx.QueryRow, tenantID, rec.TurnID, rec.Iteration, summaryJSON, detailJSON, rec.CreatedAt); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -411,7 +452,13 @@ func (s *sessionStore) AppendIterationTool(tenantID int64, turnID uint64, iterat
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	if tag.RowsAffected() > 0 {
+		if syncErr := s.syncIterationTimelineFromHistory(ctx, tenantID, turnID, iteration); syncErr != nil {
+			return false, syncErr
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func (s *sessionStore) GetIterationHistoryByTurn(tenantID int64, turnID uint64) ([]sqlite.IterationRecord, error) {
@@ -590,6 +637,37 @@ func (s *sessionStore) AppendMessages(tenantID int64, messages []llm.ChatMessage
 	if err != nil {
 		return nil, err
 	}
+	for i, msg := range messages {
+		if msg.DisplayOnly || msg.Internal {
+			continue
+		}
+		switch {
+		case msg.Role == "user":
+			if _, tlErr := s.insertTimelineBlockWith(ctx, tx.QueryRow, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockUser,
+				HistoryID:   ids[i],
+				SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: "user", Content: msg.Content}, "{}"),
+				CreatedAt:   msg.Timestamp,
+			}); tlErr != nil {
+				return nil, tlErr
+			}
+		case msg.Role == "assistant" && len(msg.ToolCalls) == 0 && strings.TrimSpace(msg.Content) != "":
+			if _, tlErr := s.insertTimelineBlockWith(ctx, tx.QueryRow, tenantID, TimelineBlock{
+				TenantID:    tenantID,
+				TurnID:      msg.TurnID,
+				Iteration:   msg.Iteration,
+				BlockKind:   TimelineBlockAssistantReply,
+				HistoryID:   ids[i],
+				SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: "assistant", Content: msg.Content}, "{}"),
+				CreatedAt:   msg.Timestamp,
+			}); tlErr != nil {
+				return nil, tlErr
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -668,11 +746,24 @@ func (s *sessionStore) AppendMessagesAndAskQuestion(tenantID int64, messages []l
 // of the LLM context — so it survives a page refresh (mirrors SQLite).
 func (s *sessionStore) AppendCommandMessage(tenantID int64, role, content string) (int64, error) {
 	ctx := context.Background()
+	now := time.Now()
 	var id int64
 	err := s.pool.QueryRow(ctx, `INSERT INTO session_messages
-		(tenant_id, role, content, display_only, record_type, turn_id)
-		VALUES ($1, $2, $3, true, 'command', 0) RETURNING id`, tenantID, sanitizeText(role), sanitizeText(content)).Scan(&id)
-	return id, err
+		(tenant_id, role, content, display_only, record_type, created_at, turn_id)
+		VALUES ($1, $2, $3, true, 'command', $4, 0) RETURNING id`, tenantID, sanitizeText(role), sanitizeText(content), now).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	if _, tlErr := s.insertTimelineBlockWith(ctx, s.pool.QueryRow, tenantID, TimelineBlock{
+		TenantID:    tenantID,
+		BlockKind:   TimelineBlockCommand,
+		HistoryID:   id,
+		SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: role, Content: content}, "{}"),
+		CreatedAt:   now,
+	}); tlErr != nil {
+		return 0, tlErr
+	}
+	return id, nil
 }
 
 // AppendControl appends a control record. Same guard as SQLite: the control
@@ -699,14 +790,22 @@ func (s *sessionStore) AppendControl(tenantID int64, recordType sqlite.HistoryRe
 // The active-message filter matches SQLite (system messages and display-only
 // rows are dropped); snapshot liveness validation is not replicated.
 func (s *sessionStore) AppendContextSnapshot(tenantID int64, recordType sqlite.HistoryRecordType, messages []llm.ChatMessage) (int64, error) {
+	return s.AppendContextSnapshotAt(tenantID, recordType, 0, 0, messages)
+}
+
+func (s *sessionStore) AppendContextSnapshotAt(tenantID int64, recordType sqlite.HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error) {
 	if recordType != sqlite.HistoryRecordCompress && recordType != sqlite.HistoryRecordPrune {
 		return 0, fmt.Errorf("record type %q does not accept a context snapshot", recordType)
 	}
 	active := make([]llm.ChatMessage, 0, len(messages))
 	historyIDs := make([]int64, 0, len(messages))
+	var markerContents []string
 	for _, msg := range messages {
 		if msg.Role == "system" || msg.DisplayOnly {
 			continue
+		}
+		if msg.ID == 0 && strings.HasPrefix(msg.Content, "[Compacted context]") {
+			markerContents = append(markerContents, msg.Content)
 		}
 		active = append(active, msg)
 		historyIDs = append(historyIDs, msg.ID)
@@ -718,10 +817,28 @@ func (s *sessionStore) AppendContextSnapshot(tenantID int64, recordType sqlite.H
 		return 0, fmt.Errorf("marshal %s history data: %w", recordType, err)
 	}
 	ctx := context.Background()
+	now := time.Now()
 	var id int64
-	if err := s.pool.QueryRow(ctx, s.insertControlSQL()+" RETURNING id",
-		tenantID, string(recordType), 0, string(raw)).Scan(&id); err != nil {
+	if err := s.pool.QueryRow(ctx, `
+		INSERT INTO session_messages
+		(tenant_id, role, content, display_only, record_type, target_history_id, record_data, created_at, turn_id, iteration)
+		VALUES ($1, 'control', $2, true, $3, NULL, $4, $5, $6, $7)
+		RETURNING id
+	`, tenantID, strconv.Itoa(len(markerContents)), string(recordType), string(raw), now, int64(turnID), afterIter).Scan(&id); err != nil {
 		return 0, fmt.Errorf("append %s history record: %w", recordType, err)
+	}
+	for _, mc := range markerContents {
+		if _, tlErr := s.insertTimelineBlockWith(ctx, s.pool.QueryRow, tenantID, TimelineBlock{
+			TenantID:    tenantID,
+			TurnID:      turnID,
+			Iteration:   afterIter,
+			BlockKind:   TimelineBlockCompaction,
+			HistoryID:   id,
+			SummaryJSON: marshalPGTimelineJSON(pgTimelineSummaryPayload{Role: "system", Content: mc, AfterIteration: afterIter}, "{}"),
+			CreatedAt:   now,
+		}); tlErr != nil {
+			return 0, tlErr
+		}
 	}
 	return id, nil
 }
@@ -995,8 +1112,7 @@ func (s *sessionStore) GetHistoryBeforeForDisplay(tenantID int64, beforeID int64
 	var total int
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM session_messages
-		 WHERE tenant_id = $1 AND record_type = 'message'
-		   AND COALESCE(display_only, false) = false AND id < $2`,
+		 WHERE tenant_id = $1 AND `+displayRowPredicate+` AND id < $2`,
 		tenantID, beforeID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count display rows before %d: %w", beforeID, err)
 	}
@@ -1095,6 +1211,10 @@ func (s *sessionStore) historyRecords(ctx context.Context, tenantID, fromHistory
 		}
 		record.CreatedAt = createdAt
 		record.Data = json.RawMessage(rawData)
+		if turnID > 0 {
+			record.TurnID = uint64(turnID)
+		}
+		record.Iteration = int(iteration)
 		if record.Type == sqlite.HistoryRecordMessage || record.Type == sqlite.HistoryRecordCommand {
 			msg := llm.ChatMessage{
 				ID: record.HistoryID, Role: role, Content: content,
@@ -1189,6 +1309,12 @@ func (s *sessionStore) RewindToHistoryID(tenantID, historyID int64) (llm.ChatMes
 	// iteration_history first (no FK cascade): by turn_id (authoritative
 	// association) with the message_id fallback for legacy rows carrying a real
 	// message id — same order and predicates as SQLite.
+	if _, err := tx.Exec(ctx, `DELETE FROM session_timeline WHERE tenant_id = $1 AND (
+		history_id >= $2
+		OR (turn_id > 0 AND turn_id IN (SELECT turn_id FROM session_messages WHERE tenant_id = $1 AND id >= $2 AND turn_id > 0))
+	)`, tenantID, historyID); err != nil {
+		return llm.ChatMessage{}, 0, 0, fmt.Errorf("truncate timeline history at history_id %d: %w", historyID, err)
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM iteration_history WHERE tenant_id = $1 AND (
 		turn_id IN (SELECT turn_id FROM session_messages WHERE tenant_id = $1 AND id >= $2 AND turn_id > 0)
 		OR message_id IN (SELECT id FROM session_messages WHERE tenant_id = $1 AND id >= $2)

@@ -507,3 +507,99 @@ func TestGetHistoryBeforeForDisplay_PagesNeverRereEmitADeliveredTurn(t *testing.
 		t.Fatalf("expected the long turn to require several pages, got %d", pages)
 	}
 }
+
+func TestGetHistoryBeforeForDisplay_CommandRowsDoNotTruncateHasMore(t *testing.T) {
+	_, svc, tenantID := newHistoryTestService(t)
+
+	// Older turn 1, newer turn 2, followed by command rows at the tail.
+	if _, err := svc.AppendMessage(tenantID, llm.ChatMessage{Role: "user", Content: "old q", TurnID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "old a", TurnID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendMessage(tenantID, llm.ChatMessage{Role: "user", Content: "new q", TurnID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "new a", TurnID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendCommandMessage(tenantID, "user", "!pwd"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AppendCommandMessage(tenantID, "assistant", "/workspace"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Page size 2 grabs turn 2 (2 message rows) plus trailing command rows = 4 rows
+	// returned, leaving turn 1 (2 rows) behind. total must include command rows (6),
+	// so total > len(msgs) is true and page 2 loads turn 1 cleanly.
+	msgs, total, err := svc.GetHistoryBeforeForDisplay(tenantID, 0, 2)
+	if err != nil {
+		t.Fatalf("GetHistoryBeforeForDisplay: %v", err)
+	}
+	if len(msgs) != 4 {
+		t.Fatalf("len(msgs) = %d, want 4 (turn 2 + 2 command rows)", len(msgs))
+	}
+	if total != 6 {
+		t.Fatalf("total = %d, want 6 (4 message rows + 2 command rows)", total)
+	}
+	if total <= len(msgs) {
+		t.Fatalf("has_more (%d > %d) would be false and hide older turns", total, len(msgs))
+	}
+	older, olderTotal, err := svc.GetHistoryBeforeForDisplay(tenantID, msgs[0].ID, 2)
+	if err != nil {
+		t.Fatalf("GetHistoryBeforeForDisplay page 2: %v", err)
+	}
+	if len(older) != 2 || olderTotal != 2 || older[0].Content != "old q" || older[1].Content != "old a" {
+		t.Fatalf("page 2 = (len=%d, total=%d, msgs=%+v), want turn 1", len(older), olderTotal, older)
+	}
+}
+
+func TestAppendContextSnapshotAt_PersistsTurnAndIterationWithoutUnmarshal(t *testing.T) {
+	db, svc, tenantID := newHistoryTestService(t)
+
+	if _, err := svc.AppendMessage(tenantID, llm.ChatMessage{Role: "user", Content: "task", TurnID: 5}); err != nil {
+		t.Fatal(err)
+	}
+	snapID, err := svc.AppendContextSnapshotAt(tenantID, HistoryRecordCompress, 5, 3, []llm.ChatMessage{
+		{Role: "user", Content: "[Compacted context]\n\nsummary after iter 3"},
+		{Role: "user", Content: "This conversation was compacted from a longer session."},
+	})
+	if err != nil {
+		t.Fatalf("AppendContextSnapshotAt: %v", err)
+	}
+
+	var storedContent string
+	var storedTurnID, storedIter int64
+	if err := db.Conn().QueryRow(`
+		SELECT content, COALESCE(turn_id, 0), COALESCE(iteration, 0)
+		FROM session_messages WHERE tenant_id = ? AND id = ?
+	`, tenantID, snapID).Scan(&storedContent, &storedTurnID, &storedIter); err != nil {
+		t.Fatalf("query stored snapshot row: %v", err)
+	}
+	if storedContent != "1" {
+		t.Fatalf("stored marker count content = %q, want %q", storedContent, "1")
+	}
+	if storedTurnID != 5 || storedIter != 3 {
+		t.Fatalf("stored (turn_id, iteration) = (%d, %d), want (5, 3)", storedTurnID, storedIter)
+	}
+
+	display, err := svc.ReplayForDisplay(tenantID)
+	if err != nil {
+		t.Fatalf("ReplayForDisplay: %v", err)
+	}
+	var marker *llm.ChatMessage
+	for i := range display.Messages {
+		if strings.HasPrefix(display.Messages[i].Content, "[Compacted context]") {
+			marker = &display.Messages[i]
+			break
+		}
+	}
+	if marker == nil {
+		t.Fatal("missing [Compacted context] marker in ReplayForDisplay")
+	}
+	if marker.TurnID != 5 || marker.Iteration != 3 {
+		t.Fatalf("marker (TurnID, Iteration) = (%d, %d), want (5, 3)", marker.TurnID, marker.Iteration)
+	}
+}

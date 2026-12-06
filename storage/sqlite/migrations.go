@@ -583,6 +583,14 @@ func (db *DB) migrateSchema(from int) error {
 		}
 	}
 
+	// v81: agent_mailbox（持久化优先级信箱）+ session_timeline（统一单维时间线账本）+
+	// interactive_agents(role_name, instance) 索引。表必建，索引失败只告警（同 v80 口径）。
+	if from < 81 {
+		if err := migrateV80ToV81(db); err != nil {
+			return fmt.Errorf("migrate to v81: %w", err)
+		}
+	}
+
 	// 迁移链只负责「版本差异」带来的变更；新加入 schema 的表（不伴随版本号变化）
 	// 由 ensureAdditiveTables 补齐，这样老库和刚迁移完的库走的是同一条收尾路径。
 	return db.ensureAdditiveTables()
@@ -641,6 +649,98 @@ func migrateV79ToV80(db *DB) error {
 		return fmt.Errorf("update schema version: %w", err)
 	}
 	log.Info("Database migrated to v80: session_messages lookup indexes (markers / display / turn-user)")
+	return nil
+}
+
+const sessionTimelineSchemaDDL = `
+CREATE TABLE IF NOT EXISTS session_timeline (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id    INTEGER NOT NULL,
+    turn_id      INTEGER NOT NULL DEFAULT 0,
+    iteration    INTEGER NOT NULL DEFAULT 0,
+    block_kind   TEXT    NOT NULL,
+    history_id   INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT    NOT NULL DEFAULT '{}',
+    detail_json  TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);`
+
+const sessionTimelineIndexesDDL = `
+CREATE INDEX IF NOT EXISTS idx_timeline_tenant_seq ON session_timeline(tenant_id, seq);
+CREATE INDEX IF NOT EXISTS idx_timeline_tenant_turn_iter ON session_timeline(tenant_id, turn_id, iteration);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_timeline_iter ON session_timeline(tenant_id, turn_id, iteration) WHERE block_kind = 'assistant_iter' AND turn_id > 0;
+`
+
+func ensureSessionTimelineIndexes(conn *sql.DB) error {
+	var name string
+	err := conn.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='session_timeline'`).Scan(&name)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check session_timeline table: %w", err)
+	}
+	if _, err := conn.Exec(sessionTimelineIndexesDDL); err != nil {
+		return fmt.Errorf("ensure session_timeline lookup indexes: %w", err)
+	}
+	return nil
+}
+
+func ensureV81LookupIndexes(conn *sql.DB) error {
+	if err := ensureSessionTimelineIndexes(conn); err != nil {
+		return err
+	}
+	var iaName string
+	err := conn.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='interactive_agents'`).Scan(&iaName)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check interactive_agents table: %w", err)
+	}
+	if _, err := conn.Exec(`CREATE INDEX IF NOT EXISTS ix_ia_role_instance ON interactive_agents(role_name, instance)`); err != nil {
+		return fmt.Errorf("ensure ix_ia_role_instance: %w", err)
+	}
+	return nil
+}
+
+func migrateV80ToV81(db *DB) error {
+	conn := db.Conn()
+	ddl := `
+CREATE TABLE IF NOT EXISTS agent_mailbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel         TEXT    NOT NULL,
+    chat_id         TEXT    NOT NULL,
+    sender_id       TEXT    NOT NULL DEFAULT '',
+    sender_name     TEXT    NOT NULL DEFAULT '',
+    kind            TEXT    NOT NULL DEFAULT '',
+    correlation_id  TEXT    NOT NULL DEFAULT '',
+    idempotency_key TEXT    NOT NULL DEFAULT '',
+    priority        INTEGER NOT NULL DEFAULT 0,
+    content         TEXT    NOT NULL,
+    metadata_json   TEXT    NOT NULL DEFAULT '{}',
+    status          TEXT    NOT NULL DEFAULT 'pending',
+    deliver_after   INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+` + sessionTimelineSchemaDDL
+	if _, err := conn.Exec(ddl); err != nil {
+		return fmt.Errorf("migrate v80->v81 tables: %w", err)
+	}
+	if _, err := conn.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_mailbox_target_status ON agent_mailbox(channel, chat_id, status, deliver_after, priority DESC, id ASC);
+		CREATE UNIQUE INDEX IF NOT EXISTS ux_mailbox_target_idem ON agent_mailbox(channel, chat_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+	`); err != nil {
+		log.WithError(err).Warn("v81 agent_mailbox indexes NOT created; will retry on next open")
+	}
+	if err := ensureV81LookupIndexes(conn); err != nil {
+		log.WithError(err).Warn("v81 lookup indexes NOT created; will retry on next open")
+	}
+	if _, err := conn.Exec("UPDATE schema_version SET version = 81"); err != nil {
+		return fmt.Errorf("update schema version: %w", err)
+	}
+	log.Info("Database migrated to v81: agent_mailbox, session_timeline, and ix_ia_role_instance")
 	return nil
 }
 

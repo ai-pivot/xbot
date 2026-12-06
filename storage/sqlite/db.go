@@ -81,7 +81,7 @@ type DB struct {
 	lockFile *os.File
 }
 
-const schemaVersion = 80
+const schemaVersion = 81
 const historyLockStripes = 64
 
 // dbLockEntry 是进程内对某个数据库文件持有的 flock，带引用计数。
@@ -713,9 +713,42 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     PRIMARY KEY (provider, channel, chat_id)
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_expires_at ON oauth_tokens(expires_at);
+CREATE TABLE IF NOT EXISTS agent_mailbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    correlation_id TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    deliver_after INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_target_status ON agent_mailbox(channel, chat_id, status, deliver_after, priority DESC, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mailbox_target_idem ON agent_mailbox(channel, chat_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+CREATE TABLE IF NOT EXISTS session_timeline (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    turn_id INTEGER NOT NULL DEFAULT 0,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    block_kind TEXT NOT NULL,
+    history_id INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    detail_json TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 `
 	if _, err := db.Conn().Exec(additive); err != nil {
 		return fmt.Errorf("ensure additive tables: %w", err)
+	}
+	if err := ensureV81LookupIndexes(db.Conn()); err != nil {
+		log.WithError(err).Warn("ensure v81 lookup indexes failed; routing/timeline reads may stay slow")
 	}
 	// user_chats 的查询索引同样属于「同版本漂移」：老库可能有、新库缺，
 	// 只在 createSchema 里声明覆盖不到已在运行的库。幂等 DDL，见 migrations.go。

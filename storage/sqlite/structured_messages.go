@@ -74,9 +74,9 @@ func (s *SessionService) AppendStructuredMessage(tenantID int64, m StructuredMes
 			(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 			 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 			 direction, answered, cancelled, sender_type, sender_id, sender_name)
-			VALUES (?, ?, ?, 0, ?, ?, 0,
+			VALUES (?, ?, ?, ?, ?, ?, 0,
 			        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			tenantID, structuredRole(m), m.Content, structuredRecordType(m), canonicalTimestamp(m.CreatedAt),
+			tenantID, structuredRole(m), m.Content, boolInt(m.RecordType == HistoryRecordNotice), structuredRecordType(m), canonicalTimestamp(m.CreatedAt),
 			m.ChatID, m.Kind, m.CorrelationID, m.ReplyTo, m.IdempotencyKey, m.StructuredJSON,
 			m.Direction, boolInt(m.Answered), boolInt(m.Cancelled),
 			m.SenderType, m.SenderID, m.SenderName)
@@ -158,14 +158,15 @@ func (s *SessionService) AppendDecision(tenantID int64, m StructuredMessage) (id
 
 		// 2. 目标必须存在且仍然开着。
 		var answered, cancelledCol int
-		var targetKind, targetSender, targetChat string
+		var targetKind, targetSender, targetChat, targetRecordType, targetCorrID string
 		// chat_id 也要取出来：id 只在会话库内自增、跨会话不唯一，只按
 		// (tenant_id,id) 会让 A 会话的批复关掉 B 会话的同号 report
 		// （decision 写进 A，B 的收件箱却被静默收敛）—— P0 批复错位的一半根因。
 		qerr := store.QueryRow(`
-			SELECT COALESCE(answered, 0), COALESCE(cancelled, 0), COALESCE(kind, ''), COALESCE(sender_id, ''), COALESCE(chat_id, '')
+			SELECT COALESCE(answered, 0), COALESCE(cancelled, 0), COALESCE(kind, ''), COALESCE(sender_id, ''), COALESCE(chat_id, ''),
+			       COALESCE(record_type, 'message'), COALESCE(correlation_id, '')
 			  FROM session_messages WHERE tenant_id = ? AND id = ?`,
-			tenantID, targetID).Scan(&answered, &cancelledCol, &targetKind, &targetSender, &targetChat)
+			tenantID, targetID).Scan(&answered, &cancelledCol, &targetKind, &targetSender, &targetChat, &targetRecordType, &targetCorrID)
 		if errors.Is(qerr, sql.ErrNoRows) {
 			return ErrStructuredNotFound
 		}
@@ -212,16 +213,26 @@ func (s *SessionService) AppendDecision(tenantID int64, m StructuredMessage) (id
 			return ErrAskUserAnswered
 		}
 
+		decRecordType := structuredRecordType(m)
+		if targetRecordType == string(HistoryRecordNotice) {
+			decRecordType = string(HistoryRecordNotice)
+		}
+		decDisplayOnly := boolInt(decRecordType == string(HistoryRecordNotice))
+		decCorrID := m.CorrelationID
+		if decCorrID == "" {
+			decCorrID = targetCorrID
+		}
+
 		// 4. 写 decision 行（reply_to 指向被批目标，线程可回溯）。
 		ires, ierr := store.Exec(`
 			INSERT INTO session_messages
 			(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 			 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 			 direction, answered, cancelled, sender_type, sender_id, sender_name)
-			VALUES (?, ?, ?, 0, 'message', ?, 0,
+			VALUES (?, ?, ?, ?, ?, ?, 0,
 			        ?, 'decision', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
-			tenantID, structuredRole(m), m.Content, canonicalTimestamp(m.CreatedAt),
-			m.ChatID, m.CorrelationID, m.ReplyTo, m.IdempotencyKey, m.StructuredJSON,
+			tenantID, structuredRole(m), m.Content, decDisplayOnly, decRecordType, canonicalTimestamp(m.CreatedAt),
+			m.ChatID, decCorrID, m.ReplyTo, m.IdempotencyKey, m.StructuredJSON,
 			m.Direction, m.SenderType, m.SenderID, m.SenderName)
 		if ierr != nil {
 			// UNIQUE(chat_id, idempotency_key) 并发冲突：回读已有行，保持幂等。
@@ -269,13 +280,13 @@ func (s *SessionService) AnswerAskUser(tenantID int64, chatID, correlationID, an
 	err = s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
 		// 1. 定位问题行（同一 correlation 可能被重复投递，取最新一条）。
 		var answered, cancelledCol int
-		var qChat string
+		var qChat, qRecordType string
 		qerr := store.QueryRow(`
-			SELECT id, COALESCE(chat_id, ''), COALESCE(answered, 0), COALESCE(cancelled, 0)
+			SELECT id, COALESCE(chat_id, ''), COALESCE(answered, 0), COALESCE(cancelled, 0), COALESCE(record_type, 'message')
 			  FROM session_messages
 			 WHERE tenant_id = ? AND kind = 'ask_user' AND correlation_id = ?
 			 ORDER BY id DESC LIMIT 1`, tenantID, correlationID).
-			Scan(&questionID, &qChat, &answered, &cancelledCol)
+			Scan(&questionID, &qChat, &answered, &cancelledCol, &qRecordType)
 		if errors.Is(qerr, sql.ErrNoRows) {
 			return ErrStructuredNotFound
 		}
@@ -342,14 +353,20 @@ func (s *SessionService) AnswerAskUser(tenantID int64, chatID, correlationID, an
 		if senderName == "" {
 			senderName = senderID
 		}
+		ansDisplayOnly := 0
+		ansRecordType := string(HistoryRecordMessage)
+		if qRecordType == string(HistoryRecordNotice) {
+			ansDisplayOnly = 1
+			ansRecordType = string(HistoryRecordNotice)
+		}
 		ares, ierr := store.Exec(`
 			INSERT INTO session_messages
 			(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 			 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 			 direction, answered, cancelled, sender_type, sender_id, sender_name)
-			VALUES (?, 'user', ?, 0, 'message', ?, 0,
+			VALUES (?, 'user', ?, ?, ?, ?, 0,
 			        ?, 'answer', ?, ?, ?, ?, 'in', 0, ?, 'user', ?, ?)`,
-			tenantID, answerText, canonicalTimestamp(time.Now()),
+			tenantID, answerText, ansDisplayOnly, ansRecordType, canonicalTimestamp(time.Now()),
 			chatID, correlationID, fmt.Sprintf("%d", questionID), idempotencyKey, structuredJSON,
 			boolInt(cancelled), senderID, senderName)
 		if ierr != nil {

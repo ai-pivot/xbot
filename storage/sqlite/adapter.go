@@ -826,6 +826,7 @@ type sqliteStorage struct {
 	groups    GroupStore
 	activity  ActivityStore
 	runners   RunnerStore
+	mailbox   MailboxStore
 	sessionFn func(int64) (SessionStore, error)
 	closeFn   func() error
 }
@@ -850,6 +851,7 @@ func NewSQLiteStorage(
 		groups:    &sqliteGroupStore{GroupService: NewGroupServiceFromDB(mainDB)},
 		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndexFromDB(mainDB)},
 		runners:   newSQLiteRunnerStore(mainDB),
+		mailbox:   NewMailboxService(mainDB),
 		sessionFn: sessionFactory,
 		closeFn:   close,
 	}
@@ -868,6 +870,7 @@ func (s *sqliteStorage) InteractiveAgents() InteractiveAgentStore { return s.age
 func (s *sqliteStorage) Groups() GroupStore                       { return s.groups }
 func (s *sqliteStorage) Activity() ActivityStore                  { return s.activity }
 func (s *sqliteStorage) Runners() RunnerStore                     { return s.runners }
+func (s *sqliteStorage) Mailbox() MailboxStore                    { return s.mailbox }
 func (s *sqliteStorage) Close() error                             { return s.closeFn() }
 
 // CopySessionFrom copies a session's conversation into another session.
@@ -893,6 +896,9 @@ func (s *sqliteStorage) CopySessionFrom(dstTenantID, srcTenantID int64) (int, er
 	}
 	if err := common.CopySessionIterations(src, dst, srcTenantID, dstTenantID); err != nil {
 		log.WithError(err).Warn("copy session: iteration history copy failed (skipped)")
+	}
+	if err := dst.EnsureTimelineBackfilled(dstTenantID); err != nil {
+		log.WithError(err).Warn("copy session: timeline backfill failed (skipped)")
 	}
 	return len(msgs), nil
 }

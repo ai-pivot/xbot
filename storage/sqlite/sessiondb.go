@@ -53,7 +53,8 @@ import (
 //   - 6: session_messages 补 v80 的三条历史流回溯索引（markers / display /
 //     turn-user）。拆库后主库 session_messages 基本为空，索引必须建在会话库才
 //     有效；沿用幂等 ensureSessionMessagesLookupIndexes，失败只告警。
-const sessionSchemaVersion = 6
+//   - 7: session_timeline 统一单维时间线账本（seq 主键同时承担分页与 SSE 恢复游标）。
+const sessionSchemaVersion = 7
 
 // sessionSchema 是会话库的完整 DDL（主库 schema 的子集，FK 省略）。
 // 与 schema.go 的 session_messages/iteration_history 列定义保持逐列一致——
@@ -135,6 +136,18 @@ CREATE INDEX IF NOT EXISTS idx_iter_history_turn ON iteration_history(tenant_id,
 -- /api/iteration_detail 的 (turn_id, iteration) 单查。旧的 idx_iter_history_turn
 -- 只到 turn_id，范围查询要在 turn 内全扫。
 CREATE INDEX IF NOT EXISTS idx_iter_history_turn_iter ON iteration_history(tenant_id, turn_id, iteration);
+
+CREATE TABLE IF NOT EXISTS session_timeline (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id    INTEGER NOT NULL,
+    turn_id      INTEGER NOT NULL DEFAULT 0,
+    iteration    INTEGER NOT NULL DEFAULT 0,
+    block_kind   TEXT    NOT NULL,
+    history_id   INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT    NOT NULL DEFAULT '{}',
+    detail_json  TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
@@ -422,16 +435,20 @@ func (db *DB) initSessionSchema() error {
 	// Fast-path for already up-to-date (and potentially read-only) session DBs:
 	// only perform DDL and schema_version writes when core tables are missing or
 	// the recorded version is behind sessionSchemaVersion.
-	var smTable, ihTable string
+	var smTable, ihTable, tlTable string
 	smErr := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='session_messages'").Scan(&smTable)
 	ihErr := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='iteration_history'").Scan(&ihTable)
-	if smErr == nil && ihErr == nil {
+	tlErr := conn.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='session_timeline'").Scan(&tlTable)
+	if smErr == nil && ihErr == nil && tlErr == nil {
 		var curVer int
 		if verErr := conn.QueryRow("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").Scan(&curVer); verErr == nil && curVer >= sessionSchemaVersion {
 			// Best-effort lookup index backfill (same contract as main DB: warns on
 			// read-only DBs, never blocks opening, never touches schema_version).
 			if err := ensureSessionMessagesLookupIndexes(conn); err != nil {
 				log.WithError(err).Warn("ensure session_messages lookup indexes (session db) failed; history reads may stay slow")
+			}
+			if err := ensureSessionTimelineIndexes(conn); err != nil {
+				log.WithError(err).Warn("ensure session_timeline indexes (session db) failed; timeline reads may stay slow")
 			}
 			return nil
 		}
@@ -532,6 +549,9 @@ func (db *DB) initSessionSchema() error {
 	// 上 CREATE INDEX 必然失败，但库本身必须仍能打开。
 	if err := ensureSessionMessagesLookupIndexes(conn); err != nil {
 		log.WithError(err).Warn("ensure session_messages lookup indexes (session db) failed; history reads may stay slow")
+	}
+	if err := ensureSessionTimelineIndexes(conn); err != nil {
+		log.WithError(err).Warn("ensure session_timeline indexes (session db) failed; timeline reads may stay slow")
 	}
 	// 版本表是**单行哨兵**（主库同语义：一行 = 当前版本）。只在表不存在或版本落后时写入。
 	if _, err := conn.Exec("DELETE FROM schema_version; INSERT INTO schema_version (version) VALUES (?)", sessionSchemaVersion); err != nil {

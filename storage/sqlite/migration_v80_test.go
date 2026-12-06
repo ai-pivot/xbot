@@ -164,7 +164,7 @@ func TestMigrateV79ToV80IndexFailureDoesNotBlock(t *testing.T) {
 func TestFreshDatabaseHasV80Indexes(t *testing.T) {
 	db := openTestDB(t)
 	requireV80Indexes(t, db.Conn())
-	if v := schemaVersionOf(t, db.Conn()); v != 80 {
-		t.Fatalf("schema_version = %d, want 80", v)
+	if v := schemaVersionOf(t, db.Conn()); v != schemaVersion {
+		t.Fatalf("schema_version = %d, want %d", v, schemaVersion)
 	}
 }

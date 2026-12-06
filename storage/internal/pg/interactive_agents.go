@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"xbot/internal/sessionaddr"
 	"xbot/storage/sqlite"
 )
 
@@ -96,13 +97,65 @@ func (s *interactiveAgentStore) Upsert(rec sqlite.InteractiveAgentRecord) error 
 func (s *interactiveAgentStore) Get(agentKey string) (*sqlite.InteractiveAgentRecord, error) {
 	rec, err := scanInteractiveAgent(s.pool.QueryRow(context.Background(),
 		`SELECT `+interactiveAgentColumns+` FROM interactive_agents WHERE agent_key = $1`, agentKey))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, sqlite.ErrInteractiveAgentNotFound
+	if err == nil {
+		return &rec, nil
 	}
-	if err != nil {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("get interactive agent %s: %w", agentKey, err)
 	}
-	return &rec, nil
+	if addr, ok := sessionaddr.Parse(agentKey); ok && addr.Channel == sessionaddr.AgentChannel && addr.ChatID != "" && !strings.Contains(addr.ChatID, "/") {
+		rest := addr.ChatID
+		role, inst := rest, ""
+		if r, i, hasColon := strings.Cut(rest, ":"); hasColon {
+			role, inst = r, i
+		}
+		candidates, ferr := s.FindByRoleInstance(role, inst)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if len(candidates) == 0 && inst == "" {
+			candidates, ferr = s.FindByRoleInstance(role, "main")
+			if ferr != nil {
+				return nil, ferr
+			}
+		}
+		var nonUnloaded []sqlite.InteractiveAgentRecord
+		for _, c := range candidates {
+			if c.Status != sqlite.InteractiveAgentUnloaded {
+				nonUnloaded = append(nonUnloaded, c)
+			}
+		}
+		if len(nonUnloaded) == 1 {
+			hit := nonUnloaded[0]
+			return &hit, nil
+		}
+		if len(nonUnloaded) == 0 && len(candidates) == 1 {
+			hit := candidates[0]
+			return &hit, nil
+		}
+	}
+	return nil, sqlite.ErrInteractiveAgentNotFound
+}
+
+func (s *interactiveAgentStore) FindByRoleInstance(roleName, instance string) ([]sqlite.InteractiveAgentRecord, error) {
+	rows, err := s.pool.Query(context.Background(),
+		`SELECT `+interactiveAgentColumns+` FROM interactive_agents
+		  WHERE role_name = $1 AND instance = $2
+		  ORDER BY updated_at DESC, agent_key ASC`, roleName, instance)
+	if err != nil {
+		return nil, fmt.Errorf("find agents by role=%q instance=%q: %w", roleName, instance, err)
+	}
+	defer rows.Close()
+
+	var out []sqlite.InteractiveAgentRecord
+	for rows.Next() {
+		rec, err := scanInteractiveAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
 
 func (s *interactiveAgentStore) ListChildAgents(parentChannel, parentChatID string) ([]sqlite.InteractiveAgentRecord, error) {
@@ -155,7 +208,8 @@ func (s *interactiveAgentStore) MarkUnloadedCascade(agentKey string) error {
 			UNION ALL
 			SELECT a.agent_key FROM interactive_agents a
 			  JOIN tree t ON a.parent_channel = 'agent'
-			 AND a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			 AND (a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			      OR a.parent_chat_id = t.key)
 		)
 		UPDATE interactive_agents SET status = $2, updated_at = $3
 		 WHERE agent_key IN (SELECT key FROM tree)`,

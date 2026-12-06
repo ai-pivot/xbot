@@ -204,6 +204,14 @@ func (s *TenantSession) AppendContextSnapshot(recordType sqlite.HistoryRecordTyp
 	return id, err
 }
 
+func (s *TenantSession) AppendContextSnapshotAt(recordType sqlite.HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error) {
+	id, err := s.sessionStore.AppendContextSnapshotAt(s.tenantID, recordType, turnID, afterIter, messages)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
+}
+
 func (s *TenantSession) AppendAskQuestion(metadata map[string]string) (int64, error) {
 	id, err := s.sessionStore.AppendAskQuestion(s.tenantID, metadata)
 	if err == nil {
@@ -673,6 +681,21 @@ func (s *TenantSession) GetLastContextTokens() (int64, error) {
 // Used to restore the per-session turn ID counter after a server restart.
 func (s *TenantSession) GetMaxTurnID() (uint64, error) {
 	return s.sessionStore.GetMaxTurnID(s.tenantID)
+}
+
+// GetTimelineBefore returns paginated timeline blocks ending before beforeSeq (0 = tail).
+func (s *TenantSession) GetTimelineBefore(beforeSeq int64, limit int) ([]storage.TimelineBlock, bool, int64, error) {
+	return s.sessionStore.GetTimelineBefore(s.tenantID, beforeSeq, limit)
+}
+
+// GetTimelineAfter returns timeline blocks strictly after afterSeq for incremental SSE catch-up.
+func (s *TenantSession) GetTimelineAfter(afterSeq int64, limit int) ([]storage.TimelineBlock, bool, int64, error) {
+	return s.sessionStore.GetTimelineAfter(s.tenantID, afterSeq, limit)
+}
+
+// GetTimelineDetail returns the full timeline block (including detail_json) for one seq.
+func (s *TenantSession) GetTimelineDetail(seq int64) (*storage.TimelineBlock, bool, error) {
+	return s.sessionStore.GetTimelineDetail(s.tenantID, seq)
 }
 
 // GetLastUserMessageContent returns the content of the most recent user

@@ -24,6 +24,9 @@ func (f *fakeInteractiveAgentStore) Upsert(sqlite.InteractiveAgentRecord) error 
 func (f *fakeInteractiveAgentStore) Get(string) (*sqlite.InteractiveAgentRecord, error) {
 	return nil, sqlite.ErrInteractiveAgentNotFound
 }
+func (f *fakeInteractiveAgentStore) FindByRoleInstance(string, string) ([]sqlite.InteractiveAgentRecord, error) {
+	return nil, nil
+}
 func (f *fakeInteractiveAgentStore) ListChildAgents(string, string) ([]sqlite.InteractiveAgentRecord, error) {
 	return nil, nil
 }

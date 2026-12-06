@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"xbot/internal/sessionaddr"
 )
 
 // InteractiveAgentRecord 是 interactive_agents 表的一行。
@@ -117,13 +119,68 @@ func (s *InteractiveAgentService) Upsert(rec InteractiveAgentRecord) error {
 func (s *InteractiveAgentService) Get(agentKey string) (*InteractiveAgentRecord, error) {
 	row := s.conn().QueryRow(`SELECT `+interactiveAgentColumns+` FROM interactive_agents WHERE agent_key = ?`, agentKey)
 	rec, err := scanInteractiveAgent(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrInteractiveAgentNotFound
-		}
+	if err == nil {
+		return &rec, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return &rec, nil
+	// Legacy bare key fallback: "agent:role" or "agent:role:instance" (no '/' scope prefix).
+	// When unambiguous across roots (only one active or only one match), resolve to it.
+	if addr, ok := sessionaddr.Parse(agentKey); ok && addr.Channel == sessionaddr.AgentChannel && addr.ChatID != "" && !strings.Contains(addr.ChatID, "/") {
+		rest := addr.ChatID
+		role, inst := rest, ""
+		if r, i, hasColon := strings.Cut(rest, ":"); hasColon {
+			role, inst = r, i
+		}
+		candidates, ferr := s.FindByRoleInstance(role, inst)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if len(candidates) == 0 && inst == "" {
+			candidates, ferr = s.FindByRoleInstance(role, "main")
+			if ferr != nil {
+				return nil, ferr
+			}
+		}
+		var nonUnloaded []InteractiveAgentRecord
+		for _, c := range candidates {
+			if c.Status != InteractiveAgentUnloaded {
+				nonUnloaded = append(nonUnloaded, c)
+			}
+		}
+		if len(nonUnloaded) == 1 {
+			hit := nonUnloaded[0]
+			return &hit, nil
+		}
+		if len(nonUnloaded) == 0 && len(candidates) == 1 {
+			hit := candidates[0]
+			return &hit, nil
+		}
+	}
+	return nil, ErrInteractiveAgentNotFound
+}
+
+// FindByRoleInstance returns all persisted interactive_agents rows matching role_name and instance.
+func (s *InteractiveAgentService) FindByRoleInstance(roleName, instance string) ([]InteractiveAgentRecord, error) {
+	rows, err := s.conn().Query(
+		`SELECT `+interactiveAgentColumns+` FROM interactive_agents
+		  WHERE role_name = ? AND instance = ?
+		  ORDER BY updated_at DESC, agent_key ASC`, roleName, instance)
+	if err != nil {
+		return nil, fmt.Errorf("find agents by role=%q instance=%q: %w", roleName, instance, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []InteractiveAgentRecord
+	for rows.Next() {
+		rec, err := scanInteractiveAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
 
 // ListChildAgents 返回某个会话下属的全部子代理（含 unloaded，调用方决定是否跳过）。
@@ -190,7 +247,8 @@ func (s *InteractiveAgentService) MarkUnloadedCascade(agentKey string) error {
 			UNION ALL
 			SELECT a.agent_key FROM interactive_agents a
 			  JOIN tree t ON a.parent_channel = 'agent'
-			 AND a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			 AND (a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			      OR a.parent_chat_id = t.key)
 		)
 		UPDATE interactive_agents SET status = ?, updated_at = ?
 		 WHERE agent_key IN (SELECT key FROM tree)`,

@@ -91,3 +91,27 @@ func TestAgentAddressNeverDoublePrefixed(t *testing.T) {
 		t.Errorf("AgentAddress(\"\")=%q, want empty", got)
 	}
 }
+
+func TestRoot(t *testing.T) {
+	cases := []struct {
+		channel, chatID string
+		wantCh, wantID  string
+	}{
+		{"web", "web-4", "web", "web-4"},
+		{"cli", "/home/smith/ws", "cli", "/home/smith/ws"},
+		{"agent", "web:web-4/lead:main", "web", "web-4"},
+		{"web", "web:web-4/lead:main", "web", "web-4"},
+		{"agent", "agent:web:web-4/lead:main/sub:s1", "web", "web-4"},
+		{"agent", "agent:agent:web:web-4/lead:main/sub:s1/worker:w1", "web", "web-4"},
+		{"agent", "cli:/home/smith/ws/lead:main", "cli", "/home/smith/ws"},
+		{"agent", "agent:cli:/home/smith/ws/lead:main/sub:s1/worker:w1", "cli", "/home/smith/ws"},
+		{"agent", "", "", ""},
+		{"web", "", "", ""},
+	}
+	for _, tc := range cases {
+		ch, id := Root(tc.channel, tc.chatID)
+		if ch != tc.wantCh || id != tc.wantID {
+			t.Errorf("Root(%q, %q) = (%q, %q), want (%q, %q)", tc.channel, tc.chatID, ch, id, tc.wantCh, tc.wantID)
+		}
+	}
+}
