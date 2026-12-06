@@ -782,7 +782,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         'w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
         spotlight
           ? 'mx-auto max-w-2xl bg-transparent px-4 py-1 sm:px-6'
-          : 'bg-bg-primary px-3 pb-3 pt-1 sm:px-5',
+          : 'mx-auto max-w-[828px] bg-transparent px-4 pb-4 pt-1 sm:px-6',
       )}
     >
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
@@ -955,7 +955,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         </div>
 
         {/* Bottom row: attach button (left) + goal toggle + send/cancel button (right) */}
-        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle/80 pt-1.5">
+        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-transparent pt-1">
           <div className="flex items-center gap-1">
             <input
               ref={fileRef}

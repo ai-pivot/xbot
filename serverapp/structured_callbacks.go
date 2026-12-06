@@ -559,9 +559,13 @@ func structuredCallbacksWithBroadcaster(ag *agent.Agent, broadcaster structuredB
 					}).Warn("decision: failed to deliver feedback to the originating agent")
 				}
 				if strings.TrimSpace(cardCorrelation) != "" {
-					tools.NotifyCorrelationReply(strings.TrimSpace(cardCorrelation), content)
+					tools.CompleteInteractionTask(strings.TrimSpace(cardCorrelation), status, content)
 				}
 				return toProtocolStructured(*row), false, nil
+			}
+			if corr := strings.TrimSpace(row.CorrelationID); corr != "" {
+				status := decisionVerdictStatus(structuredPayloadString(input.Payload, "verdict"))
+				tools.CompleteInteractionTask(corr, status, content)
 			}
 		}
 
@@ -719,7 +723,7 @@ func structuredCallbacksWithBroadcaster(ag *agent.Agent, broadcaster structuredB
 			}
 		}
 		if res.Created && strings.TrimSpace(row.CorrelationID) != "" {
-			tools.NotifyCorrelationReply(strings.TrimSpace(row.CorrelationID), content)
+			tools.CompleteInteractionTask(strings.TrimSpace(row.CorrelationID), status, content)
 		}
 		if res.Created && broadcaster != nil {
 			if updatedCard, uerr := svc.GetStructuredMessageByID(tenantID, input.MessageID); uerr == nil && updatedCard != nil {
@@ -936,21 +940,25 @@ func userNoticeResolutionText(card *common.StructuredMessage, messageID int64, k
 		label = status
 	}
 	var b strings.Builder
+	taskSuffix := ""
+	if card != nil && strings.TrimSpace(card.CorrelationID) != "" {
+		taskSuffix = "，task_id=" + strings.TrimSpace(card.CorrelationID)
+	}
 	switch status {
 	case "cancelled":
 		// 用户口径：只说「用户取消」，不加多余的话。
-		fmt.Fprintf(&b, "[系统] 用户取消了卡片 #%d（kind=%s，未作答）。", messageID, kind)
+		fmt.Fprintf(&b, "[系统] 用户取消了卡片 #%d（kind=%s%s，未作答）。", messageID, kind, taskSuffix)
 	case "answered":
 		// 有具体选择时答案本身就是「用户选择」段，这里不重复「已回答」。
-		fmt.Fprintf(&b, "[系统] 用户回答了卡片 #%d（kind=%s）。", messageID, kind)
+		fmt.Fprintf(&b, "[系统] 用户回答了卡片 #%d（kind=%s%s）。", messageID, kind, taskSuffix)
 	default:
-		fmt.Fprintf(&b, "[系统] 用户处理了卡片 #%d（kind=%s）：%s。", messageID, kind, label)
+		fmt.Fprintf(&b, "[系统] 用户处理了卡片 #%d（kind=%s%s）：%s。", messageID, kind, taskSuffix, label)
 	}
 	if comment != "" {
 		b.WriteString("\n用户补充：" + comment)
 	}
 	if selections := answerSelections(answers, specs); selections != "" {
-		b.WriteString("\n用户选择：" + selections)
+		b.WriteString("\n用户选择：\n" + selections)
 	}
 	if card == nil {
 		return b.String()
@@ -1015,33 +1023,54 @@ func answerSelections(answers []protocol.StructuredAnswer, specs []askQuestionSp
 	for _, sp := range specs {
 		questions[sp.ID] = sp
 	}
-	var parts []string
+	var lines []string
 	for _, a := range answers {
 		sp := questions[a.QuestionID]
 		var chosen []string
 		for _, id := range a.OptionIDs {
-			if lbl := sp.Options[id]; lbl != "" {
-				chosen = append(chosen, lbl)
+			lbl := sp.Options[id]
+			desc := sp.OptionDescs[id]
+			if lbl != "" {
+				if desc != "" {
+					chosen = append(chosen, fmt.Sprintf("%s（%s）", lbl, desc))
+				} else {
+					chosen = append(chosen, lbl)
+				}
 				continue
 			}
 			chosen = append(chosen, id)
 		}
-		piece := strings.Join(chosen, "、")
-		if a.Text != "" {
-			if piece != "" {
-				piece += "；"
+		qText := strings.TrimSpace(sp.Question)
+		note := strings.TrimSpace(a.Text)
+		if qText == "" {
+			// Legacy fallback when specs are absent: return concise joined choice/note.
+			piece := strings.Join(chosen, "、")
+			if note != "" {
+				if piece != "" {
+					piece += "；"
+				}
+				piece += "补充说明：" + note
 			}
-			piece += "自定义输入「" + a.Text + "」"
+			if piece == "" {
+				piece = "（未选择）"
+			}
+			lines = append(lines, piece)
+			continue
 		}
-		if piece == "" {
-			piece = "（未选择）"
+		var entry strings.Builder
+		fmt.Fprintf(&entry, "- %s", qText)
+		if len(chosen) > 0 {
+			entry.WriteString("\n  已选：" + strings.Join(chosen, "、"))
 		}
-		if q := strings.TrimSpace(sp.Question); q != "" {
-			piece = q + " → " + piece
+		if note != "" {
+			entry.WriteString("\n  补充说明：" + note)
 		}
-		parts = append(parts, piece)
+		if len(chosen) == 0 && note == "" {
+			entry.WriteString("\n  已选：（未选择）")
+		}
+		lines = append(lines, entry.String())
 	}
-	return strings.Join(parts, "；")
+	return strings.Join(lines, "\n")
 }
 
 // noticeTruncate 按 rune 截断（CJK 内容不能按 byte 切）。
@@ -1348,6 +1377,9 @@ func applyStructuredAnswer(senderID string, sel web.SessionSelector, svc storage
 	}
 	indexAnswer()
 	if created {
+		if strings.TrimSpace(input.CorrelationID) != "" {
+			tools.CompleteInteractionTask(strings.TrimSpace(input.CorrelationID), status, text)
+		}
 		if originSession, _ := userNoticeOrigin(question); originSession != "" &&
 			originSession != sessionaddr.Key(sel.Channel, sel.ChatID) {
 			// 子代理发的卡：回流到发起方会话（不是用户会话/主代理）。
@@ -1413,10 +1445,10 @@ type askQuestionSpec struct {
 	MultiSelect bool
 	AllowOther  bool
 	Required    bool
-	// Options 是 optionID → 用户可见文字（label）的映射。
-	// 回答落库时用它把内部 id 翻译成 label —— 否则用户会在历史里看到
-	// "smoke:yes" 这种内部代号（2026-11-11 用户实测反馈）。
-	Options map[string]string
+	// Options 是 optionID → 用户可见文字（label）的映射；OptionDescs 是 optionID → 补充说明的映射。
+	// 回答落库时用它们把内部 id 翻译成完整语义 —— 模型既能读懂 label/description，又能按 id 精确分支。
+	Options     map[string]string
+	OptionDescs map[string]string
 }
 
 func askQuestions(structuredJSON string) []askQuestionSpec {
@@ -1429,8 +1461,9 @@ func askQuestions(structuredJSON string) []askQuestionSpec {
 				AllowOther  bool   `json:"allow_other"`
 				Required    bool   `json:"required"`
 				Options     []struct {
-					ID    string `json:"id"`
-					Label string `json:"label"`
+					ID          string `json:"id"`
+					Label       string `json:"label"`
+					Description string `json:"description"`
 				} `json:"options"`
 			} `json:"questions"`
 		} `json:"payload"`
@@ -1445,6 +1478,7 @@ func askQuestions(structuredJSON string) []askQuestionSpec {
 			id = fmt.Sprintf("q%d", i+1)
 		}
 		opts := make(map[string]string, len(q.Options))
+		descs := make(map[string]string, len(q.Options))
 		for _, o := range q.Options {
 			if o.ID == "" {
 				continue
@@ -1454,10 +1488,13 @@ func askQuestions(structuredJSON string) []askQuestionSpec {
 				lbl = o.ID
 			}
 			opts[o.ID] = lbl
+			if d := strings.TrimSpace(o.Description); d != "" {
+				descs[o.ID] = d
+			}
 		}
 		out = append(out, askQuestionSpec{
 			ID: id, Question: q.Question, MultiSelect: q.MultiSelect,
-			AllowOther: q.AllowOther, Required: q.Required, Options: opts,
+			AllowOther: q.AllowOther, Required: q.Required, Options: opts, OptionDescs: descs,
 		})
 	}
 	return out

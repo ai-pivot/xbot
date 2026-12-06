@@ -309,8 +309,9 @@ describe('openTab: 认领未绑定会话的占位 agent tab', () => {
         data: { filePath: 'chat-2', channel: 'web' },
       })
     })
-    expect(panels).toHaveLength(2)
-    expect(panels.map((p) => p.params.sessionId)).toEqual(['chat-1', 'chat-2'])
+    // V3 单主对话舞台：切换主会话时原地复用主 agent 面板，绝不堆叠重复会话 tab
+    expect(panels).toHaveLength(1)
+    expect(panels.map((p) => p.params.sessionId)).toEqual(['chat-2'])
   })
 
   it('re-opening an open file tab updates initialLine/initialHighlight/revealNonce without duplicating the tab', () => {

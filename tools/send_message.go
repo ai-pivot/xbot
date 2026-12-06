@@ -341,7 +341,7 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 	caller := CallerScope{Channel: ctx.Channel, ChatID: ctx.ChatID, SessionKey: ctx.CallerSessionKey}
 	idem := strings.TrimSpace(p.IdempotencyKey)
 	corrID := strings.TrimSpace(p.CorrelationID)
-	if p.WaitReply && corrID == "" {
+	if corrID == "" {
 		if kind == "ask_user" {
 			corrID = "ask-" + uuid.NewString()
 		} else {
@@ -367,6 +367,15 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 	if err != nil {
 		return nil, fmt.Errorf("user card (kind=%s → %s:%s) failed: %w", kind, target.Channel, target.ChatID, err)
 	}
+	RegisterInteractionTask(
+		corrID,
+		kind,
+		id,
+		p.Message,
+		formatInteractionQuestions(payload),
+		interactionScopeSession(ctx),
+		interactionScopeSender(ctx),
+	)
 
 	if p.WaitReply && waitCh != nil {
 		baseCtx := ctx.Ctx
@@ -380,7 +389,7 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 		case reply := <-waitCh:
 			return NewResult(reply), nil
 		case <-timer.C:
-			return NewResult(fmt.Sprintf("卡片已提交到用户看板：%s #%d（%s:%s，等待用户回复超时 %s）", kind, id, target.Channel, target.ChatID, timeout)), nil
+			return NewResult(fmt.Sprintf("卡片已提交到用户看板：%s #%d（%s:%s，task_id=%q，等待用户回复超时 %s；可继续工作或用 task_wait(task_id=[%q]) 继续等待）", kind, id, target.Channel, target.ChatID, corrID, timeout, corrID)), nil
 		case <-baseCtx.Done():
 			return nil, baseCtx.Err()
 		}
@@ -390,7 +399,10 @@ func (t *SendMessageTool) sendToUserBoard(ctx *ToolContext, addr string, p SendM
 	if dup {
 		note = "（幂等命中：该卡片此前已提交，未重复生效）"
 	}
-	return NewResult(fmt.Sprintf("卡片已提交到用户看板：%s #%d（%s:%s，待处理）%s", kind, id, target.Channel, target.ChatID, note)), nil
+	return NewResult(fmt.Sprintf(
+		"卡片已提交到用户看板：%s #%d（%s:%s，待处理）%s\nTask ID: %s\n- 用户处理后结果会自动推送通知；若还有其他独立工作可先继续。\n- 若下一步依赖用户回复，可直接调用 task_wait (task_id=[%q]) 等待，或用 task_read (task_id=%q) 查看当前状态与回答详情。",
+		kind, id, target.Channel, target.ChatID, note, corrID, corrID, corrID,
+	)), nil
 }
 
 // resolveUserBoardTarget 解析 to="user" 的落点、归属与回流目标。
@@ -572,8 +584,12 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 	if corrID == "" {
 		corrID = idempotency
 	}
-	if p.WaitReply && corrID == "" {
-		corrID = "corr-" + uuid.NewString()
+	if corrID == "" && (kind == "ask_user" || kind == "report") {
+		if kind == "ask_user" {
+			corrID = "ask-" + uuid.NewString()
+		} else {
+			corrID = "card-" + uuid.NewString()
+		}
 	}
 
 	caller := CallerScope{}
@@ -599,6 +615,17 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 	if err != nil {
 		return nil, fmt.Errorf("structured send (kind=%s → %s:%s) failed: %w", kind, channel, chatID, err)
 	}
+	if (kind == "ask_user" || kind == "report") && corrID != "" {
+		RegisterInteractionTask(
+			corrID,
+			kind,
+			id,
+			p.Message,
+			formatInteractionQuestions(payload),
+			interactionScopeSession(ctx),
+			interactionScopeSender(ctx),
+		)
+	}
 
 	if p.WaitReply && waitCh != nil {
 		baseCtx := ctx.Ctx
@@ -612,7 +639,7 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 		case reply := <-waitCh:
 			return NewResult(reply), nil
 		case <-timer.C:
-			return NewResult(fmt.Sprintf("%s 已提交：message #%d（%s:%s，等待回复超时 %s）", kind, id, channel, chatID, timeout)), nil
+			return NewResult(fmt.Sprintf("%s 已提交：message #%d（%s:%s，task_id=%q，等待回复超时 %s）", kind, id, channel, chatID, corrID, timeout)), nil
 		case <-baseCtx.Done():
 			return nil, baseCtx.Err()
 		}
@@ -628,8 +655,90 @@ func (t *SendMessageTool) sendStructured(ctx *ToolContext, addr, kind string, p 
 	case "answer":
 		return NewResult(fmt.Sprintf("回答已提交：answer #%d（%s:%s）%s", id, channel, chatID, note)), nil
 	default:
+		if (kind == "ask_user" || kind == "report") && corrID != "" {
+			return NewResult(fmt.Sprintf(
+				"%s 已提交：message #%d（%s:%s）%s\nTask ID: %s\n- 若下一步依赖对方回复，可调用 task_wait (task_id=[%q]) 等待，或用 task_read (task_id=%q) 查看状态与结果。",
+				kind, id, channel, chatID, note, corrID, corrID, corrID,
+			)), nil
+		}
 		return NewResult(fmt.Sprintf("%s 已提交：message #%d（%s:%s）%s", kind, id, channel, chatID, note)), nil
 	}
+}
+
+func interactionScopeSession(ctx *ToolContext) string {
+	if ctx == nil {
+		return ""
+	}
+	if ctx.RootSessionKey != "" {
+		return ctx.RootSessionKey
+	}
+	if ctx.Channel != "" && ctx.ChatID != "" {
+		return sessionaddr.Key(ctx.Channel, ctx.ChatID)
+	}
+	return ctx.SessionKey
+}
+
+func interactionScopeSender(ctx *ToolContext) string {
+	if ctx == nil {
+		return ""
+	}
+	if ctx.OriginUserID != "" {
+		return ctx.OriginUserID
+	}
+	return ctx.SenderID
+}
+
+func formatInteractionQuestions(payload map[string]any) string {
+	if payload == nil {
+		return ""
+	}
+	rawQs, ok := payload["questions"].([]any)
+	if !ok || len(rawQs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, rawQ := range rawQs {
+		m, ok := rawQ.(map[string]any)
+		if !ok {
+			continue
+		}
+		qID, _ := m["id"].(string)
+		qText, _ := m["question"].(string)
+		if qText == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		if qID != "" {
+			fmt.Fprintf(&b, "%d. [%s] %s", i+1, qID, qText)
+		} else {
+			fmt.Fprintf(&b, "%d. %s", i+1, qText)
+		}
+		if rawOpts, ok := m["options"].([]any); ok && len(rawOpts) > 0 {
+			var opts []string
+			for _, ro := range rawOpts {
+				switch o := ro.(type) {
+				case string:
+					if o != "" {
+						opts = append(opts, o)
+					}
+				case map[string]any:
+					lbl, _ := o["label"].(string)
+					if lbl == "" {
+						lbl, _ = o["id"].(string)
+					}
+					if lbl != "" {
+						opts = append(opts, lbl)
+					}
+				}
+			}
+			if len(opts) > 0 {
+				fmt.Fprintf(&b, " (options: %s)", strings.Join(opts, " / "))
+			}
+		}
+	}
+	return b.String()
 }
 
 // structuredTarget 把 SendMessage 的地址解析成 (channel, chatID)。

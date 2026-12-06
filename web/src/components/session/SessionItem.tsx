@@ -76,6 +76,8 @@ export interface SessionItemProps {
   onContextTarget?: (session: SessionInfo, isSubAgent: boolean) => void
   /** Opens the singleton ContextMenu via the row's quick-action "⋯" button. */
   onOpenRowMenu?: (session: SessionInfo, isSubAgent: boolean, anchor: HTMLElement) => void
+  /** Hide redundant star icon inside the Pinned group (unpin stays in hover/context menu). */
+  hideStarIcon?: boolean
   /** Disable shared-layout spring pill when virtualized rows recycle rapidly. */
   disableLayoutAnimation?: boolean
 }
@@ -230,6 +232,7 @@ export function SessionItem({
   disableRowContextMenu = false,
   onContextTarget,
   onOpenRowMenu,
+  hideStarIcon = false,
   disableLayoutAnimation = false,
 }: SessionItemProps) {
   const { t } = useI18n()
@@ -345,44 +348,28 @@ export function SessionItem({
         }
       }}
       className={cn(
-        'group relative flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        'group relative flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
         active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
-      style={{
-        ...(isSubAgent ? { marginLeft: `${depth}rem` } : {}),
-        ...(unread && !isSubAgent && !active
-          ? {
-              backgroundColor: 'color-mix(in srgb, var(--accent) 8%, transparent)',
-              boxShadow: 'inset 2px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent)',
-            }
-          : {}),
-      }}
+      style={isSubAgent ? { marginLeft: `${depth}rem` } : undefined}
     >
-      {/* Magnetic Shared-Layout Active Pill */}
+      {/* Crisp Editorial Active Pill — elevated surface without loud borders */}
       {active && !multiSelectMode && (
         disableLayoutAnimation ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-xl"
-            style={{
-              background: 'color-mix(in srgb, var(--bg-elevated) 86%, var(--accent) 14%)',
-              boxShadow:
-                'inset 2px 0 0 var(--accent), inset 0 1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, var(--border-strong)), var(--shadow-sm)',
-            }}
+            className="pointer-events-none absolute inset-0 rounded-lg bg-bg-elevated"
+            style={{ boxShadow: 'var(--shadow-sm)' }}
           />
         ) : (
           <motion.div
             layoutId="chrono-active-session-pill"
             aria-hidden
             transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-            className="pointer-events-none absolute inset-0 rounded-xl"
-            style={{
-              background: 'color-mix(in srgb, var(--bg-elevated) 86%, var(--accent) 14%)',
-              boxShadow:
-                'inset 2px 0 0 var(--accent), inset 0 1px 0 rgba(255,255,255,0.08), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, var(--border-strong)), var(--shadow-sm)',
-            }}
+            className="pointer-events-none absolute inset-0 rounded-lg bg-bg-elevated"
+            style={{ boxShadow: 'var(--shadow-sm)' }}
           />
         )
       )}
@@ -456,10 +443,16 @@ export function SessionItem({
           title={t(`session.status.${session.status === 'waiting_input' ? 'waiting' : session.status}`)}
           aria-hidden
         />
+      ) : unread && !active ? (
+        <span
+          data-testid="session-unread-dot"
+          className="relative z-10 size-1.5 shrink-0 rounded-full bg-accent"
+          aria-hidden
+        />
       ) : null}
 
-      {/* Persistent star indicator when pinned/starred */}
-      {!isSubAgent && !session.synthetic && !multiSelectMode && isPinned && (
+      {/* Persistent star indicator when pinned/starred (suppressed inside the Pinned group to avoid a wall of 17 yellow stars) */}
+      {!isSubAgent && !session.synthetic && !multiSelectMode && isPinned && !hideStarIcon && (
         <button
           type="button"
           aria-label={t('session.unstar')}
@@ -478,17 +471,15 @@ export function SessionItem({
       <span
         className={cn(
           'relative z-10 min-w-0 flex-1 truncate text-[12.5px] leading-snug',
-          active || (unread && !isSubAgent) ? 'font-semibold' : 'font-medium',
+          active || (unread && !isSubAgent) ? 'font-medium' : 'font-normal',
         )}
         style={{
           color:
             isSubAgent || session.synthetic
               ? 'var(--text-secondary)'
-              : unread
-                ? 'var(--accent)'
-                : active
-                  ? 'var(--text-primary)'
-                  : 'color-mix(in srgb, var(--text-primary) 90%, var(--text-secondary))',
+              : active || unread
+                ? 'var(--text-primary)'
+                : 'var(--text-secondary)',
         }}
         title={title}
       >

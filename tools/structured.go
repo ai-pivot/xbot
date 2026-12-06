@@ -3,6 +3,7 @@ package tools
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"xbot/protocol"
 )
@@ -137,4 +138,148 @@ func NotifyCorrelationReply(correlationID, reply string) {
 		default:
 		}
 	}
+}
+
+// InteractionTaskStatusWaiting indicates a structured user card/question is pending user action.
+const InteractionTaskStatusWaiting = "waiting_user"
+
+// InteractionTask tracks an asynchronous structured interaction (ask_user / report)
+// so task_wait, task_read, and task_status can inspect and await it using the same
+// unified task ID interface as Shell background tasks and sub-agents.
+type InteractionTask struct {
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	MessageID  int64      `json:"message_id"`
+	Prompt     string     `json:"prompt"`
+	Questions  string     `json:"questions,omitempty"`
+	Status     string     `json:"status"`
+	Result     string     `json:"result,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+
+	sessionKey string
+	senderID   string
+	done       chan struct{}
+	closed     bool
+}
+
+var (
+	interactionMu    sync.RWMutex
+	interactionTasks = make(map[string]*InteractionTask)
+)
+
+// RegisterInteractionTask registers an asynchronous structured user card/question
+// under its correlation_id (e.g. "ask-<uuid>" or "card-<uuid>"). Idempotent when
+// called again with the same ID.
+func RegisterInteractionTask(id, kind string, messageID int64, prompt, questions, sessionKey, senderID string) *InteractionTask {
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return nil
+	}
+	interactionMu.Lock()
+	defer interactionMu.Unlock()
+	if existing, ok := interactionTasks[key]; ok {
+		if existing.MessageID == 0 && messageID > 0 {
+			existing.MessageID = messageID
+		}
+		cp := *existing
+		return &cp
+	}
+	t := &InteractionTask{
+		ID:         key,
+		Kind:       kind,
+		MessageID:  messageID,
+		Prompt:     prompt,
+		Questions:  questions,
+		Status:     InteractionTaskStatusWaiting,
+		StartedAt:  time.Now(),
+		sessionKey: sessionKey,
+		senderID:   senderID,
+		done:       make(chan struct{}),
+	}
+	interactionTasks[key] = t
+	cp := *t
+	return &cp
+}
+
+// CompleteInteractionTask marks a structured interaction task finished, stores the
+// structured reply text, closes its done channel so any pending task_wait unblocks,
+// and wakes legacy RegisterCorrelationWaiter callers.
+func CompleteInteractionTask(id, status, result string) {
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return
+	}
+	now := time.Now()
+	if strings.TrimSpace(status) == "" {
+		status = "answered"
+	}
+	interactionMu.Lock()
+	if t, ok := interactionTasks[key]; ok {
+		t.Status = status
+		t.Result = result
+		t.FinishedAt = &now
+		if !t.closed {
+			t.closed = true
+			close(t.done)
+		}
+	} else {
+		// Record even if registered before restart or created via HTTP API directly,
+		// so subsequent task_read / task_status / task_wait still observes the final answer.
+		ch := make(chan struct{})
+		close(ch)
+		interactionTasks[key] = &InteractionTask{
+			ID:         key,
+			Status:     status,
+			Result:     result,
+			StartedAt:  now,
+			FinishedAt: &now,
+			done:       ch,
+			closed:     true,
+		}
+	}
+	interactionMu.Unlock()
+	NotifyCorrelationReply(key, result)
+}
+
+// GetInteractionTask returns a thread-safe snapshot of an interaction task.
+func GetInteractionTask(id string) (*InteractionTask, bool) {
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return nil, false
+	}
+	interactionMu.RLock()
+	defer interactionMu.RUnlock()
+	t, ok := interactionTasks[key]
+	if !ok {
+		return nil, false
+	}
+	cp := *t
+	if t.FinishedAt != nil {
+		ts := *t.FinishedAt
+		cp.FinishedAt = &ts
+	}
+	return &cp, true
+}
+
+// InteractionTaskWaitDone returns the completion channel for an interaction task.
+func InteractionTaskWaitDone(id string) (<-chan struct{}, bool) {
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return nil, false
+	}
+	interactionMu.RLock()
+	defer interactionMu.RUnlock()
+	t, ok := interactionTasks[key]
+	if !ok {
+		return nil, false
+	}
+	return t.done, true
+}
+
+// ResetInteractionTasksForTest clears the interaction task registry in unit tests.
+func ResetInteractionTasksForTest() {
+	interactionMu.Lock()
+	interactionTasks = make(map[string]*InteractionTask)
+	interactionMu.Unlock()
 }

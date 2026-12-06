@@ -137,6 +137,15 @@
 }
 
 /*
+ * V3 Single Main Chat Stage: hide the redundant Dockview tab strip when a group
+ * contains ONLY a single agent conversation panel. Right-side work splits
+ * (file / diff / terminal) and multi-tab groups still display sleek borderless tabs.
+ */
+.dv-groupview:has(.dv-tab:only-child [data-tab-type="agent"]) .dv-tabs-and-actions-container {
+  display: none !important;
+}
+
+/*
  * Design tokens — VSCode-style palette (Spec 1 设计系统基础).
  *
  * Two layers of variables:
@@ -149,9 +158,9 @@
  * Light theme (default :root).
  */
 :root {
-  /* ── Spec semantic palette (light — Porcelain Studio hierarchy) ── */
-  --accent: #3b7be6;
-  --accent-hover: #2968d1;
+  /* ── Spec semantic palette (light — Warm Editorial Paper V3) ── */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
   --accent-foreground: #ffffff;
 
   /* bg-*-src：主题原始色（glass 效果的引用源）。glass 激活时 JS inline 覆盖
@@ -159,21 +168,21 @@
    * 的 src 值经 CSS 级联自动重算，glass 不需要 JS 重新读色（原实现读
    * getComputedStyle 时机早于 ThemeProvider 的 class 更新（子组件 effect 先
    * 于父组件），读到旧主题色 → 切主题后色调反转）。 */
-  --bg-primary-src: #fcfcfd;
-  --bg-secondary-src: #f4f6f9;
-  --bg-tertiary-src: #eaedf3;
+  --bg-primary-src: #faf9f6;
+  --bg-secondary-src: #f3f2ee;
+  --bg-tertiary-src: #eceae4;
   --bg-primary: var(--bg-primary-src);
   --bg-secondary: var(--bg-secondary-src);
   --bg-tertiary: var(--bg-tertiary-src);
   --bg-elevated: #ffffff;
   --bg-hover: color-mix(in srgb, var(--bg-tertiary) 75%, transparent);
-  --border: rgba(15, 23, 42, 0.08);
+  --border: rgba(28, 25, 23, 0.08);
   /* 卡片级别更淡的描边（通信视图卡片：1px border-subtle，不能像表格线那么重）*/
-  --border-subtle: rgba(15, 23, 42, 0.05);
-  --text-primary: #141923;
-  --text-secondary: #536075;
-  --text-muted: #8492a6;
-  --foreground-3: #b0bac9;
+  --border-subtle: rgba(28, 25, 23, 0.055);
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #9c968e;
+  --foreground-3: #c7c2ba;
 
   --status-running: #3b7be6;
   --status-waiting: #e6a700;
@@ -203,22 +212,22 @@
   --kind-event: #94a3b8;
   --kind-text: #64748b;
 
-  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-strong: rgba(28, 25, 23, 0.12);
 
-  --editor-bg: #f8f9fc;
-  --editor-gutter: #eff2f6;
+  --editor-bg: #f6f5f0;
+  --editor-gutter: #efede7;
 
-  /* Zero-G Canvas-in-Frame studio tokens (Porcelain Daylight) */
-  --canvas-outer: #edf0f6;
-  --studio-island: #ffffff;
-  --goal-aura: rgba(217, 119, 6, 0.26);
+  /* V3 Warm Editorial Paper surface tokens */
+  --canvas-outer: #f3f2ee;
+  --studio-island: #faf9f6;
+  --goal-aura: rgba(217, 119, 6, 0.24);
 
   /* Semantic elevation, glass surface & focus ring tokens (light) */
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.025);
-  --shadow-md: 0 6px 16px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
-  --shadow-elevated: 0 20px 48px -12px rgba(15, 23, 42, 0.16), 0 4px 14px -4px rgba(15, 23, 42, 0.06);
-  --shadow-composer: 0 8px 28px -8px rgba(15, 23, 42, 0.09), 0 2px 8px -2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  --surface-glass: color-mix(in srgb, var(--bg-secondary) 86%, transparent);
+  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05), 0 0 0 1px rgba(28, 25, 23, 0.03);
+  --shadow-md: 0 6px 16px -4px rgba(28, 25, 23, 0.07), 0 2px 6px -2px rgba(28, 25, 23, 0.03);
+  --shadow-elevated: 0 16px 40px -12px rgba(28, 25, 23, 0.12), 0 4px 12px -4px rgba(28, 25, 23, 0.05);
+  --shadow-composer: 0 8px 28px -6px rgba(28, 25, 23, 0.08), 0 2px 6px rgba(28, 25, 23, 0.03);
+  --surface-glass: color-mix(in srgb, var(--bg-primary) 92%, transparent);
   --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 
   /* Diff viewer line tints (Spec 6 §3.5). Green/red at low alpha so they

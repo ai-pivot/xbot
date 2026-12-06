@@ -52,6 +52,8 @@ export interface PanelChromeProps {
   style?: CSSProperties
   /** 空态协议：render(ctx) 返回 null 时 body 显示统一空态（此文案可自定义，默认「暂无内容」）。 */
   emptyHint?: string
+  /** 面板自有单行顶栏（如 V3 core.sessions），跳过 PanelChrome 盒装标题栏 */
+  framelessHeader?: boolean
   children: ReactNode
 }
 
@@ -83,6 +85,7 @@ export function PanelChrome({
   onResizeHeightPointerDown,
   style,
   emptyHint,
+  framelessHeader,
   children,
 }: PanelChromeProps) {
   const isTouch = useIsTouch()
@@ -97,19 +100,21 @@ export function PanelChrome({
     ...style,
   }
 
+  const isBorderlessSessions = Boolean(framelessHeader)
+
   return (
     <section
       data-panel-id={id}
       data-dock-item={id}
-      className="relative flex min-h-0 flex-col overflow-hidden border-b border-border-subtle"
+      className={
+        isBorderlessSessions
+          ? 'relative flex min-h-0 flex-col overflow-hidden'
+          : 'relative flex min-h-0 flex-col overflow-hidden border-b border-border-subtle'
+      }
       style={shellStyle}
     >
-      {/* 标题栏 h-8。floating：整体可拖动（按钮豁免）；docked：grip 拖动。
-          v5 规格 7：拖拽把手 touch-action:none（touch-none）防触摸滚动干扰。 */}
-      {/* ⛔ 标题栏【不再是隐藏的折叠点击区】：点击标题文字/图标/空白处一律不折叠
-          （2026-09-15 用户：「点 `Sessions` 这个词有bug，别的位置没有」——侧栏里唯一
-          展开的会话面板被文字点击收掉后，左栏只剩一片黑，看起来像坏了）。折叠只有
-          一个显式控件：⌄ 按钮（+ 左侧图标栏点击激活项 = 收起整栏）。 */}
+      {/* core.sessions owns its own unified 1-row editorial header (title + channel + search/filter/new). */}
+      {!isBorderlessSessions && (
       <header
         className={`group/header flex h-9 shrink-0 select-none items-center gap-2 bg-bg-secondary/90 px-3 transition-colors hover:bg-bg-tertiary/30 ${!collapsed ? 'border-b border-border-subtle' : ''}`}
       >
@@ -131,10 +136,6 @@ export function PanelChrome({
             {badge.text}
           </span>
         ) : null}
-        {/* 停靠⇄浮动 / 取消钉选 / 关闭浮窗按钮已删除（2026-09-20 用户要求：
-            删掉悬浮窗口和拖拽逻辑）。面板只能 docked 在侧栏堆叠里。 */}
-        {/* 折叠：常驻面板（pinned）不渲染——收起后它连同自己的 header 一起从堆叠
-            消失，左栏只剩空态提示（用户报的"点一下会话面板没了"）。 */}
         {!pinned ? (
           <button
             {...iconButtonProps(collapsed ? t('panel.expand') : t('panel.collapse'))}
@@ -148,6 +149,7 @@ export function PanelChrome({
           </button>
         ) : null}
       </header>
+      )}
       {/* 折叠时用 display:none 而非条件渲染——保留 children 的 React state
           （useState/useEffect/订阅不卸载），展开时恢复（git-fancy 的 commit
           accordion 展开、技能面板的子项展开等不再丢失）。 */}

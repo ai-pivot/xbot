@@ -237,28 +237,23 @@ function useTabManagerImpl(): TabManager {
         }
       }
     }
-    // 认领「未绑定会话的引导占位 agent tab」：seed 在"还没有任何已知会话"时建的
-    // agent tab 不带 sessionId（AgentPanel 用 `params.sessionId ?? activeSession`
-    // 解析会话）。若再为同一个 activeSession 新开一个 session tab，**两个面板会同时
-    // 挂载同一会话**（agent tab 是 renderer='always'，常驻 DOM）⇒ 整棵消息列表渲染
-    // 两份（同一 user/assistant 行在 DOM 出现两次）、`/api/history` 拉两次、SSE 双订阅
-    // （2026-09-16「切会话后同一 user 行重复渲染」的根因）。
-    // 占位 tab 的语义就是"首个会话的槽位" ⇒ 直接把会话绑到它身上（与"每个 tab 承载
-    // 自己的会话"模型一致），绝不新建第二个面板。
+    // V3 单主对话舞台：主会话（非 SubAgent）永远复用唯一的主 agent 面板，原地切换
+    // sessionId 与标题，彻底消除顶部堆叠 6 个重复 🤖 会话标签条的噪音。
     if (input.type === 'agent' && input.data?.filePath && !input.data?.subAgentRole && !input.data?.agentChatID) {
-      const placeholder = api.panels.find((p) => {
+      const existingMain = api.panels.find((p) => {
         const pp = p.params as PanelParams | undefined
-        return !!pp && pp.type === 'agent' && !pp.sessionId && !pp.subAgentRole && !pp.agentChatID
+        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
       })
-      if (placeholder) {
-        const base = placeholder.params as PanelParams
+      if (existingMain) {
+        const base = existingMain.params as PanelParams
         const title = input.title
-        placeholder.update({
+        existingMain.update({
           params: { ...base, title, sessionId: input.data.filePath, channel: input.data.channel ?? 'web' },
         })
-        placeholder.api.setTitle(title)
-        panelIdByTab.current.set(base.tabId, placeholder.id)
-        placeholder.api.setActive()
+        existingMain.api.setTitle(title)
+        panelIdByTab.current.set(base.tabId, existingMain.id)
+        existingMain.api.setActive()
+        resync()
         return base.tabId
       }
     }
@@ -318,18 +313,44 @@ function useTabManagerImpl(): TabManager {
     // 就被挤到面板上半部分 —— 用户看到的「切换会话一闪而过、消息区上方浮着一排
     // 输入框控件（回形针/Clock/Stop）」正是这一帧（帧级 E2E 曾抓到 groups 短暂 >1）。
     // 契约：**开 tab 永不改变布局**（所有 tab 都是同组兄弟）。
-    const referencePanel = api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+    // V3 按需右侧工作分屏：文件 / Diff / 终端 / 后台任务 / 插件打开在右侧复用工作分屏；
+    // 若右侧工作分屏尚未打开，则从主对话面板右侧优雅分出；SubAgent 仍可在同组或右侧打开。
+    const isWorkTab = input.type !== 'agent'
+    let position: { referencePanel: string; direction: 'within' | 'right' } | undefined
+    if (isWorkTab) {
+      const existingRight = rightGroupPanelIdRef.current
+        ? api.getPanel(rightGroupPanelIdRef.current)
+        : undefined
+      if (existingRight) {
+        position = { referencePanel: existingRight.id, direction: 'within' }
+      } else {
+        const mainAgent = api.panels.find((p) => {
+          const pp = p.params as PanelParams | undefined
+          return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
+        })
+        const fallbackRef = mainAgent ?? api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+        if (fallbackRef) {
+          position = { referencePanel: fallbackRef.id, direction: 'right' }
+        }
+      }
+    } else {
+      const referencePanel = api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+      if (referencePanel) {
+        position = { referencePanel: referencePanel.id, direction: 'within' }
+      }
+    }
     api.addPanel({
       id: panelId,
       title: input.title,
       component: input.type === 'plugin' ? (input.data?.viewId ?? 'plugin') : input.type,
       params,
       renderer: input.type === 'agent' ? 'always' : 'onlyWhenVisible',
-      ...(referencePanel
-        ? { position: { referencePanel: referencePanel.id, direction: 'within' as const } }
-        : {}),
+      ...(position ? { position } : {}),
     })
     panelIdByTab.current.set(tabId, panelId)
+    if (isWorkTab && !rightGroupPanelIdRef.current) {
+      rightGroupPanelIdRef.current = panelId
+    }
     const panel = api.getPanel(panelId)
     if (panel) {
       panel.api.setActive()

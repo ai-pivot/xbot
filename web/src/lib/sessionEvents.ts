@@ -173,3 +173,13 @@ export function subscribeOpenSessionTimeMachine(
   window.addEventListener('open-session-time-machine', listener)
   return () => window.removeEventListener('open-session-time-machine', listener)
 }
+
+export function dispatchOpenInboxDrawer(): void {
+  window.dispatchEvent(new CustomEvent('open-inbox-drawer'))
+}
+
+export function subscribeOpenInboxDrawer(handler: () => void): () => void {
+  const listener = (): void => handler()
+  window.addEventListener('open-inbox-drawer', listener)
+  return () => window.removeEventListener('open-inbox-drawer', listener)
+}

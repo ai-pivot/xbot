@@ -70,12 +70,13 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
     <ContextMenu>
       <TouchContextMenuTrigger asChild>
         <div
+          data-tab-type={params.type}
           className={cn(
-            'group relative flex h-[30px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
-            'rounded-lg border px-2.5 text-[12px] transition-all duration-150',
+            'group relative flex h-[28px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
+            'rounded-lg px-2.5 text-[12px] transition-all duration-150',
             isActive
-              ? 'border-border-strong/70 bg-bg-elevated/95 font-medium text-text-primary shadow-[var(--shadow-sm)]'
-              : 'border-transparent bg-transparent text-text-muted hover:bg-bg-tertiary/55 hover:text-text-secondary',
+              ? 'bg-bg-elevated font-medium text-text-primary shadow-[var(--shadow-sm)]'
+              : 'bg-transparent text-text-muted hover:bg-bg-tertiary/55 hover:text-text-secondary',
           )}
           title={fullTitle}
           role="tab"

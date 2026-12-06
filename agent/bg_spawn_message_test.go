@@ -20,13 +20,13 @@ func TestBgSpawnMessage_NotifyNotWait(t *testing.T) {
 		"automatically as a notification",
 		"keep working",
 		`task_status (task_id=["sub-1eefac7a"])`,
-		"avoid task_wait",
+		`task_wait (task_id=["sub-1eefac7a"])`,
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("bgSpawnMessage must contain %q (got: %s)", want, msg)
 		}
 	}
-	if strings.Contains(msg, "Use task_wait (task_id=") {
-		t.Errorf("bgSpawnMessage must not push the model towards task_wait (got: %s)", msg)
+	if strings.Contains(msg, "avoid task_wait") {
+		t.Errorf("bgSpawnMessage must not discourage task_wait (got: %s)", msg)
 	}
 }

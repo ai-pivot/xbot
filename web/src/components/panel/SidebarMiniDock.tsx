@@ -173,10 +173,10 @@ export function SidebarMiniDock({
   return (
     <div
       data-testid={scope === 'main' ? 'sidebar-mini-dock' : `sidebar-mini-dock-${scope}`}
-      className="shrink-0 px-2.5 pt-1.5 pb-2"
+      className="shrink-0 border-t border-border-subtle bg-bg-secondary px-2 py-1.5"
     >
       <div
-        className="flex h-10 items-center justify-between gap-1 rounded-xl border border-border-subtle/80 bg-bg-elevated/78 px-1.5 shadow-[var(--shadow-sm)] backdrop-blur-xl"
+        className="flex h-8 items-center justify-between gap-1"
       >
         {PRIMARY_DOCK_IDS.map((id) => {
           const def = dock.defs.find((d) => d.id === id)
@@ -209,7 +209,7 @@ export function SidebarMiniDock({
                 <motion.span
                   layoutId={`mini-dock-pill-${scope}`}
                   transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                  className="pointer-events-none absolute inset-0 rounded-lg border border-accent/28 bg-accent/12 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                  className="pointer-events-none absolute inset-0 rounded-lg bg-text-primary/[0.07]"
                 />
               )}
               <Icon className="relative z-10 size-4" />

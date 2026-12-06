@@ -21,7 +21,8 @@ import { SidebarMiniDock } from '@/components/panel/SidebarMiniDock'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
 import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
 import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
-import { dispatchOpenSessionTimeMachine } from '@/lib/sessionEvents'
+import { dispatchOpenSessionTimeMachine, subscribeOpenInboxDrawer } from '@/lib/sessionEvents'
+import { InboxSlideDrawer } from '@/structured/InboxSlideDrawer'
 import type { SidebarPanel } from '@/components/sidebar/RightSidebar'
 import { RightSidebarControlContext } from '@/components/sidebar/RightSidebarControl'
 import { AmbienceBackground } from '@/ambience/AmbienceRoot'
@@ -118,6 +119,18 @@ export function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('all')
   const [bootReplayNonce, setBootReplayNonce] = useState(0)
+  const [inboxDrawerOpen, setInboxDrawerOpen] = useState(false)
+
+  useEffect(() => subscribeOpenInboxDrawer(() => setInboxDrawerOpen(true)), [])
+
+  const activeSessionTitle = useMemo(() => {
+    const active = sessionStore.activeSession
+    if (!active?.chatID) return ''
+    const matched = sessionStore.sessions.find(
+      (s) => s.chatID === active.chatID && (s.channel || 'web') === (active.channel || 'web'),
+    )
+    return matched?.label || active.chatID
+  }, [sessionStore.activeSession, sessionStore.sessions])
   // 命令路由指定的设置分类（xbot://settings.open?section=llm）。
   const [settingsSection, setSettingsSection] = useState<SettingsCategory | undefined>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -456,12 +469,12 @@ export function AppShell() {
       {/* Ambience 壁纸层（z:0，pointer-events:none）——第一子元素 */}
       <AmbienceBackground />
 
-      {/* Zero-G Canvas-in-Frame：哑光底框 + 单列无边框侧栏 + 圆角悬浮主岛 */}
-      <div className="relative z-10 flex min-h-0 flex-1 gap-2 p-2">
+      {/* V3 Warm Editorial Layout: 温暖浅石侧栏 + 单线分隔 + 纸感主画布（零框套框外框） */}
+      <div className="relative z-10 flex min-h-0 flex-1">
         {!sidebarCollapsed ? (
           <aside
             data-testid="studio-sidebar"
-            className="relative flex h-full shrink-0 flex-col overflow-hidden rounded-2xl"
+            className="relative flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-bg-secondary"
             style={{ width: leftWidth }}
           >
             <PanelDock />
@@ -484,13 +497,12 @@ export function AppShell() {
         <RightSidebarControlContext.Provider value={rightSidebarControl}>
           <main
             data-testid="studio-main-island"
-            className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-strong/75 bg-[var(--studio-island)] shadow-[var(--shadow-elevated)]"
+            className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-bg-primary"
           >
-            {/* 悬浮主岛顶栏：Zen 折叠 + 实时连接点 + TopRail/BottomRailBadges + 时光机 ⌘⇧F + Spotlight ⌘K + 设置 */}
+            {/* V3 极简单行顶栏（44px）：Zen 折叠 + 当前会话标题 + 静音连接点 + TopRail + 极简右侧操作 */}
             <div
               data-testid="studio-top-bar"
-              className="flex h-7 min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle/75 px-2.5 text-[11px] backdrop-blur-md"
-              style={{ background: 'var(--surface-glass)' }}
+              className="flex h-11 min-w-0 shrink-0 items-center gap-2.5 bg-bg-primary px-4 text-[12px]"
             >
               <button
                 type="button"
@@ -498,10 +510,19 @@ export function AppShell() {
                 aria-label={t('sidebar.toggle')}
                 title={t('session.zenModeToggle')}
                 onClick={() => setSidebarCollapsed((v) => !v)}
-                className="flex shrink-0 cursor-pointer items-center rounded-md p-1 text-text-muted transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
-                <PanelLeft className="size-3.5" />
+                <PanelLeft className="size-4" />
               </button>
+              {activeSessionTitle && (
+                <span
+                  data-testid="studio-active-session-title"
+                  className="max-w-[260px] shrink-0 truncate text-[14px] font-semibold tracking-tight text-text-primary"
+                  title={activeSessionTitle}
+                >
+                  {activeSessionTitle}
+                </span>
+              )}
               <span
                 className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
                 title={connected ? t('layout.connected') : t('layout.connecting')}
@@ -509,11 +530,17 @@ export function AppShell() {
                 <span
                   className={
                     connected
-                      ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_8px_0_rgba(16,185,129,0.65)]'
-                      : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_8px_0_rgba(245,158,11,0.65)]'
+                      ? 'size-1.5 shrink-0 rounded-full bg-emerald-500'
+                      : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500'
                   }
                 />
-                <span className="text-[10.5px] font-medium text-text-muted">
+                <span
+                  className={
+                    activeSessionTitle
+                      ? 'sr-only'
+                      : 'text-[11px] font-medium text-text-muted'
+                  }
+                >
                   {connected ? t('layout.connected') : t('layout.connecting')}
                 </span>
               </span>
@@ -532,15 +559,11 @@ export function AppShell() {
                 type="button"
                 data-testid="studio-time-machine-trigger"
                 aria-label={t('session.timeMachineTrigger')}
-                title={t('session.timeMachineTrigger')}
+                title={`${t('session.timeMachineTrigger')} (⌘⇧F)`}
                 onClick={() => dispatchOpenSessionTimeMachine()}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
-                <History className="size-2.5 text-accent" />
-                <span className="hidden md:inline">{t('session.timeMachineTitle')}</span>
-                <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">
-                  ⌘⇧F
-                </kbd>
+                <History className="size-3.5" />
               </button>
               <button
                 type="button"
@@ -551,11 +574,11 @@ export function AppShell() {
                   setPaletteMode('all')
                   setPaletteOpen(true)
                 }}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-text-primary/[0.045] px-2.5 text-[11.5px] text-text-secondary transition-colors hover:bg-text-primary/[0.08] hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
-                <Search className="size-2.5 text-accent" />
+                <Search className="size-3 text-text-muted" />
                 <span className="hidden sm:inline">{t('palette.trigger')}</span>
-                <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">
+                <kbd className="font-mono text-[10px] text-text-muted">
                   ⌘K
                 </kbd>
               </button>
@@ -564,7 +587,7 @@ export function AppShell() {
                 aria-label={t('layout.openSettings')}
                 title={t('settings.title')}
                 onClick={() => setSettingsOpen(true)}
-                className="flex shrink-0 cursor-pointer items-center rounded-md p-1 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
                 <Settings className="size-3.5" />
               </button>
@@ -591,6 +614,7 @@ export function AppShell() {
         tabManager={tabManager}
       />
       <SessionTimeMachine tabManager={tabManager} />
+      <InboxSlideDrawer open={inboxDrawerOpen} onClose={() => setInboxDrawerOpen(false)} />
       <WorkspaceBootSequence replayNonce={bootReplayNonce} />
       </div>
     </PanelDockProvider>

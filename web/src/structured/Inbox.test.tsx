@@ -153,8 +153,9 @@ describe('Inbox board', () => {
     expect(getInboxState().unanswered).toBe(2)
   })
 
-  it('ask_user 行可以填内容后「回答」（action=answer 带 comment）', async () => {
-    const { calls } = stubFetch([card(7, 'ask_user', '要继续吗')], () => ({ message_id: 7, duplicate: false }))
+  it('无结构化选项的旧 ask_user 行仍可填内容后「回答」（action=answer 带 comment）', async () => {
+    const legacyAsk = { ...card(7, 'ask_user', '要继续吗'), payload: {} }
+    const { calls } = stubFetch([legacyAsk], () => ({ message_id: 7, duplicate: false }))
     renderInbox()
 
     const row = (await screen.findAllByTestId('inbox-item'))[0]
@@ -167,13 +168,14 @@ describe('Inbox board', () => {
     expect(post?.body).toMatchObject({ message_id: 7, action: 'answer', comment: '继续' })
   })
 
-  it('展开后保留原卡片（ask-user-card），不吞掉既有详情交互', async () => {
+  it('结构化 ask_user 展开后仅渲染纯净 ask-user-card，不再叠出冲突的准/驳按钮条', async () => {
     stubFetch([card(9, 'ask_user', '要继续吗')], () => ({ message_id: 9, duplicate: false }))
     renderInbox()
 
     const row = (await screen.findAllByTestId('inbox-item'))[0]
-    await expandRow(row)
-    expect(within(row).getByTestId('ask-user-card')).toBeTruthy()
+    fireEvent.click(within(row).getAllByRole('button')[0])
+    await waitFor(() => expect(within(row).getByTestId('ask-user-card')).toBeTruthy())
+    expect(within(row).queryByTestId('inbox-approve')).toBeNull()
   })
 
   it('支持零鼠标键盘和弦流：j 聚焦 → Enter 展开 → Shift+A 直接批准', async () => {

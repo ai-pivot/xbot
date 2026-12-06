@@ -1,18 +1,23 @@
 /**
- * SessionViewBar — 会话列表视图栏：
- *   1. 分类切换（时间 / 项目 / 状态）+「全部折叠/展开」+「会话时光机 (⌘⇧F)」入口
- *   2. 非破坏性过滤胶囊条（按项目过滤 / 已归档视图 / 一键收纳 30 天闲置）
+ * SessionViewBar & SessionFilterMenu — V3 极简时间流会话过滤控件。
  *
- * 桌面 `core.sessions` 面板与手机抽屉 **共用同一实现**。
+ * 2026-12-06 V3 重构：
+ *   - 砍掉冗余的「时间 / 项目 / 状态」三段分类栏（默认统一按时间流排序）；
+ *   - 项目过滤、归档视图、收纳 30 天闲置、全部折叠/展开、会话时光机、多选管理
+ *     统一收进顶栏的 `SessionFilterMenu`（SlidersHorizontal 图标弹出菜单）；
+ *   - 仅在用户主动开启「按项目过滤」或「已归档视图」时，在列表顶部展示一条
+ *     可一键清除的激活过滤提示，默认态占用 **0px** 垂直空间。
  */
 import { useState } from 'react'
 import {
   Archive,
   Check,
+  CheckSquare,
   ChevronsDownUp,
   ChevronsUpDown,
   FolderGit2,
   History,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react'
@@ -23,24 +28,19 @@ import { cn } from '@/lib/utils'
 import { dispatchOpenSessionTimeMachine } from '@/lib/sessionEvents'
 import { useI18n } from '@/providers/i18n'
 import { useSessionStore } from '@/hooks/useSessionStore'
-import { SESSION_CATEGORIES, collapseKey } from '@/lib/session-grouping'
-import type { SessionCategory } from '@/types/shared'
+import { collapseKey } from '@/lib/session-grouping'
 
 interface SessionViewBarProps {
-  /** Group keys of the CURRENT category (used by 全部折叠/展开). */
+  /** Group keys of the CURRENT time-ordered view (used by 全部折叠/展开). */
   groupKeys: string[]
   className?: string
 }
 
-function labelForCategory(c: SessionCategory, t: (k: string) => string): string {
-  switch (c) {
-    case 'time':
-      return t('session.byTime')
-    case 'status':
-      return t('session.byStatus')
-    case 'path':
-      return t('session.byPath')
-  }
+interface SessionFilterMenuProps {
+  groupKeys: string[]
+  multiSelectMode?: boolean
+  onToggleMultiSelect?: () => void
+  className?: string
 }
 
 function projectBasename(workDir: string): string {
@@ -49,26 +49,30 @@ function projectBasename(workDir: string): string {
   return parts[parts.length - 1] || clean
 }
 
-export function SessionViewBar({ groupKeys, className }: SessionViewBarProps) {
+/**
+ * Compact SlidersHorizontal popover button placed in the single 44px sidebar header.
+ * Houses project filter, archive view, 30d idle cleanup, collapse-all, multi-select, and Time Machine.
+ */
+export function SessionFilterMenu({
+  groupKeys,
+  multiSelectMode = false,
+  onToggleMultiSelect,
+  className,
+}: SessionFilterMenuProps) {
   const { t } = useI18n()
   const store = useSessionStore()
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [open, setOpen] = useState(false)
   const [archivingIdle, setArchivingIdle] = useState(false)
 
-  const keys = groupKeys.map((k) => collapseKey(store.category, k))
+  const keys = groupKeys.map((k) => collapseKey('time', k))
   const allCollapsed = keys.length > 0 && keys.every((k) => store.collapsedGroups.has(k))
   const toggleLabel = allCollapsed ? t('session.expandAllGroups') : t('session.collapseAllGroups')
 
-  // Guard optional catalog fields so lightweight unit-test mocks never throw.
   const projects = store.projects ?? []
   const workDirFilter = store.workDirFilter ?? ''
   const archivedView = store.archivedView ?? 'exclude'
   const archivedCount = store.archivedCount ?? 0
-  const hasFilterSupport =
-    typeof store.setWorkDirFilter === 'function' && typeof store.setArchivedView === 'function'
-  const showFilterStrip =
-    hasFilterSupport &&
-    (projects.length > 0 || workDirFilter !== '' || archivedCount > 0 || archivedView !== 'exclude')
+  const hasActiveFilter = workDirFilter !== '' || archivedView !== 'exclude'
 
   const handleBatchArchiveIdle = async () => {
     if (!store.batchArchiveIdleSessions || archivingIdle) return
@@ -76,177 +80,230 @@ export function SessionViewBar({ groupKeys, className }: SessionViewBarProps) {
     try {
       const count = await store.batchArchiveIdleSessions(30)
       toast.success(t('session.batchArchiveDone', { count }))
+      setOpen(false)
     } finally {
       setArchivingIdle(false)
     }
   }
 
   return (
-    <div className="flex shrink-0 flex-col">
-      <div
-        className={cn(
-          'mx-2.5 my-1 flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-primary/65 p-0.5',
-          className,
-        )}
-        data-testid="session-view-bar"
-      >
-        {SESSION_CATEGORIES.map((c) => {
-          const active = store.category === c
-          return (
-            <button
-              key={c}
-              type="button"
-              onClick={() => store.setCategory(c)}
-              aria-pressed={active}
-              data-testid={`session-category-${c}`}
-              className={cn(
-                'min-w-0 flex-1 truncate rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                active
-                  ? 'bg-bg-elevated text-text-primary shadow-[var(--shadow-sm)]'
-                  : 'text-text-muted hover:text-text-secondary',
-              )}
-            >
-              {labelForCategory(c, t)}
-            </button>
-          )
-        })}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
         <button
           type="button"
-          onClick={() => dispatchOpenSessionTimeMachine()}
-          title={t('session.timeMachineTrigger')}
-          aria-label={t('session.timeMachineTrigger')}
-          data-testid="session-time-machine-trigger"
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-accent/15 hover:text-accent"
+          data-testid="session-filter-menu-trigger"
+          aria-label={t('session.allProjects')}
+          title={t('session.allProjects')}
+          className={cn(
+            'relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+            hasActiveFilter
+              ? 'bg-accent/12 text-accent'
+              : 'text-text-secondary hover:bg-bg-tertiary/70 hover:text-text-primary',
+            className,
+          )}
         >
-          <History className="size-3.5" />
+          <SlidersHorizontal className="size-3.5" />
+          {hasActiveFilter && (
+            <span
+              aria-hidden
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-accent"
+            />
+          )}
         </button>
-        {keys.length > 0 && (
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={6} className="w-60 p-1.5" data-testid="session-filter-popover">
+        {/* Quick actions */}
+        <div className="space-y-0.5">
           <button
             type="button"
-            onClick={() => store.setGroupsCollapsed(keys, !allCollapsed)}
-            title={toggleLabel}
-            aria-label={toggleLabel}
-            data-testid="session-collapse-all"
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-tertiary/60 hover:text-text-primary"
+            data-testid="session-time-machine-trigger"
+            onClick={() => {
+              setOpen(false)
+              dispatchOpenSessionTimeMachine()
+            }}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary"
           >
-            {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
+            <span className="flex items-center gap-2">
+              <History className="size-3.5 text-accent" />
+              <span>{t('session.timeMachineTitle')}</span>
+            </span>
+            <kbd className="font-mono text-[10px] text-text-muted">⌘⇧F</kbd>
           </button>
-        )}
-      </div>
 
-      {showFilterStrip && (
-        <div
-          data-testid="session-filter-strip"
-          className="mx-2.5 mb-1 flex flex-wrap items-center gap-1"
-        >
-          {/* Project filter pill */}
-          {(projects.length > 0 || workDirFilter !== '') && (
-            <Popover open={projectMenuOpen} onOpenChange={setProjectMenuOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="session-project-filter-pill"
-                  className={cn(
-                    'inline-flex max-w-[11rem] items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors',
-                    workDirFilter
-                      ? 'border-accent/40 bg-accent/12 text-accent'
-                      : 'border-border-subtle bg-bg-tertiary/45 text-text-muted hover:text-text-secondary',
-                  )}
-                >
-                  <FolderGit2 className="size-3 shrink-0" />
-                  <span className="truncate">
-                    {workDirFilter ? projectBasename(workDirFilter) : t('session.allProjects')}
-                  </span>
-                  {workDirFilter && (
-                    <span
-                      role="button"
-                      tabIndex={-1}
-                      aria-label={t('common.clear')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        store.setWorkDirFilter?.('')
-                      }}
-                      className="ml-0.5 rounded-full p-0.5 hover:bg-accent/20"
-                    >
-                      <X className="size-2.5" />
-                    </span>
-                  )}
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="start" sideOffset={4} className="w-56 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    store.setWorkDirFilter?.('')
-                    setProjectMenuOpen(false)
-                  }}
-                  className={cn(
-                    'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/10',
-                    !workDirFilter ? 'font-medium text-accent' : 'text-text-secondary',
-                  )}
-                >
-                  <span>{t('session.allProjects')}</span>
-                  {!workDirFilter && <Check className="size-3.5 shrink-0" />}
-                </button>
-                {projects.map((proj) => {
-                  const selected = workDirFilter === proj.workDir
-                  return (
-                    <button
-                      key={proj.workDir}
-                      type="button"
-                      onClick={() => {
-                        store.setWorkDirFilter?.(proj.workDir)
-                        setProjectMenuOpen(false)
-                      }}
-                      title={proj.workDir}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/10',
-                        selected ? 'font-medium text-accent' : 'text-text-secondary',
-                      )}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{projectBasename(proj.workDir)}</span>
-                      <span className="shrink-0 rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[10px] tabular-nums text-text-muted">
-                        {proj.count}
-                      </span>
-                    </button>
-                  )
-                })}
-              </PopoverContent>
-            </Popover>
+          {keys.length > 0 && (
+            <button
+              type="button"
+              data-testid="session-collapse-all"
+              onClick={() => {
+                store.setGroupsCollapsed(keys, !allCollapsed)
+                setOpen(false)
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary"
+            >
+              {allCollapsed ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}
+              <span>{toggleLabel}</span>
+            </button>
           )}
 
-          {/* Archived view toggle pill */}
-          {(archivedCount > 0 || archivedView !== 'exclude') && (
+          {onToggleMultiSelect && (
+            <button
+              type="button"
+              data-testid="session-multiselect-menu-item"
+              onClick={() => {
+                onToggleMultiSelect()
+                setOpen(false)
+              }}
+              className={cn(
+                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-tertiary/70',
+                multiSelectMode ? 'font-medium text-accent' : 'text-text-secondary hover:text-text-primary',
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <CheckSquare className="size-3.5" />
+                <span>{t('session.multiSelect')}</span>
+              </span>
+              {multiSelectMode && <Check className="size-3.5 shrink-0" />}
+            </button>
+          )}
+
+          {(archivedCount > 0 || archivedView !== 'exclude') && store.setArchivedView && (
             <button
               type="button"
               data-testid="session-archive-filter-pill"
-              onClick={() => store.setArchivedView?.(archivedView === 'only' ? 'exclude' : 'only')}
+              onClick={() => {
+                store.setArchivedView?.(archivedView === 'only' ? 'exclude' : 'only')
+                setOpen(false)
+              }}
               className={cn(
-                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors',
-                archivedView === 'only'
-                  ? 'border-accent/40 bg-accent/12 text-accent'
-                  : 'border-border-subtle bg-bg-tertiary/45 text-text-muted hover:text-text-secondary',
+                'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-tertiary/70',
+                archivedView === 'only' ? 'font-medium text-accent' : 'text-text-secondary hover:text-text-primary',
               )}
             >
-              <Archive className="size-3 shrink-0" />
-              <span>{t('session.archivedFilter', { count: archivedCount })}</span>
+              <span className="flex items-center gap-2">
+                <Archive className="size-3.5" />
+                <span>{t('session.archivedFilter', { count: archivedCount })}</span>
+              </span>
+              {archivedView === 'only' && <Check className="size-3.5 shrink-0" />}
             </button>
           )}
 
-          {/* Tidy 30d idle sessions quick pill */}
           {archivedView === 'exclude' && store.batchArchiveIdleSessions && store.sessions.length >= 12 && (
             <button
               type="button"
               disabled={archivingIdle}
               onClick={() => void handleBatchArchiveIdle()}
-              title={t('session.batchArchiveIdle')}
-              className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-bg-tertiary/35 px-2 py-0.5 text-[10.5px] text-text-muted transition-colors hover:border-accent/35 hover:text-accent disabled:opacity-50"
+              className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary disabled:opacity-50"
             >
-              <Sparkles className="size-2.5 shrink-0" />
+              <Sparkles className="size-3.5 text-amber-500" />
               <span className="truncate">{t('session.batchArchiveIdle')}</span>
             </button>
           )}
         </div>
+
+        {/* Project filter list */}
+        {(projects.length > 0 || workDirFilter !== '') && store.setWorkDirFilter && (
+          <div className="mt-1.5 border-t border-border-subtle pt-1.5">
+            <div className="px-2 pb-1 text-[10.5px] font-medium text-text-muted">
+              {t('session.byPath')}
+            </div>
+            <div className="max-h-44 space-y-0.5 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  store.setWorkDirFilter?.('')
+                  setOpen(false)
+                }}
+                className={cn(
+                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-bg-tertiary/70',
+                  !workDirFilter ? 'font-medium text-accent' : 'text-text-secondary',
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  <FolderGit2 className="size-3 shrink-0" />
+                  <span>{t('session.allProjects')}</span>
+                </span>
+                {!workDirFilter && <Check className="size-3.5 shrink-0" />}
+              </button>
+              {projects.map((proj) => {
+                const selected = workDirFilter === proj.workDir
+                return (
+                  <button
+                    key={proj.workDir}
+                    type="button"
+                    onClick={() => {
+                      store.setWorkDirFilter?.(proj.workDir)
+                      setOpen(false)
+                    }}
+                    title={proj.workDir}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-bg-tertiary/70',
+                      selected ? 'font-medium text-accent' : 'text-text-secondary',
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{projectBasename(proj.workDir)}</span>
+                    <span className="shrink-0 rounded-full bg-bg-tertiary px-1.5 py-0.5 text-[10px] tabular-nums text-text-muted">
+                      {proj.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * Active-only filter bar: renders nothing (0px) in the default chronological state.
+ * Only displays dismissible chips when a project or archived filter is actively applied.
+ */
+export function SessionViewBar({ className }: SessionViewBarProps) {
+  const { t } = useI18n()
+  const store = useSessionStore()
+
+  const workDirFilter = store.workDirFilter ?? ''
+  const archivedView = store.archivedView ?? 'exclude'
+  const archivedCount = store.archivedCount ?? 0
+
+  if (!workDirFilter && archivedView === 'exclude') {
+    return null
+  }
+
+  return (
+    <div
+      data-testid="session-view-bar"
+      className={cn('mx-2.5 mb-1.5 flex shrink-0 flex-wrap items-center gap-1.5', className)}
+    >
+      {workDirFilter && (
+        <span
+          data-testid="session-project-filter-pill"
+          className="inline-flex max-w-[12rem] items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
+        >
+          <FolderGit2 className="size-3 shrink-0" />
+          <span className="truncate">{projectBasename(workDirFilter)}</span>
+          <button
+            type="button"
+            aria-label={t('common.clear')}
+            onClick={() => store.setWorkDirFilter?.('')}
+            className="ml-0.5 cursor-pointer rounded-full p-0.5 hover:bg-accent/20"
+          >
+            <X className="size-2.5" />
+          </button>
+        </span>
+      )}
+      {archivedView !== 'exclude' && (
+        <button
+          type="button"
+          data-testid="session-archive-filter-pill"
+          onClick={() => store.setArchivedView?.('exclude')}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/18"
+        >
+          <Archive className="size-3 shrink-0" />
+          <span>{t('session.archivedFilter', { count: archivedCount })}</span>
+          <X className="size-2.5" />
+        </button>
       )}
     </div>
   )

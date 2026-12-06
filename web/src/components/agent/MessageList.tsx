@@ -1818,7 +1818,7 @@ export const MessageList = memo(function MessageList({
         onKeyDown={onKeyDown}
         tabIndex={0}
         style={{ overflowAnchor: 'none' }}
-        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content md:px-3 md:py-4"
+        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content md:px-6 md:py-5"
       >
         {loading && rows.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-3">
@@ -1889,7 +1889,7 @@ export const MessageList = memo(function MessageList({
           </div>
         )}
 
-        <div ref={contentRef} data-message-list-content className="w-full">
+        <div ref={contentRef} data-message-list-content className="mx-auto w-full max-w-[780px]">
           {/* Scroll-to-top sentinel: triggers loadMore via IntersectionObserver */}
           {hasMore && (
             <div ref={sentinelRef} data-loadmore-sentinel className="flex justify-center py-2">

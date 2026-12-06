@@ -117,24 +117,22 @@ func TestTaskRead_SubAgentWithoutInspector(t *testing.T) {
 	}
 }
 
-// TestTaskWaitDescription_DiscouragesBlocking — the guidance lives in the tool
-// description (the model reads it), so assert it there: AVOID by default, and a
-// 1-minute default timeout.
-func TestTaskWaitDescription_DiscouragesBlocking(t *testing.T) {
+// TestTaskWaitDescription_BalancedGuidance — task_wait must NOT scare the model
+// away with "AVOID THIS TOOL", must advertise ask-*/card-* structured IDs, and
+// must keep the 1-minute default timeout.
+func TestTaskWaitDescription_BalancedGuidance(t *testing.T) {
 	desc := (&TaskWaitTool{}).Description()
-	for _, want := range []string{"AVOID THIS TOOL", "ONLY when", "nothing else useful to do", "explicitly asks"} {
+	for _, want := range []string{"ask-", "card-", "depends on", "Never poll"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("task_wait description must contain %q (got: %s)", want, desc)
 		}
 	}
-	// 反向断言：不能残留旧的鼓励阻塞文案（同一段里既禁止又鼓励 = 行为契约自相矛盾）。
 	for _, forbidden := range []string{
-		"Use this instead of running",
-		"no wasted iterations on sleep polling",
-		"The current iteration blocks until the task(s) are done",
+		"AVOID THIS TOOL",
+		"Waiting is a LAST RESORT",
 	} {
 		if strings.Contains(desc, forbidden) {
-			t.Errorf("task_wait description must NOT contain the legacy encouraging wording %q (got: %s)", forbidden, desc)
+			t.Errorf("task_wait description must NOT contain discouraging wording %q (got: %s)", forbidden, desc)
 		}
 	}
 	params := (&TaskWaitTool{}).Parameters()
@@ -211,42 +209,41 @@ func TestEmbeddedToolGuidanceArtifacts(t *testing.T) {
 	}
 }
 
-// TestBgTaskTips_NotifyNotWait — the guidance attached to every background task
-// (shell background start + timeout auto-promote) must tell the model that the
-// result arrives as a notification on completion, point at task_status for a
-// non-blocking check, and steer AWAY from task_wait.
-//
-// Regression guard (user report 2026-09-13): the tips used to advertise
-// `Use task_wait (task_id=...)`, which made the model block on a whole idle turn.
+// TestBgTaskTips_BalancedGuidance — the guidance attached to every background task
+// (shell background start + timeout auto-promote) must explain automatic
+// notification, non-blocking task_status, and task_wait when the next step depends
+// on the result, without discouraging task_wait.
 func TestBgTaskTips_NotifyNotWait(t *testing.T) {
 	tips := bgTaskTips("3f8f492a")
 	for _, want := range []string{
 		"automatically delivered to you as a notification",
 		"Keep working",
 		`task_status (task_id=["3f8f492a"])`,
-		"Avoid task_wait",
+		`task_wait (task_id=["3f8f492a"])`,
 	} {
 		if !strings.Contains(tips, want) {
 			t.Errorf("bgTaskTips must contain %q (got: %s)", want, tips)
 		}
 	}
-	if strings.Contains(tips, "Use task_wait (task_id=") {
-		t.Errorf("bgTaskTips must not push the model towards task_wait (got: %s)", tips)
+	if strings.Contains(tips, "Avoid task_wait") {
+		t.Errorf("bgTaskTips must not discourage task_wait (got: %s)", tips)
 	}
 }
 
 // TestRunningInspectionBegsOffPolling — task_status / task_read 读到"仍在运行"
-// 的目标时必须直接劝退轮询（用户 2026-09-13）：不要一直调这个工具、结束会自动
-// 通知、把时间用在别的事上。
+// 的目标时必须直接劝退轮询：不要一直调这个工具、结束会自动通知、可继续其他工作或按需 task_wait。
 func TestRunningInspectionBegsOffPolling(t *testing.T) {
 	for _, want := range []string{
 		"Do NOT keep calling",
 		"AUTOMATICALLY as a notification",
-		"other useful work",
+		"task_wait",
 	} {
 		if !strings.Contains(runningTaskGuidanceBody, want) {
 			t.Errorf("runningTaskGuidanceBody must contain %q (got: %s)", want, runningTaskGuidanceBody)
 		}
+	}
+	if strings.Contains(runningTaskGuidanceBody, "avoid task_wait") {
+		t.Errorf("runningTaskGuidanceBody must not discourage task_wait (got: %s)", runningTaskGuidanceBody)
 	}
 	if !strings.Contains(runningTaskGuidanceBody, "task_status (task_id=[...])") {
 		t.Error("guidance must point at the non-blocking status check")

@@ -183,9 +183,9 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     const main = screen.getByTestId('studio-main-island')
     expect(main).toBeInTheDocument()
     expect(main.className).toContain('flex-col')
-    expect(main.className).toContain('rounded-2xl')
+    expect(main.className).toContain('bg-bg-primary')
 
-    // Order inside Floating Studio Island: children[0] = studio-top-bar (h-7 shrink-0),
+    // Order inside Main Stage: children[0] = studio-top-bar (h-11 shrink-0),
     // children[1] = DockviewContainer host (flex-1 min-h-0 w-full, never h-full).
     expect(main.children.length).toBe(2)
     const topBar = main.children[0] as HTMLElement
@@ -194,7 +194,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(topBar).toHaveAttribute('data-testid', 'studio-top-bar')
     expect(topBar.className).toContain('flex')
     expect(topBar.className).toContain('shrink-0')
-    expect(topBar.className).toContain('h-7')
+    expect(topBar.className).toContain('h-11')
 
     expect(dockview.className).toContain('flex-1')
     expect(dockview.className).toContain('min-h-0')
@@ -262,7 +262,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
 
   it('keeps the connection indicator in sync with connection changes', () => {
     renderWithProviders(<AppShell />)
-    const status = document.querySelector('.flex.h-7.min-w-0.shrink-0.items-center span[title]') as HTMLElement
+    const status = document.querySelector('[data-testid="studio-top-bar"] span[title]') as HTMLElement
     expect(status.title).toMatch(/已连接|Connected/)
     expect(status.firstElementChild?.className).toContain('bg-emerald-500')
 

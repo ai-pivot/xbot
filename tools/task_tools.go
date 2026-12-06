@@ -19,14 +19,14 @@ type TaskStatusTool struct{}
 func (t *TaskStatusTool) Name() string   { return "task_status" }
 func (t *TaskStatusTool) Required() bool { return false }
 func (t *TaskStatusTool) Description() string {
-	return `Check the status of background task(s). Shows task ID, command, status (running/done/error/killed), elapsed time, and a preview of the output.
+	return `Check the status of asynchronous task(s): Shell background tasks, background sub-agents, or structured user questions/cards (ask-..., card-...).
 
 task_id is an ARRAY of task ID strings — check multiple tasks in ONE call:
-  - Single task:  task_id: ["bg-abc123"]
-  - Multiple:     task_id: ["bg-abc123", "sub-def456"]
+  - Single task:  task_id: ["3f8f492a"] or ["ask-..."]
+  - Multiple:     task_id: ["3f8f492a", "sub-def456", "ask-..."]
   - Each ID's status is reported independently; unknown IDs are listed as errors without aborting the rest.
 
-If status is "running", KEEP WORKING — the result is injected automatically when the task finishes. Do not block on task_wait unless you have nothing else to do.
+If a task is still running / waiting_user, continue independent work (results arrive automatically as notifications) or call task_wait if your next step depends on it. Do not poll task_status in a loop.
 
 Parameters (JSON):
   - task_id: array of strings — the task ID(s) to check`
@@ -41,7 +41,7 @@ func (t *TaskStatusTool) Parameters() []llm.ToolParam {
 }
 
 func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, error) {
-	if toolCtx == nil || toolCtx.BgTaskManager == nil {
+	if toolCtx == nil {
 		return nil, fmt.Errorf("background tasks not supported")
 	}
 
@@ -63,12 +63,17 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 	// Single task — exact same output as before (backward compatible).
 	if len(taskIDs) == 1 {
 		id := taskIDs[0]
-		// Shell background task first, then background sub-agent task.
-		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
-			return NewResult(formatTask(task)), nil
+		if toolCtx.BgTaskManager != nil {
+			// Shell background task first, then background sub-agent task.
+			if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+				return NewResult(formatTask(task)), nil
+			}
+			if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+				return NewResult(formatSubAgentTask(subTask)), nil
+			}
 		}
-		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
-			return NewResult(formatSubAgentTask(subTask)), nil
+		if it, ok := GetInteractionTask(id); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
+			return NewResult(formatInteractionTask(it)), nil
 		}
 		return nil, fmt.Errorf("task %s not found", id)
 	}
@@ -78,15 +83,21 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Status of %d tasks:\n", len(taskIDs))
 	for _, id := range taskIDs {
-		if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
-			fmt.Fprintf(&sb, "\n%s\n", formatTask(task))
+		if toolCtx.BgTaskManager != nil {
+			if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+				fmt.Fprintf(&sb, "\n%s\n", formatTask(task))
+				continue
+			}
+			if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+				fmt.Fprintf(&sb, "\n%s\n", formatSubAgentTask(subTask))
+				continue
+			}
+		}
+		if it, ok := GetInteractionTask(id); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
+			fmt.Fprintf(&sb, "\n%s\n", formatInteractionTask(it))
 			continue
 		}
-		if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
-			fmt.Fprintf(&sb, "\n%s\n", formatSubAgentTask(subTask))
-			continue
-		}
-		fmt.Fprintf(&sb, "\nTask: %s\nStatus: not found (no background task or sub-agent with this ID)\n", id)
+		fmt.Fprintf(&sb, "\nTask: %s\nStatus: not found (no background task, sub-agent, or structured interaction with this ID)\n", id)
 	}
 	return NewResult(sb.String()), nil
 }
@@ -189,27 +200,29 @@ type TaskReadTool struct{}
 func (t *TaskReadTool) Name() string   { return "task_read" }
 func (t *TaskReadTool) Required() bool { return false }
 func (t *TaskReadTool) Description() string {
-	return `Read the full output of a background task, or the recent progress of a background sub-agent.
+	return `Read the full output of a background task, the recent progress of a background sub-agent, or the full state and user reply of a structured question/card.
 
   - Shell/background task ID (raw hex, e.g. "3f8f492a") → full output buffer.
   - Sub-agent ID (e.g. "sub-1eefac7a") → the same recent-progress dump as
     SubAgent(action="inspect"): status, task, last reply, recent iterations.
+  - Structured interaction ID (e.g. "ask-..." or "card-...") → card status,
+    original prompt/questions, and the user's structured answer/decision once resolved.
 
 Parameters (JSON):
-  - task_id: string, the task (or sub-agent) ID to read
+  - task_id: string, the task / sub-agent / structured question ID to read
   - tail: number (optional), last N output characters (Shell tasks) / number of
     recent iterations to show (sub-agents, default 5)`
 }
 
 func (t *TaskReadTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "task_id", Type: "string", Description: "The background task ID to read", Required: true},
+		{Name: "task_id", Type: "string", Description: "The background task, sub-agent, or structured interaction ID to read", Required: true},
 		{Name: "tail", Type: "number", Description: "Shell tasks: only return the last N characters of output (default: all). Sub-agents: how many recent iterations to show (default: 5).", Required: false},
 	}
 }
 
 func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, error) {
-	if toolCtx == nil || toolCtx.BgTaskManager == nil {
+	if toolCtx == nil {
 		return nil, fmt.Errorf("background tasks not supported")
 	}
 
@@ -221,15 +234,34 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 		return nil, err
 	}
 
-	task, err := toolCtx.BgTaskManager.Status(params.TaskID)
-	if err == nil && !canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
-		return nil, fmt.Errorf("task %s not found", params.TaskID)
-	}
-	if err != nil {
+	if toolCtx.BgTaskManager != nil {
+		task, serr := toolCtx.BgTaskManager.Status(params.TaskID)
+		if serr == nil && !canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+			return nil, fmt.Errorf("task %s not found", params.TaskID)
+		}
+		if serr == nil {
+			// CurrentOutput: locked read — the Adopt ticker and Start-path outputBuf
+			// mutate Output under t.mu; a plain field read races them.
+			output := task.CurrentOutput()
+			if params.Tail > 0 && len(output) > params.Tail {
+				output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
+			}
+
+			if output == "" {
+				return NewResult(fmt.Sprintf("Task %s has no output yet.", task.ID)), nil
+			}
+
+			body := fmt.Sprintf("[Task %s output (%s, %d bytes)]\n%s", task.ID, task.Status, len(output), output)
+			if task.Status == BgTaskRunning {
+				// 读取目标还在跑 —— 直接劝退轮询（读几次也是白读，结束会自动通知）。
+				body += fmt.Sprintf("\n⏳ Task is still running.\n%s", runningTaskGuidanceBody)
+			}
+			return NewResult(body), nil
+		}
 		// Sub-agent task: sub-agent runs have no streaming output buffer — their
 		// progress lives in the interactive session. Read it with EXACTLY the same
 		// logic as SubAgent(action="inspect") so both entry points agree.
-		if subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(params.TaskID); serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+		if subTask, subErr := toolCtx.BgTaskManager.SubAgentStatus(params.TaskID); subErr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 			tailCount := params.Tail
 			if tailCount <= 0 {
 				tailCount = 5
@@ -249,44 +281,62 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 				"Sub-agent task %s: no streaming output — sub-agent progress is read from its interactive session.\nUse task_status %q for status (role %q, status: %s), or SubAgent(action=\"inspect\", role=%q, instance=%q).",
 				params.TaskID, params.TaskID, subTask.Role, subTask.Status, subTask.Role, subTask.Instance)), nil
 		}
-		return nil, err
 	}
 
-	// CurrentOutput: locked read — the Adopt ticker and Start-path outputBuf
-	// mutate Output under t.mu; a plain field read races them.
-	output := task.CurrentOutput()
-	if params.Tail > 0 && len(output) > params.Tail {
-		output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
+	// Structured interaction task (ask_user / report card).
+	if it, ok := GetInteractionTask(params.TaskID); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
+		return NewResult(formatInteractionTask(it)), nil
 	}
 
-	if output == "" {
-		return NewResult(fmt.Sprintf("Task %s has no output yet.", task.ID)), nil
-	}
-
-	body := fmt.Sprintf("[Task %s output (%s, %d bytes)]\n%s", task.ID, task.Status, len(output), output)
-	if task.Status == BgTaskRunning {
-		// 读取目标还在跑 —— 直接劝退轮询（读几次也是白读，结束会自动通知）。
-		body += fmt.Sprintf("\n⏳ Task is still running.\n%s", runningTaskGuidanceBody)
-	}
-	return NewResult(body), nil
+	return nil, fmt.Errorf("task %s not found", params.TaskID)
 }
 
 // runningTaskGuidanceBody is the SINGLE anti-poll guidance attached whenever the
 // agent inspects something that is STILL RUNNING (task_status / task_read).
-//
-// Contract (user 2026-09-13): do NOT keep calling these tools to poll — completion
-// is delivered automatically as a notification, and the agent should spend the
-// time on other work instead of burning turns on status checks.
 const runningTaskGuidanceBody = "⛔ Do NOT keep calling task_status/task_read to poll it — each call is a wasted turn.\n" +
 	"✅ The result is delivered to you AUTOMATICALLY as a notification when it finishes.\n" +
-	"→ Go do other useful work NOW (continue another step / investigate something else); only come back when you genuinely need the result.\n" +
-	"(Non-blocking status check: task_status (task_id=[...]); avoid task_wait.)\n"
+	"→ Continue other useful work if you have any, or call task_wait (task_id=[...]) once if your next step depends on this result.\n" +
+	"(Non-blocking status check: task_status (task_id=[...]).)\n"
 
 // PollingHint 是给模型的"别轮询"提示 —— **单一实现**，由 task_status / task_read /
 // SubAgent(inspect) 的返回统一复用：后台任务与子代理完成时会**自动以通知送达**，
 // 反复调用这些工具只是白白消耗轮次（用户 2026-09-15 明确要求把这句话放进返回里）。
 const PollingHint = "\n💡 不要反复轮询本工具：后台任务/子代理完成时会**自动以通知送达**；" +
 	"请继续做其他有意义的事，只在真正需要时做一次性查询。\n"
+
+// formatInteractionTask formats a structured interaction task (ask_user / report)
+// for task_status, task_read, and task_wait output.
+func formatInteractionTask(it *InteractionTask) string {
+	if it == nil {
+		return "Interaction Task: not found\n"
+	}
+	elapsed := time.Since(it.StartedAt).Round(time.Second)
+	if it.FinishedAt != nil {
+		elapsed = it.FinishedAt.Sub(it.StartedAt).Round(time.Second)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Interaction Task: %s\n", it.ID)
+	if it.Kind != "" {
+		fmt.Fprintf(&sb, "Kind: %s\n", it.Kind)
+	}
+	if it.MessageID > 0 {
+		fmt.Fprintf(&sb, "Card ID: #%d\n", it.MessageID)
+	}
+	fmt.Fprintf(&sb, "Status: %s\n", it.Status)
+	fmt.Fprintf(&sb, "Elapsed: %s\n", elapsed)
+	if it.Prompt != "" {
+		fmt.Fprintf(&sb, "Prompt: %s\n", TruncateHeadPreview(it.Prompt, 600))
+	}
+	if it.Questions != "" {
+		fmt.Fprintf(&sb, "Questions:\n%s\n", it.Questions)
+	}
+	if it.Result != "" {
+		fmt.Fprintf(&sb, "\nReply:\n%s\n", it.Result)
+	} else if it.Status == InteractionTaskStatusWaiting {
+		fmt.Fprintf(&sb, "\n⏳ Waiting for user response.\n%s", runningTaskGuidanceBody)
+	}
+	return sb.String()
+}
 
 // formatTask formats a task for display.
 func formatTask(task *BackgroundTask) string {

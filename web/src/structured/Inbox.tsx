@@ -10,7 +10,7 @@
 import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { cn } from '@/lib/utils'
-import { StructuredCard, KIND_META, LongText, formatSender, messageSummary, type AnswerFn, type DecideFn } from './StructuredCards'
+import { StructuredCard, KIND_META, formatSender, messageSummary, type AnswerFn, type DecideFn } from './StructuredCards'
 import { useInboxBoard, type InboxScope } from './inboxStore'
 import { useSessionStore } from '@/hooks/useSessionStore'
 import type { InboxResolveAction, StructuredMessage } from './types'
@@ -62,10 +62,12 @@ export function Inbox({
   scope,
   onAnswer,
   onDecide,
+  onClose,
 }: {
   scope: InboxScope
   onAnswer: AnswerFn
   onDecide: DecideFn
+  onClose?: () => void
 }) {
   const { items, unanswered, loading, error, refresh, resolve, deleteMany, markAllRead } =
     useInboxBoard(scope)
@@ -244,6 +246,17 @@ export function Inbox({
             >
               刷新
             </button>
+            {onClose ? (
+              <button
+                type="button"
+                data-testid="inbox-drawer-close"
+                aria-label="关闭收件箱"
+                onClick={onClose}
+                className="ml-1 cursor-pointer rounded-md px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+              >
+                ✕
+              </button>
+            ) : null}
           </div>
         </div>
         <div className="flex items-center gap-2 font-mono text-[9.5px] text-text-muted">
@@ -323,61 +336,84 @@ export function Inbox({
                     )}
                   </button>
                   {expanded === m.message_id ? (
-                    <div className="mt-1.5 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {ACTIONS.map(({ action, label, keycap }) => (
-                          <button
-                            key={action}
-                            type="button"
-                            data-testid={`inbox-${action}`}
-                            disabled={busy === m.message_id}
-                            onClick={() => void act(m.message_id, action)}
-                            className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
-                          >
-                            <span>{label}</span>
-                            <kbd className="rounded bg-bg-tertiary px-1 font-mono text-[9px] text-text-muted">
-                              {keycap}
-                            </kbd>
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          data-testid="inbox-delete"
-                          disabled={busy === m.message_id || bulkBusy}
-                          onClick={() => void deleteOne(m.message_id)}
-                          className="rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                          title="删除这条（不可恢复）"
-                        >
-                          删除
-                        </button>
-                        {m.kind === 'ask_user' ? (
+                    <div className="mt-1.5 space-y-2">
+                      {(() => {
+                        const rawQs = (m.payload as { questions?: unknown } | undefined)?.questions
+                        const hasStructuredQuestions = m.kind === 'ask_user' && Array.isArray(rawQs) && rawQs.length > 0
+                        if (hasStructuredQuestions) {
+                          return (
+                            <>
+                              <StructuredCard message={m} onAnswer={onAnswer} onDecide={onDecide} />
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  data-testid="inbox-delete"
+                                  disabled={busy === m.message_id || bulkBusy}
+                                  onClick={() => void deleteOne(m.message_id)}
+                                  className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-destructive/80 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                                  title="删除这条（不可恢复）"
+                                >
+                                  删除此卡
+                                </button>
+                              </div>
+                            </>
+                          )
+                        }
+                        return (
                           <>
-                            <input
-                              data-testid="inbox-answer-input"
-                              value={draft[m.message_id] ?? ''}
-                              onChange={(e) =>
-                                setDraft((cur) => ({ ...cur, [m.message_id]: e.target.value }))
-                              }
-                              placeholder="回答内容"
-                              className="min-w-0 flex-1 rounded border border-border bg-bg-primary px-1.5 py-0.5 text-[11px] text-text-primary"
-                            />
-                            <button
-                              type="button"
-                              data-testid="inbox-answer"
-                              disabled={busy === m.message_id}
-                              onClick={() => void act(m.message_id, 'answer')}
-                              className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
-                            >
-                              回答
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {ACTIONS.map(({ action, label, keycap }) => (
+                                <button
+                                  key={action}
+                                  type="button"
+                                  data-testid={`inbox-${action}`}
+                                  disabled={busy === m.message_id}
+                                  onClick={() => void act(m.message_id, action)}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-text-secondary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
+                                >
+                                  <span>{label}</span>
+                                  <kbd className="rounded bg-bg-tertiary px-1 font-mono text-[9px] text-text-muted">
+                                    {keycap}
+                                  </kbd>
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                data-testid="inbox-delete"
+                                disabled={busy === m.message_id || bulkBusy}
+                                onClick={() => void deleteOne(m.message_id)}
+                                className="cursor-pointer rounded-md border border-destructive/30 px-2 py-0.5 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                                title="删除这条（不可恢复）"
+                              >
+                                删除
+                              </button>
+                              {m.kind === 'ask_user' ? (
+                                <>
+                                  <input
+                                    data-testid="inbox-answer-input"
+                                    value={draft[m.message_id] ?? ''}
+                                    onChange={(e) =>
+                                      setDraft((cur) => ({ ...cur, [m.message_id]: e.target.value }))
+                                    }
+                                    placeholder="回答内容"
+                                    className="min-w-0 flex-1 rounded-md border border-border bg-bg-primary px-2 py-0.5 text-[11px] text-text-primary"
+                                  />
+                                  <button
+                                    type="button"
+                                    data-testid="inbox-answer"
+                                    disabled={busy === m.message_id}
+                                    onClick={() => void act(m.message_id, 'answer')}
+                                    className="cursor-pointer rounded-md border border-border px-2 py-0.5 text-[11px] text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
+                                  >
+                                    回答
+                                  </button>
+                                </>
+                              ) : null}
+                            </div>
+                            <StructuredCard message={m} onAnswer={onAnswer} onDecide={onDecide} />
                           </>
-                        ) : null}
-                      </div>
-                      <StructuredCard message={m} onAnswer={onAnswer} onDecide={onDecide} />
-                      <details>
-                        <summary className="cursor-pointer text-[11px] text-text-muted">原文</summary>
-                        <LongText text={messageSummary(m)} />
-                      </details>
+                        )
+                      })()}
                     </div>
                   ) : null}
                 </li>

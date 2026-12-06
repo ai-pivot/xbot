@@ -30,17 +30,15 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
 import { useI18n } from '@/providers/i18n'
 import type { SessionCategory, SessionInfo, SessionSelector } from '@/types/shared'
 import type { ExportFormat } from '@/components/agent/api'
-import { SessionGroupHeaderButton, formatSessionGroupTitle } from './SessionGroup'
+import { SessionGroupHeaderButton } from './SessionGroup'
 import { SessionItem, SessionRowMenuItems } from './SessionItem'
 import { SessionEmptyState } from './SessionEmptyState'
 import {
   collapseKey,
   isSubAgentSession,
-  parseMonthBucketKey,
   sameSession,
   sessionKey,
   sortSessions,
@@ -80,6 +78,8 @@ interface SessionListProps {
 
 type DialogState = { id: string; channel: string; label: string } | null
 
+const PINNED_DEFAULT_VISIBLE = 5
+
 type FlatSessionRow =
   | {
       kind: 'header'
@@ -95,22 +95,14 @@ type FlatSessionRow =
       session: SessionInfo
       isSubAgent: boolean
       depth: number
+      inPinnedGroup?: boolean
     }
-
-function scrubberShortLabel(
-  groupKey: string,
-  t: (k: string, p?: Record<string, string | number>) => string,
-): string {
-  if (groupKey === 'live') return '●'
-  if (groupKey === 'pinned') return '★'
-  if (groupKey === 'today') return t('session.scrubberToday')
-  if (groupKey === 'yesterday') return '1d'
-  if (groupKey === 'last7d') return t('session.scrubber7d')
-  if (groupKey === 'last30d') return t('session.scrubber30d')
-  const month = parseMonthBucketKey(groupKey)
-  if (month) return `${month.month}月`
-  return '…'
-}
+  | {
+      kind: 'pinned-toggle'
+      key: string
+      hiddenCount: number
+      expanded: boolean
+    }
 
 export function SessionList({
   sessions,
@@ -154,6 +146,7 @@ export function SessionList({
   // Singleton ContextMenu state (1 Radix portal for the entire list).
   const [menuOpen, setMenuOpen] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [pinnedExpanded, setPinnedExpanded] = useState(false)
   const [contextTarget, setContextTarget] = useState<{ session: SessionInfo; isSubAgent: boolean } | null>(null)
 
   const renameInputRef = useRef<HTMLInputElement>(null)
@@ -248,9 +241,8 @@ export function SessionList({
   const unreadSet = useMemo(() => new Set(unreadIds), [unreadIds])
 
   // Build flat row stream for virtualizer + unified rendering.
-  const { flatRows, groupHeaderIndexByKey } = useMemo(() => {
+  const flatRows = useMemo(() => {
     const rows: FlatSessionRow[] = []
-    const headerIdx = new Map<string, number>()
 
     const pushDescendants = (parent: SessionInfo, depth: number, filterBySearch: boolean) => {
       const parentMatched = filterBySearch ? matchesQuery(parent) : true
@@ -284,7 +276,6 @@ export function SessionList({
       for (const g of mainGroups) {
         const ck = collapseKey(category, g.key)
         const open = !collapsedGroups.has(ck)
-        headerIdx.set(g.key, rows.length)
         rows.push({
           kind: 'header',
           key: `hdr:${ck}`,
@@ -294,21 +285,33 @@ export function SessionList({
           open,
         })
         if (open) {
-          for (const s of g.sessions) {
+          const isPinnedGroup = g.key === 'pinned'
+          const shouldCapPinned = isPinnedGroup && !pinnedExpanded && g.sessions.length > PINNED_DEFAULT_VISIBLE
+          const visibleList = shouldCapPinned ? g.sessions.slice(0, PINNED_DEFAULT_VISIBLE) : g.sessions
+          for (const s of visibleList) {
             rows.push({
               kind: 'item',
               key: `main:${g.key}:${sessionKey(s)}`,
               session: s,
               isSubAgent: false,
               depth: 0,
+              inPinnedGroup: isPinnedGroup,
             })
             pushDescendants(s, 1, false)
+          }
+          if (isPinnedGroup && g.sessions.length > PINNED_DEFAULT_VISIBLE) {
+            rows.push({
+              kind: 'pinned-toggle',
+              key: `pinned-toggle:${ck}`,
+              hiddenCount: g.sessions.length - PINNED_DEFAULT_VISIBLE,
+              expanded: pinnedExpanded,
+            })
           }
         }
       }
     }
-    return { flatRows: rows, groupHeaderIndexByKey: headerIdx }
-  }, [searching, searchResults, mainGroups, category, collapsedGroups, matchesQuery])
+    return rows
+  }, [searching, searchResults, mainGroups, category, collapsedGroups, matchesQuery, pinnedExpanded])
 
   const shouldVirtualize = viewportHeight > 0 && flatRows.length > 40 && !multiSelectMode
 
@@ -522,24 +525,6 @@ export function SessionList({
     }
   }
 
-  const jumpToGroup = useCallback(
-    (groupKey: string) => {
-      const ck = collapseKey(category, groupKey)
-      if (collapsedGroups.has(ck)) {
-        onToggleGroup(ck)
-      }
-      const idx = groupHeaderIndexByKey.get(groupKey)
-      if (shouldVirtualize && idx !== undefined) {
-        virtualizer.scrollToIndex(idx, { align: 'start' })
-        return
-      }
-      const root = scrollAreaRef.current
-      const el = root?.querySelector<HTMLElement>(`[data-group-header="${CSS.escape(groupKey)}"]`)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    },
-    [category, collapsedGroups, onToggleGroup, groupHeaderIndexByKey, shouldVirtualize, virtualizer],
-  )
-
   const renderFlatRow = (row: FlatSessionRow, virtualized: boolean) => {
     if (row.kind === 'header') {
       return (
@@ -551,6 +536,19 @@ export function SessionList({
           open={row.open}
           onToggle={() => onToggleGroup(row.ck)}
         />
+      )
+    }
+    if (row.kind === 'pinned-toggle') {
+      return (
+        <button
+          key={row.key}
+          type="button"
+          data-testid="pinned-expand-toggle"
+          onClick={() => setPinnedExpanded((v) => !v)}
+          className="flex w-full cursor-pointer items-center gap-1 rounded-lg px-5 py-1 text-left text-[11px] text-text-muted transition-colors hover:bg-bg-tertiary/50 hover:text-text-secondary"
+        >
+          <span>{row.expanded ? '收起置顶 ▴' : `展开其余 ${row.hiddenCount} 条置顶 ▾`}</span>
+        </button>
       )
     }
     const s = row.session
@@ -565,6 +563,7 @@ export function SessionList({
         active={sameSession(activeSession, s)}
         isSubAgent={row.isSubAgent}
         depth={row.depth}
+        hideStarIcon={Boolean(row.inPinnedGroup)}
         onSelect={(id) => onSelect(id, s.channel)}
         onToggleStar={row.isSubAgent ? () => undefined : onToggleStar}
         onRename={openRename}
@@ -585,13 +584,11 @@ export function SessionList({
     )
   }
 
-  const showScrubber = category === 'time' && !searching && !showEmpty && mainGroups.length >= 2
-
   const listBody = showEmpty ? (
     <SessionEmptyState emptyList={emptyList} searchQuery={search} />
   ) : shouldVirtualize ? (
     <div
-      className={cn('relative w-full overflow-hidden p-1', showScrubber && 'pr-3.5')}
+      className="relative w-full overflow-hidden p-1"
       style={{ height: `${virtualizer.getTotalSize()}px` }}
     >
       {virtualItems.map((vRow) => {
@@ -602,10 +599,9 @@ export function SessionList({
             key={row.key}
             data-index={vRow.index}
             ref={virtualizer.measureElement}
-            className="virt-row absolute top-0 left-1 pb-0.5"
+            className="virt-row absolute top-0 left-1 right-1 pb-0.5"
             style={{
               transform: `translateY(${vRow.start}px)`,
-              right: showScrubber ? '0.875rem' : '0.25rem',
             }}
           >
             {renderFlatRow(row, true)}
@@ -614,7 +610,7 @@ export function SessionList({
       })}
     </div>
   ) : (
-    <div className={cn('flex w-full min-w-0 flex-1 flex-col gap-0.5 overflow-hidden p-1', showScrubber && 'pr-3.5')}>
+    <div className="flex w-full min-w-0 flex-1 flex-col gap-0.5 overflow-hidden p-1">
       {flatRows.map((row) => renderFlatRow(row, false))}
       {hasMore && <div ref={sentinelRef} className="h-px" aria-hidden />}
     </div>
@@ -665,46 +661,6 @@ export function SessionList({
             </ContextMenuContent>
           )}
         </ContextMenu>
-      )}
-
-      {/* Right-edge Chrono Time Scrubber: slim non-overlapping micro-ticks at rest, blooms into frosted labels on hover */}
-      {showScrubber && (
-        <nav
-          aria-label="Timeline Scrubber"
-          data-testid="chrono-time-scrubber"
-          className="group/scrubber pointer-events-auto absolute top-2.5 right-0.5 z-20 flex flex-col items-end gap-1 rounded-xl px-0.5 py-1 transition-all duration-150 hover:border hover:border-border-strong/75 hover:bg-bg-elevated/95 hover:px-1.5 hover:py-1.5 hover:shadow-[var(--shadow-md)] hover:backdrop-blur-xl"
-        >
-          {mainGroups.slice(0, 8).map((g) => {
-            const fullTitle = formatSessionGroupTitle(g.key, 'time', t)
-            const tick = scrubberShortLabel(g.key, t)
-            const isLive = g.key === 'live'
-            const isPin = g.key === 'pinned'
-            return (
-              <button
-                key={g.key}
-                type="button"
-                title={`${fullTitle} (${g.sessions.length})`}
-                aria-label={fullTitle}
-                onClick={() => jumpToGroup(g.key)}
-                className={cn(
-                  'flex cursor-pointer items-center justify-end rounded-md transition-colors hover:bg-accent/15 hover:text-accent',
-                  isLive ? 'text-[var(--status-running)]' : isPin ? 'text-[#e6a700]' : 'text-text-muted',
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    'block h-[2px] w-1.5 rounded-full transition-opacity group-hover/scrubber:hidden',
-                    isLive ? 'bg-[var(--status-running)]' : isPin ? 'bg-[#e6a700]/80' : 'bg-text-muted/45',
-                  )}
-                />
-                <span className="hidden px-1 py-0.5 text-[9.5px] font-semibold leading-none tabular-nums group-hover/scrubber:inline">
-                  {tick}
-                </span>
-              </button>
-            )
-          })}
-        </nav>
       )}
 
       {/* Rename dialog */}

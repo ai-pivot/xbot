@@ -95,6 +95,8 @@ export interface PanelDefinition {
    * 例：core.sessions 把渠道下拉（ChannelPicker）放这里。ctx 与 render 相同。
    */
   headerExtra?: (ctx: PanelRenderContext) => ReactNode
+  /** When true, PanelChrome omits its boxed header bar (panel renders its own integrated header). */
+  framelessHeader?: boolean
   /**
    * v5 面板位置声明：registry 路按 view.container 语义写入（面板类容器 →
    * zone 'side'；bar 类容器 → 徽章 zone）。缺省视为 side——ctx.panels.register

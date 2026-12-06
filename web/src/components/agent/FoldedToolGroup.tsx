@@ -257,7 +257,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
       // 规范规定百分比 max-width 对 indefinite 包含块**按 none 处理** ⇒ `calc(50% - 8px)` 完全失效，
       // 只剩 15rem=240px 生效 ⇒ 手机 362px 行宽下 240×2+gap > 362 ⇒ **每个 pill 独占一行**
       // （2026-09-15 用户真机截图 + E2E 实测：4 个 pill 占 4 行）。上限见 wrapper（那里包含块=行宽，definite）。
-      className="tool-pill inline-flex h-[24px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1.5 pr-2.5 text-[11px] leading-[24px] font-medium shadow-[var(--shadow-sm)] transition-[transform,box-shadow,border-color,background-color] duration-150 hover:-translate-y-[0.5px] hover:shadow-[var(--shadow-md)]"
+      className="tool-pill inline-flex h-[24px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1.5 pr-2.5 text-[11px] leading-[24px] font-medium transition-[transform,border-color,background-color] duration-150 hover:-translate-y-[0.5px]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
       {/* 左 3px 色条：**每个** pill 都有（失败=红实条 / 终止=灰虚线 / 其余=分类色）——

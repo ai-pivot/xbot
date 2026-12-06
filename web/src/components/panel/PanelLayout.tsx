@@ -844,6 +844,7 @@ export function PanelDock(): ReactNode {
               pinned={PINNED_DEFAULTS[id] !== undefined}
               onToggleCollapse={() => dock.toggleCollapse(id)}
               emptyHint={def.emptyHint}
+              framelessHeader={def.framelessHeader}
               headerExtra={def.headerExtra ? def.headerExtra({ tabManager: dock.tabManager }) : undefined}
               onResizeHeightPointerDown={id === lastExpandedId ? undefined : dock.onHeightPointerDown(id)}
               style={{
