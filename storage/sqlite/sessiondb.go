@@ -172,6 +172,28 @@ func OpenSessionDB(path string) (*DB, error) {
 	return db, nil
 }
 
+// OpenExistingSessionDB opens an existing per-session SQLite file via the
+// process-wide refcounted pool (sharedConns) WITHOUT creating a new file when
+// absent. Returns (nil, nil) when the file does not exist on disk.
+// Callers MUST call Close() when done so unpooled idle session DBs release
+// their FD immediately while pooled active sessions simply decrement refs.
+func OpenExistingSessionDB(path string) (*DB, error) {
+	if path == "" || path == ":memory:" {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if info.Size() == 0 {
+		return nil, nil
+	}
+	return openSQLite(path, 1, 5*time.Minute)
+}
+
 // openSQLite 是 Open / OpenSessionDB 共用的连接建立逻辑（目录创建 + DSN pragma +
 // 连接池）。maxIdleConns / maxIdleTime 由调用方按访问模式调优（主库 4/0，会话库
 // 1/5min）。数据安全告警（0 字节 / 非 SQLite 头 / 同级备份）只在主库 Open 报——
@@ -401,8 +423,13 @@ func enablePersistWAL(conn *sql.DB) {
 	defer cancel()
 
 	// 先并发占满池子拿到**不同的**物理连接，逐一设置，最后统一归还。
-	held := make([]*sql.Conn, 0, 4)
-	for i := 0; i < 4; i++ {
+	// 注意：:memory: 连接池 MaxOpenConns=1，若强行取 4 条会在第 2 条白等 5s 超时。
+	target := 4
+	if maxOpen := conn.Stats().MaxOpenConnections; maxOpen > 0 && maxOpen < target {
+		target = maxOpen
+	}
+	held := make([]*sql.Conn, 0, target)
+	for i := 0; i < target; i++ {
 		c, err := conn.Conn(ctx)
 		if err != nil {
 			break

@@ -26,6 +26,7 @@ type backend struct {
 	activity ActivityStore
 	runners  RunnerStore
 	mailbox  MailboxStore
+	catalog  SessionCatalogStore
 }
 
 // NewStorage creates a Storage backed by PostgreSQL.
@@ -62,6 +63,7 @@ func NewStorageWithPool(pool *pgxpool.Pool) (Storage, error) {
 	pg.activity = newActivityStore(pool)
 	pg.runners = newRunnerStore(pool)
 	pg.mailbox = newMailboxStore(pool)
+	pg.catalog = newSessionCatalogStore(pool)
 	pg.session = newSessionStore(pool) // shared pool, tenant_id-filtered
 	return pg, nil
 }
@@ -80,6 +82,7 @@ func (s *backend) Groups() GroupStore                       { return s.groups }
 func (s *backend) Activity() ActivityStore                  { return s.activity }
 func (s *backend) Runners() RunnerStore                     { return s.runners }
 func (s *backend) Mailbox() MailboxStore                    { return s.mailbox }
+func (s *backend) SessionCatalog() SessionCatalogStore      { return s.catalog }
 func (s *backend) Close() error                             { s.pool.Close(); return nil }
 
 // CopySessionFrom copies a session's conversation into another session.

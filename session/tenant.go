@@ -36,7 +36,8 @@ type TenantSession struct {
 	// tenantStore is the backend-agnostic tenant registry accessor (tenants
 	// table: CWD / preview / migration metadata). Lives in the main DB (SQLite)
 	// or the shared PG database.
-	tenantStore storage.TenantStore
+	tenantStore  storage.TenantStore
+	catalogStore storage.SessionCatalogStore
 	// memorySvc is the SQLite-only memory service for consolidation state
 	// (LastConsolidated / tenant_state). nil on the PG backend, which forces the
 	// flat memory provider (the letta/xbot providers are SQLite-only).
@@ -313,11 +314,16 @@ func (s *TenantSession) updatePreviewForMessage(msg llm.ChatMessage) {
 	if msg.Role != "user" && msg.Role != "assistant" {
 		return
 	}
-	if msg.DisplayOnly {
+	if msg.DisplayOnly || msg.Internal {
 		return
 	}
 	if err := s.tenantStore.SetTenantPreview(s.tenantID, msg.Content); err != nil {
 		log.WithError(err).WithField("tenant_id", s.tenantID).Warn("update tenants.preview failed (display-only redundancy)")
+	}
+	if s.catalogStore != nil {
+		if err := s.catalogStore.RecordMessage(s.tenantID, msg.Role, msg.Content, time.Now()); err != nil {
+			log.WithError(err).WithField("tenant_id", s.tenantID).Warn("update session_catalog failed")
+		}
 	}
 }
 

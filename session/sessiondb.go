@@ -31,6 +31,7 @@ package session
 // （侧栏）读这一列。
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -228,6 +229,98 @@ func (m *MultiTenantSession) sessionDBAsSessionStore(tenantID int64) (storage.Se
 		return nil, err
 	}
 	return sqlite.NewSessionService(db), nil
+}
+
+// withReadOnlySessionStore executes fn against tenantID's session message store
+// without materializing empty SQLite files or retaining idle handles in sessionDBs.
+func (m *MultiTenantSession) withReadOnlySessionStore(tenantID int64, fn func(storage.SessionStore) error) error {
+	if m == nil || m.store == nil || tenantID <= 0 {
+		return nil
+	}
+	if m.db == nil {
+		svc, err := m.store.Session(tenantID)
+		if err != nil {
+			return err
+		}
+		return fn(svc)
+	}
+
+	m.sessionDBMu.Lock()
+	if entry, ok := m.sessionDBs[tenantID]; ok && entry.db != nil {
+		entry.lastAccess = time.Now()
+		pooledDB := entry.db
+		m.sessionDBMu.Unlock()
+		return fn(sqlite.NewSessionService(pooledDB))
+	}
+	m.sessionDBMu.Unlock()
+
+	if m.isTenantDestroyed(tenantID) || m.tenantSvc == nil {
+		return nil
+	}
+	info, err := m.tenantSvc.GetTenantDBInfo(tenantID)
+	if err != nil {
+		return nil
+	}
+	dbPath := info.DBPath
+	if dbPath == "" {
+		if ch, cid, infoErr := m.tenantSvc.GetTenantInfo(tenantID); infoErr == nil && ch != "" && cid != "" {
+			dbPath = sqlite.SessionDBRelPath(ch, cid)
+		}
+	}
+	if dbPath != "" {
+		sdb, openErr := sqlite.OpenExistingSessionDB(filepath.Join(m.sessionDBDir, dbPath))
+		if openErr != nil {
+			return openErr
+		}
+		if sdb != nil {
+			defer func() { _ = sdb.Close() }()
+			return fn(sqlite.NewSessionService(sdb))
+		}
+	}
+	if !info.Migrated && m.sessionSvc != nil {
+		return fn(m.sessionSvc)
+	}
+	return nil
+}
+
+// SearchSessionMessagesReadOnly runs a read-only message search inside one tenant's
+// session database without polluting the active session DB pool.
+func (m *MultiTenantSession) SearchSessionMessagesReadOnly(
+	ctx context.Context,
+	tenantID int64,
+	query string,
+	limit int,
+) ([]storage.SessionMessageMatch, error) {
+	var out []storage.SessionMessageMatch
+	err := m.withReadOnlySessionStore(tenantID, func(ss storage.SessionStore) error {
+		matches, sErr := ss.SearchMessages(ctx, tenantID, query, limit)
+		if sErr != nil {
+			return sErr
+		}
+		out = matches
+		return nil
+	})
+	return out, err
+}
+
+// PeekSessionTurnReadOnly returns a compact read-only conversation excerpt around
+// turnID (or latest messages when turnID == 0) without opening a persistent session.
+func (m *MultiTenantSession) PeekSessionTurnReadOnly(
+	ctx context.Context,
+	tenantID int64,
+	turnID uint64,
+	radius int,
+) ([]storage.SessionPeekMessage, error) {
+	var out []storage.SessionPeekMessage
+	err := m.withReadOnlySessionStore(tenantID, func(ss storage.SessionStore) error {
+		msgs, pErr := ss.PeekMessagesAroundTurn(ctx, tenantID, turnID, radius)
+		if pErr != nil {
+			return pErr
+		}
+		out = msgs
+		return nil
+	})
+	return out, err
 }
 
 // SessionServiceForSQLite 返回绑定 tenantID 会话库的具体 *sqlite.SessionService。

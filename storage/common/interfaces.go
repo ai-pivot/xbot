@@ -44,6 +44,8 @@ type Storage interface {
 	Runners() RunnerStore
 	// Mailbox is the durable priority mailbox for inter-agent & structured deliveries.
 	Mailbox() MailboxStore
+	// SessionCatalog is the lightweight cross-session catalog & FTS recall index.
+	SessionCatalog() SessionCatalogStore
 	// CopySessionFrom copies srcTenantID's conversation history (session_messages
 	// + iteration_history) into dstTenantID, returning the message count. This
 	// exists for session fork, which is a data copy — not an application-level
@@ -169,6 +171,10 @@ type SessionStore interface {
 	// Session DB lifecycle (v71)
 	HasLegacyRows(tenantID int64) (bool, error)
 	LatestPreview(tenantID int64) (string, error)
+
+	// Read-only full-history search & turn peek (Session Time Machine).
+	SearchMessages(ctx context.Context, tenantID int64, query string, limit int) ([]SessionMessageMatch, error)
+	PeekMessagesAroundTurn(ctx context.Context, tenantID int64, turnID uint64, radius int) ([]SessionPeekMessage, error)
 }
 
 // TenantStore manages the tenant registry: tenants, user_chats, pending_resumes,

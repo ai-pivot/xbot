@@ -299,6 +299,21 @@ type WebCallbacks struct {
 	// new chatID. The new session inherits the source's active message history
 	// (post-Replay state) + iteration_history, and can continue independently.
 	ChatFork func(senderID, sourceChannel, sourceChatID, label string) (newChatID string, err error)
+	// SessionsCatalogList returns keyset-paginated sessions from session_catalog
+	// with live/pinned headers, scoped SubAgent children, and project counters.
+	SessionsCatalogList func(senderID string, current SessionSelector, req SessionsListRequest) (SessionsListResponse, error)
+	// SessionsCatalogSearch executes Layer 1 FTS5 catalog search and optional
+	// Layer 2 bounded message-body recall across per-session databases.
+	SessionsCatalogSearch func(ctx context.Context, senderID string, req SessionsSearchRequest) (SessionsSearchResponse, error)
+	// SessionCatalogPeek reads a bounded chronological turn window for read-only
+	// preview without mutating session activity timestamps or materializing new tenants.
+	SessionCatalogPeek func(ctx context.Context, senderID string, req SessionPeekRequest) (SessionPeekResponse, error)
+	// ChatSetPinned toggles pinned status for a session.
+	ChatSetPinned func(senderID, channel, chatID string, pinned bool) error
+	// ChatSetArchived archives or unarchives a single session.
+	ChatSetArchived func(senderID, channel, chatID string, archived bool) error
+	// SessionsArchiveBatch archives or unarchives sessions by idle threshold or explicit list.
+	SessionsArchiveBatch func(senderID string, req SessionsArchiveBatchRequest) (int64, error)
 	// LocalSessionExists reports whether a local session exists outside the database.
 	LocalSessionExists func(channel, chatID string) bool
 	// SessionExists reports whether (channel, chatID) is a KNOWN session — an
@@ -452,12 +467,19 @@ type UserChatWithPreview struct {
 	ChatID        string `json:"chat_id"`
 	Channel       string `json:"channel,omitempty"` // channel name (e.g. "web", "cli", "feishu")
 	Label         string `json:"label"`
+	FirstPrompt   string `json:"first_prompt,omitempty"`
 	WorkDir       string `json:"work_dir,omitempty"`
+	Model         string `json:"model,omitempty"`
 	LastActive    string `json:"last_active"` // RFC3339
+	LastActiveNs  int64  `json:"last_active_ns,omitempty"`
 	Preview       string `json:"preview"`
 	IsCurrent     bool   `json:"is_current"`
 	CreatedAt     string `json:"created_at,omitempty"` // RFC3339
+	CreatedAtNs   int64  `json:"created_at_ns,omitempty"`
 	SortOrder     int    `json:"sort_order,omitempty"`
+	Pinned        bool   `json:"pinned,omitempty"`
+	ArchivedAt    int64  `json:"archived_at,omitempty"`
+	MessageCount  int    `json:"message_count,omitempty"`
 	Type          string `json:"type,omitempty"` // "agent" for historical SubAgent tenant rows
 	FullKey       string `json:"full_key,omitempty"`
 	Role          string `json:"role,omitempty"`
@@ -472,6 +494,102 @@ type UserChatWithPreview struct {
 	Status    string                `json:"status,omitempty"`
 	Synthetic bool                  `json:"synthetic,omitempty"`
 	Children  []UserChatWithPreview `json:"children,omitempty"`
+}
+
+// SessionsListCursor is the composite keyset pagination cursor for /api/sessions/list.
+type SessionsListCursor struct {
+	LastActiveNs int64  `json:"last_active_ns"`
+	ChatID       string `json:"chat_id"`
+	Channel      string `json:"channel,omitempty"`
+}
+
+// SessionsListRequest specifies filters and keyset cursor for POST /api/sessions/list.
+type SessionsListRequest struct {
+	Cursor   *SessionsListCursor `json:"cursor,omitempty"`
+	Limit    int                 `json:"limit,omitempty"`
+	Channel  string              `json:"channel,omitempty"`
+	WorkDir  string              `json:"work_dir,omitempty"`
+	Archived string              `json:"archived,omitempty"` // "exclude" (default) | "only" | "all"
+}
+
+// SessionProjectStat reports unarchived session count for a workspace directory.
+type SessionProjectStat struct {
+	WorkDir string `json:"work_dir"`
+	Count   int    `json:"count"`
+}
+
+// SessionsListResponse is the payload returned by POST /api/sessions/list.
+type SessionsListResponse struct {
+	ActiveLive      []SessionTreeNode     `json:"active_live,omitempty"`
+	Pinned          []SessionTreeNode     `json:"pinned,omitempty"`
+	Sessions        []SessionTreeNode     `json:"sessions"`
+	OrphanSubAgents []UserChatWithPreview `json:"orphan_subagents,omitempty"`
+	HasMore         bool                  `json:"has_more"`
+	NextCursor      *SessionsListCursor   `json:"next_cursor,omitempty"`
+	ArchivedCount   int                   `json:"archived_count"`
+	Projects        []SessionProjectStat  `json:"projects,omitempty"`
+}
+
+// SessionsSearchRequest specifies full-history recall parameters for POST /api/sessions/search.
+type SessionsSearchRequest struct {
+	Query           string `json:"query"`
+	Channel         string `json:"channel,omitempty"`
+	WorkDir         string `json:"work_dir,omitempty"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
+	ArchivedOnly    bool   `json:"archived_only,omitempty"`
+	SinceDays       int    `json:"since_days,omitempty"`
+	Deep            bool   `json:"deep,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+}
+
+// SessionSearchHit represents a single matched session (and optional turn anchor) from /api/sessions/search.
+type SessionSearchHit struct {
+	Session   UserChatWithPreview `json:"session"`
+	MatchedIn string              `json:"matched_in"` // "label" | "first_prompt" | "preview" | "work_dir" | "message"
+	Snippet   string              `json:"snippet,omitempty"`
+	TurnID    uint64              `json:"turn_id,omitempty"`
+	MessageID int64               `json:"message_id,omitempty"`
+	Score     float64             `json:"score,omitempty"`
+}
+
+// SessionsSearchResponse is the payload returned by POST /api/sessions/search.
+type SessionsSearchResponse struct {
+	Hits        []SessionSearchHit `json:"hits"`
+	DeepScanned int                `json:"deep_scanned,omitempty"`
+}
+
+// SessionPeekRequest asks for read-only conversation excerpts around a turn.
+type SessionPeekRequest struct {
+	Channel string `json:"channel,omitempty"`
+	ChatID  string `json:"chat_id"`
+	TurnID  uint64 `json:"turn_id,omitempty"`
+	Radius  int    `json:"radius,omitempty"`
+}
+
+// SessionPeekMessage is a lightweight message excerpt for SessionTimeMachine preview.
+type SessionPeekMessage struct {
+	ID        int64  `json:"id"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	TurnID    uint64 `json:"turn_id,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Matched   bool   `json:"matched,omitempty"`
+}
+
+// SessionPeekResponse is returned by POST /api/sessions/peek.
+type SessionPeekResponse struct {
+	Session  UserChatWithPreview  `json:"session"`
+	Messages []SessionPeekMessage `json:"messages"`
+	TurnID   uint64               `json:"turn_id,omitempty"`
+}
+
+// SessionsArchiveBatchRequest specifies batch archive/unarchive criteria.
+type SessionsArchiveBatchRequest struct {
+	IdleDays  int               `json:"idle_days,omitempty"`
+	Channel   string            `json:"channel,omitempty"`
+	WorkDir   string            `json:"work_dir,omitempty"`
+	Unarchive bool              `json:"unarchive,omitempty"`
+	Chats     []SessionSelector `json:"chats,omitempty"`
 }
 
 // SessionTreeNode is a Web-only sidebar row. Children are SubAgent rows
@@ -1229,7 +1347,13 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/chats/{chatID}/switch", wc.authenticatedPOST(wc.handleChatSwitchPOST))
 	mux.HandleFunc("/api/chats/{chatID}/rename", wc.authenticatedPOST(wc.handleChatRename))
 	mux.HandleFunc("/api/chats/{chatID}/delete", wc.authenticatedPOST(wc.handleChatDeletePOST))
+	mux.HandleFunc("/api/chats/{chatID}/pin", wc.authenticatedPOST(wc.handleChatPinPOST))
+	mux.HandleFunc("/api/chats/{chatID}/archive", wc.authenticatedPOST(wc.handleChatArchivePOST))
 	mux.HandleFunc("/api/session-tree", wc.authenticatedPOST(wc.handleSessionTreePOST))
+	mux.HandleFunc("/api/sessions/list", wc.authenticatedPOST(wc.handleSessionsListPOST))
+	mux.HandleFunc("/api/sessions/search", wc.authenticatedPOST(wc.handleSessionsSearchPOST))
+	mux.HandleFunc("/api/sessions/peek", wc.authenticatedPOST(wc.handleSessionPeekPOST))
+	mux.HandleFunc("/api/sessions/archive-batch", wc.authenticatedPOST(wc.handleSessionsArchiveBatchPOST))
 
 	// Agent 通信指挥室（群组可视化）：真实 REST + group.message 事件。
 	wc.registerGroupRoutes(mux)

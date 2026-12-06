@@ -1170,8 +1170,26 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 			_ = tenantStore.DeleteChat("web", senderID, newChatID)
 			return "", fmt.Errorf("fork failed: %w", err)
 		}
+		if cat := store.SessionCatalog(); cat != nil {
+			if srcEntry, srcErr := cat.Get(sourceChannel, sourceChatID); srcErr == nil && srcEntry != nil {
+				nowNs := time.Now().UnixNano()
+				_ = cat.Upsert(common.SessionCatalogEntry{
+					Channel:      "web",
+					ChatID:       newChatID,
+					SenderID:     senderID,
+					Label:        label,
+					FirstPrompt:  srcEntry.FirstPrompt,
+					LastPreview:  srcEntry.LastPreview,
+					WorkDir:      srcEntry.WorkDir,
+					MessageCount: srcEntry.MessageCount,
+					CreatedAtNs:  nowNs,
+					LastActiveNs: nowNs,
+				})
+			}
+		}
 		return newChatID, nil
 	}
+	wireSessionCatalogCallbacks(&callbacks, store, webSQL, ag)
 	callbacks.LocalSessionExists = func(channel, chatID string) bool {
 		return channel == "cli" && cli.StoredSessionExists(chatID)
 	}
@@ -1471,7 +1489,7 @@ func applyWebRunningStatusesFast(ag *agent.Agent, rows []web.UserChatWithPreview
 			chatID = row.FullKey
 		}
 		if ch != "agent" && row.Type != "agent" {
-			row.WorkDir = webSessionCWD(ag, ch, chatID)
+			row.WorkDir = webSessionCWDWithPersisted(ag, ch, chatID, row.WorkDir)
 		}
 		key := sessionaddr.Key(ch, chatID)
 		if ch == "agent" || row.Type == "agent" {
@@ -1500,6 +1518,10 @@ func applyWebRunningStatusesFast(ag *agent.Agent, rows []web.UserChatWithPreview
 }
 
 func webSessionCWD(ag *agent.Agent, channelName, chatID string) string {
+	return webSessionCWDWithPersisted(ag, channelName, chatID, "")
+}
+
+func webSessionCWDWithPersisted(ag *agent.Agent, channelName, chatID, persistedDir string) string {
 	// CWD is restored from the DB (tenants.cwd) when the session is created
 	// (GetOrCreateSession → loadPersistedCWD reads the DB). Read it from the
 	// session directly — no file access (session_cwd files are retired).
@@ -1508,6 +1530,9 @@ func webSessionCWD(ag *agent.Agent, channelName, chatID string) string {
 		if sess, ok := ag.MultiSession().GetSession(channelName, chatID); ok && sess != nil {
 			dir = sess.GetCurrentDir()
 		}
+	}
+	if dir == "" && persistedDir != "" {
+		dir = persistedDir
 	}
 	if dir == "" && channelName == "cli" {
 		if workDir, _ := parseCLIChatID(chatID); workDir != "" {

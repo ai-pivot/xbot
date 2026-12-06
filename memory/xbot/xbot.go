@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"xbot/internal/ftsutil"
 	"xbot/llm"
 	log "xbot/logger"
 	"xbot/memory"
@@ -405,162 +406,29 @@ func truncateRunes(s string, max int) string {
 // vs 索引 "frps"）零化整个结果集（用户报告："2008 机器 IP 地址 frpc 转发"
 // 搜不出含 "2008" 的记忆）。
 func fts5SafeQuery(raw string) string {
-	// Space-separate CJK runs so Chinese substrings become matchable tokens.
-	raw = cjkSpaceRuns(raw)
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return `""` // match nothing safely
-	}
-	// Cap the number of tokens: an extremely long user message (pasted code,
-	// log dump, document) could produce hundreds of AND terms — the MATCH
-	// expression would exceed SQLite limits or degrade to meaningless AND of
-	// every char. Keep the most distinctive tokens: skip common stopwords and
-	// cap at maxQueryTokens. This keeps recall relevant and the query bounded.
-	const maxQueryTokens = 24
-	var quoted []string
-	kept := 0
-	for _, f := range fields {
-		if kept >= maxQueryTokens {
-			break
-		}
-		if isStopToken(f) {
-			continue
-		}
-		// FTS5 string literal: double the double-quote to escape it.
-		f = strings.ReplaceAll(f, `"`, `""`)
-		quoted = append(quoted, `"`+f+`"`)
-		kept++
-	}
-	if len(quoted) == 0 {
-		// All tokens were stopwords — fall back to the first raw token so the
-		// query still has SOME anchor instead of matching nothing.
-		f := strings.ReplaceAll(fields[0], `"`, `""`)
-		return `"` + f + `"`
-	}
-	return strings.Join(quoted, " AND ")
+	return ftsutil.SafeAndQuery(raw)
 }
 
 // fts5OrQuery builds an FTS5 MATCH expression with OR semantics for SEARCH
-// (recall): any token hit recalls the row, bm25() ranks it. Multi-term BM25
-// search must not AND-combine tokens — one absent word (query "frpc" vs
-// indexed "frps") zeroes out the whole result set even when a high-IDF term
-// ("2008") matches exactly (user report). AND stays reserved for dedup
-// similarity (fts5SafeQuery) where strict full-token overlap is the point.
+// (recall): any token hit recalls the row, bm25() ranks it.
 func fts5OrQuery(raw string) string {
-	return strings.Join(fts5Tokens(raw), " OR ")
+	return ftsutil.OrQuery(raw)
 }
 
-// fts5Tokens applies the same sanitization pipeline as fts5SafeQuery (CJK
-// spacing, quoting/escaping, stopword filter, token cap) and returns the
-// quoted literal tokens; the caller picks the joiner.
-func fts5Tokens(raw string) []string {
-	raw = cjkSpaceRuns(raw)
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return []string{`""`}
-	}
-	const maxQueryTokens = 24
-	var quoted []string
-	kept := 0
-	for _, f := range fields {
-		if kept >= maxQueryTokens {
-			break
-		}
-		if isStopToken(f) {
-			continue
-		}
-		f = strings.ReplaceAll(f, `"`, `""`)
-		quoted = append(quoted, `"`+f+`"`)
-		kept++
-	}
-	if len(quoted) == 0 {
-		f := strings.ReplaceAll(fields[0], `"`, `""`)
-		return []string{`"` + f + `"`}
-	}
-	return quoted
-}
-
-// isStopToken reports whether a token is a common noise word that adds no
-// retrieval value. Chinese is space-separated into SINGLE chars by
-// cjkSpaceRuns, so a Chinese char like 会 is ambiguous (开会 vs 我会) — only
-// pure particles (的/了/吗/呢/吧/啊) are dropped. English multi-char
-// stopwords (the/a/is/to) are filtered normally. Skipping noise keeps long
-// queries bounded and relevant.
-func isStopToken(tok string) bool {
-	// Pure Chinese particles — safe to drop even as single chars.
-	switch tok {
-	case "的", "了", "吗", "呢", "吧", "啊", "么", "着", "过":
-		return true
-	}
-	// Any remaining CJK char is a real token (never a stopword).
-	for _, r := range tok {
-		if isCJKRune(r) {
-			return false
-		}
-	}
-	// ASCII multi-char stopwords.
-	switch tok {
-	case "the", "a", "an", "is", "are", "was", "were", "be", "been", "to", "of",
-		"in", "on", "at", "for", "with", "and", "or", "but", "this", "that",
-		"it", "you", "i", "we", "they", "he", "she", "can", "could", "would",
-		"should", "do", "does", "did", "have", "has", "had", "not", "no", "yes":
-		return true
-	}
-	return false
-}
-
-// cjkSpaceRuns inserts a space between adjacent CJK characters so the FTS5
-// unicode61 tokenizer treats each CJK char as an individual token. It also
-// inserts a space at CJK↔ASCII boundaries ("GLM模型" → "GLM 模 型") so an
-// ASCII word and a following CJK char do not fuse into one token. Non-CJK
-// characters (ASCII, digits, punctuation) keep their natural word boundaries.
 func cjkSpaceRuns(s string) string {
-	var sb strings.Builder
-	prevIsCJK := false
-	prevIsASCIIWord := false
-	for _, r := range s {
-		isCJK := isCJKRune(r)
-		isASCIIWord := isASCIIWordRune(r)
-		// Space between two CJK chars.
-		if isCJK && prevIsCJK {
-			sb.WriteByte(' ')
-		}
-		// Space at CJK↔ASCII-word boundary so tokens don't fuse.
-		if (isCJK && prevIsASCIIWord) || (isASCIIWord && prevIsCJK) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteRune(r)
-		prevIsCJK = isCJK
-		prevIsASCIIWord = isASCIIWord
-	}
-	return sb.String()
+	return ftsutil.SpaceCJKRuns(s)
 }
 
-// isASCIIWordRune reports whether r is an ASCII letter or digit (part of a
-// natural English/numeric word token).
+func isStopToken(s string) bool {
+	return ftsutil.IsStopToken(s)
+}
+
 func isASCIIWordRune(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+	return ftsutil.IsASCIIWordRune(r)
 }
 
-// isCJKRune reports whether r is a CJK ideograph (Han) — the primary script
-// used in Chinese. Covers CJK Unified Ideographs, Ext A, Compatibility,
-// and CJK Extension B/C/D planes.
 func isCJKRune(r rune) bool {
-	switch {
-	case r >= 0x4E00 && r <= 0x9FFF: // CJK Unified Ideographs
-		return true
-	case r >= 0x3400 && r <= 0x4DBF: // CJK Extension A
-		return true
-	case r >= 0xF900 && r <= 0xFAFF: // CJK Compatibility Ideographs
-		return true
-	case r >= 0x20000 && r <= 0x2A6DF: // CJK Extension B
-		return true
-	case r >= 0x2A700 && r <= 0x2B73F: // CJK Extension C
-		return true
-	case r >= 0x2B740 && r <= 0x2B81F: // CJK Extension D
-		return true
-	}
-	return false
+	return ftsutil.IsCJKRune(r)
 }
 
 // Memorize processes conversation messages and stores memories.

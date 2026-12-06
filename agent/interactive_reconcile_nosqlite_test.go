@@ -53,6 +53,7 @@ type fakeStorage struct {
 
 func (f *fakeStorage) InteractiveAgents() storage.InteractiveAgentStore { return f.agents }
 func (f *fakeStorage) Mailbox() storage.MailboxStore                    { return nil }
+func (f *fakeStorage) SessionCatalog() storage.SessionCatalogStore      { return nil }
 
 // TestReconcileInteractiveAgentsOnStartup_NoSQLiteHandle is the regression test
 // for the CLI panic: on a PG deployment there is no SQLite handle, and the old

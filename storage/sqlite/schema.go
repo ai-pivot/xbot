@@ -163,7 +163,7 @@ END;
 CREATE TABLE schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT INTO schema_version (version) VALUES (81);
+INSERT INTO schema_version (version) VALUES (82);
 
 -- Token usage statistics (v19 cumulative + v25 daily). Fresh databases skip
 -- historical migrations, so both tables must be part of this schema snapshot.
@@ -501,6 +501,9 @@ CREATE INDEX IF NOT EXISTS idx_activity_kind   ON activity_index(kind, created_a
 	// 否则 OAuth 登录路径会撞 no such table。既有库缺表由 ensureStartupSchema 补。
 	if _, err := db.Conn().Exec(oauthTokensSchema); err != nil {
 		return fmt.Errorf("create oauth schema: %w", err)
+	}
+	if _, err := db.Conn().Exec(sessionCatalogTableDDL + sessionCatalogIndexesDDL); err != nil {
+		return fmt.Errorf("create session_catalog schema: %w", err)
 	}
 	log.WithField("version", schemaVersion).Info("Database schema initialized")
 	return nil

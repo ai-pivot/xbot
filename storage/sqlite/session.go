@@ -1,15 +1,19 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"xbot/internal/ftsutil"
 	"xbot/llm"
 	log "xbot/logger"
+	"xbot/storage/common"
 )
 
 // SessionService handles session message operations
@@ -566,6 +570,180 @@ func (s *SessionService) LatestPreview(tenantID int64) (string, error) {
 		return preview.String, nil
 	}
 	return "", nil
+}
+
+// SearchMessages performs a bounded read-only scan over visible user/assistant
+// messages in this session database for Layer 2 deep recall.
+func (s *SessionService) SearchMessages(ctx context.Context, tenantID int64, query string, limit int) ([]SessionMessageMatch, error) {
+	raw := strings.TrimSpace(query)
+	if raw == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 3
+	}
+	conn, err := s.conn()
+	if err != nil {
+		return nil, err
+	}
+
+	tokens := ftsutil.RawTokens(raw)
+	if len(tokens) > 8 {
+		tokens = tokens[:8]
+	}
+
+	var where strings.Builder
+	args := []any{tenantID}
+	where.WriteString(`
+		tenant_id = ?
+		AND role IN ('user', 'assistant')
+		AND COALESCE(display_only, 0) = 0
+		AND COALESCE(internal_only, 0) = 0
+		AND COALESCE(record_type, 'message') = 'message'
+		AND TRIM(content) != ''
+	`)
+	if len(tokens) == 0 {
+		where.WriteString(` AND LOWER(content) LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeSQLiteLike(strings.ToLower(raw))+"%")
+	} else {
+		for _, tok := range tokens {
+			where.WriteString(` AND LOWER(content) LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeSQLiteLike(strings.ToLower(tok))+"%")
+		}
+	}
+	args = append(args, limit)
+
+	rows, err := conn.QueryContext(ctx, `
+		SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+		  FROM session_messages
+		 WHERE `+where.String()+`
+		 ORDER BY id DESC
+		 LIMIT ?
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search session messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var matches []SessionMessageMatch
+	for rows.Next() {
+		var m SessionMessageMatch
+		var content string
+		if scanErr := rows.Scan(&m.MessageID, &m.TurnID, &m.Role, &content, &m.CreatedAt); scanErr != nil {
+			continue
+		}
+		m.Snippet = common.ExtractMatchSnippet(content, raw, tokens, common.SessionCatalogSnippetMaxRunes)
+		matches = append(matches, m)
+	}
+	return matches, rows.Err()
+}
+
+// PeekMessagesAroundTurn returns a compact chronological window of user/assistant
+// messages centered around turnID (or the latest messages when turnID == 0).
+func (s *SessionService) PeekMessagesAroundTurn(ctx context.Context, tenantID int64, turnID uint64, radius int) ([]SessionPeekMessage, error) {
+	conn, err := s.conn()
+	if err != nil {
+		return nil, err
+	}
+	if radius <= 0 {
+		radius = 2
+	}
+	if radius > 8 {
+		radius = 8
+	}
+
+	const basePred = `
+		tenant_id = ?
+		AND role IN ('user', 'assistant')
+		AND COALESCE(display_only, 0) = 0
+		AND COALESCE(internal_only, 0) = 0
+		AND COALESCE(record_type, 'message') = 'message'
+		AND TRIM(content) != ''
+	`
+
+	scanPeekRows := func(rows *sql.Rows, matchedTurn uint64) ([]SessionPeekMessage, error) {
+		defer func() { _ = rows.Close() }()
+		var out []SessionPeekMessage
+		for rows.Next() {
+			var m SessionPeekMessage
+			var rawContent string
+			if scanErr := rows.Scan(&m.ID, &m.TurnID, &m.Role, &rawContent, &m.CreatedAt); scanErr != nil {
+				continue
+			}
+			m.Content = common.NormalizeCatalogText(rawContent, 600)
+			m.Matched = matchedTurn > 0 && m.TurnID == matchedTurn
+			out = append(out, m)
+		}
+		return out, rows.Err()
+	}
+
+	if turnID > 0 {
+		var minID, maxID sql.NullInt64
+		_ = conn.QueryRowContext(ctx, `
+			SELECT MIN(id), MAX(id) FROM session_messages
+			 WHERE `+basePred+` AND turn_id = ?
+		`, tenantID, turnID).Scan(&minID, &maxID)
+
+		if minID.Valid && maxID.Valid {
+			beforeRows, bErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id < ?
+				 ORDER BY id DESC LIMIT ?
+			`, tenantID, minID.Int64, radius)
+			var before []SessionPeekMessage
+			if bErr == nil {
+				before, _ = scanPeekRows(beforeRows, turnID)
+				slices.Reverse(before)
+			}
+
+			midRows, mErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id >= ? AND id <= ?
+				 ORDER BY id ASC LIMIT 8
+			`, tenantID, minID.Int64, maxID.Int64)
+			var mid []SessionPeekMessage
+			if mErr == nil {
+				mid, _ = scanPeekRows(midRows, turnID)
+			}
+
+			afterRows, aErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id > ?
+				 ORDER BY id ASC LIMIT ?
+			`, tenantID, maxID.Int64, radius)
+			var after []SessionPeekMessage
+			if aErr == nil {
+				after, _ = scanPeekRows(afterRows, turnID)
+			}
+
+			combined := make([]SessionPeekMessage, 0, len(before)+len(mid)+len(after))
+			combined = append(combined, before...)
+			combined = append(combined, mid...)
+			combined = append(combined, after...)
+			return combined, nil
+		}
+	}
+
+	// Fallback / turnID == 0: latest messages in chronological order
+	window := max(6, radius*2+2)
+	rows, err := conn.QueryContext(ctx, `
+		SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+		  FROM session_messages
+		 WHERE `+basePred+`
+		 ORDER BY id DESC LIMIT ?
+	`, tenantID, window)
+	if err != nil {
+		return nil, fmt.Errorf("peek latest session messages: %w", err)
+	}
+	latest, err := scanPeekRows(rows, 0)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(latest)
+	return latest, nil
 }
 
 // IterationRecord is a structured iteration history entry (v54+).

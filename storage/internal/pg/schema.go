@@ -562,6 +562,29 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		`CREATE INDEX IF NOT EXISTS idx_xbot_ltm_heat ON xbot_long_term_memories(heat_score)`,
 		`CREATE INDEX IF NOT EXISTS idx_xbot_ltm_tsv ON xbot_long_term_memories USING GIN (search_tsv)`,
 
+		`CREATE TABLE IF NOT EXISTS session_catalog (
+			id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			tenant_id BIGINT NOT NULL DEFAULT 0,
+			sender_id TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			first_prompt TEXT NOT NULL DEFAULT '',
+			last_preview TEXT NOT NULL DEFAULT '',
+			work_dir TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			pinned BOOLEAN NOT NULL DEFAULT false,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			archived_at BIGINT NOT NULL DEFAULT 0,
+			message_count INTEGER NOT NULL DEFAULT 0,
+			created_at_ns BIGINT NOT NULL DEFAULT 0,
+			last_active_ns BIGINT NOT NULL DEFAULT 0,
+			search_text TEXT NOT NULL DEFAULT '',
+			UNIQUE (channel, chat_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_stream ON session_catalog(archived_at, last_active_ns DESC, chat_id DESC, channel DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_workdir ON session_catalog(work_dir, archived_at, last_active_ns DESC)`,
+
 		// ── Seed: shared tenant ──
 		`INSERT INTO tenants (id, channel, chat_id) OVERRIDING SYSTEM VALUE
 		 VALUES (0, '_shared', '_shared')

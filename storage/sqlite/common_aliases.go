@@ -124,6 +124,17 @@ type GroupMessageEnvelope = common.GroupMessageEnvelope
 type GroupRow = common.GroupRow
 type GroupMemberRow = common.GroupMemberRow
 type ActivityItem = common.ActivityItem
+type SessionCatalogStore = common.SessionCatalogStore
+type SessionCatalogKey = common.SessionCatalogKey
+type SessionCatalogEntry = common.SessionCatalogEntry
+type SessionCatalogCursor = common.SessionCatalogCursor
+type SessionCatalogProjectStat = common.SessionCatalogProjectStat
+type SessionCatalogListQuery = common.SessionCatalogListQuery
+type SessionCatalogListResult = common.SessionCatalogListResult
+type SessionCatalogSearchQuery = common.SessionCatalogSearchQuery
+type SessionCatalogSearchHit = common.SessionCatalogSearchHit
+type SessionMessageMatch = common.SessionMessageMatch
+type SessionPeekMessage = common.SessionPeekMessage
 
 const (
 	StructuredKindText     = common.StructuredKindText

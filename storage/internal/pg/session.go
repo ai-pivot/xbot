@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"xbot/internal/ftsutil"
 	"xbot/llm"
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 )
 
@@ -593,6 +595,93 @@ func (s *sessionStore) LatestPreview(tenantID int64) (string, error) {
 	var preview string
 	err := s.pool.QueryRow(ctx, `SELECT content FROM session_messages WHERE tenant_id = $1 AND role IN ('user','assistant') AND display_only = false ORDER BY id DESC LIMIT 1`, tenantID).Scan(&preview)
 	return preview, err
+}
+
+func (s *sessionStore) SearchMessages(ctx context.Context, tenantID int64, query string, limit int) ([]SessionMessageMatch, error) {
+	raw := strings.TrimSpace(query)
+	if raw == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 3
+	}
+	tokens := ftsutil.RawTokens(raw)
+	if len(tokens) > 8 {
+		tokens = tokens[:8]
+	}
+	conds := []string{
+		"tenant_id = $1",
+		"role IN ('user','assistant')",
+		"display_only = false",
+		"internal_only = false",
+		"COALESCE(record_type, 'message') = 'message'",
+		"btrim(content) <> ''",
+	}
+	args := []any{tenantID}
+	if len(tokens) == 0 {
+		args = append(args, "%"+raw+"%")
+		conds = append(conds, fmt.Sprintf("content ILIKE $%d", len(args)))
+	} else {
+		for _, tok := range tokens {
+			args = append(args, "%"+tok+"%")
+			conds = append(conds, fmt.Sprintf("content ILIKE $%d", len(args)))
+		}
+	}
+	args = append(args, limit)
+	sqlStr := fmt.Sprintf(`SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(created_at::text, '') FROM session_messages WHERE %s ORDER BY id DESC LIMIT $%d`, strings.Join(conds, " AND "), len(args))
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionMessageMatch
+	for rows.Next() {
+		var m SessionMessageMatch
+		var content string
+		if rows.Scan(&m.MessageID, &m.TurnID, &m.Role, &content, &m.CreatedAt) != nil {
+			continue
+		}
+		m.Snippet = common.ExtractMatchSnippet(content, raw, tokens, common.SessionCatalogSnippetMaxRunes)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *sessionStore) PeekMessagesAroundTurn(ctx context.Context, tenantID int64, turnID uint64, radius int) ([]SessionPeekMessage, error) {
+	if radius <= 0 {
+		radius = 2
+	}
+	window := max(6, radius*2+2)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(created_at::text, '')
+		  FROM session_messages
+		 WHERE tenant_id = $1
+		   AND role IN ('user','assistant')
+		   AND display_only = false
+		   AND internal_only = false
+		   AND COALESCE(record_type, 'message') = 'message'
+		   AND btrim(content) <> ''
+		 ORDER BY id DESC LIMIT $2
+	`, tenantID, window)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionPeekMessage
+	for rows.Next() {
+		var m SessionPeekMessage
+		var raw string
+		if rows.Scan(&m.ID, &m.TurnID, &m.Role, &raw, &m.CreatedAt) != nil {
+			continue
+		}
+		m.Content = common.NormalizeCatalogText(raw, 600)
+		m.Matched = turnID > 0 && m.TurnID == turnID
+		out = append(out, m)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
 }
 
 // ── Append-style writes (return the inserted row's stable history id) ───────

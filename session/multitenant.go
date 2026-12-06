@@ -643,6 +643,7 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 		sessionStore: sessionStore, // 会话数据（SQLite 会话库 / PG 共享连接）
 		sessionDB:    sessionDB,    // SQLite 会话库句柄（仅用于历史缓存 O(1) 探针）
 		tenantStore:  tenantStore,  // 主库（tenants 注册表：CWD/preview）
+		catalogStore: m.store.SessionCatalog(),
 		memorySvc:    m.getMemoryStore(),
 		memory:       memProvider,
 		mcpManager:   mcpManager,

@@ -119,7 +119,13 @@ func TestProductionRoutesUseWebPOSTContract(t *testing.T) {
 		"/api/chats/chat-a/switch",
 		"/api/chats/chat-a/rename",
 		"/api/chats/chat-a/delete",
+		"/api/chats/chat-a/pin",
+		"/api/chats/chat-a/archive",
 		"/api/session-tree",
+		"/api/sessions/list",
+		"/api/sessions/search",
+		"/api/sessions/peek",
+		"/api/sessions/archive-batch",
 		"/api/channels/list",
 	} {
 		recorder := httptest.NewRecorder()
