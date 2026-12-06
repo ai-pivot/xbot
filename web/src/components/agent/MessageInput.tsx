@@ -119,6 +119,8 @@ interface MessageInputProps {
    * false = attachments with images get the "vision not enabled" advisory
    * bar; true = image attachments send a confirmation toast. */
   modelVision?: boolean
+  /** Centered Spotlight Stage mode on empty conversations (glides to bottom dock once messages exist). */
+  spotlight?: boolean
 }
 
 interface PendingAttachment {
@@ -204,7 +206,7 @@ function selectWordAtCursor(editor: Editor): boolean {
   return editor.commands.setTextSelection({ from: base + start, to: base + end })
 }
 
-export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision }: MessageInputProps) {
+export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false }: MessageInputProps) {
   const { t } = useI18n()
   const ws = useWSConnection()
   const { cwd } = useCwd()
@@ -770,8 +772,19 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   // Keep the ref current — editorProps closures capture it once (paste/drop).
   onPickFilesRef.current = onPickFiles
 
+  const goalAuraActive = goalMode || Boolean(goal?.objective)
+
   return (
-    <div className="bg-bg-primary px-3 pb-3 pt-1 sm:px-5">
+    <div
+      data-testid="message-input-shell"
+      data-spotlight={spotlight ? 'true' : undefined}
+      className={cn(
+        'w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        spotlight
+          ? 'mx-auto max-w-2xl bg-transparent px-4 py-1 sm:px-6'
+          : 'bg-bg-primary px-3 pb-3 pt-1 sm:px-5',
+      )}
+    >
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
       {addingGoal && (
         <div className="mx-1 mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5">
@@ -824,15 +837,19 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
 
       {/* Floating Composer card — Antigravity levitating graphite deck with specular filament */}
       <div
+        data-testid="floating-composer-card"
+        data-goal-aura={goalAuraActive ? 'true' : undefined}
         className={cn(
-          'relative rounded-[20px] border bg-bg-elevated/92 px-3.5 py-2 shadow-[var(--shadow-composer)] backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
-          goalMode
-            ? 'border-accent/55 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
+          'relative rounded-[20px] border bg-bg-elevated/94 px-3.5 py-2 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
+          goalAuraActive
+            ? 'border-amber-400/70 shadow-[var(--shadow-composer),0_0_32px_-6px_var(--goal-aura),0_0_0_2px_rgba(245,158,11,0.2)]'
             : interruptMode
               ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
                 ? 'border-accent/65 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
-                : 'border-border-strong/75 hover:border-border-strong',
+                : spotlight
+                  ? 'border-border-strong/85 shadow-[var(--shadow-elevated)] hover:border-accent/45'
+                  : 'border-border-strong/75 shadow-[var(--shadow-composer)] hover:border-border-strong',
           dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
@@ -840,10 +857,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-8 top-0 h-px transition-opacity duration-200"
           style={{
-            background:
-              focused || goalMode || busy
+            background: goalAuraActive
+              ? 'linear-gradient(90deg, transparent 0%, rgba(251, 191, 36, 0.9) 50%, transparent 100%)'
+              : focused || busy
                 ? 'linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 65%, transparent) 50%, transparent 100%)'
-                : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.1) 50%, transparent 100%)',
+                : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.12) 50%, transparent 100%)',
           }}
         />
         {/* File drag-over hint — files dropped on the editor auto-upload as attachments */}
@@ -960,7 +978,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </Button>
-            {/* Goal toggle button — when active, message is sent as /goal */}
+            {/* Goal toggle button — when active, message is sent as /goal with warm amber-gold aura */}
             <Button
               type="button"
               variant="ghost"
@@ -972,13 +990,22 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               className={cn(
                 'size-8 rounded-lg transition-all',
                 goalMode
-                  ? 'bg-accent/15 text-accent ring-1 ring-accent/40'
+                  ? 'bg-amber-500/18 text-amber-600 ring-1 ring-amber-500/45 shadow-[0_0_12px_rgba(245,158,11,0.28)] dark:text-amber-400'
                   : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
               )}
               title={goalMode ? t('agent.goalModeOn') : t('agent.goalModeOff')}
             >
               <Target className={cn('size-4', goalMode && 'animate-pulse [animation-duration:2s]')} />
             </Button>
+            {goalMode && (
+              <span
+                data-testid="goal-aura-badge"
+                className="hidden items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-600 sm:inline-flex dark:text-amber-400"
+              >
+                <span className="size-1.5 rounded-full bg-amber-500" />
+                {t('session.goalAuraActive')}
+              </span>
+            )}
             {/* ⚡ Interject / 💬 Queue mode toggle — icon-only on narrow screens
                 (text overflows on mobile). Title attr carries the full label. */}
             {busy && onInterruptModeChange && (
@@ -1038,18 +1065,24 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               onClick={canSend || !busy ? submit : onCancel}
               style={
                 !busy && !interruptMode && !sendDisabled
-                  ? {
-                      background:
-                        'linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white) 0%, var(--accent) 100%)',
-                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--shadow-sm)',
-                    }
+                  ? goalMode
+                    ? {
+                        background:
+                          'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)',
+                        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 14px rgba(245, 158, 11, 0.38)',
+                      }
+                    : {
+                        background:
+                          'linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white) 0%, var(--accent) 100%)',
+                        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--shadow-sm)',
+                      }
                   : undefined
               }
               className={cn(
                 'size-8 shrink-0 rounded-xl shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
                 canSend || !busy
                   ? goalMode
-                    ? 'bg-accent text-accent-foreground'
+                    ? 'bg-amber-500 text-slate-950'
                     : interruptMode
                       ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.4)] dark:bg-violet-500'
                       : busy

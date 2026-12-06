@@ -46,21 +46,31 @@ vi.mock('@/hooks/useWSConnection', () => ({
   }),
 }))
 
+let nativeSessionsListMode = false
+
 vi.mock('@/lib/api', () => ({
   postAPI: async (endpoint: string, body: Record<string, unknown> = {}) => {
     let target = endpoint
+    if (endpoint === '/api/sessions/list' && !nativeSessionsListMode) {
+      endpoint = '/api/session-tree'
+    }
     if (endpoint === '/api/session-tree') {
       let response = await fetch('/api/chats', { method: 'POST', body: JSON.stringify(body) })
       if (!response.ok) response = await fetch('/api/session-tree', { method: 'POST', body: JSON.stringify(body) })
       const raw = await response.json()
       const data = raw.data ?? raw
       return {
+        active_live: data.active_live ?? [],
+        pinned: data.pinned ?? [],
         sessions: data.sessions ?? data.chats ?? [],
         orphan_subagents: data.orphan_subagents ?? [],
         // Pagination fields must pass through: loadMore's guards depend on
-        // has_more / next_offset (same-offset echo → stop, in-flight → skip).
+        // has_more / next_cursor / next_offset.
         has_more: data.has_more ?? false,
+        next_cursor: data.next_cursor,
         next_offset: data.next_offset ?? 0,
+        archived_count: data.archived_count,
+        projects: data.projects,
       }
     }
     if (endpoint === '/api/chats/create') target = '/api/chats'
@@ -76,6 +86,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 beforeEach(() => {
+  nativeSessionsListMode = false
   sessionHandler = null
   messageHandler = null
   wsMocks.rpc.mockReset()
@@ -3099,35 +3110,85 @@ describe('sidebar state reconciliation (trust window + lost events)', () => {
   })
 })
 
-// 需求（用户）：「会话列表按项目组织。项目会话列表可以折叠/展开」——
-// 默认分类 = 项目（path，按工作目录分组）；折叠状态按 (category, groupKey)
-// 持久化，因此项目维度天然"按项目记住"。
-describe('session list organisation: project default + collapsible groups', () => {
-  it('defaults to project (path) grouping when nothing is stored', () => {
+describe('session list organisation: Chrono-Stream default + collapsible groups + keyset pagination', () => {
+  it('defaults to Chrono-Stream (time) grouping when nothing is stored', () => {
     const { result } = renderHook(() => useSessionStoreImpl())
-    expect(result.current.category).toBe('path')
+    expect(result.current.category).toBe('time')
   })
 
-  it('migrates a legacy stored "time" (the old hard-coded default) to project grouping once', () => {
-    localStorage.setItem('xbot:session-category', 'time')
-    const { result } = renderHook(() => useSessionStoreImpl())
-    expect(result.current.category).toBe('path')
-    // localStorage + the marker are updated, otherwise the next app-load sync
-    // (server → localStorage) would resurrect 'time'.
-    expect(localStorage.getItem('xbot:session-category')).toBe('path')
-    expect(localStorage.getItem('xbot:session-category-migrated')).toBe('1')
-  })
-
-  it('never migrates twice: an explicit switch back to time survives a reload', () => {
-    localStorage.setItem('xbot:session-category', 'time')
+  it('persists explicit category choices across reloads without overwriting time', () => {
     const first = renderHook(() => useSessionStoreImpl())
-    expect(first.result.current.category).toBe('path') // migrated
+    expect(first.result.current.category).toBe('time')
 
-    act(() => first.result.current.setCategory('time')) // deliberate choice
-    expect(localStorage.getItem('xbot:session-category')).toBe('time')
+    act(() => first.result.current.setCategory('path'))
+    expect(localStorage.getItem('xbot:session-category')).toBe('path')
 
     const reloaded = renderHook(() => useSessionStoreImpl())
-    expect(reloaded.result.current.category).toBe('time')
+    expect(reloaded.result.current.category).toBe('path')
+
+    act(() => reloaded.result.current.setCategory('time'))
+    expect(renderHook(() => useSessionStoreImpl()).result.current.category).toBe('time')
+  })
+
+  it('unlocks loadingMoreRef in finally so a transient loadMore failure does not deadlock pagination', async () => {
+    nativeSessionsListMode = true
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/sessions/list') {
+        calls++
+        if (calls === 1) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              data: {
+                active_live: [{ chat_id: 'live-1', channel: 'web', label: 'Live', last_active: '2026-12-06T12:00:00Z', running: true, status: 'running' }],
+                pinned: [{ chat_id: 'pin-1', channel: 'web', label: 'Pinned', last_active: '2026-12-05T12:00:00Z', pinned: true }],
+                sessions: [{ chat_id: 'page1-1', channel: 'web', label: 'Page 1', last_active: '2026-12-04T12:00:00Z' }],
+                has_more: true,
+                next_cursor: { last_active_ns: 1000, chat_id: 'page1-1', channel: 'web' },
+                archived_count: 3,
+                projects: [{ work_dir: '/repo/alpha', count: 5 }],
+              },
+            }),
+          } as Response
+        }
+        if (calls === 2) {
+          return { ok: false, status: 503, json: async () => ({ ok: false }) } as Response
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: {
+              sessions: [{ chat_id: 'page2-1', channel: 'web', label: 'Page 2', last_active: '2026-12-01T12:00:00Z' }],
+              has_more: false,
+              next_cursor: null,
+            },
+          }),
+        } as Response
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    }))
+
+    const { result } = renderHook(() => useSessionStoreImpl())
+    await waitFor(() => expect(result.current.sessions).toHaveLength(3))
+    expect(result.current.archivedCount).toBe(3)
+    expect(result.current.projects).toEqual([{ workDir: '/repo/alpha', count: 5 }])
+
+    // First loadMore fails (503) — must NOT leave loadingMoreRef stuck true!
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    expect(result.current.error).toMatch(/503/)
+
+    // Retry loadMore succeeds and appends page 2 cleanly.
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    expect(result.current.sessions.map((s) => s.chatID)).toEqual(['live-1', 'pin-1', 'page1-1', 'page2-1'])
+    expect(result.current.hasMore).toBe(false)
   })
 
   it('toggles one group and persists it (remember collapsed per project)', () => {

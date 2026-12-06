@@ -1,12 +1,9 @@
 /**
- * session-grouping — pure helpers for grouping & sorting the session list.
- *
- * Spec 3 §3.2. Kept separate from the hook so the logic is trivially
- * unit-testable and reusable (the search view flattens with the same sort).
+ * session-grouping — pure helpers for Chrono-Stream grouping & sorting.
  *
  * Grouping key types are opaque strings; the UI maps them to translated
- * labels. Sorting is stable on top of the starred-first / lastActive-desc
- * rule.
+ * labels. Sorting puts pinned/starred sessions first, then custom sortOrder,
+ * then most recently active sessions first (lastActive descending).
  */
 import type { SessionCategory, SessionInfo, SessionSelector, SessionStatus } from '@/types/shared'
 
@@ -64,15 +61,13 @@ export function parseAgentChatID(chatID: string): ParsedAgentChatID | null {
 /**
  * Categories in display order.
  *
- * `path` (project = work directory) comes first because it is the default
- * organisation of the session list — the switcher renders this array verbatim,
- * so this is the single source for the order (never re-list the categories in
- * a component).
+ * `time` (Chrono-Stream) comes first as the primary organisation of the
+ * session list, followed by `path` (Projects) and `status`.
  */
-export const SESSION_CATEGORIES: SessionCategory[] = ['path', 'status', 'time']
+export const SESSION_CATEGORIES: SessionCategory[] = ['time', 'path', 'status']
 
-/** Default session-list organisation: by project (= work directory). */
-export const DEFAULT_SESSION_CATEGORY: SessionCategory = 'path'
+/** Default session-list organisation: Chrono-Stream (`time`). */
+export const DEFAULT_SESSION_CATEGORY: SessionCategory = 'time'
 
 /** Narrow an arbitrary stored value to a known category. */
 export function isSessionCategory(value: unknown): value is SessionCategory {
@@ -80,21 +75,35 @@ export function isSessionCategory(value: unknown): value is SessionCategory {
 }
 
 /**
- * Collapse-state key for one group.
- *
- * The group key alone is NOT unique across categories (`today` vs `/repo`),
- * so the key is scoped by category. The project dimension is therefore
- * `collapseKey('path', workDir)` — "remember collapsed per project".
+ * Collapse-state key for one group, scoped by category (`time:month:2026-10` vs `path:/repo`).
  */
 export function collapseKey(category: SessionCategory, groupKey: string): string {
   return `${category}:${groupKey}`
 }
 
+export function isLiveActiveSession(s: SessionInfo): boolean {
+  if (s.status === 'running' || s.status === 'waiting_input' || s.status === 'pending' || s.running === true) {
+    return true
+  }
+  return (s.children ?? []).some(
+    (c) => c.running === true || c.status === 'running' || c.status === 'waiting_input' || c.status === 'pending',
+  )
+}
+
+export function isPinnedOrStarred(s: SessionInfo, starred: ReadonlySet<string>): boolean {
+  return s.pinned === true || starred.has(sessionKey(s))
+}
+
 /** Bucket a single session into one group key for the active category. */
-export function sessionGroupKey(s: SessionInfo, category: SessionCategory): string {
+export function sessionGroupKey(
+  s: SessionInfo,
+  category: SessionCategory,
+  starred?: ReadonlySet<string>,
+  nowDate?: Date,
+): string {
   switch (category) {
     case 'time':
-      return timeBucket(s.lastActive)
+      return chronoTimeBucket(s, starred, nowDate)
     case 'status':
       return s.status
     case 'path':
@@ -104,16 +113,18 @@ export function sessionGroupKey(s: SessionInfo, category: SessionCategory): stri
 
 /**
  * Return the full work directory used as the stable `path` grouping key.
- *
- * CLI sessions have chatID like `/path/to/workdir:session-name`.
- * Older servers are supported by parsing CLI-style chat IDs.
  */
 export function pathBucket(s: SessionInfo): string {
   const explicit = normalizeWorkDir(s.workDir || '')
   if (explicit) return explicit
-  // For SubAgent sessions, inherit the parent's path group
   if (s.parentChatID && s.parentChannel) {
-    return pathBucket({ ...s, chatID: s.parentChatID, channel: s.parentChannel, parentChatID: undefined, parentChannel: undefined })
+    return pathBucket({
+      ...s,
+      chatID: s.parentChatID,
+      channel: s.parentChannel,
+      parentChatID: undefined,
+      parentChannel: undefined,
+    })
   }
   if (s.channel === 'cli') {
     const workDir = extractWorkDir(s.chatID)
@@ -122,11 +133,9 @@ export function pathBucket(s: SessionInfo): string {
   return '__unset__'
 }
 
-/** Extract the workDir from a CLI-style chatID: `/path/to/workdir:session-name`. */
 function extractWorkDir(chatID: string): string {
   const idx = chatID.lastIndexOf(':')
   const candidate = idx > 1 && idx < chatID.length - 1 ? chatID.slice(0, idx) : chatID
-  // Must look like a path (starts with / or drive letter or ~)
   if (candidate.startsWith('/') || /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('~')) {
     return candidate
   }
@@ -142,54 +151,95 @@ function normalizeWorkDir(path: string): string {
 /** Ordered status groups (UI iterates this for stable ordering). */
 export const STATUS_ORDER: SessionStatus[] = ['running', 'waiting_input', 'pending', 'unread', 'idle', 'error']
 
-/** Ordered time buckets. */
-export const TIME_BUCKETS = ['today', 'yesterday', 'earlier'] as const
-export type TimeBucket = (typeof TIME_BUCKETS)[number]
+/** Fixed top horizons in Chrono-Stream before monthly `month:YYYY-MM` buckets. */
+export const TIME_BUCKETS = ['live', 'pinned', 'today', 'yesterday', 'last7d', 'last30d', 'earlier'] as const
+export type TimeBucket = (typeof TIME_BUCKETS)[number] | `month:${string}`
 
-function timeBucket(lastActive: string): TimeBucket {
-  // lastActive is RFC3339 from the backend (UserChatWithPreview.last_active).
-  const ts = Date.parse(lastActive)
+const TOP_CHRONO_HORIZONS = ['live', 'pinned', 'today', 'yesterday', 'last7d', 'last30d'] as const
+
+export function parseMonthBucketKey(key: string): { year: string; month: string } | null {
+  const m = /^month:(\d{4})-(\d{2})$/.exec(key)
+  if (!m) return null
+  return { year: m[1], month: String(Number(m[2])) }
+}
+
+export function chronoTimeBucket(
+  s: SessionInfo,
+  starred?: ReadonlySet<string>,
+  nowDate: Date = new Date(),
+): TimeBucket {
+  if (isLiveActiveSession(s)) return 'live'
+  if (s.pinned === true || (starred && starred.has(sessionKey(s)))) return 'pinned'
+
+  const ts = Date.parse(s.lastActive)
   if (Number.isNaN(ts)) return 'earlier'
-  const now = new Date(ts)
-  const startOfToday = new Date()
+
+  const startOfToday = new Date(nowDate)
   startOfToday.setHours(0, 0, 0, 0)
-  if (now >= startOfToday) return 'today'
+  if (ts >= startOfToday.getTime()) return 'today'
+
   const startOfYesterday = new Date(startOfToday)
   startOfYesterday.setDate(startOfYesterday.getDate() - 1)
-  if (now >= startOfYesterday) return 'yesterday'
-  return 'earlier'
+  if (ts >= startOfYesterday.getTime()) return 'yesterday'
+
+  const startOf7d = new Date(startOfToday)
+  startOf7d.setDate(startOf7d.getDate() - 7)
+  if (ts >= startOf7d.getTime()) return 'last7d'
+
+  const startOf30d = new Date(startOfToday)
+  startOf30d.setDate(startOf30d.getDate() - 30)
+  if (ts >= startOf30d.getTime()) return 'last30d'
+
+  const dt = new Date(ts)
+  const year = dt.getFullYear()
+  const month = String(dt.getMonth() + 1).padStart(2, '0')
+  return `month:${year}-${month}`
+}
+
+export function sessionActiveEpochMs(s: SessionInfo): number {
+  if (typeof s.lastActiveNs === 'number' && s.lastActiveNs > 0) {
+    return s.lastActiveNs / 1_000_000
+  }
+  const activeMs = Date.parse(s.lastActive)
+  if (!Number.isNaN(activeMs)) return activeMs
+  if (typeof s.createdAtNs === 'number' && s.createdAtNs > 0) {
+    return s.createdAtNs / 1_000_000
+  }
+  const createdMs = Date.parse(s.createdAt || '')
+  return Number.isNaN(createdMs) ? 0 : createdMs
 }
 
 /**
- * Sort a list of sessions: starred first (stable), then sortOrder (custom,
- * ascending — lower number = higher in list), then createdAt (ascending —
- * older first). This ensures switching sessions never reorders the list.
- *
- * Sessions with sortOrder > 0 (manually reordered via drag-and-drop) come
- * before sessions with sortOrder = 0 (never reordered). Within each group,
- * sort by sortOrder ascending, or createdAt ascending as fallback.
- *
- * `starredIds` is the set of starred chat ids (looked up by chatID).
+ * Sort a list of sessions:
+ *   1. pinned / starred first
+ *   2. custom sortOrder (> 0) ascending
+ *   3. lastActive descending (most recently active first!)
+ *   4. chatID ascending tie-breaker
  */
 export function sortSessions(sessions: SessionInfo[], starredIds: string[]): SessionInfo[] {
   const starred = new Set(starredIds)
-  return sessions.filter((s) => !isSubAgentSession(s)).sort((a, b) => {
-    const sa = starred.has(sessionKey(a)) ? 1 : 0
-    const sb = starred.has(sessionKey(b)) ? 1 : 0
-    if (sa !== sb) return sb - sa
-    const oa = a.sortOrder ?? 0
-    const ob = b.sortOrder ?? 0
-    if (oa > 0 && ob > 0) {
-      // Both have custom order — sort ascending (lower = higher in list)
-      if (oa !== ob) return oa - ob
-    } else if (oa > 0) {
-      return -1 // a has custom order, b doesn't → a first
-    } else if (ob > 0) {
-      return 1 // b has custom order, a doesn't → b first
-    }
-    // Neither has custom order → sort by createdAt ascending (oldest first)
-    return (a.createdAt || '').localeCompare(b.createdAt || '')
-  })
+  return sessions
+    .filter((s) => !isSubAgentSession(s))
+    .sort((a, b) => {
+      const sa = isPinnedOrStarred(a, starred) ? 1 : 0
+      const sb = isPinnedOrStarred(b, starred) ? 1 : 0
+      if (sa !== sb) return sb - sa
+
+      const oa = a.sortOrder ?? 0
+      const ob = b.sortOrder ?? 0
+      if (oa > 0 && ob > 0) {
+        if (oa !== ob) return oa - ob
+      } else if (oa > 0) {
+        return -1
+      } else if (ob > 0) {
+        return 1
+      }
+
+      const ta = sessionActiveEpochMs(a)
+      const tb = sessionActiveEpochMs(b)
+      if (ta !== tb) return tb - ta
+      return a.chatID.localeCompare(b.chatID)
+    })
 }
 
 export interface SessionGroup {
@@ -199,22 +249,21 @@ export interface SessionGroup {
 
 /**
  * Group + sort sessions for a category. Group order:
- *   - time:    today → yesterday → earlier
+ *   - time:    live → pinned → today → yesterday → last7d → last30d → month:YYYY-MM (desc) → earlier
  *   - status:  STATUS_ORDER
  *   - path:    sorted by full directory, sessions without a directory last
- *
- * Within each group the full sort (starred-first, lastActive-desc) applies,
- * so starred items float to the top of their group too.
  */
 export function groupSessions(
   sessions: SessionInfo[],
   category: SessionCategory,
   starredIds: string[],
+  nowDate?: Date,
 ): SessionGroup[] {
+  const starred = new Set(starredIds)
   const sorted = sortSessions(sessions, starredIds)
   const map = new Map<string, SessionInfo[]>()
   for (const s of sorted) {
-    const key = sessionGroupKey(s, category)
+    const key = sessionGroupKey(s, category, starred, nowDate)
     const arr = map.get(key)
     if (arr) arr.push(s)
     else map.set(key, [s])
@@ -223,9 +272,13 @@ export function groupSessions(
   if (category === 'status') {
     keys = STATUS_ORDER.filter((k) => map.has(k))
   } else if (category === 'time') {
-    keys = TIME_BUCKETS.filter((k) => map.has(k))
+    const top = TOP_CHRONO_HORIZONS.filter((k) => map.has(k))
+    const months = [...map.keys()]
+      .filter((k) => k.startsWith('month:'))
+      .sort((a, b) => b.localeCompare(a))
+    keys = [...top, ...months]
+    if (map.has('earlier')) keys.push('earlier')
   } else {
-    // path: sort alphabetically, with the unset bucket last
     keys = [...map.keys()].sort((a, b) => {
       if (a === '__unset__') return 1
       if (b === '__unset__') return -1

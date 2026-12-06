@@ -114,4 +114,48 @@ describe('CommandPalette', () => {
       split: true,
     })
   })
+
+  it('indexes all sessions beyond the old 15-item truncation cap', () => {
+    const activateSession = vi.fn()
+    const sessions = Array.from({ length: 24 }, (_, idx) => ({
+      chatID: `chat-${idx}`,
+      channel: 'web',
+      label: idx === 22 ? 'DeepHistoricalSessionTwentyTwo' : `OrdinarySession-${idx}`,
+      lastActive: '2026-10-01T00:00:00Z',
+      preview: '',
+      status: 'idle',
+      isCurrent: false,
+    }))
+
+    render(
+      <I18nProvider>
+        <CwdContext.Provider value={{ cwd: '/repo', loading: false, setCwd: vi.fn(), refresh: vi.fn() } as never}>
+          <SessionStoreContext.Provider value={{ sessions, activateSession } as never}>
+            <WorkspaceActionsContext.Provider
+              value={{
+                hasOpener: true,
+                openFile: vi.fn(() => true),
+                openDiff: vi.fn(() => false),
+                openBackgroundTask: vi.fn(() => false),
+              }}
+            >
+              <CommandPalette
+                open
+                mode="all"
+                onOpenChange={vi.fn()}
+                onModeChange={vi.fn()}
+                tabManager={makeTabManager()}
+              />
+            </WorkspaceActionsContext.Provider>
+          </SessionStoreContext.Provider>
+        </CwdContext.Provider>
+      </I18nProvider>,
+    )
+
+    const input = screen.getByTestId('command-palette-input')
+    fireEvent.change(input, { target: { value: 'DeepHistoricalSessionTwentyTwo' } })
+    expect(screen.getByText('DeepHistoricalSessionTwentyTwo')).toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(activateSession).toHaveBeenCalledWith('chat-22', 'web')
+  })
 })

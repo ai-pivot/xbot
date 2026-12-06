@@ -13,12 +13,15 @@
  * header（☰ + 连接点 + 会话名 / TopRail / 上下文环 + ⚙）承担折叠与设置入口。
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, PanelLeft, Search, Settings } from 'lucide-react'
+import { History, Loader2, PanelLeft, Search, Settings } from 'lucide-react'
 
 import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
-import { ActivityBar } from '@/components/panel/ActivityBar'
+import { SidebarMiniDock } from '@/components/panel/SidebarMiniDock'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
+import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
+import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
+import { dispatchOpenSessionTimeMachine } from '@/lib/sessionEvents'
 import type { SidebarPanel } from '@/components/sidebar/RightSidebar'
 import { RightSidebarControlContext } from '@/components/sidebar/RightSidebarControl'
 import { AmbienceBackground } from '@/ambience/AmbienceRoot'
@@ -207,16 +210,24 @@ export function AppShell() {
           category: 'navigation',
           handler: () => setBootReplayNonce((n) => n + 1),
         },
+        {
+          id: 'session.timeMachine',
+          titleKey: 'session.timeMachineTitle',
+          category: 'sessions',
+          keybinding: 'ctrl+shift+f',
+          handler: () => dispatchOpenSessionTimeMachine(),
+        },
       ]),
     [sessionStore, tabManager, isMobile],
   )
 
   useNewSessionShortcut(() => commands.execute('session.new'), !isMobile)
 
-  // 全局 Omni-Palette 快捷键：Cmd/Ctrl+K (全部) 与 Cmd/Ctrl+P (快速跳文件)
+  // 全局快捷键：Cmd/Ctrl+K (全部)、Cmd/Ctrl+P (快速跳文件)、Cmd/Ctrl+B (Zen 专注模式)
   useEffect(() => {
     if (isMobile) return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing) return
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
       const key = e.key.toLowerCase()
       if (key === 'k') {
@@ -227,6 +238,12 @@ export function AppShell() {
         e.preventDefault()
         setPaletteMode('files')
         setPaletteOpen(true)
+      } else if (key === 'b') {
+        const inRichEditor = Boolean(document.activeElement?.closest('.ProseMirror'))
+        const hasSelection = window.getSelection()?.isCollapsed === false
+        if (inRichEditor && hasSelection) return
+        e.preventDefault()
+        setSidebarCollapsed((prev) => !prev)
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -379,8 +396,8 @@ export function AppShell() {
     const onMove = (e: PointerEvent) => {
       if (!leftDragging.current) return
       leftUserSized.current = true
-      // 布局 v2：无 ActivityBar（原 48px 补偿删除），指针 x 即侧栏右缘。
-      const next = clampLeftWidth(e.clientX)
+      // Zero-G Canvas-in-Frame：外框左内边距 8px（p-2），指针 x - 8 即侧栏宽度。
+      const next = clampLeftWidth(e.clientX - 8)
       leftWidthRef.current = Math.round(next)
       setLeftWidth(leftWidthRef.current)
     }
@@ -433,104 +450,130 @@ export function AppShell() {
       {/* fixed inset-0 — same iOS PWA standalone full-bleed guarantee as
           MobileAppShell (100dvh/height:100% stop at the safe area there). */}
       <div
-        className="fixed inset-0 flex flex-col overflow-clip bg-bg-primary text-text-primary"
+        className="fixed inset-0 flex flex-col overflow-clip bg-[var(--canvas-outer)] text-text-primary"
         style={keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}
       >
       {/* Ambience 壁纸层（z:0，pointer-events:none）——第一子元素 */}
       <AmbienceBackground />
-      {/* Left sidebar — 布局 v4 面板坞（docked 面板堆叠，折叠由 header ☰ 控制） */}
-      
 
-      <div className="flex min-h-0 flex-1">
-      {/* Activity Bar —— 最左边缘垂直图标列（VSCode 模型）：点击图标切换左栏内容 */}
-      <ActivityBar collapsed={sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed((v) => !v)} />
-{!sidebarCollapsed && (
-        <div
-          className="relative flex h-full shrink-0 flex-col overflow-hidden"
-          style={{ width: leftWidth, borderRight: '1px solid var(--border-subtle)' }}
-        >
-          <PanelDock />
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sessions sidebar"
-            onPointerDown={onLeftResizeStart}
-            className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-app-accent/45"
-          />
-          <button
-            type="button"
-            aria-label={t('sidebar.toggle')}
-            title={t('sidebar.toggle')}
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            className="group absolute right-0 top-1/2 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-md border border-border bg-bg-elevated text-text-muted opacity-0 shadow-[var(--shadow-sm)] transition-opacity hover:bg-bg-tertiary hover:text-text-primary"
-            style={{ right: '-10px' }}
+      {/* Zero-G Canvas-in-Frame：哑光底框 + 单列无边框侧栏 + 圆角悬浮主岛 */}
+      <div className="relative z-10 flex min-h-0 flex-1 gap-2 p-2">
+        {!sidebarCollapsed ? (
+          <aside
+            data-testid="studio-sidebar"
+            className="relative flex h-full shrink-0 flex-col overflow-hidden rounded-2xl"
+            style={{ width: leftWidth }}
           >
-            <PanelLeft className="size-3" />
-          </button>
-        </div>
-      )}
-      <RightSidebarControlContext.Provider value={rightSidebarControl}>
-        {/* Workspace — always present (Agent tab lives here). */}
-        <main className="relative flex h-full min-w-0 flex-1 flex-col">
-          {/* 布局 v5 header：左 ☰ + 连接点 + 会话名（shrink-0 刚性）/
-              TopRail（min-w-0 flex-1，插件徽章溢出由 rail 内部收纳，绝不推挤
-              内置元素）/ 右 上下文环 + ⚙（shrink-0 刚性）。header 常驻渲染。 */}
-          <DockviewContainer tabManager={tabManager} />
-                  </main>
-      </RightSidebarControlContext.Provider>
-      </div>
+            <PanelDock />
+            <SidebarMiniDock scope="main" />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sessions sidebar"
+              onPointerDown={onLeftResizeStart}
+              className="absolute top-3 right-0 bottom-3 w-1.5 cursor-col-resize rounded-full bg-transparent transition-colors hover:bg-app-accent/45"
+            />
+          </aside>
+        ) : (
+          <EdgePeekDrawer
+            width={leftWidth}
+            onExpandSidebar={() => setSidebarCollapsed(false)}
+          />
+        )}
 
-      {/* 全局底栏：28px 精密工作室状态栏 */}
-      <RightSidebarControlContext.Provider value={rightSidebarControl}><div className="relative z-10 flex h-7 min-w-0 shrink-0 items-center gap-2 border-t border-border-subtle px-2.5 text-[11px] backdrop-blur-md" style={{ background: 'var(--surface-glass)' }}>
-            {/* 左：连接状态（VS Code 远程连接风格：色点+文本） */}
-            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap" title={connected ? t('layout.connected') : t('layout.connecting')}>
+        <RightSidebarControlContext.Provider value={rightSidebarControl}>
+          <main
+            data-testid="studio-main-island"
+            className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-strong/75 bg-[var(--studio-island)] shadow-[var(--shadow-elevated)]"
+          >
+            {/* 悬浮主岛顶栏：Zen 折叠 + 实时连接点 + TopRail/BottomRailBadges + 时光机 ⌘⇧F + Spotlight ⌘K + 设置 */}
+            <div
+              data-testid="studio-top-bar"
+              className="flex h-7 min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle/75 px-2.5 text-[11px] backdrop-blur-md"
+              style={{ background: 'var(--surface-glass)' }}
+            >
+              <button
+                type="button"
+                data-testid="zen-mode-toggle"
+                aria-label={t('sidebar.toggle')}
+                title={t('session.zenModeToggle')}
+                onClick={() => setSidebarCollapsed((v) => !v)}
+                className="flex shrink-0 cursor-pointer items-center rounded-md p-1 text-text-muted transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              >
+                <PanelLeft className="size-3.5" />
+              </button>
               <span
-                className={
-                  connected
-                    ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_8px_0_rgba(16,185,129,0.65)]'
-                    : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_8px_0_rgba(245,158,11,0.65)]'
-                }
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                title={connected ? t('layout.connected') : t('layout.connecting')}
+              >
+                <span
+                  className={
+                    connected
+                      ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_8px_0_rgba(16,185,129,0.65)]'
+                      : 'size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500 shadow-[0_0_8px_0_rgba(245,158,11,0.65)]'
+                  }
+                />
+                <span className="text-[10.5px] font-medium text-text-muted">
+                  {connected ? t('layout.connected') : t('layout.connecting')}
+                </span>
+              </span>
+              <UpdateReminder
+                onOpenSettings={() => {
+                  setSettingsSection('about')
+                  setSettingsOpen(true)
+                }}
               />
-              <span className="text-[10.5px] font-medium text-text-muted">{connected ? t('layout.connected') : t('layout.connecting')}</span>
-            </span>
-            <UpdateReminder onOpenSettings={() => {
-              setSettingsSection('about')
-              setSettingsOpen(true)
-            }} />
-            <TopRail className="min-w-0 flex-1" />
-            <BottomRailBadges />
-            <Suspense fallback={null}>
-              <SWUpdateButton />
-            </Suspense>
-            <button
-              type="button"
-              data-testid="command-palette-trigger"
-              aria-label={t('palette.title')}
-              title={`${t('palette.title')} (⌘K / ⌘P)`}
-              onClick={() => {
-                setPaletteMode('all')
-                setPaletteOpen(true)
-              }}
-              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-            >
-              <Search className="size-2.5 text-accent" />
-              <span className="hidden sm:inline">{t('palette.trigger')}</span>
-              <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">⌘K</kbd>
-            </button>
-            <button
-              type="button"
-              aria-label={t('layout.openSettings')}
-              title={t('settings.title')}
-              onClick={() => setSettingsOpen(true)}
-              className="flex shrink-0 items-center rounded-md p-1 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-            >
-              <Settings className="size-3.5" />
-            </button>
-          </div>
-      </RightSidebarControlContext.Provider>
+              <TopRail className="min-w-0 flex-1" />
+              <BottomRailBadges />
+              <Suspense fallback={null}>
+                <SWUpdateButton />
+              </Suspense>
+              <button
+                type="button"
+                data-testid="studio-time-machine-trigger"
+                aria-label={t('session.timeMachineTrigger')}
+                title={t('session.timeMachineTrigger')}
+                onClick={() => dispatchOpenSessionTimeMachine()}
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              >
+                <History className="size-2.5 text-accent" />
+                <span className="hidden md:inline">{t('session.timeMachineTitle')}</span>
+                <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">
+                  ⌘⇧F
+                </kbd>
+              </button>
+              <button
+                type="button"
+                data-testid="command-palette-trigger"
+                aria-label={t('palette.title')}
+                title={`${t('palette.title')} (⌘K / ⌘P)`}
+                onClick={() => {
+                  setPaletteMode('all')
+                  setPaletteOpen(true)
+                }}
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-subtle bg-bg-elevated/75 px-2 py-0.5 text-[10.5px] text-text-secondary transition-spring hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              >
+                <Search className="size-2.5 text-accent" />
+                <span className="hidden sm:inline">{t('palette.trigger')}</span>
+                <kbd className="rounded border border-border bg-bg-primary px-1 font-mono text-[9px] text-text-muted">
+                  ⌘K
+                </kbd>
+              </button>
+              <button
+                type="button"
+                aria-label={t('layout.openSettings')}
+                title={t('settings.title')}
+                onClick={() => setSettingsOpen(true)}
+                className="flex shrink-0 cursor-pointer items-center rounded-md p-1 text-text-secondary transition-spring hover:bg-bg-tertiary hover:text-text-primary active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              >
+                <Settings className="size-3.5" />
+              </button>
+            </div>
 
-      {/* Floating panel layer — 窗口内浮层（根容器内 absolute inset-0，非 body portal），
-          floating 面板 pointer-events-auto，其余透明不拦截。 */}
+            <DockviewContainer tabManager={tabManager} />
+          </main>
+        </RightSidebarControlContext.Provider>
+      </div>
 
       {/* Settings dialog — slides in from the right (Spec 7 Sheet). */}
       <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
@@ -547,6 +590,7 @@ export function AppShell() {
         onModeChange={setPaletteMode}
         tabManager={tabManager}
       />
+      <SessionTimeMachine tabManager={tabManager} />
       <WorkspaceBootSequence replayNonce={bootReplayNonce} />
       </div>
     </PanelDockProvider>

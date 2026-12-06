@@ -95,3 +95,81 @@ export function subscribeAskAnswered(handler: (d: AskAnsweredDetail) => void): (
   window.addEventListener('ask-answered', listener)
   return () => window.removeEventListener('ask-answered', listener)
 }
+
+/* ── 会话时光机：打开并定位到指定 Turn / Message（会话身份强制校验）──────────── */
+
+export interface FocusSessionTurnDetail {
+  channel: string
+  chatID: string
+  turnID: number
+  messageID?: number
+}
+
+let pendingFocusTurn: (FocusSessionTurnDetail & { expiresAt: number }) | null = null
+
+export function dispatchFocusSessionTurn(detail: FocusSessionTurnDetail): void {
+  if (!detail.chatID || detail.turnID <= 0) return
+  const normalized: FocusSessionTurnDetail = {
+    channel: detail.channel || 'web',
+    chatID: detail.chatID,
+    turnID: detail.turnID,
+    messageID: detail.messageID,
+  }
+  pendingFocusTurn = { ...normalized, expiresAt: Date.now() + 15_000 }
+  window.dispatchEvent(
+    new CustomEvent<FocusSessionTurnDetail>('session-focus-turn', {
+      detail: normalized,
+    }),
+  )
+}
+
+/**
+ * Consume a pending turn-focus intent for a newly mounted session panel
+ * (e.g. when SessionTimeMachine opens a session tab and dispatches focus
+ * before AgentPanel's MessageList has mounted).
+ */
+export function consumePendingFocusTurn(channel: string, chatID: string): FocusSessionTurnDetail | null {
+  if (!pendingFocusTurn) return null
+  if (Date.now() > pendingFocusTurn.expiresAt) {
+    pendingFocusTurn = null
+    return null
+  }
+  const ch = channel || 'web'
+  if (pendingFocusTurn.channel !== ch || pendingFocusTurn.chatID !== chatID) {
+    return null
+  }
+  const { expiresAt: _exp, ...rest } = pendingFocusTurn
+  void _exp
+  pendingFocusTurn = null
+  return rest
+}
+
+export function subscribeFocusSessionTurn(handler: (d: FocusSessionTurnDetail) => void): () => void {
+  const listener = (e: Event): void => {
+    const d = (e as CustomEvent<FocusSessionTurnDetail>).detail
+    if (!d || !d.chatID || !(d.turnID > 0)) return
+    handler(d)
+  }
+  window.addEventListener('session-focus-turn', listener)
+  return () => window.removeEventListener('session-focus-turn', listener)
+}
+
+export interface OpenSessionTimeMachineDetail {
+  initialQuery?: string
+  deep?: boolean
+}
+
+export function dispatchOpenSessionTimeMachine(detail: OpenSessionTimeMachineDetail = {}): void {
+  window.dispatchEvent(new CustomEvent<OpenSessionTimeMachineDetail>('open-session-time-machine', { detail }))
+}
+
+export function subscribeOpenSessionTimeMachine(
+  handler: (d: OpenSessionTimeMachineDetail) => void,
+): () => void {
+  const listener = (e: Event): void => {
+    const d = (e as CustomEvent<OpenSessionTimeMachineDetail>).detail ?? {}
+    handler(d)
+  }
+  window.addEventListener('open-session-time-machine', listener)
+  return () => window.removeEventListener('open-session-time-machine', listener)
+}

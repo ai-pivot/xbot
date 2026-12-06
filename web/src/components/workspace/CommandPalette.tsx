@@ -15,16 +15,23 @@ import {
   Command as CommandIcon,
   FileText,
   FolderGit2,
+  History,
   Layers,
   Search,
   Sparkles,
 } from 'lucide-react'
 
+import {
+  searchSessionsHistory,
+  type SessionSearchHitDTO,
+} from '@/components/session/api'
 import { searchFiles } from '@/hooks/useFileSystem'
 import { useFileTree } from '@/hooks/useFileTree'
 import { useSessionStore } from '@/hooks/useSessionStore'
 import type { TabManager } from '@/hooks/useTabManager'
 import { commands } from '@/lib/commandRouter'
+import { isSubAgentSession } from '@/lib/session-grouping'
+import { dispatchOpenSessionTimeMachine } from '@/lib/sessionEvents'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
 import { cn } from '@/lib/utils'
 import { useCwd } from '@/providers/CwdProvider'
@@ -105,6 +112,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [remoteFiles, setRemoteFiles] = useState<Array<{ path: string; name: string }>>([])
+  const [remoteSessions, setRemoteSessions] = useState<SessionSearchHitDTO[]>([])
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -116,6 +124,7 @@ export function CommandPalette({
     setQuery('')
     setSelectedIndex(0)
     setRemoteFiles([])
+    setRemoteSessions([])
     const timer = setTimeout(() => inputRef.current?.focus(), 10)
     return () => clearTimeout(timer)
   }, [open, mode])
@@ -146,6 +155,38 @@ export function CommandPalette({
       controller.abort()
     }
   }, [open, parsed.commandOnly, parsed.text, cwd.cwd])
+
+  // 当输入搜索词且非纯文件模式时，120ms 防抖查询后端 session_catalog_fts 召回全量历史会话（含未加载冷页与已归档会话）
+  useEffect(() => {
+    const filesOnly = mode === 'files' && !parsed.commandOnly
+    if (!open || filesOnly || parsed.commandOnly || parsed.text.length < 2) {
+      setRemoteSessions([])
+      return
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      void searchSessionsHistory(
+        {
+          query: parsed.text,
+          deep: false,
+          include_archived: true,
+          limit: 25,
+        },
+        controller.signal,
+      )
+        .then((res) => {
+          if (controller.signal.aborted) return
+          setRemoteSessions(res.hits ?? [])
+        })
+        .catch(() => {
+          /* ignore network/abort in offline unit tests */
+        })
+    }, 120)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [open, mode, parsed.commandOnly, parsed.text])
 
   const closePalette = useCallback(() => onOpenChange(false), [onOpenChange])
 
@@ -228,8 +269,21 @@ export function CommandPalette({
       }
     }
 
-    // 3. 全局命令与面板快捷键
+    // 3. 全局命令与面板快捷键（内置会话时光机入口 + commandRouter 注册项）
     if (!filesOnly) {
+      const tmTitle = t('session.timeMachineTitle')
+      list.push({
+        id: 'cmd:session.timeMachine',
+        group: 'commands',
+        title: tmTitle,
+        subtitle: t('session.timeMachineDeepHint'),
+        badge: '⌘⇧F',
+        keywords: `${tmTitle} time machine history search 时光机 历史会话 全文搜索`.toLowerCase(),
+        execute: () => {
+          closePalette()
+          dispatchOpenSessionTimeMachine({ initialQuery: parsed.commandOnly ? '' : parsed.text })
+        },
+      })
       for (const cmd of commands.list()) {
         const title = cmd.titleKey ? t(cmd.titleKey) : (cmd.title ?? cmd.id)
         list.push({
@@ -247,20 +301,47 @@ export function CommandPalette({
       }
     }
 
-    // 4. 会话切换
+    // 4. 全量会话切换（不再截断前 15 条，并融合后端 FTS5 全量历史与已归档会话召回）
     if (!filesOnly && !parsed.commandOnly) {
-      for (const s of sessionStore.sessions.slice(0, 15)) {
+      const seenSessions = new Set<string>()
+      for (const s of sessionStore.sessions) {
+        if (s.synthetic || isSubAgentSession(s)) continue
+        const ch = s.channel || 'web'
+        const key = `${ch}:${s.chatID}`
+        if (seenSessions.has(key)) continue
+        seenSessions.add(key)
         const title = s.label || s.chatID
         list.push({
-          id: `session:${s.channel}:${s.chatID}`,
+          id: `session:${key}`,
           group: 'sessions',
           title,
-          subtitle: s.workDir || `${s.channel} · ${s.chatID}`,
-          badge: s.status === 'running' ? 'live' : s.channel,
-          keywords: `${title} ${s.chatID} ${s.workDir ?? ''} ${s.preview ?? ''}`.toLowerCase(),
+          subtitle: s.workDir || `${ch} · ${s.chatID}`,
+          badge: s.status === 'running' ? 'live' : ch,
+          keywords: `${title} ${s.chatID} ${s.workDir ?? ''} ${s.firstPrompt ?? ''} ${s.preview ?? ''}`.toLowerCase(),
           execute: () => {
-            sessionStore.activateSession(s.chatID, s.channel)
-            openAgentSessionTab(tabManager, s.chatID, s.channel, title)
+            sessionStore.activateSession(s.chatID, ch)
+            openAgentSessionTab(tabManager, s.chatID, ch, title)
+            closePalette()
+          },
+        })
+      }
+      for (const hit of remoteSessions) {
+        const s = hit.session
+        const ch = s.channel || 'web'
+        const key = `${ch}:${s.chat_id}`
+        if (seenSessions.has(key)) continue
+        seenSessions.add(key)
+        const title = s.label || s.chat_id
+        list.push({
+          id: `session:${key}`,
+          group: 'sessions',
+          title,
+          subtitle: hit.snippet || s.work_dir || `${ch} · ${s.chat_id}`,
+          badge: (s.archived_at ?? 0) > 0 ? t('session.archive') : ch,
+          keywords: `${title} ${s.chat_id} ${s.work_dir ?? ''} ${hit.snippet ?? ''} ${parsed.text}`.toLowerCase(),
+          execute: () => {
+            sessionStore.activateSession(s.chat_id, ch)
+            openAgentSessionTab(tabManager, s.chat_id, ch, title)
             closePalette()
           },
         })
@@ -303,6 +384,7 @@ export function CommandPalette({
     tabManager,
     flatFiles,
     remoteFiles,
+    remoteSessions,
     sessionStore,
     workspace,
     t,
@@ -461,6 +543,8 @@ export function CommandPalette({
                             <Layers className="size-3.5" />
                           ) : item.group === 'sessions' ? (
                             <Bot className="size-3.5" />
+                          ) : item.id === 'cmd:session.timeMachine' ? (
+                            <History className="size-3.5" />
                           ) : item.id.includes('session') ? (
                             <FolderGit2 className="size-3.5" />
                           ) : (

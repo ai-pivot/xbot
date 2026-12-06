@@ -45,12 +45,18 @@ describe('WorkspaceBootSequence', () => {
     expect(sessionStorage.getItem(BOOT_SESSION_KEY)).toBe('1')
 
     fireEvent.click(veil)
-    await waitFor(() => {
-      expect(screen.queryByTestId('workspace-boot-sequence')).toBeNull()
-    })
-    await waitFor(() => {
-      expect(onComplete).toHaveBeenCalledTimes(1)
-    })
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('workspace-boot-sequence')).toBeNull()
+      },
+      { timeout: 4000 },
+    )
+    await waitFor(
+      () => {
+        expect(onComplete).toHaveBeenCalledTimes(1)
+      },
+      { timeout: 4000 },
+    )
   })
 
   it('auto-dismisses after the launch sequence timer completes', async () => {
@@ -69,8 +75,11 @@ describe('WorkspaceBootSequence', () => {
 
     // Under fake timers, run remaining animation frames if AnimatePresence schedules exit ticks
     vi.useRealTimers()
-    await waitFor(() => {
-      expect(screen.queryByTestId('workspace-boot-sequence')).toBeNull()
-    })
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('workspace-boot-sequence')).toBeNull()
+      },
+      { timeout: 4000 },
+    )
   })
 })

@@ -26,8 +26,11 @@ import {
   rowSignature,
 } from './rowHeightMemory'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Bug, ChevronRight, Code2, Layers, Loader2, Terminal } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
+import { WelcomePromptDeck } from './WelcomePromptDeck'
+
+export { WelcomePromptDeck }
 
 import { MessageItem } from './MessageItem'
 import { MessageUserNav } from './MessageUserNav'
@@ -36,8 +39,6 @@ import { liveIterationInFlight } from './progressStore'
 import { PrependAnchorContext } from './PrependAnchorContext'
 import { bindTurnIDs, orderMessageRows } from './messageOrder'
 import { useI18n } from '@/providers/i18n'
-import { commands } from '@/lib/commandRouter'
-import { insertIntoChat } from '@/lib/chatInputBridge'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
 
@@ -69,6 +70,10 @@ interface MessageListProps {
   onStartEdit?: (messageId: string) => void
   /** Callback to end editing (cancel or confirm). */
   onEndEdit?: () => void
+  /** Optional turn jump request from SessionTimeMachine. */
+  focusTurnRequest?: { turnID: number; token: number } | null
+  /** True when AgentPanel places the Floating Composer in the Centered Spotlight Stage. */
+  spotlightComposer?: boolean
   /** Optional footer rendered after the message list (e.g. AskUserPanel). */
   footer?: ReactNode
 }
@@ -478,6 +483,8 @@ export const MessageList = memo(function MessageList({
   editingMessageId,
   onStartEdit,
   onEndEdit,
+  focusTurnRequest = null,
+  spotlightComposer = false,
   footer,
 }: MessageListProps) {
   // PERF（Trace-20260912T100816）：行级回调必须引用稳定。inline 箭头
@@ -1716,13 +1723,51 @@ export const MessageList = memo(function MessageList({
     [pauseFollowing, virtualizer],
   )
 
+  // SessionTimeMachine jump-to-turn handler with bounded older-page fetch + 2.4s glow ring.
+  const handledFocusTokenRef = useRef<number | null>(null)
+  const focusLoadAttemptsRef = useRef<{ token: number; count: number }>({ token: 0, count: 0 })
+  const [highlightedTurnID, setHighlightedTurnID] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!focusTurnRequest || focusTurnRequest.turnID <= 0) return
+    if (handledFocusTokenRef.current === focusTurnRequest.token) return
+    if (loading || rows.length === 0) return
+
+    const idx = rows.findIndex((r) => r.turnID === focusTurnRequest.turnID)
+    if (idx >= 0) {
+      handledFocusTokenRef.current = focusTurnRequest.token
+      navigateToRow(idx)
+      setHighlightedTurnID(focusTurnRequest.turnID)
+      const timer = setTimeout(() => setHighlightedTurnID(null), 2400)
+      return () => clearTimeout(timer)
+    }
+
+    if (hasMore && !loadingMore && onLoadMore) {
+      if (focusLoadAttemptsRef.current.token !== focusTurnRequest.token) {
+        focusLoadAttemptsRef.current = { token: focusTurnRequest.token, count: 0 }
+      }
+      if (focusLoadAttemptsRef.current.count < 5) {
+        focusLoadAttemptsRef.current.count += 1
+        void onLoadMore()
+        return
+      }
+    }
+    handledFocusTokenRef.current = focusTurnRequest.token
+  }, [focusTurnRequest, loading, rows, hasMore, loadingMore, onLoadMore, navigateToRow])
+
   const scrollToBottomClick = useCallback(() => {
     resumeFollowing()
     scheduleFollow()
   }, [resumeFollowing, scheduleFollow])
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden">
+    <div
+      className={
+        spotlightComposer && rows.length === 0 && !loading && !error
+          ? 'relative min-h-[176px] flex-[0.82] overflow-hidden'
+          : 'relative min-h-0 flex-1 overflow-hidden'
+      }
+    >
       {loadingMore && (
         <div
           data-testid="pagination-horizon-beam"
@@ -1803,7 +1848,13 @@ export const MessageList = memo(function MessageList({
           </div>
         )}
         {rows.length === 0 && !loading && !error && (
-          <div className="relative flex min-h-full items-center justify-center overflow-hidden px-4 py-10 sm:px-6 sm:py-14">
+          <div
+            className={
+              spotlightComposer
+                ? 'relative flex min-h-full items-end justify-center overflow-hidden px-4 pt-6 pb-2 sm:px-6'
+                : 'relative flex min-h-full items-center justify-center overflow-hidden px-4 py-10 sm:px-6 sm:py-14'
+            }
+          >
             {/* Coordinate dot grid & Ambient radial glow — pure CSS, compositor-only */}
             <div aria-hidden="true" className="xbot-dot-grid pointer-events-none absolute inset-0" />
             <div
@@ -1813,7 +1864,7 @@ export const MessageList = memo(function MessageList({
             <div className="relative z-10 w-full max-w-2xl text-center">
               {/* Zero-G Antigravity Brand Emblem Pedestal */}
               <div
-                className="mx-auto mb-4 flex size-16 items-center justify-center rounded-2xl border border-border-strong/70 bg-bg-elevated/85 shadow-[var(--shadow-elevated)] backdrop-blur-xl"
+                className="mx-auto mb-3.5 flex size-15 items-center justify-center rounded-2xl border border-border-strong/70 bg-bg-elevated/85 shadow-[var(--shadow-elevated)] backdrop-blur-xl"
                 style={{
                   boxShadow:
                     'inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-elevated)',
@@ -1821,7 +1872,7 @@ export const MessageList = memo(function MessageList({
               >
                 <AntigravityGlyph size="lg" animated />
               </div>
-              <div className="mb-2.5 flex justify-center">
+              <div className="mb-2 flex justify-center">
                 <span className="rounded-full border border-accent/25 bg-accent/8 px-2.5 py-0.5 font-mono text-[10px] tracking-[0.16em] text-accent">
                   {t('palette.heroBadge')}
                 </span>
@@ -1829,128 +1880,11 @@ export const MessageList = memo(function MessageList({
               <h2 className="text-xl font-semibold tracking-[-0.025em] text-text-primary sm:text-2xl">
                 {t('agent.welcomeTitle')}
               </h2>
-              <p className="mt-1.5 text-xs text-text-muted sm:text-[13px]">
+              <p className="mt-1 text-xs text-text-muted sm:text-[13px]">
                 {t('agent.welcomeHint')}
               </p>
 
-              {/* Quick-start prompt cards — sculpted obsidian glass tiles */}
-              <div className="mt-6 grid grid-cols-1 gap-2.5 text-left sm:grid-cols-2">
-                {[
-                  {
-                    id: 'review',
-                    icon: Code2,
-                    title: t('agent.welcomeCardReviewTitle'),
-                    desc: t('agent.welcomeCardReviewDesc'),
-                    prompt: t('agent.welcomeCardReviewPrompt'),
-                    tint: 'var(--accent)',
-                  },
-                  {
-                    id: 'arch',
-                    icon: Layers,
-                    title: t('agent.welcomeCardArchTitle'),
-                    desc: t('agent.welcomeCardArchDesc'),
-                    prompt: t('agent.welcomeCardArchPrompt'),
-                    tint: 'var(--kind-ask-user)',
-                  },
-                  {
-                    id: 'debug',
-                    icon: Bug,
-                    title: t('agent.welcomeCardDebugTitle'),
-                    desc: t('agent.welcomeCardDebugDesc'),
-                    prompt: t('agent.welcomeCardDebugPrompt'),
-                    tint: 'var(--kind-decision)',
-                  },
-                  {
-                    id: 'auto',
-                    icon: Terminal,
-                    title: t('agent.welcomeCardAutoTitle'),
-                    desc: t('agent.welcomeCardAutoDesc'),
-                    prompt: t('agent.welcomeCardAutoPrompt'),
-                    tint: 'var(--kind-answer)',
-                  },
-                ].map((card) => {
-                  const Icon = card.icon
-                  return (
-                    <button
-                      key={card.id}
-                      type="button"
-                      data-testid={`welcome-prompt-${card.id}`}
-                      onClick={() => {
-                        insertIntoChat(card.prompt)
-                        void commands.execute('input.focus')
-                      }}
-                      className="group flex items-start gap-3 rounded-xl border border-border-subtle bg-bg-secondary/60 p-3.5 text-left shadow-[var(--shadow-sm)] backdrop-blur-sm transition-spring hover:-translate-y-0.5 hover:border-accent/35 hover:bg-bg-elevated/85 hover:shadow-[var(--shadow-md)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                    >
-                      <span
-                        className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border"
-                        style={{
-                          background: `color-mix(in srgb, ${card.tint} 12%, transparent)`,
-                          borderColor: `color-mix(in srgb, ${card.tint} 22%, transparent)`,
-                          color: card.tint,
-                        }}
-                      >
-                        <Icon className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-text-primary">
-                          <span className="truncate">{card.title}</span>
-                          <ChevronRight className="size-3.5 shrink-0 text-text-muted opacity-0 transition-all duration-150 group-hover:translate-x-0.5 group-hover:opacity-100" />
-                        </span>
-                        <span className="mt-0.5 block line-clamp-2 text-[11.5px] leading-relaxed text-text-muted">
-                          {card.desc}
-                        </span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* Onboarding quick actions — preserved with commandRouter wiring */}
-              <div className="mx-auto mt-5 flex max-w-xl flex-col gap-1.5 text-left text-xs text-text-secondary">
-                <button
-                  type="button"
-                  data-testid="welcome-step-configure"
-                  onClick={() => void commands.execute('settings.open', { section: 'llm' })}
-                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep1')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="welcome-step-session"
-                  onClick={() => void commands.execute('session.new')}
-                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep2')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="welcome-step-chat"
-                  onClick={() => void commands.execute('input.focus')}
-                  className="group flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/45 px-3 py-2 text-left transition-colors hover:border-border hover:bg-bg-tertiary/65"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep3')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
-              </div>
-
-              {/* Minimal keyboard shortcut hints */}
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-text-muted">
-                <span className="inline-flex items-center gap-1.5">
-                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">Alt+N</kbd>
-                  <span>{t('agent.welcomeShortcutNew')}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">Ctrl+Enter</kbd>
-                  <span>{t('agent.welcomeShortcutSend')}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <kbd className="rounded-md border border-border bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-text-secondary">/</kbd>
-                  <span>{t('agent.welcomeShortcutCommands')}</span>
-                </span>
-              </div>
+              {!spotlightComposer && <WelcomePromptDeck className="mt-5" />}
             </div>
           </div>
         )}
@@ -2003,7 +1937,7 @@ export const MessageList = memo(function MessageList({
                       width: '100%',
                       transform: `translateY(${item.start}px)`,
                     }}
-                    className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}`}
+                    className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}${highlightedTurnID !== null && row.turnID === highlightedTurnID ? ' rounded-xl bg-accent/8 ring-1 ring-accent/45 transition-colors duration-500' : ''}`}
                     data-turn-id={row.turnID || undefined}
                     data-message-id={row.id}
                     data-role={row.role}

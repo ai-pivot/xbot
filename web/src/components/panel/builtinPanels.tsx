@@ -233,6 +233,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
               return newID
             }}
             onExport={handleExport}
+            onArchive={store.archiveSession}
             multiSelectMode={selection.mode}
             selectedIds={selection.ids}
             onToggleSelect={selection.toggle}

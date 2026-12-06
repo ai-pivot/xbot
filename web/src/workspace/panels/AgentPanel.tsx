@@ -40,8 +40,10 @@ import { RetryLastTurnContext } from '@/components/agent/retryContext'
 import { MessageAnnotationsProvider } from '@/components/agent/MessageAnnotations'
 import { AuthContext } from '@/providers/AuthProvider'
 import { MessageList } from '@/components/agent/MessageList'
+import { WelcomePromptDeck } from '@/components/agent/WelcomePromptDeck'
 import { latestCompactBoundaryIndex } from '@/components/agent/MessageList'
 import { ModelSelector } from '@/components/agent/ModelSelector'
+import { consumePendingFocusTurn, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { useDockviewContext } from '@/workspace/types'
@@ -1005,6 +1007,25 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     setEditingMessageId(null)
   }, [])
 
+  // 会话时光机跳轮次定位：严格校验 (channel, chatID) 身份，消费挂载前排队的 pending 请求与实时事件。
+  const [focusTurnRequest, setFocusTurnRequest] = useState<{ turnID: number; token: number } | null>(null)
+  useEffect(() => {
+    if (!chatID || isSubAgent) {
+      setFocusTurnRequest(null)
+      return
+    }
+    const pending = consumePendingFocusTurn(messageChannel, chatID)
+    if (pending && pending.turnID > 0) {
+      setFocusTurnRequest({ turnID: pending.turnID, token: Date.now() })
+    }
+    return subscribeFocusSessionTurn((detail) => {
+      if (sameSession(detail, { channel: messageChannel, chatID })) {
+        consumePendingFocusTurn(messageChannel, chatID)
+        setFocusTurnRequest({ turnID: detail.turnID, token: Date.now() + Math.random() })
+      }
+    })
+  }, [chatID, messageChannel, isSubAgent])
+
   // ⛔ 幽灵面板（2026-09-18 用户截图「切换会话闪烁一瞬间错误布局」根因之一）：
   // 占位 tab（无 sessionId）在**已有别的 agent 面板承载 activeSession** 时 chatID=null
   // （不镜像，避免同一会话两个面板渲染两份）。但它此前**仍然渲染整块面板 UI**（欢迎
@@ -1015,6 +1036,16 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   // 契约：占位面板**不承载会话时不渲染任何面板 UI**（tab 本身仍在，尺寸归 dockview）；
   // 只有它真的在镜像一个会话（引导态 / 独占）时才渲染，否则一律 null。
   if (isPlaceholderMainAgent && sessionOwnedByPeerPanel) return null
+
+  const isSpotlightStage =
+    !isSubAgent &&
+    isVisible &&
+    !(showLoadingScreen || switchSplash) &&
+    agentChat.messages.length === 0 &&
+    !busy &&
+    !chat.loading &&
+    !chat.error &&
+    (agentChat.queue?.length ?? 0) === 0
 
   return (
     <RegionActionsContext.Provider value={regionActions}>
@@ -1087,6 +1118,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         editingMessageId={editingMessageId}
         onStartEdit={handleStartEdit}
         onEndEdit={handleEndEdit}
+        focusTurnRequest={focusTurnRequest}
+        spotlightComposer={isSpotlightStage}
       />
       </RetryLastTurnContext.Provider>
       ) : null}
@@ -1160,7 +1193,16 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           draft={draft}
           onDraftConsumed={consumeDraft}
           sessionKey={`${messageChannel}:${chatID ?? ''}`}
+          spotlight={isSpotlightStage}
         />
+      )}
+      {isSpotlightStage && (
+        <div
+          data-testid="spotlight-prompt-stage"
+          className="flex min-h-0 flex-[1.18] flex-col items-center overflow-y-auto px-4 pt-3 pb-8 sm:px-6"
+        >
+          <WelcomePromptDeck compact />
+        </div>
       )}
       {/* ⛔ loading = **覆盖整块面板的不透明覆盖层**（不是替换消息区）。
           用户的「切换会话一闪而过」实测为：面板在切换那一帧被 dockview 以**未兑现的尺寸**

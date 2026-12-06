@@ -38,9 +38,6 @@ import type { AskUserPrompt, AskUserQuestion } from '@/types/agent'
 
 const STARRED_KEY = 'xbot-starred'
 const CATEGORY_KEY = 'xbot:session-category'
-/** Marks the stored category as a DELIBERATE choice (or already migrated).
- *  Guards the one-time legacy-'time' migration in loadCategory(). */
-const CATEGORY_MIGRATED_KEY = 'xbot:session-category-migrated'
 /** Collapsed group keys (`collapseKey(category, groupKey)`). Frontend-only —
  *  same convention as panel heights/widths (never synced to the server). */
 const COLLAPSED_GROUPS_KEY = 'xbot:session-collapsed-groups'
@@ -198,6 +195,31 @@ export interface SessionStore {
    * ask_user_resolved / session-row reconciliation).
    */
   hydrateAskUserPrompt: (channel: string, chatID: string, prompt: AskUserPrompt) => void
+  /** Optional non-destructive project filter (`work_dir`, null = all projects). */
+  workDirFilter?: string | null
+  setWorkDirFilter?: (dir: string | null) => void
+  /** Archive filter ('exclude' = active Chrono-Stream, 'only' = archived drawer). */
+  archivedView?: 'exclude' | 'only'
+  setArchivedView?: (view: 'exclude' | 'only') => void
+  /** Server-reported total archived sessions count. */
+  archivedCount?: number
+  /** Server-reported top project directories & counts. */
+  projects?: SessionProjectStat[]
+  /** Archive or unarchive a single session without deleting history. */
+  archiveSession?: (id: string, channel: string, archived?: boolean) => Promise<boolean>
+  /** Batch-archive idle sessions older than `idleDays` (default 30). */
+  batchArchiveIdleSessions?: (idleDays?: number) => Promise<number>
+}
+
+export interface SessionProjectStat {
+  workDir: string
+  count: number
+}
+
+export interface SessionsListCursor {
+  last_active_ns: number
+  chat_id: string
+  channel: string
 }
 
 /* ── localStorage starred ids ── */
@@ -228,21 +250,7 @@ function persistStarred(ids: string[]): void {
 function loadCategory(): SessionCategory {
   try {
     const raw = localStorage.getItem(CATEGORY_KEY)
-    if (isSessionCategory(raw)) {
-      // One-time migration: 'time' used to be the hard-coded default, so a
-      // stored 'time' predating this feature is (almost always) incidental,
-      // not a deliberate choice. Move it to the new default ONCE, then honour
-      // explicit choices forever (persistCategory sets the marker).
-      if (raw === 'time' && !localStorage.getItem(CATEGORY_MIGRATED_KEY)) {
-        localStorage.setItem(CATEGORY_MIGRATED_KEY, '1')
-        localStorage.setItem(CATEGORY_KEY, DEFAULT_SESSION_CATEGORY)
-        // Keep the server copy in sync — otherwise the next app-load sync
-        // (server → localStorage) would resurrect 'time'.
-        syncSettingToServer(CATEGORY_KEY, DEFAULT_SESSION_CATEGORY)
-        return DEFAULT_SESSION_CATEGORY
-      }
-      return raw
-    }
+    if (isSessionCategory(raw)) return raw
   } catch {
     /* ignore */
   }
@@ -252,8 +260,6 @@ function loadCategory(): SessionCategory {
 function persistCategory(c: SessionCategory): void {
   try {
     localStorage.setItem(CATEGORY_KEY, c)
-    // Explicit choice — never auto-migrated again.
-    localStorage.setItem(CATEGORY_MIGRATED_KEY, '1')
     syncSettingToServer(CATEGORY_KEY, c)
   } catch {
     /* ignore */
@@ -326,19 +332,31 @@ function persistActiveChannel(channel: string | null): void {
 /* ── API responses ── */
 
 export interface ListSessionTreeResponse {
+  active_live?: RawTreeNode[]
+  pinned?: RawTreeNode[]
   sessions?: RawTreeNode[]
   orphan_subagents?: RawChat[]
   has_more?: boolean
+  next_cursor?: SessionsListCursor | null
   next_offset?: number
+  archived_count?: number
+  projects?: { work_dir: string; count: number }[]
 }
 export interface RawChat {
   chat_id: string
   channel?: string
   label: string
+  first_prompt?: string
   work_dir?: string
+  model?: string
   last_active: string
+  last_active_ns?: number
   created_at?: string
+  created_at_ns?: number
   sort_order?: number
+  pinned?: boolean
+  archived_at?: number
+  message_count?: number
   preview?: string
   is_current?: boolean
   type?: string
@@ -385,10 +403,17 @@ function toSessionInfo(c: RawChat, channel: string, children?: SessionInfo[]): S
     chatID: isAgent ? fullKey : c.chat_id,
     channel: rawChannel,
     label,
+    firstPrompt: c.first_prompt || undefined,
     workDir: c.work_dir || undefined,
+    model: c.model || undefined,
     lastActive: c.last_active,
+    lastActiveNs: c.last_active_ns,
     createdAt: c.created_at,
+    createdAtNs: c.created_at_ns,
     sortOrder: c.sort_order,
+    pinned: !!c.pinned,
+    archivedAt: c.archived_at,
+    messageCount: c.message_count,
     preview: c.preview || '',
     status,
     isCurrent: !!c.is_current,
@@ -979,10 +1004,20 @@ export function useSessionStoreImpl(): SessionStore {
   const [activeChannel, setActiveChannelState] = useState<string | null>(loadActiveChannel)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Backend pagination: whether more web user_chats exist beyond the loaded
-  // window, and the offset to request for the next page.
+  // Backend pagination: Keyset cursor (POST /api/sessions/list) with offset
+  // fallback for older /api/session-tree servers.
   const [hasMore, setHasMore] = useState(false)
   const nextOffsetRef = useRef(0)
+  const nextCursorRef = useRef<SessionsListCursor | null>(null)
+  const deeperPagesRef = useRef<SessionInfo[]>([])
+  const [workDirFilter, setWorkDirFilterState] = useState<string | null>(null)
+  const workDirFilterRef = useRef<string | null>(null)
+  workDirFilterRef.current = workDirFilter
+  const [archivedView, setArchivedViewState] = useState<'exclude' | 'only'>('exclude')
+  const archivedViewRef = useRef<'exclude' | 'only'>('exclude')
+  archivedViewRef.current = archivedView
+  const [archivedCount, setArchivedCount] = useState(0)
+  const [projects, setProjects] = useState<SessionProjectStat[]>([])
   // AskUser prompts keyed by "channel:chatID" — a client-side HINT, never the
   // authority (the server broadcast ask_user/ask_user_resolved + the session
   // row's status='waiting_input' are authoritative). Survives session switch so
@@ -1109,6 +1144,43 @@ export function useSessionStoreImpl(): SessionStore {
     })
   }, [])
 
+  const fetchSessionListPage = useCallback(async (params: {
+    cursor: SessionsListCursor | null
+    offset: number
+    limit: number
+  }): Promise<ListSessionTreeResponse> => {
+    try {
+      return await postAPI<ListSessionTreeResponse>('/api/sessions/list', {
+        cursor: params.cursor ?? undefined,
+        limit: params.limit,
+        work_dir: workDirFilterRef.current || undefined,
+        archived: archivedViewRef.current,
+      })
+    } catch (err) {
+      if ((err as { status?: number })?.status === 404) {
+        return await postAPI<ListSessionTreeResponse>('/api/session-tree', {
+          offset: params.offset,
+          limit: params.limit,
+        })
+      }
+      throw err
+    }
+  }, [])
+
+  const combineCatalogTreeRows = useCallback((data: ListSessionTreeResponse): RawTreeNode[] => {
+    const out: RawTreeNode[] = []
+    const seen = new Set<string>()
+    for (const group of [data.active_live, data.pinned, data.sessions]) {
+      for (const row of group || []) {
+        const key = `${row.channel || DEFAULT_CHANNEL}:${row.full_key || row.chat_id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(row)
+      }
+    }
+    return out
+  }, [])
+
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current
     const requestStartedAt = Date.now()
@@ -1116,43 +1188,41 @@ export function useSessionStoreImpl(): SessionStore {
     if (initialLoad) setLoading(true)
     setError(null)
     try {
-      // Refresh PRESERVES the already-loaded window: fetch from offset 0 up to
-      // the currently-loaded offset in one request (limit = loaded count, min
-      // one page). SSE events (subagent_stopped / created) and CRUD callbacks
-      // invoke refresh frequently; if refresh reset to page 1, a single SSE
-      // event would snap a user who had scrolled 5 pages back to the top and
-      // drop the loaded pages. With limit = loaded count, the loaded pages
-      // survive and new sessions appear at their sorted position.
-      const limit = Math.max(SESSION_TREE_PAGE_SIZE, nextOffsetRef.current)
-      const data = await postAPI<ListSessionTreeResponse>('/api/session-tree', {
+      // Constant-cost Keyset Page 1 fetch (<2ms on session_catalog). If the user
+      // has scrolled deeper pages via loadMore, deeperPagesRef preserves them
+      // without growing the refresh limit on every SSE event.
+      const data = await fetchSessionListPage({
+        cursor: null,
         offset: 0,
-        limit,
+        limit: SESSION_TREE_PAGE_SIZE,
       })
       if (seq !== refreshSeqRef.current) return
-      setHasMore(data.has_more ?? false)
-      if (typeof data.next_offset === 'number') nextOffsetRef.current = data.next_offset
-      const normalized = normalizeCanonicalSessionTree(data.sessions || [], data.orphan_subagents || [])
-      const { mainSessions } = mergeTransientSubAgents(normalized.mainSessions, transientSubAgentsRef.current)
-      // AskUser hint reconciliation — BEFORE any local status overlay: the
-      // server row status (waiting_input ⇔ pending) is the authority for
-      // "does this prompt still exist". Runs against the raw server rows, not
-      // the merged tree (mergeStatus keeps a carried waiting_input to survive
-      // refresh races, which must not shield a stale prompt from this pass).
-      // Covers every reconciliation trigger: initial load, session switch
-      // (switchSession → refresh), SSE reconnect / resync (sessions-resync →
-      // refresh), visibilitychange, agent-idle edge cases.
+      if (typeof data.archived_count === 'number') setArchivedCount(data.archived_count)
+      if (Array.isArray(data.projects)) {
+        setProjects(data.projects.map((p) => ({ workDir: p.work_dir, count: p.count })))
+      }
+      if (deeperPagesRef.current.length === 0) {
+        setHasMore(data.has_more ?? false)
+        nextCursorRef.current = data.next_cursor ?? null
+        if (typeof data.next_offset === 'number') nextOffsetRef.current = data.next_offset
+      }
+      const combinedRaw = combineCatalogTreeRows(data)
+      const normalized = normalizeCanonicalSessionTree(combinedRaw, data.orphan_subagents || [])
+      const page1Merged = mergeTransientSubAgents(normalized.mainSessions, transientSubAgentsRef.current).mainSessions
+      const mainSessions = deeperPagesRef.current.length > 0
+        ? appendUniqueSessions(page1Merged, deeperPagesRef.current)
+        : page1Merged
       reconcileAskUserPrompts(mainSessions, requestStartedAt)
       const { sessions: markedSessions, active } = reconcileActiveSession(mainSessions, activeSessionRef.current)
       const withUnread = applyPersistedUnreadStatuses(markedSessions, new Set(unreadIdsRef.current), active)
       const cachedSessions = mergeStatus(sessionsRef.current, withUnread, sseIntentsRef.current, Date.now())
       sessionsRef.current = cachedSessions
       const cachedAgents = flattenTreeAgents(cachedSessions)
-      saveSessionTreeCache(cachedSessions, cachedAgents)
+      if (workDirFilterRef.current === null && archivedViewRef.current === 'exclude') {
+        saveSessionTreeCache(cachedSessions, cachedAgents)
+      }
       setSessions((prev) => (sameSessionList(prev, cachedSessions) ? prev : cachedSessions))
       setSubAgents((prev) => (sameSessionList(prev, cachedAgents) ? prev : cachedAgents))
-      // 嵌入态：宿主身份权威（原生 `onChatIdChanged` 会**原地重注入** `__xbot_session__`，
-      // 不重载页面 ⇒ 必须每次对账复查，否则切了会话后本页仍订阅旧会话 = 面板数据陈旧/串会话）。
-      // 非嵌入态：行为逐字节不变（只走 `reconcileActiveSession`）。
       const host = isEmbeddedHostPage() ? readHostIdentity() : null
       if (host) {
         const hostSelector: SessionSelector = { channel: host.channel, chatID: host.chatID }
@@ -1164,66 +1234,67 @@ export function useSessionStoreImpl(): SessionStore {
     } finally {
       if (seq === refreshSeqRef.current && initialLoad) setLoading(false)
     }
-  }, [reconcileAskUserPrompts])
+  }, [reconcileAskUserPrompts, fetchSessionListPage, combineCatalogTreeRows])
 
   const loadMore = useCallback(async () => {
-    // loadMore uses its own sequence counter so it is NOT cancelled by a
-    // concurrent refresh (SSE events trigger refresh frequently). Previously
-    // they shared refreshSeqRef, so an SSE event mid-loadMore would cancel
-    // the load (seq mismatch → early return → loaded page discarded).
-    //
-    // in-flight guard: the IntersectionObserver can fire again before the
-    // response lands (list re-render / sentinel still visible on a phone
-    // viewport). Without this guard both requests used the SAME not-yet-
-    // advanced offset and returned the SAME page — the list never grew, the
-    // sentinel stayed visible and the user saw "永远加载不完 + 重复内容循环".
     if (loadingMoreRef.current) return
     loadingMoreRef.current = true
     const seq = ++loadMoreSeqRef.current
     setError(null)
     try {
+      const prevCursor = nextCursorRef.current
       const offset = nextOffsetRef.current
-      const data = await postAPI<ListSessionTreeResponse>('/api/session-tree', {
+      const data = await fetchSessionListPage({
+        cursor: prevCursor,
         offset,
         limit: SESSION_TREE_PAGE_SIZE,
       })
       if (seq !== loadMoreSeqRef.current) return
-      // offset MUST advance. A backend that echoes the same next_offset (or a
-      // non-number) would make the sentinel fire forever: stop paginating
-      // instead of looping on the same page.
-      const nextOffset = typeof data.next_offset === 'number' ? data.next_offset : offset
-      if (nextOffset <= offset) {
-        setHasMore(false)
-        return
+
+      if (data.next_cursor !== undefined) {
+        const nextCursor = data.next_cursor ?? null
+        if (
+          prevCursor &&
+          nextCursor &&
+          prevCursor.last_active_ns === nextCursor.last_active_ns &&
+          prevCursor.chat_id === nextCursor.chat_id &&
+          prevCursor.channel === nextCursor.channel
+        ) {
+          setHasMore(false)
+          return
+        }
+        nextCursorRef.current = nextCursor
+      } else {
+        const nextOffset = typeof data.next_offset === 'number' ? data.next_offset : offset
+        if (nextOffset <= offset) {
+          setHasMore(false)
+          return
+        }
+        nextOffsetRef.current = nextOffset
       }
-      nextOffsetRef.current = nextOffset
+
       setHasMore(data.has_more ?? false)
-      const normalized = normalizeCanonicalSessionTree(data.sessions || [], data.orphan_subagents || [])
+      const combinedRaw = combineCatalogTreeRows(data)
+      const normalized = normalizeCanonicalSessionTree(combinedRaw, data.orphan_subagents || [])
       const { mainSessions } = mergeTransientSubAgents(normalized.mainSessions, transientSubAgentsRef.current)
       const withUnread = applyPersistedUnreadStatuses(mainSessions, new Set(unreadIdsRef.current), activeSessionRef.current)
-      // Append the new page to the existing list (dedup by session key), then
-      // carry over live status from the existing list.
-      // CRITICAL: loadMore must NOT call reconcileActiveSession or setActiveSession —
-      // the active session is on page 1 and is NOT in the incoming page. Calling
-      // reconcileActiveSession on the incoming page would pick the first session of
-      // the new page as the new active, switching the user's session.
-      //
-      // mergeStatus(prev, next) returns next.map(apply) — it only keeps sessions
-      // in `next`. So `next` MUST be the full merged list (old + new), not just
-      // the incoming page. Passing `withUnread` (new page only) as `next` would
-      // discard all existing sessions.
+      deeperPagesRef.current = appendUniqueSessions(deeperPagesRef.current, withUnread)
       const appended = appendUniqueSessions(sessionsRef.current, withUnread)
       const merged = mergeStatus(sessionsRef.current, appended, sseIntentsRef.current, Date.now())
       sessionsRef.current = merged
       const cachedAgents = flattenTreeAgents(merged)
-      saveSessionTreeCache(merged, cachedAgents)
+      if (workDirFilterRef.current === null && archivedViewRef.current === 'exclude') {
+        saveSessionTreeCache(merged, cachedAgents)
+      }
       setSessions((prev) => (sameSessionList(prev, merged) ? prev : merged))
       setSubAgents((prev) => (sameSessionList(prev, cachedAgents) ? prev : cachedAgents))
     } catch (e) {
       if (seq !== loadMoreSeqRef.current) return
       setError(e instanceof Error ? e.message : 'network error')
+    } finally {
+      loadingMoreRef.current = false
     }
-  }, [])
+  }, [fetchSessionListPage, combineCatalogTreeRows])
 
   /* Preserve live status across refresh: a fresh fetch resets every row to
    * 'idle', so carry over the inferred status keyed by chatID.
@@ -1324,12 +1395,43 @@ export function useSessionStoreImpl(): SessionStore {
   }
 
   const toggleStar = useCallback((id: string) => {
+    const colon = id.indexOf(':')
+    const channel = colon > 0 ? id.slice(0, colon) : DEFAULT_CHANNEL
+    const chatID = colon > 0 ? id.slice(colon + 1) : id
     setStarredIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      const nextPinned = !prev.includes(id)
+      const next = nextPinned ? [...prev, id] : prev.filter((x) => x !== id)
       persistStarred(next)
+      setSessions((rows) => {
+        const updated = rows.map((s) => (sameSession(s, { channel, chatID }) ? { ...s, pinned: nextPinned } : s))
+        sessionsRef.current = updated
+        return updated
+      })
+      void postAPI(`/api/chats/${encodeURIComponent(chatID)}/pin`, { channel, pinned: nextPinned }).catch(() => {})
       return next
     })
   }, [])
+
+  const setWorkDirFilter = useCallback((dir: string | null) => {
+    const normalized = dir && dir.trim() ? dir.trim() : null
+    if (workDirFilterRef.current === normalized) return
+    workDirFilterRef.current = normalized
+    setWorkDirFilterState(normalized)
+    deeperPagesRef.current = []
+    nextCursorRef.current = null
+    nextOffsetRef.current = 0
+    void refresh()
+  }, [refresh])
+
+  const setArchivedView = useCallback((view: 'exclude' | 'only') => {
+    if (archivedViewRef.current === view) return
+    archivedViewRef.current = view
+    setArchivedViewState(view)
+    deeperPagesRef.current = []
+    nextCursorRef.current = null
+    nextOffsetRef.current = 0
+    void refresh()
+  }, [refresh])
 
   const setCategory = useCallback((c: SessionCategory) => {
     persistCategory(c)
@@ -1647,6 +1749,7 @@ export function useSessionStoreImpl(): SessionStore {
     } catch {
       return false
     }
+    deeperPagesRef.current = deeperPagesRef.current.map((s) => (sameSession(s, { channel, chatID: id }) ? { ...s, label } : s))
     setSessions((prev) => prev.map((s) => (sameSession(s, { channel, chatID: id }) ? { ...s, label } : s)))
     void refresh()
     return true
@@ -1678,6 +1781,7 @@ export function useSessionStoreImpl(): SessionStore {
       const selector = { channel, chatID: id }
       clearSessionCaches(sessionCacheKey(channel, id))
       const deleted = sessionsRef.current.find((s) => sameSession(s, selector))
+      deeperPagesRef.current = deeperPagesRef.current.filter((s) => !sameSession(s, selector))
       setSessions((prev) => prev.filter((s) => !sameSession(s, selector)))
       markRead(sessionKey(selector))
       setStarredIds((prev) => {
@@ -1694,6 +1798,52 @@ export function useSessionStoreImpl(): SessionStore {
       return true
     },
     [activeSession, refresh, markRead],
+  )
+
+  const archiveSession = useCallback(
+    async (id: string, channel: string, archived = true): Promise<boolean> => {
+      const useChannel = channel || DEFAULT_CHANNEL
+      try {
+        await postAPI(`/api/chats/${encodeURIComponent(id)}/archive`, {
+          channel: useChannel,
+          archived,
+        })
+      } catch {
+        return false
+      }
+      const selector = { channel: useChannel, chatID: id }
+      const removeFromCurrentView =
+        (archived && archivedViewRef.current === 'exclude') ||
+        (!archived && archivedViewRef.current === 'only')
+      if (removeFromCurrentView) {
+        deeperPagesRef.current = deeperPagesRef.current.filter((s) => !sameSession(s, selector))
+        sessionsRef.current = sessionsRef.current.filter((s) => !sameSession(s, selector))
+        setSessions((prev) => prev.filter((s) => !sameSession(s, selector)))
+      }
+      setArchivedCount((c) => Math.max(0, c + (archived ? 1 : -1)))
+      void refresh()
+      return true
+    },
+    [refresh],
+  )
+
+  const batchArchiveIdleSessions = useCallback(
+    async (idleDays = 30): Promise<number> => {
+      try {
+        const res = await postAPI<{ archived_count?: number; updated?: number }>('/api/sessions/archive-batch', {
+          idle_days: idleDays,
+        })
+        deeperPagesRef.current = []
+        nextCursorRef.current = null
+        nextOffsetRef.current = 0
+        await refresh()
+        if (typeof res?.archived_count === 'number') return res.archived_count
+        return typeof res?.updated === 'number' ? res.updated : 0
+      } catch {
+        return 0
+      }
+    },
+    [refresh],
   )
 
   /* ── SSE-driven status inference ── */
@@ -2040,8 +2190,16 @@ export function useSessionStoreImpl(): SessionStore {
     hydrateAskUserPrompt,
     historyEpoch,
     bumpHistoryEpoch,
+    workDirFilter,
+    setWorkDirFilter,
+    archivedView,
+    setArchivedView,
+    archivedCount,
+    projects,
+    archiveSession,
+    batchArchiveIdleSessions,
   }), [sessions, groups, sortedSessions, activeSessionId, activeSession, starredIds, category, unreadIds, activeChannel, loading, error, subAgents,
-    askUserPrompts, setCategory, collapsedGroupSet, toggleGroupCollapsed, setGroupsCollapsed, setActiveChannel, markRead, setStatus, refresh, hasMore, loadMore, toggleStar, createSession, forkSession, switchSession, activateSession, renameSession, deleteSession, reorderSessions, clearAskUserPrompt, markAskUserAnswered, hydrateAskUserPrompt, historyEpoch, bumpHistoryEpoch])
+    askUserPrompts, setCategory, collapsedGroupSet, toggleGroupCollapsed, setGroupsCollapsed, setActiveChannel, markRead, setStatus, refresh, hasMore, loadMore, toggleStar, createSession, forkSession, switchSession, activateSession, renameSession, deleteSession, reorderSessions, clearAskUserPrompt, markAskUserAnswered, hydrateAskUserPrompt, historyEpoch, bumpHistoryEpoch, workDirFilter, setWorkDirFilter, archivedView, setArchivedView, archivedCount, projects, archiveSession, batchArchiveIdleSessions])
 }
 
 function markCurrentSession(nodes: SessionInfo[], selector: SessionSelector): SessionInfo[] {
@@ -2102,6 +2260,9 @@ function sameSessionNode(a: SessionInfo, b: SessionInfo): boolean {
     a.label !== b.label ||
     a.workDir !== b.workDir ||
     a.lastActive !== b.lastActive ||
+    a.sortOrder !== b.sortOrder ||
+    a.pinned !== b.pinned ||
+    a.archivedAt !== b.archivedAt ||
     a.preview !== b.preview ||
     a.status !== b.status ||
     a.isCurrent !== b.isCurrent ||

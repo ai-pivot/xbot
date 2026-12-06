@@ -87,13 +87,27 @@ export interface SessionInfo {
   chatID: string
   channel: string
   label: string
+  /** First user prompt excerpt stored in session_catalog. */
+  firstPrompt?: string
   /** Current persisted working directory returned by the session API. */
   workDir?: string
+  /** Bound LLM model name if known. */
+  model?: string
   lastActive: string
+  /** Monotonic nanosecond epoch for drift-free Keyset sorting & pagination. */
+  lastActiveNs?: number
   /** RFC3339 creation timestamp from the backend. */
   createdAt?: string
+  /** Monotonic nanosecond creation timestamp. */
+  createdAtNs?: number
   /** User-defined sort order (0 = unset, higher = later). Highest sort priority. */
   sortOrder?: number
+  /** Server-persisted pin state from session_catalog. */
+  pinned?: boolean
+  /** Non-zero Unix nanoseconds when archived; 0/undefined when active. */
+  archivedAt?: number
+  /** Persisted message count from session_catalog. */
+  messageCount?: number
   preview: string
   status: SessionStatus
   isCurrent: boolean

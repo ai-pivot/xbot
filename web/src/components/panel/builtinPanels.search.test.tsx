@@ -161,10 +161,10 @@ describe('桌面会话面板：分类切换器必须在（回归守护）', () =
 
     const bar = screen.getByTestId('session-view-bar')
     expect(bar).toBeInTheDocument()
-    // 三个分类都在，且项目在最前（默认组织方式）。
+    // 三个分类都在，且时间流在最前（Chrono-Stream 默认组织方式）。
     expect(
       screen.getAllByTestId(/^session-category-/).map((el) => el.getAttribute('data-testid')),
-    ).toEqual(['session-category-path', 'session-category-status', 'session-category-time'])
+    ).toEqual(['session-category-time', 'session-category-path', 'session-category-status'])
     // 「全部折叠/展开」也在（有组时可点）。
     expect(screen.getByTestId('session-collapse-all')).toBeInTheDocument()
 

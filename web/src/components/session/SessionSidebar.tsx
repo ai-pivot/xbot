@@ -366,6 +366,7 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
             return newID
           }}
           onExport={handleExport}
+          onArchive={store.archiveSession}
           onReorder={store.reorderSessions}
           multiSelectMode={selection.mode}
           selectedIds={selection.ids}
