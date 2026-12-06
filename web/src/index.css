@@ -1673,3 +1673,10 @@
   background: color-mix(in srgb, var(--bg-tertiary) 42%, transparent);
   border-bottom: 1px solid var(--border-subtle);
 }
+
+/* ── Kinetic Top Horizon Scanning Beam (upward pagination telemetry) ─────── */
+@keyframes horizon-scan {
+  0%   { transform: translateX(-120%); opacity: 0.35; }
+  50%  { opacity: 1; }
+  100% { transform: translateX(380%); opacity: 0.35; }
+}

@@ -6,6 +6,7 @@ import {
   getLastIteration,
   getLastSeq,
   getLastTurnID,
+  getServerEpoch,
   hasLastSeq,
   progressSnapshotCache,
   resetLastIteration,
@@ -14,6 +15,7 @@ import {
   setLastIteration,
   setLastSeq,
   setLastTurnID,
+  setServerEpoch,
 } from '@/lib/webCache'
 import type {
   ProgressEvent,
@@ -69,6 +71,8 @@ export const SSE_EVENT_TYPES = [
   'web_plugin_push',
   'web_plugin_rpc',
   'queue_state',
+  'compaction',
+  'structured_deleted',
   // 结构化消息（ask_user/report/decision/answer/event）——跨端同步依赖它。
   // ⚠️ 必须与后端 isSSEEventType 同时包含：缺任一侧都会「编译通过但收不到」。
   'structured_message',
@@ -215,6 +219,10 @@ export class SSEConnectionImpl implements WSConnection {
     const lastSeq = getLastSeq(cacheKey)
     if (hasLastSeq(cacheKey)) {
       params.set('last_event_id', String(lastSeq))
+      const epoch = getServerEpoch(cacheKey)
+      if (epoch) {
+        params.set('epoch', epoch)
+      }
     }
 
     let source: EventSource
@@ -311,6 +319,16 @@ export class SSEConnectionImpl implements WSConnection {
     const chatID = this._chatID
     const channel = this._channel
     const cacheKey = chatID ? sessionCacheKey(channel, chatID) : null
+    const prevEpoch = cacheKey ? getServerEpoch(cacheKey) : ''
+    const incomingEpoch = typeof msg.epoch === 'string' ? msg.epoch : ''
+    const epochChanged = Boolean(prevEpoch && incomingEpoch && prevEpoch !== incomingEpoch)
+    if (cacheKey && epochChanged) {
+      resetLastSeq(cacheKey)
+      resetLastIteration(cacheKey)
+    }
+    if (cacheKey && incomingEpoch !== '') {
+      setServerEpoch(cacheKey, incomingEpoch)
+    }
     let replayGap = false
     // Gap CROSSED an iteration boundary → an iteration's completion delta may
     // have been lost in the gap. This is the ONLY real-data-loss case for
@@ -368,6 +386,19 @@ export class SSEConnectionImpl implements WSConnection {
       // Used by restoreActiveProgress to detect cross-turn gaps after long screen-off.
       if (msg.type === 'progress_structured' && typeof msg.progress?.turn_id === 'number' && (msg.progress.turn_id as number) > 0) {
         setLastTurnID(cacheKey, msg.progress.turn_id as number)
+      }
+    }
+    if (cacheKey && msg.type === 'resync_required') {
+      const rawBaseline = msg.metadata?.baseline_seq
+      if (epochChanged || rawBaseline !== undefined) {
+        resetLastSeq(cacheKey)
+        resetLastIteration(cacheKey)
+        if (rawBaseline !== undefined) {
+          const baseline = Number(rawBaseline)
+          if (Number.isInteger(baseline) && baseline >= 0) {
+            setLastSeq(cacheKey, baseline)
+          }
+        }
       }
     }
     this.eventsSinceOpen += 1

@@ -6,11 +6,13 @@
  * 哨兵仍在视口内 ⇒ 自激请求风暴（实测一次手势 11 次请求）。
  * 本文件的 ①③ 两条用例就是那个事故的判别器（去掉 disarm / 把 loading 放进 deps 必红）。
  */
+import { useRef } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RegionsDivider } from '@/components/agent/RegionsDivider'
 import { RegionActionsContext, type RegionActions } from '@/components/agent/RegionActionsContext'
+import { ScrollRootContext } from '@/components/agent/ScrollRootContext'
 import { MAX_AUTO_REGION_FAILURES, useRegionWindow } from '@/hooks/useRegionWindow'
 import i18n from '@/i18n'
 
@@ -220,5 +222,39 @@ describe('useRegionWindow：gapTop 自动追赶（2026-10-02 P0——熄屏恢�
     const { actions } = renderHarness({}, { regionsBefore: 6, turnID: 7, beforeIteration: 52 })
     await act(async () => {})
     expect(actions.loadRegionSegment).not.toHaveBeenCalled()
+  })
+
+  it('⑨ 滚动容器顶部收到向上 wheel 手势时在哨兵持续可见状态下重新触发分页', async () => {
+    const loadRegionSegment = vi.fn(async () => true)
+    const actions: RegionActions = {
+      loadIterationDetail: vi.fn(async () => true),
+      fetchInFlight: () => false,
+      loadRegionSegment,
+      segmentInFlight: () => false,
+    }
+    function ScrollHarness() {
+      const rootRef = useRef<HTMLDivElement | null>(null)
+      return (
+        <div ref={rootRef} data-testid="scroll-root">
+          <ScrollRootContext.Provider value={rootRef}>
+            <RegionActionsContext.Provider value={actions}>
+              <Harness regionsBefore={6} beforeIteration={40} />
+            </RegionActionsContext.Provider>
+          </ScrollRootContext.Provider>
+        </div>
+      )
+    }
+
+    render(<ScrollHarness />)
+    await waitFor(() => expect(loadRegionSegment).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(screen.getByTestId('regions-divider').getAttribute('data-state')).toBe('idle'),
+    )
+
+    const scroller = screen.getByTestId('scroll-root')
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: false }))
+    })
+    await waitFor(() => expect(loadRegionSegment).toHaveBeenCalledTimes(2))
   })
 })

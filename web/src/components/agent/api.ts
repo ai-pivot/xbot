@@ -82,10 +82,67 @@ export interface HistoryResponse {
   processing?: boolean
   active_progress?: HistProgress | null
   last_seq?: number
+  server_epoch?: string
   chat_id?: string
   channel?: string
   has_more?: boolean
   oldest_id?: number
+}
+
+/** Canonical timeline block returned by POST /api/timeline and /api/timeline/detail. */
+export interface TimelineBlock {
+  seq: number
+  turn_id?: number
+  iteration?: number
+  block_kind: string
+  history_id?: number
+  summary_json: string
+  detail_json?: string
+  created_at: string
+}
+
+export interface TimelinePageResponse {
+  blocks: TimelineBlock[]
+  has_more: boolean
+  head_seq: number
+  server_epoch?: string
+}
+
+export interface TimelineDetailResponse {
+  block: TimelineBlock
+  server_epoch?: string
+}
+
+export async function fetchTimeline(
+  channel: string,
+  chatID: string,
+  opts?: { beforeSeq?: number; afterSeq?: number; limit?: number },
+): Promise<TimelinePageResponse> {
+  const data = await postAPI<Partial<TimelinePageResponse>>('/api/timeline', {
+    channel,
+    chat_id: chatID,
+    ...(opts?.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {}),
+    ...(opts?.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {}),
+    ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+  })
+  return {
+    blocks: Array.isArray(data?.blocks) ? data.blocks : [],
+    has_more: Boolean(data?.has_more),
+    head_seq: typeof data?.head_seq === 'number' ? data.head_seq : 0,
+    server_epoch: typeof data?.server_epoch === 'string' ? data.server_epoch : undefined,
+  }
+}
+
+export async function fetchTimelineDetail(
+  channel: string,
+  chatID: string,
+  seq: number,
+): Promise<TimelineDetailResponse> {
+  return postAPI<TimelineDetailResponse>('/api/timeline/detail', {
+    channel,
+    chat_id: chatID,
+    seq,
+  })
 }
 
 /** Upload response (channel/web/web_file.go handleCloudUpload). */

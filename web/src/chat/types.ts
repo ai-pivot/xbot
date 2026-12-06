@@ -74,6 +74,8 @@ export interface LiveSnapshot {
   readonly reasoning: string
   /** 已完成迭代（append-only —— I4：只增不删，dedup by iteration#）。 */
   readonly iterations: readonly WebIteration[]
+  /** 进行中 turn 内已触发的上下文压缩点（SSE compaction / active_progress.compactions）。 */
+  readonly compactions?: readonly WebCompaction[]
   /** 当前迭代的执行中工具。 */
   readonly activeTools: readonly WebToolProgress[]
   /** 流式检测中的工具（参数未生成完）。 */
@@ -391,6 +393,8 @@ export type DomainEvent =
       readonly completedTools: readonly WebToolProgress[]
       /** 本事件携带的已完成迭代增量（dedup by iteration#）。 */
       readonly iterationsDelta: readonly WebIteration[]
+      /** 本事件携带的压缩点快照（active_progress recovery / progress_structured）。 */
+      readonly compactions?: readonly WebCompaction[]
       readonly todos: readonly TodoItem[] | undefined
       /** 会话级 goal 三态（xbotgh CR 🔴 清除链路）：GoalInfo = 状态更新；null = 显式清除
        * （后端 ClearGoal 推 {objective:"",status:"cleared"} 标记——nil Goal 经 omitempty 字段消失，与"未携带"不可区分）；
@@ -447,6 +451,13 @@ export type DomainEvent =
        * 必须按 master 语义并入 `activeTurn`（CR 2026-09-21 P1-1）。
        */
       readonly commandReply?: boolean
+    }
+  | {
+      /** 服务端实时广播的 turn 内上下文压缩边界事件（MsgTypeCompaction）。 */
+      readonly type: 'turn_compacted'
+      readonly seq: EventSeq | null
+      readonly turnID: TurnID | null
+      readonly compaction: WebCompaction
     }
   | {
       /** 会话级字段的**本地水合**（非 SSE）：AgentPanel 用 get_goal RPC 兜底读取

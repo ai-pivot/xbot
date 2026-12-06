@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { fireEvent, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
 
+import { CompactionDivider } from '@/components/agent/CompactionDivider'
 import { TurnBody } from '@/components/agent/TurnBody'
 import { deriveRows } from '@/chat/derive'
 import { historyToReplaced, rowsToChatMessages } from '@/chat/integrate'
+import { normalizeEvent } from '@/chat/normalize'
 import { reduce } from '@/chat/reduce'
 import { initialChatState } from '@/chat/types'
 import { renderWithProviders } from '@/test-utils'
@@ -398,5 +401,109 @@ describe('压缩紧跟 user msg 之后（afterIteration=0）', () => {
       dividers[0].compareDocumentPosition(firstIter!) & Node.DOCUMENT_POSITION_FOLLOWING,
       '横线必须在迭代 1 之前',
     ).toBeTruthy()
+  })
+
+  it('live SSE compaction 事件（turn_compacted）实时渲染并在 text_final 提交后保持不丢失', () => {
+    let s = initialChatState('chat-comp')
+    const started = normalizeEvent({
+      type: 'progress_structured',
+      chat_id: 'chat-comp',
+      progress: {
+        phase: 'turn_started',
+        turn_id: 9,
+        turn_start: { trigger: 'user', content: 'start', request_id: 'req-9' },
+      },
+    }, 'chat-comp')
+    for (const ev of started ?? []) s = reduce(s, ev)
+
+    const iterEv = normalizeEvent({
+      type: 'progress_structured',
+      chat_id: 'chat-comp',
+      progress: {
+        phase: 'thinking',
+        iteration: 1,
+        turn_id: 9,
+        seq: 1,
+        iteration_history: [{ iteration: 1, content: 'iter1 done', reasoning: '', tools: [] }],
+      },
+    }, 'chat-comp')
+    for (const ev of iterEv ?? []) s = reduce(s, ev)
+
+    const compEv = normalizeEvent({
+      type: 'compaction',
+      chat_id: 'chat-comp',
+      turn_id: 9,
+      compaction: {
+        turn_id: 9,
+        after_iteration: 1,
+        content: '[Compacted context]\n\nLive summary body',
+        timestamp: 1_700_000_000,
+      },
+    }, 'chat-comp')
+    expect(compEv?.[0]?.type).toBe('turn_compacted')
+    for (const ev of compEv ?? []) s = reduce(s, ev)
+
+    const liveRows = rowsToChatMessages(deriveRows(s))
+    const liveAsst = liveRows.find((r) => r.role === 'assistant' && r.turnID === 9)
+    expect(liveAsst?.compactions).toHaveLength(1)
+    expect(liveAsst?.compactions?.[0].afterIteration).toBe(1)
+
+    const finalEv = normalizeEvent({
+      type: 'text',
+      chat_id: 'chat-comp',
+      turn_id: 9,
+      content: 'all done',
+      progress_history: JSON.stringify([{ iteration: 1, content: 'iter1 done', reasoning: '', tools: [] }]),
+    }, 'chat-comp')
+    for (const ev of finalEv ?? []) s = reduce(s, ev)
+
+    const committedRows = rowsToChatMessages(deriveRows(s))
+    const committedAsst = committedRows.find((r) => r.role === 'assistant' && r.turnID === 9)
+    expect(committedAsst?.compactions).toHaveLength(1)
+    expect(committedAsst?.compactions?.[0].content).toContain('Live summary body')
+  })
+
+  it('CompactionDivider 支持悬停 X-Ray 首行透视预览与点击展开 Markdown 抽屉', () => {
+    const { container } = renderWithProviders(
+      <CompactionDivider
+        compaction={{
+          afterIteration: 3,
+          content: '[Compacted context]\n\n# Milestone\nPreserved 42 files and AST checks',
+          timestamp: '2026-12-06T05:00:00Z',
+        }}
+      />,
+    )
+    const btn = screen.getByRole('button')
+    expect(screen.queryByTestId('compaction-xray-preview')).toBeNull()
+
+    fireEvent.mouseEnter(btn)
+    const xray = screen.getByTestId('compaction-xray-preview')
+    expect(xray).toHaveTextContent('X-RAY')
+    expect(xray).toHaveTextContent('Milestone')
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByTestId('compaction-xray-preview')).toBeNull()
+    expect(container.textContent).toContain('CAUSAL ANCHOR · AFTER ITER #3')
+    expect(container.textContent).toContain('Preserved 42 files and AST checks')
+  })
+
+  it('reduce() 为纯函数（dequeue/notification/command 行使用确定性空时间戳而不调用当前时钟）', () => {
+    const spy = vi.spyOn(Date.prototype, 'toISOString')
+    try {
+      let s = initialChatState('chat-pure')
+      s = reduce(s, {
+        type: 'turn_started',
+        turnID: 12 as never,
+        requestID: null,
+        trigger: 'notification',
+        content: 'bg finished',
+      })
+      const t = s.turns.get(12 as never)
+      expect(t?.user?.timestamp).toBe('')
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

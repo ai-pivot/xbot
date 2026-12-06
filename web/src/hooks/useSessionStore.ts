@@ -32,6 +32,7 @@ import { clearSessionCaches, loadSessionTreeCache, saveSessionTreeCache, session
 import { rememberRecentWorkDir } from '@/lib/recent-workdirs'
 import { initialActiveSession, isEmbeddedHostPage, readHostIdentity } from '@/plugin-runtime/sessionIdentity'
 import { askUserResolvedTip, shouldTipAskUserResolved } from '@/lib/askUserResolved'
+import { applyStructuredDeletedToInbox, applyStructuredMessageToInbox } from '@/structured/inboxStore'
 import type { SessionCategory, SessionEvent, SessionInfo, SessionSelector, SessionStatus, TodoItem } from '@/types/shared'
 import type { AskUserPrompt, AskUserQuestion } from '@/types/agent'
 
@@ -1878,6 +1879,24 @@ export function useSessionStoreImpl(): SessionStore {
           if (hadPrompt && shouldTipAskUserResolved(msg)) {
             toast.info(askUserResolvedTip(msg.cancel_reason))
           }
+        }
+        return
+      }
+      if (msg.type === 'structured_message') {
+        if (msg.structured?.message_id) {
+          applyStructuredMessageToInbox(msg.structured, {
+            channel: msg.channel,
+            chat_id: msg.chat_id,
+          })
+        }
+        return
+      }
+      if (msg.type === 'structured_deleted') {
+        if (Array.isArray(msg.structured_deleted_ids)) {
+          applyStructuredDeletedToInbox(msg.structured_deleted_ids, {
+            channel: msg.channel,
+            chat_id: msg.chat_id,
+          })
         }
         return
       }

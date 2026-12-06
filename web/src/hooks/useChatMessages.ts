@@ -30,7 +30,7 @@ import { normalizeWebIteration } from '@/components/agent/normalize'
 import { MessageStore } from '@/components/agent/messageStore'
 import { assertIterationContinuity } from '@/components/agent/progressStore'
 import { postAPI } from '@/lib/api'
-import { getProgressGeneration, sessionCacheKey } from '@/lib/webCache'
+import { getProgressGeneration, getServerEpoch, resetLastSeq, sessionCacheKey, setServerEpoch } from '@/lib/webCache'
 import { matchesChatID } from '@/hooks/useProgressStream'
 import type { WSConnection } from '@/types/ws'
 import type { ChatMessage, WebIteration } from '@/types/shared'
@@ -539,6 +539,13 @@ export function useChatMessages({
       const cursorChatID = data.chat_id ?? chatID
       const cursorChannel = data.channel ?? channel
       const cursorCacheKey = cursorChatID ? sessionCacheKey(cursorChannel, cursorChatID) : null
+      if (cursorCacheKey && typeof data.server_epoch === 'string' && data.server_epoch !== '') {
+        const prevEpoch = getServerEpoch(cursorCacheKey)
+        if (prevEpoch && prevEpoch !== data.server_epoch) {
+          resetLastSeq(cursorCacheKey)
+        }
+        setServerEpoch(cursorCacheKey, data.server_epoch)
+      }
       const progressChanged = Boolean(
         cursorCacheKey &&
         progressCacheKey &&

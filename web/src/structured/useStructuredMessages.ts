@@ -16,7 +16,11 @@ import {
   fetchStructuredMessages,
   type StructuredScope,
 } from './api'
-import { refreshInbox as refreshSharedInbox } from './inboxStore'
+import {
+  applyStructuredDeletedToInbox,
+  applyStructuredMessageToInbox,
+  refreshInbox as refreshSharedInbox,
+} from './inboxStore'
 import type { InboxResult, StructuredAnswerInput, StructuredMessage } from './types'
 
 export interface UseStructuredMessages {
@@ -260,15 +264,34 @@ export function useStructuredMessages(scope: StructuredScope): UseStructuredMess
         if (payload.type !== 'structured_message' || !payload.structured) return
         if (!payload.structured.message_id) return
         setRawMessages((prev) => mergeMessages(prev, [payload.structured!]))
-        // 只有会改变收件箱的 kind 才刷新：event/text/report 不影响未答集合。
-        // 1000 条 event 灌入时若每条都 refreshInbox，会产生 1000 次 HTTP 请求。
+        // report/ask_user 新增待处理项，answer/decision 消解待处理项：立即直写 store 并排程校验刷新。
         const k = payload.structured.kind
-        if (k === 'ask_user' || k === 'answer' || k === 'decision') scheduleInboxRefresh()
+        if (k === 'ask_user' || k === 'report' || k === 'answer' || k === 'decision') {
+          applyStructuredMessageToInbox(payload.structured, stableScope)
+          scheduleInboxRefresh()
+        }
       } catch {
         /* 非 JSON 事件（心跳等）忽略 */
       }
     }
+    const handleStructuredDeleted = (ev: MessageEvent) => {
+      try {
+        const payload = JSON.parse(ev.data) as {
+          type?: string
+          structured_deleted_ids?: number[]
+        }
+        const ids = payload.structured_deleted_ids
+        if (!Array.isArray(ids) || ids.length === 0) return
+        const del = new Set(ids)
+        setRawMessages((prev) => prev.filter((m) => !del.has(m.message_id)))
+        applyStructuredDeletedToInbox(ids, stableScope)
+        scheduleInboxRefresh()
+      } catch {
+        /* 非 JSON 事件忽略 */
+      }
+    }
     es.addEventListener('structured_message', handleStructuredEvent as EventListener)
+    es.addEventListener('structured_deleted', handleStructuredDeleted as EventListener)
     es.onopen = () => {
       // 重连补齐：按 after_id 增量拉取（不能只拉最新一页）。
       // 深历史下「最新一页」会漏掉中间的 answer/decision 行，而派生状态依赖它们 ——

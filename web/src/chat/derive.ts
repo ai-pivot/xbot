@@ -47,6 +47,7 @@ export interface LiveRowView {
   readonly content: string
   readonly reasoning: string
   readonly iterations: readonly WebIteration[]
+  readonly compactions?: readonly WebCompaction[]
   readonly iterationsTruncated?: number
   readonly activeTools: readonly WebToolProgress[]
   readonly streamingTools: readonly WebToolProgress[]
@@ -67,6 +68,7 @@ export interface FrozenRowView {
   readonly content: string
   readonly reasoning: string
   readonly iterations: readonly WebIteration[]
+  readonly compactions?: readonly WebCompaction[]
   readonly iterationsTruncated?: number
   readonly activeTools: readonly WebToolProgress[]
   readonly genui: string
@@ -254,6 +256,7 @@ function assistantRow(t: Turn): Row | null {
         content: d.content,
         reasoning: d.reasoning,
         iterations: d.iterations,
+        compactions: windowCompactions(d.compactions, d.regionsBefore),
         activeTools: d.activeTools,
         streamingTools: d.streamingTools,
         genui: d.genui,
@@ -296,6 +299,7 @@ function assistantRow(t: Turn): Row | null {
         content: d.content,
         reasoning: d.reasoning,
         iterations,
+        compactions: windowCompactions(d.compactions, d.regionsBefore),
         activeTools: errTools,
         genui: d.genui,
         lastIter: d.iter,

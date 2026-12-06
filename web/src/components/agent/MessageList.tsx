@@ -1358,6 +1358,45 @@ export const MessageList = memo(function MessageList({
     return () => observer.disconnect()
   }, [hasMore])
 
+  // ── 向上手势 re-arm（哨兵始终留在视口顶部时的连续多页上滚加载）─────────
+  useEffect(() => {
+    if (!hasMore) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    let touchStartY: number | null = null
+    const maybeTriggerUpwardLoadMore = () => {
+      if (!sentinelVisibleRef.current || !hasMoreRef.current || loadingMoreRef.current) return
+      if (loadMoreArmedRef.current) return
+      const cb = onLoadMoreRef.current
+      if (!cb) return
+      loadMoreArmedRef.current = true
+      loadMoreArmedRef.current = false
+      beginPrependAnchorRef.current()
+      void cb()
+    }
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) maybeTriggerUpwardLoadMore()
+    }
+    const handleTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? null
+    }
+    const handleTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY
+      if (touchStartY !== null && y !== undefined && y > touchStartY + 4) {
+        touchStartY = y
+        maybeTriggerUpwardLoadMore()
+      }
+    }
+    scroller.addEventListener('wheel', handleWheel, { passive: true })
+    scroller.addEventListener('touchstart', handleTouchStart, { passive: true })
+    scroller.addEventListener('touchmove', handleTouchMove, { passive: true })
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel)
+      scroller.removeEventListener('touchstart', handleTouchStart)
+      scroller.removeEventListener('touchmove', handleTouchMove)
+    }
+  }, [hasMore])
+
   // ── prepend 锚：把「用户当前看到的那一行」钉住（两条 prepend 路径共用）────────
   // 触发源两处：a) `rows` 的 useLayoutEffect（prepend 落地那一帧、paint 之前）；
   // b) content 的 ResizeObserver（前置行「估算→实测」的二次长高）。
@@ -1683,6 +1722,15 @@ export const MessageList = memo(function MessageList({
 
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden">
+      {loadingMore && (
+        <div
+          data-testid="pagination-horizon-beam"
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] overflow-hidden bg-accent/15"
+        >
+          <div className="h-full w-1/3 animate-[horizon-scan_1.15s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-accent to-transparent" />
+        </div>
+      )}
       <div
         ref={scrollRef}
         onScroll={onScroll}

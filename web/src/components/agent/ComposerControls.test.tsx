@@ -1,6 +1,8 @@
-import { fireEvent, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
+
+import { clearWebCaches, sessionCacheKey, setLastSeq, setServerEpoch } from '@/lib/webCache'
 
 import { renderWithProviders } from '@/test-utils'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -96,5 +98,82 @@ describe('composer controls', () => {
     fireEvent.click(button)
     expect(button).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByText('done task').closest('[aria-hidden]')).toHaveAttribute('aria-hidden', 'true')
+  })
+})
+
+describe('telemetry radar popover', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    clearWebCaches()
+  })
+
+  it('opens TelemetryRadarPopover on ContextRing click with epoch, seq, and /api/timeline blocks', async () => {
+    clearWebCaches()
+    const key = sessionCacheKey('web', 'chat_radar')
+    setServerEpoch(key, 'ep99887766')
+    setLastSeq(key, 17)
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/timeline/detail')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            block: {
+              seq: 42,
+              turn_id: 7,
+              iteration: 3,
+              block_kind: 'compaction',
+              summary_json: '{"summary":"Compressed context after iter 3"}',
+              detail_json: '{"full":"Detailed compaction block #42"}',
+              created_at: '2026-12-06T05:00:00Z',
+            },
+            server_epoch: 'ep99887766',
+          },
+          error: null,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        data: {
+          blocks: [
+            {
+              seq: 42,
+              turn_id: 7,
+              iteration: 3,
+              block_kind: 'compaction',
+              summary_json: '{"summary":"Compressed context after iter 3"}',
+              created_at: '2026-12-06T05:00:00Z',
+            },
+          ],
+          has_more: false,
+          head_seq: 42,
+          server_epoch: 'ep99887766',
+        },
+        error: null,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    renderWithProviders(
+      <TooltipProvider>
+        <ContextRing
+          available
+          promptTokens={90_000}
+          maxContext={200_000}
+          usagePercent={45}
+          channel="web"
+          chatID="chat_radar"
+        />
+      </TooltipProvider>,
+    )
+
+    fireEvent.click(screen.getByTestId('context-ring'))
+    const radar = await screen.findByTestId('telemetry-radar-popover')
+    expect(radar).toHaveTextContent('SERVER EPOCH')
+    expect(radar).toHaveTextContent('ep998877')
+    expect(radar).toHaveTextContent('#17')
+    const blockBtn = await screen.findByText('Compressed context after iter 3')
+    fireEvent.click(blockBtn)
+    await waitFor(() => expect(radar).toHaveTextContent('Detailed compaction block #42'))
   })
 })

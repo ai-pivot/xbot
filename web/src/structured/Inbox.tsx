@@ -1,22 +1,15 @@
 /**
- * Inbox —— 待处理看板（用户看板卡片的唯一处理界面）。
+ * Inbox —— 待处理战术审批台（用户看板卡片的唯一处理界面）。
  *
  * 数据来自共享 inboxStore 的 `GET /api/inbox`（kind ∈ {ask_user, report}、
- * answered=0、cancelled=0），不是从聊天流里捞 —— 卡片行 record_type='notice'
- * 本来就不进对话流/历史回放，等消息流永远等不到它。
- *
- * **scope 必须是当前会话**：服务端按会话解析 tenant，不带 chat_id 时读到的是
- * 默认会话那份（常常是空的）。所以看板由 StructuredWorkspace 把路由里的
- * scope 传进来，与消息流用同一份 —— 徽标/列表才和用户看到的消息流对得上。
- *
- * 交互保持与既有 E2E 一致：
- * - 点条目 → 展开详情（渲染 StructuredCard，ask_user 给回答表单、report 给准/驳/改）；
- * - 展开区顶部是本轮新增的四动作（准 / 驳 / 忽略 / 回答）→ 走 `/api/inbox/resolve`，
- *   成功后该条从列表消失、侧栏角标 -1；幂等命中（duplicate=true）只清残留、不重复扣。
- * 动作按钮放在展开区而不是每条常驻，是为了不改变「点条目=展开」的点击语义。
+ * answered=0、cancelled=0），支持实时 SSE 直写更新与零鼠标键盘和弦流：
+ *   - J / ArrowDown、K / ArrowUp：切换聚焦卡（瞄准环高亮）
+ *   - Enter：展开 / 收起当前聚焦卡
+ *   - ⇧A / ⇧R / ⇧D：在已展开卡上快速执行 准 / 驳 / 忽略
  */
-import { useState } from 'react'
+import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
+import { cn } from '@/lib/utils'
 import { StructuredCard, KIND_META, LongText, formatSender, messageSummary, type AnswerFn, type DecideFn } from './StructuredCards'
 import { useInboxBoard, type InboxScope } from './inboxStore'
 import { useSessionStore } from '@/hooks/useSessionStore'
@@ -43,10 +36,10 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   return `${mm}月${dd}日 ${hh}:${mi}`
 }
 
-const ACTIONS: { action: Exclude<InboxResolveAction, 'answer'>; label: string }[] = [
-  { action: 'approve', label: '准' },
-  { action: 'reject', label: '驳' },
-  { action: 'dismiss', label: '忽略' },
+const ACTIONS: { action: Exclude<InboxResolveAction, 'answer'>; label: string; keycap: string }[] = [
+  { action: 'approve', label: '准', keycap: '⇧A' },
+  { action: 'reject', label: '驳', keycap: '⇧R' },
+  { action: 'dismiss', label: '忽略', keycap: '⇧D' },
 ]
 
 function KindTag({ message }: { message: StructuredMessage }) {
@@ -56,6 +49,13 @@ function KindTag({ message }: { message: StructuredMessage }) {
       {meta.label}
     </span>
   )
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 }
 
 export function Inbox({
@@ -73,9 +73,13 @@ export function Inbox({
   // 会话面板重拉，否则从收件箱返回会看到旧状态、必须手动刷新。
   const { bumpHistoryEpoch } = useSessionStore()
   const [expanded, setExpanded] = useState<number | null>(null)
+  const [focusedIdx, setFocusedIdx] = useState<number | null>(null)
   const [draft, setDraft] = useState<Record<number, string>>({})
   const [busy, setBusy] = useState<number | null>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
+
+  const activeFocusIdx =
+    focusedIdx !== null && focusedIdx >= 0 && focusedIdx < items.length ? focusedIdx : null
 
   // 一键已读 = 逐条 dismiss（复用单条 CAS 语义，服务端保证幂等）。
   const markAll = async () => {
@@ -113,24 +117,27 @@ export function Inbox({
     }
   }
 
-  const act = async (messageId: number, action: InboxResolveAction) => {
-    if (busy === messageId) return
-    setBusy(messageId)
-    try {
-      await resolve(messageId, action, draft[messageId]?.trim() || undefined)
-      bumpHistoryEpoch()
-      // 成功后这条已被 store 移除；清掉草稿与展开态即可。
-      setDraft((cur) => {
-        const { [messageId]: _removed, ...rest } = cur
-        return rest
-      })
-      setExpanded((cur) => (cur === messageId ? null : cur))
-    } catch {
-      /* store 已把错误写进 state.error，看板顶部会显示 */
-    } finally {
-      setBusy(null)
-    }
-  }
+  const act = useCallback(
+    async (messageId: number, action: InboxResolveAction) => {
+      if (busy === messageId) return
+      setBusy(messageId)
+      try {
+        await resolve(messageId, action, draft[messageId]?.trim() || undefined)
+        bumpHistoryEpoch()
+        // 成功后这条已被 store 移除；清掉草稿与展开态即可。
+        setDraft((cur) => {
+          const { [messageId]: _removed, ...rest } = cur
+          return rest
+        })
+        setExpanded((cur) => (cur === messageId ? null : cur))
+      } catch {
+        /* store 已把错误写进 state.error，看板顶部会显示 */
+      } finally {
+        setBusy(null)
+      }
+    },
+    [busy, resolve, draft, bumpHistoryEpoch],
+  )
 
   // 单条删除：同样二次确认（不可恢复）。
   const deleteOne = async (messageId: number) => {
@@ -149,51 +156,102 @@ export function Inbox({
     }
   }
 
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (isEditableTarget(e.target) || items.length === 0) return
+    if (e.key === 'j' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setFocusedIdx((cur) => (cur === null || cur >= items.length - 1 ? 0 : cur + 1))
+      return
+    }
+    if (e.key === 'k' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setFocusedIdx((cur) => (cur === null || cur <= 0 ? items.length - 1 : cur - 1))
+      return
+    }
+    if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault()
+      const target = items[activeFocusIdx ?? 0]
+      if (target) {
+        setFocusedIdx(activeFocusIdx ?? 0)
+        setExpanded((cur) => (cur === target.message_id ? null : target.message_id))
+      }
+      return
+    }
+    if (e.shiftKey && expanded !== null) {
+      const upper = e.key.toUpperCase()
+      if (upper === 'A') {
+        e.preventDefault()
+        void act(expanded, 'approve')
+      } else if (upper === 'R') {
+        e.preventDefault()
+        void act(expanded, 'reject')
+      } else if (upper === 'D') {
+        e.preventDefault()
+        void act(expanded, 'dismiss')
+      }
+    }
+  }
+
   return (
     // 窄屏（<768px）上下堆叠：340px 固定宽栏会把消息流挤到 230px 并裁字
     // （2026-10-24 390×844 实测）；桌面仍是右侧固定宽栏。
     <aside
       data-testid="inbox"
-      className="flex min-h-0 w-full shrink-0 basis-[45%] flex-col border-t border-border bg-bg-secondary md:h-full md:basis-auto md:w-[340px] md:border-l md:border-t-0"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      className="flex min-h-0 w-full shrink-0 basis-[45%] flex-col border-t border-border bg-bg-secondary outline-none md:h-full md:basis-auto md:w-[340px] md:border-l md:border-t-0"
     >
-      <header className="flex items-center justify-between border-b border-border px-3 py-2">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-text-primary">收件箱</span>
-          <span
-            data-testid="inbox-badge"
-            className="rounded-full bg-kind-ask-user px-1.5 py-0.5 text-[10px] font-bold text-bg-primary"
-          >
-            {unanswered}
-          </span>
+      <header className="space-y-1 border-b border-border px-3 py-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold text-text-primary">收件箱</span>
+            <span
+              data-testid="inbox-badge"
+              className="rounded-full bg-kind-ask-user px-1.5 py-0.5 text-[10px] font-bold text-bg-primary"
+            >
+              {unanswered}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-px font-mono text-[9px] font-semibold tracking-wider text-emerald-500">
+              <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
+              LIVE SSE
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="inbox-mark-all-read"
+              onClick={() => void markAll()}
+              disabled={bulkBusy || items.length === 0}
+              className="text-[11px] text-app-accent hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+              title="把当前所有条目标记为已读（dismiss）"
+            >
+              全部已读
+            </button>
+            <button
+              type="button"
+              data-testid="inbox-delete-all"
+              onClick={() => void deleteAll()}
+              disabled={bulkBusy || items.length === 0}
+              className="text-[11px] text-destructive hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+              title="删除当前所有条目（不可恢复，只删结构化卡片）"
+            >
+              全部删除
+            </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="text-[11px] text-app-accent hover:underline"
+            >
+              刷新
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            data-testid="inbox-mark-all-read"
-            onClick={() => void markAll()}
-            disabled={bulkBusy || items.length === 0}
-            className="text-[11px] text-app-accent hover:underline disabled:cursor-not-allowed disabled:opacity-40"
-            title="把当前所有条目标记为已读（dismiss）"
-          >
-            全部已读
-          </button>
-          <button
-            type="button"
-            data-testid="inbox-delete-all"
-            onClick={() => void deleteAll()}
-            disabled={bulkBusy || items.length === 0}
-            className="text-[11px] text-destructive hover:underline disabled:cursor-not-allowed disabled:opacity-40"
-            title="删除当前所有条目（不可恢复，只删结构化卡片）"
-          >
-            全部删除
-          </button>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            className="text-[11px] text-app-accent hover:underline"
-          >
-            刷新
-          </button>
+        <div className="flex items-center gap-2 font-mono text-[9.5px] text-text-muted">
+          <span>J/K 巡航</span>
+          <span>·</span>
+          <span>⏎ 展开</span>
+          <span>·</span>
+          <span>⇧A/R/D 速批</span>
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -216,86 +274,115 @@ export function Inbox({
           </p>
         ) : (
           <ul className="space-y-1.5">
-            {items.map((m) => (
-              <li key={m.message_id} data-testid="inbox-item">
-                <button
-                  type="button"
-                  onClick={() => setExpanded((cur) => (cur === m.message_id ? null : m.message_id))}
-                  className="w-full rounded-lg border border-kind-ask-user/30 bg-bg-primary px-2.5 py-2 text-left hover:bg-bg-tertiary"
+            {items.map((m, idx) => {
+              const isFocused = activeFocusIdx === idx
+              const railClass =
+                m.kind === 'report'
+                  ? 'border-l-2 border-l-violet-400'
+                  : 'border-l-2 border-l-amber-400'
+              return (
+                <li
+                  key={m.message_id}
+                  data-testid="inbox-item"
+                  data-focused={isFocused ? 'true' : undefined}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <KindTag message={m} />
-                      <span className="truncate text-[13px] font-medium text-text-primary">
-                        {formatSender(m)}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusedIdx(idx)
+                      setExpanded((cur) => (cur === m.message_id ? null : m.message_id))
+                    }}
+                    className={cn(
+                      'w-full rounded-lg border border-kind-ask-user/30 bg-bg-primary px-2.5 py-2 text-left transition-all hover:bg-bg-tertiary',
+                      railClass,
+                      isFocused &&
+                        'ring-1 ring-accent/70 shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_25%,transparent)]',
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <KindTag message={m} />
+                        <span className="truncate font-mono text-[12.5px] font-medium text-text-primary">
+                          {formatSender(m)}
+                        </span>
                       </span>
-                    </span>
-                    <span
-                      className="shrink-0 text-[13px] text-text-muted"
-                      title={`${m.created_at} · ${relativeTime(m.created_at)}`}
-                    >
-                      {relativeTime(m.created_at)}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 line-clamp-2 text-xs text-text-secondary">{messageSummary(m)}</p>
-                </button>
-                {expanded === m.message_id ? (
-                  <div className="mt-1.5 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {ACTIONS.map(({ action, label }) => (
-                        <button
-                          key={action}
-                          type="button"
-                          data-testid={`inbox-${action}`}
-                          disabled={busy === m.message_id}
-                          onClick={() => void act(m.message_id, action)}
-                          className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
-                        >
-                          {label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        data-testid="inbox-delete"
-                        disabled={busy === m.message_id || bulkBusy}
-                        onClick={() => void deleteOne(m.message_id)}
-                        className="rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                        title="删除这条（不可恢复）"
+                      <span
+                        className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
+                        title={`${m.created_at} · ${relativeTime(m.created_at)}`}
                       >
-                        删除
-                      </button>
-                      {m.kind === 'ask_user' ? (
-                        <>
-                          <input
-                            data-testid="inbox-answer-input"
-                            value={draft[m.message_id] ?? ''}
-                            onChange={(e) =>
-                              setDraft((cur) => ({ ...cur, [m.message_id]: e.target.value }))
-                            }
-                            placeholder="回答内容"
-                            className="min-w-0 flex-1 rounded border border-border bg-bg-primary px-1.5 py-0.5 text-[11px] text-text-primary"
-                          />
-                          <button
-                            type="button"
-                            data-testid="inbox-answer"
-                            disabled={busy === m.message_id}
-                            onClick={() => void act(m.message_id, 'answer')}
-                            className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
-                          >
-                            回答
-                          </button>
-                        </>
-                      ) : null}
+                        {relativeTime(m.created_at)}
+                      </span>
                     </div>
-                    <StructuredCard message={m} onAnswer={onAnswer} onDecide={onDecide} />
-                    <details>
-                      <summary className="cursor-pointer text-[11px] text-text-muted">原文</summary>
-                      <LongText text={messageSummary(m)} />
-                    </details>
-                  </div>
-                ) : null}
-              </li>
-            ))}
+                    <p className="mt-1 line-clamp-2 text-xs text-text-secondary">{messageSummary(m)}</p>
+                    {m.correlation_id && (
+                      <div className="mt-1 flex items-center gap-1 font-mono text-[9.5px] text-text-muted">
+                        <span className="rounded bg-bg-tertiary/80 px-1 py-px">
+                          corr:{m.correlation_id.slice(0, 12)}
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                  {expanded === m.message_id ? (
+                    <div className="mt-1.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ACTIONS.map(({ action, label, keycap }) => (
+                          <button
+                            key={action}
+                            type="button"
+                            data-testid={`inbox-${action}`}
+                            disabled={busy === m.message_id}
+                            onClick={() => void act(m.message_id, action)}
+                            className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
+                          >
+                            <span>{label}</span>
+                            <kbd className="rounded bg-bg-tertiary px-1 font-mono text-[9px] text-text-muted">
+                              {keycap}
+                            </kbd>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          data-testid="inbox-delete"
+                          disabled={busy === m.message_id || bulkBusy}
+                          onClick={() => void deleteOne(m.message_id)}
+                          className="rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                          title="删除这条（不可恢复）"
+                        >
+                          删除
+                        </button>
+                        {m.kind === 'ask_user' ? (
+                          <>
+                            <input
+                              data-testid="inbox-answer-input"
+                              value={draft[m.message_id] ?? ''}
+                              onChange={(e) =>
+                                setDraft((cur) => ({ ...cur, [m.message_id]: e.target.value }))
+                              }
+                              placeholder="回答内容"
+                              className="min-w-0 flex-1 rounded border border-border bg-bg-primary px-1.5 py-0.5 text-[11px] text-text-primary"
+                            />
+                            <button
+                              type="button"
+                              data-testid="inbox-answer"
+                              disabled={busy === m.message_id}
+                              onClick={() => void act(m.message_id, 'answer')}
+                              className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text-secondary hover:bg-bg-tertiary disabled:opacity-50"
+                            >
+                              回答
+                            </button>
+                          </>
+                        ) : null}
+                      </div>
+                      <StructuredCard message={m} onAnswer={onAnswer} onDecide={onDecide} />
+                      <details>
+                        <summary className="cursor-pointer text-[11px] text-text-muted">原文</summary>
+                        <LongText text={messageSummary(m)} />
+                      </details>
+                    </div>
+                  ) : null}
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>

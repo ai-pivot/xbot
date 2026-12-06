@@ -175,4 +175,23 @@ describe('Inbox board', () => {
     await expandRow(row)
     expect(within(row).getByTestId('ask-user-card')).toBeTruthy()
   })
+
+  it('支持零鼠标键盘和弦流：j 聚焦 → Enter 展开 → Shift+A 直接批准', async () => {
+    const { calls } = stubFetch([card(11, 'report', '子代理汇报')], () => ({ message_id: 11, duplicate: false }))
+    renderInbox()
+
+    const inbox = screen.getByTestId('inbox')
+    await screen.findAllByTestId('inbox-item')
+
+    fireEvent.keyDown(inbox, { key: 'j' })
+    expect(screen.getAllByTestId('inbox-item')[0].getAttribute('data-focused')).toBe('true')
+
+    fireEvent.keyDown(inbox, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByTestId('inbox-approve')).toBeTruthy())
+
+    fireEvent.keyDown(inbox, { key: 'A', shiftKey: true })
+    await waitFor(() => expect(screen.queryAllByTestId('inbox-item')).toHaveLength(0))
+    const post = calls.find((c) => c.url.startsWith('/api/inbox/resolve'))
+    expect(post?.body).toMatchObject({ message_id: 11, action: 'approve' })
+  })
 })

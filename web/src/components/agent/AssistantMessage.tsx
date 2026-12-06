@@ -138,7 +138,11 @@ function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessa
         )}
         <TurnBody
           iterations={iterations}
-          compactions={message.compactions}
+          compactions={
+            hasLiveProgress && (progress.compactions?.length ?? 0) > 0
+              ? progress.compactions
+              : message.compactions
+          }
           liveProgress={liveProgress}
           turnID={message.turnID}
           heightScope={heightScope}

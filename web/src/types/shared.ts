@@ -5,6 +5,8 @@
  * TabManager, SessionStore) are defined in Spec 2; keep them out of here.
  */
 
+import type { StructuredMessage } from '@/structured/types'
+
 export type Theme = 'dark' | 'light'
 export type Locale = 'zh-CN' | 'en' | 'ja'
 export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel'
@@ -166,6 +168,8 @@ export type WSMessageType =
   | 'genui'
   | 'replay_gap'
   | 'resync_required'
+  | 'compaction'
+  | 'structured_deleted'
   | '__pong__'
 
 /** Client operations mapped to REST endpoints by the connection adapter. */
@@ -190,6 +194,8 @@ export interface WSMessage {
   type: WSMessageType | string
   id?: string
   seq?: number
+  /** Server process epoch stamped on SSE frames to detect server restarts cleanly. */
+  epoch?: string
   content?: string
   original_content?: string
   ts?: number
@@ -230,6 +236,14 @@ export interface WSMessage {
   /** Session queue snapshot (Staging Tray data source). Full-snapshot semantics —
    *  frontends replace, never merge. */
   queue_state?: QueueStatePayload | null
+  structured?: StructuredMessage | null
+  structured_deleted_ids?: number[]
+  compaction?: {
+    turn_id?: number
+    after_iteration: number
+    content?: string
+    timestamp?: number
+  } | null
 }
 
 /** Pending queue item (mirrors protocol.QueueItemPayload). */
@@ -300,6 +314,7 @@ export interface ProgressEvent {
   active_tools?: unknown[]
   completed_tools?: unknown[]
   iteration_history?: unknown[]
+  compactions?: { after_iteration: number; content?: string; timestamp?: string }[]
   reasoning_stream_content?: string
   questions?: unknown[]
   request_id?: string
@@ -521,6 +536,7 @@ export interface ProgressSnapshot {
   activeTools: WebToolProgress[]
   completedTools: WebToolProgress[]
   iterationHistory: WebIteration[]
+  compactions?: WebCompaction[]
   streamingTools: WebToolProgress[]
   /** 折叠视图窗口声明（后端 iteration_regions_before）：该 live turn 更早未下发的
    * 展示区域数。0/缺省 = 快照完整（增量路径不折叠，恒缺省）。busy 恢复的 live 行
@@ -575,6 +591,7 @@ export const EMPTY_PROGRESS_SNAPSHOT: ProgressSnapshot = {
   activeTools: [],
   completedTools: [],
   iterationHistory: [],
+  compactions: [],
   streamingTools: [],
   genuiContent: '',
   lastIter: 0,

@@ -13,7 +13,16 @@ import type { StructuredKind, StructuredMessage } from './types'
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }))
 vi.mock('sonner', () => ({ toast: toastMock }))
 
-import { getInboxScope, getInboxState, refreshInbox, resetInboxStore, resolveInboxCard, setInboxScope } from './inboxStore'
+import {
+  applyStructuredDeletedToInbox,
+  applyStructuredMessageToInbox,
+  getInboxScope,
+  getInboxState,
+  refreshInbox,
+  resetInboxStore,
+  resolveInboxCard,
+  setInboxScope,
+} from './inboxStore'
 
 function card(id: number, kind: StructuredKind = 'report'): StructuredMessage {
   return {
@@ -205,5 +214,48 @@ describe('scope（取数必须落在当前会话）', () => {
     await refreshInbox()
     expect(getInboxState().items.map((m) => m.message_id)).toEqual([9])
     expect(getInboxState().unanswered).toBe(1)
+  })
+})
+
+describe('实时 SSE structured_message / structured_deleted 同步', () => {
+  it('applyStructuredMessageToInbox 写入待处理 report/ask_user 并在 decision/answer 到达时立即收敛', () => {
+    setInboxScope({ channel: 'web', chat_id: 'chat_sync' })
+    applyStructuredMessageToInbox(
+      { ...card(101, 'report'), correlation_id: 'corr-r1' },
+      { channel: 'web', chat_id: 'chat_sync' },
+    )
+    applyStructuredMessageToInbox(
+      { ...card(102, 'ask_user'), correlation_id: 'corr-a1' },
+      { channel: 'web', chat_id: 'chat_sync' },
+    )
+    expect(getInboxState().unanswered).toBe(2)
+    expect(getInboxState().items.map((m) => m.message_id)).toEqual([102, 101])
+
+    // 另一端提交 decision 后，对应 report 立刻从收件箱消除
+    applyStructuredMessageToInbox(
+      {
+        ...card(103, 'report'),
+        kind: 'decision',
+        correlation_id: 'corr-r1',
+        payload: { verdict: 'approve' },
+      },
+      { channel: 'web', chat_id: 'chat_sync' },
+    )
+    expect(getInboxState().unanswered).toBe(1)
+    expect(getInboxState().items.map((m) => m.message_id)).toEqual([102])
+
+    // 跨会话消息被严格隔离，不得污染当前会话
+    applyStructuredMessageToInbox(card(999, 'ask_user'), { channel: 'web', chat_id: 'other_chat' })
+    expect(getInboxState().unanswered).toBe(1)
+  })
+
+  it('applyStructuredDeletedToInbox 删除指定条目并钳制 unanswered >= 0', () => {
+    setInboxScope({ channel: 'web', chat_id: 'chat_del' })
+    applyStructuredMessageToInbox(card(201, 'report'), { channel: 'web', chat_id: 'chat_del' })
+    applyStructuredMessageToInbox(card(202, 'ask_user'), { channel: 'web', chat_id: 'chat_del' })
+
+    applyStructuredDeletedToInbox([201, 202, 999], { channel: 'web', chat_id: 'chat_del' })
+    expect(getInboxState().items).toHaveLength(0)
+    expect(getInboxState().unanswered).toBe(0)
   })
 })

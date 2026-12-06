@@ -211,6 +211,7 @@ function snapshotToLive(live: ProgressSnapshot): LiveSnapshot {
     content: live.streamContent || live.content || '',
     reasoning: live.reasoningStreamContent || '',
     iterations: live.iterationHistory ?? [],
+    compactions: live.compactions,
     // busy 快照折叠视图的区域窗口声明（live 闭环）—— live/frozen 行顶部的
     // 「更早区域」分隔条数据源（与 committed 的 payload.regionsBefore 同语义）。
     regionsBefore: live.iterationRegionsBefore,
@@ -304,6 +305,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         // 透传引用（不拷贝）：iterations 的引用稳定性是 TurnBody→CommittedTurn
         // memo 生效的前提（详见 rowsToChatMessages 的 memo 契约）。
         iterations: r.iterations as WebIteration[],
+        compactions: r.compactions as WebCompaction[] | undefined,
         iterationsTruncated: r.iterationsTruncated ?? 0,
         timestamp: '',
         isPartial: true,
@@ -316,6 +318,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         role: 'assistant',
         content: r.content,
         iterations: r.iterations as WebIteration[],
+        compactions: r.compactions as WebCompaction[] | undefined,
         iterationsTruncated: r.iterationsTruncated ?? 0,
         timestamp: '',
         isPartial: true,
@@ -395,6 +398,7 @@ export function liveProgressFromState(s: ChatState): ProgressSnapshot {
     completedTools: [],
     streamingTools: d.streamingTools as WebToolProgress[],
     iterationHistory: d.iterations as WebIteration[],
+    compactions: d.compactions as WebCompaction[] | undefined,
     genuiContent: d.genui,
     // todos 统一读会话级（iteration/phase_done 事件同步写入；live data 的
     // todos 仅作 hydration union 的中间态）。

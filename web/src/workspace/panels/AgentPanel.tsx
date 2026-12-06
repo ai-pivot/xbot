@@ -1138,6 +1138,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
                   promptTokens={sessionContext.promptTokens}
                   maxContext={sessionContext.maxContext}
                   usagePercent={sessionContext.usagePercent}
+                  channel={messageChannel}
+                  chatID={chatID}
                 />
                 <ModelSelector
                   channel={messageChannel}
