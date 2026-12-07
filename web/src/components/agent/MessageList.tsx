@@ -721,9 +721,13 @@ export const MessageList = memo(function MessageList({
     stable: number
     /** 安全上限（只用于清理，绝不参与"补多少"）。 */
     expiresAt: number
-    /** 锚所在的**虚拟行**（key 稳定、prepend 不卸载）—— 其高度增量 = 本轮插入的真实高度。 */
+    /** 锚所在的**虚拟行**（key 稳定、prepend 不卸载）—— 其高度增量 = 本轮行内插入的真实高度。 */
     rowEl: HTMLElement
     rowHeight: number
+    /** 内容容器（`contentRef`）与滚动容器的快照高度 —— 用于 `onLoadMore` 整批前插（锚行自身
+     *  不长高、或锚行被虚拟列表推出 overscan 卸载）时的精确高度增量与位移补偿。 */
+    contentHeight: number
+    scrollHeight: number
   } | null>(null)
   // 供 observer effect 现读（observer 只按 hasMore 建一次，绝不因回调身份变化重建）。
   const beginPrependAnchorRef = useRef<() => void>(() => {})
@@ -1537,6 +1541,19 @@ export const MessageList = memo(function MessageList({
       break
     }
     if (!anchorEl) {
+      // Fallback: if elementFromPoint at center-X missed (e.g. narrow right-aligned
+      // user bubble or top padding/sentinel), pick the first visible [data-index] row's
+      // inner element so onLoadMore NEVER loses its scroll anchor.
+      const rowEls = el.querySelectorAll<HTMLElement>('[data-index]')
+      for (const r of rowEls) {
+        if (r.getBoundingClientRect().bottom > rect.top + 1) {
+          anchorRow = r
+          anchorEl = (r.firstElementChild as HTMLElement | null) ?? r
+          break
+        }
+      }
+    }
+    if (!anchorEl) {
       prependAnchorRef.current = null
       devAnchorDebug({ begun: 0, miss: true })
       return
@@ -1560,10 +1577,12 @@ export const MessageList = memo(function MessageList({
       el: anchorEl,
       top: anchorEl.getBoundingClientRect().top,
       // 行元素（虚拟行，key 稳定、prepend 不会卸载它）：它的**高度增量**是「这轮段插入让
-      // 内容长高了多少」的 DOM 真相 —— 不能用滚动容器的 scrollHeight（它由虚拟列表的
-      // **总高估算**驱动、滞后于行内真实插入 ⇒ 首帧为 0，会把合法的 417px 误判成越界）。
+      // 内容长高了多少」的 DOM 真相 —— 与 contentRef / scrollHeight 增量取较大者，
+      // 同时覆盖「行内区域段前插」和「onLoadMore 视口上方整批新行前插」两条路径。
       rowEl,
       rowHeight: rowEl.getBoundingClientRect().height,
+      contentHeight: contentRef.current?.getBoundingClientRect().height ?? el.scrollHeight,
+      scrollHeight: el.scrollHeight,
       applied: 0,
       stable: 0,
       // 安全上限：请求失败（段永不到达）也不能让锚永久粘住视口。它只负责**清理**，
@@ -1586,18 +1605,27 @@ export const MessageList = memo(function MessageList({
     const snap = prependAnchorRef.current
     if (!snap) return
     const el = scrollRef.current
-    if (!el || !snap.el.isConnected || performance.now() > snap.expiresAt) {
+    if (!el || performance.now() > snap.expiresAt) {
       prependAnchorRef.current = null
       return
     }
-    const growth = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height - snap.rowHeight : 0
-    // 锚还活着 ⇒ 用它（精确）；锚被 React 重新分组/卸载（tool-only run 的 head 变化会让旧块
-    // 消失）⇒ 回退到 `growth`：段恒在**视口上方**、**在该行内部**插入 ⇒「这一行长高了多少」
-    // 就是「视口下方的内容被推下去多少」，等价且免疫重挂载。
+    const nowContentHeight = contentRef.current?.getBoundingClientRect().height ?? el.scrollHeight
+    const nowRowHeight = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height : snap.rowHeight
+    const growth = Math.max(
+      measurePrependGrowth(
+        { content: snap.contentHeight, row: snap.rowHeight },
+        { content: nowContentHeight, row: nowRowHeight },
+      ),
+      el.scrollHeight - snap.scrollHeight,
+    )
+    // 锚还活着 ⇒ 用它（精确像素真相）；锚被 React 重新分组或被虚拟列表推出 overscan 卸载 ⇒
+    // 回退到 `growth`（前插内容总高增量），把视口拉回用户原本阅读的位置。
     const moved = snap.el.isConnected ? snap.el.getBoundingClientRect().top - snap.top : null
     const delta = moved ?? growth
     devAnchorDebugSettle(delta, isSanePrependDelta(delta, growth), growth)
-    snap.rowHeight = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height : snap.rowHeight
+    snap.rowHeight = nowRowHeight
+    snap.contentHeight = nowContentHeight
+    snap.scrollHeight = el.scrollHeight
     if (delta === 0) {
       // ⚠️ **只有确实动过一次之后**才允许按"收敛"销账：段响应可能延迟几百 ms，若在它还
       // 没落地时就判"连续两帧零偏移 = 已收敛"而解除锚，段一到照样跳（E2E 实测 417px）。
