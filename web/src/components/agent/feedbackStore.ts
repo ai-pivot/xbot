@@ -4,6 +4,7 @@
  * GET/POST /api/feedback (persisted in SQLite for cross-device sync & DPO/RL).
  */
 import { useEffect, useState } from 'react'
+import { backendFetch } from '@/lib/api'
 
 export type FeedbackRating = -1 | 0 | 1
 
@@ -38,15 +39,19 @@ export function ensureChatFeedbackLoaded(
   if (loadedSessions.has(key) || inflightLoads.has(key)) return
 
   const params = new URLSearchParams({ channel: channel || 'web', chat_id: chatID })
-  const promise = fetch(`/api/feedback?${params.toString()}`, {
+  const promise = backendFetch(`/api/feedback?${params.toString()}`, {
     credentials: 'include',
   })
     .then(async (res) => {
       if (!res.ok) return
-      const data = (await res.json()) as { ratings?: Record<string, number> }
+      const raw = (await res.json()) as {
+        data?: { ratings?: Record<string, number> }
+        ratings?: Record<string, number>
+      }
+      const ratingsObj = raw?.data?.ratings ?? raw?.ratings
       const map = sessionRatings.get(key) ?? new Map<string, FeedbackRating>()
-      if (data.ratings && typeof data.ratings === 'object') {
-        for (const [msgId, val] of Object.entries(data.ratings)) {
+      if (ratingsObj && typeof ratingsObj === 'object') {
+        for (const [msgId, val] of Object.entries(ratingsObj)) {
           if (val === 1 || val === -1) {
             map.set(msgId, val)
           }
@@ -92,7 +97,7 @@ export async function submitMessageFeedback(input: SubmitFeedbackInput): Promise
   notify()
 
   try {
-    const res = await fetch('/api/feedback', {
+    const res = await backendFetch('/api/feedback', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },

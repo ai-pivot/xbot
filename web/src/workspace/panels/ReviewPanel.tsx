@@ -31,6 +31,7 @@ import {
   type DiffLine,
 } from '@/components/agent/DiffView'
 import type { TurnChangedFile } from '@/components/agent/turnDiffSummary'
+import { backendFetch } from '@/lib/api'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 
 export interface TurnFileContextPayload {
@@ -391,10 +392,14 @@ export function ReviewPanelContent({
       })
       if (turnID && turnID > 0) params.set('turn_id', String(turnID))
 
-      void fetch(`/api/turn-diff?${params.toString()}`, { credentials: 'include' })
+      void backendFetch(`/api/turn-diff?${params.toString()}`, { credentials: 'include' })
         .then(async (res) => {
           if (!res.ok) return
-          const payload = (await res.json()) as TurnFileContextPayload
+          const raw = (await res.json()) as { ok?: boolean; data?: TurnFileContextPayload } & TurnFileContextPayload
+          const payload: TurnFileContextPayload =
+            raw && typeof raw === 'object' && 'data' in raw && raw.data
+              ? raw.data
+              : raw
           setBoundedCache(cacheKey, payload)
           if (!cancelled) {
             setContexts((prev) => ({ ...prev, [file.path]: payload }))

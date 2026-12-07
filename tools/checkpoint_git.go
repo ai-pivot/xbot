@@ -102,6 +102,19 @@ func (s *CheckpointStore) CaptureTurn(turnIdx int, workDir string) error {
 	if err != nil || !info.IsDir() {
 		return nil
 	}
+	// Never snapshot the entire user home directory or filesystem root —
+	// scanning ~/.cache, ~/.local, etc. times out and bloats shadow.git.
+	if absWorkDir == "/" {
+		return nil
+	}
+	if homeDir, herr := os.UserHomeDir(); herr == nil && absWorkDir == filepath.Clean(homeDir) {
+		return nil
+	}
+	// Clean up stale shadow.index.lock left behind by a previously timed-out git command.
+	lockPath := s.shadowIndexFile() + ".lock"
+	if linfo, lerr := os.Stat(lockPath); lerr == nil && time.Since(linfo.ModTime()) > 30*time.Second {
+		_ = os.Remove(lockPath)
+	}
 
 	if err := s.ensureShadowRepoLocked(gitBin, absWorkDir); err != nil {
 		return err

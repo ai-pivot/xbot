@@ -14,9 +14,10 @@
  * 迭代可能少。保持挂载则流式状态持续更新，切回立即显示完整历史。
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Bot, FileDiff, Files, Info, ListChecks, Loader2, Menu, Plus, Search, Settings, SquareTerminal, Wrench, X } from 'lucide-react'
+import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Search, Settings, SquareTerminal, Wrench } from 'lucide-react'
 
 import { AgentPanel } from '@/workspace/panels/AgentPanel'
+import { MobileReviewSheet } from '@/workspace/panels/MobileReviewSheet'
 const TerminalPanel = lazy(() =>
   import('@/workspace/panels/TerminalPanel').then(m => ({ default: m.TerminalPanel })))
 const FilePanel = lazy(() =>
@@ -561,75 +562,22 @@ export function MobileAppShell() {
             </nav>
           )}
 
-          {/* Mobile slide-up bottom sheet for Turn Review (1-tap dismiss back to chat) */}
+          {/* Mobile slide-up bottom sheet for Turn Review (animated + drag-to-dismiss) */}
           {workView?.kind === 'review' && (
-            <div
-              data-testid="mobile-review-sheet"
-              className="fixed inset-0 z-50 flex flex-col justify-end"
-            >
-              <div
-                data-testid="mobile-review-backdrop"
-                onClick={closeMobileWorkView}
-                className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-              />
-              <section
-                role="dialog"
-                aria-modal="true"
-                aria-label="Review"
-                style={{ paddingBottom: 'var(--safe-area-bottom)' }}
-                className="relative z-10 flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-bg-primary shadow-2xl"
-              >
-                {/* Drag handle + compact header with 1-tap close */}
-                <div className="flex shrink-0 flex-col border-b border-border/70 bg-bg-secondary/70">
-                  <div
-                    onClick={closeMobileWorkView}
-                    className="flex justify-center pt-2 pb-1"
-                  >
-                    <span className="h-1 w-10 rounded-full bg-border" />
-                  </div>
-                  <div className="flex items-center justify-between px-3 pb-2">
-                    <div className="flex items-center gap-1.5 text-sm font-medium text-text-primary">
-                      <FileDiff className="size-4 text-accent" />
-                      <span>Review</span>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="mobile-review-close"
-                      onClick={closeMobileWorkView}
-                      aria-label={t('common.close')}
-                      className="inline-flex size-8 items-center justify-center rounded-full text-text-muted transition-colors active:bg-bg-tertiary hover:text-text-primary"
-                    >
-                      <X className="size-4" />
-                    </button>
-                  </div>
-                </div>
-                <div className="min-h-0 flex-1 overflow-hidden">
-                  <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
-                    <ReviewPanel
-                      params={{
-                        tabId: 'mobile-review',
-                        type: 'review',
-                        title: workView.title,
-                        icon: 'file-diff',
-                        closable: true,
-                        active: true,
-                        reviewTurnLabel: workView.turnLabel,
-                        reviewChannel: workView.channel,
-                        reviewChatID: workView.chatID,
-                        reviewTurnID: workView.turnID,
-                        reviewFiles: workView.files,
-                        reviewTotalAdded: workView.totalAdded,
-                        reviewTotalRemoved: workView.totalRemoved,
-                        reviewFocusPath: workView.focusPath,
-                        revealNonce: workView.revealNonce,
-                      }}
-                      api={{} as PanelProps['api']}
-                      containerApi={{} as PanelProps['containerApi']}
-                    />
-                  </Suspense>
-                </div>
-              </section>
-            </div>
+            <MobileReviewSheet
+              title={workView.title}
+              turnLabel={workView.turnLabel}
+              channel={workView.channel}
+              chatID={workView.chatID}
+              turnID={workView.turnID}
+              files={workView.files}
+              totalAdded={workView.totalAdded}
+              totalRemoved={workView.totalRemoved}
+              focusPath={workView.focusPath}
+              revealNonce={workView.revealNonce}
+              closeLabel={t('common.close')}
+              onClose={closeMobileWorkView}
+            />
           )}
 
           {/* Persistent GPU-composited mobile session drawer: pure translate3d + opacity, zero mount/unmount jank */}
