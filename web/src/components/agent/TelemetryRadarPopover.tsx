@@ -153,7 +153,10 @@ export function TelemetryRadarPopover({
   )
 
   return (
-    <div data-testid="telemetry-radar-popover" className="w-[340px] space-y-3 text-xs">
+    <div
+      data-testid="telemetry-radar-popover"
+      className="w-[min(340px,calc(100vw-48px))] max-h-[70vh] space-y-3 overflow-y-auto text-xs"
+    >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border/70 pb-2">
         <div className="flex items-center gap-1.5">

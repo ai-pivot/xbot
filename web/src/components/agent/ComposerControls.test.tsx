@@ -176,4 +176,45 @@ describe('telemetry radar popover', () => {
     fireEvent.click(blockBtn)
     await waitFor(() => expect(radar).toHaveTextContent('Detailed compaction block #42'))
   })
+
+  it('opens TelemetryRadarPopover on touch devices without nested Tooltip Popover conflict', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse') || query.includes('hover: none'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      result: { blocks: [], has_more: false, head_seq: 1, server_epoch: 'ep11223344' },
+      error: null,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+
+    try {
+      renderWithProviders(
+        <TooltipProvider>
+          <ContextRing
+            available
+            promptTokens={64_000}
+            maxContext={200_000}
+            usagePercent={32}
+            channel="web"
+            chatID="chat_touch"
+          />
+        </TooltipProvider>,
+      )
+
+      fireEvent.click(screen.getByTestId('context-ring'))
+      const radar = await screen.findByTestId('telemetry-radar-popover')
+      expect(radar).toHaveTextContent('CAUSAL TELEMETRY RADAR')
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  })
 })

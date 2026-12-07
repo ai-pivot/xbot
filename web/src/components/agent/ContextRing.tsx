@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
+import { useIsTouch } from '@/hooks/useIsMobile'
 import { useI18n } from '@/providers/i18n'
 import type { ContextBreakdown } from '@/types/shared'
 import { TelemetryRadarPopover } from './TelemetryRadarPopover'
@@ -55,6 +56,7 @@ export function ContextRing({
   chatID,
 }: ContextRingProps) {
   const { t } = useI18n()
+  const isTouch = useIsTouch()
   const [open, setOpen] = useState(false)
   const hasUsage = available && usagePercent !== null && Number.isFinite(usagePercent)
   const drawnPercent = hasUsage ? Math.min(100, Math.max(0, usagePercent)) : 0
@@ -99,83 +101,72 @@ export function ContextRing({
         available: maxContext > 0 ? formatTokensAsK(maxContext) : '—',
       })
 
-  const ringSpan = (
-    <span
-      role="img"
-      tabIndex={0}
-      aria-label={label}
-      data-testid="context-ring"
-      onKeyDown={
-        interactive
-          ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                setOpen((v) => !v)
-              }
-            }
-          : undefined
-      }
-      className={cn(
-        'flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-bg-tertiary focus-visible:ring-1 focus-visible:ring-accent/50',
-        interactive && 'cursor-pointer',
-      )}
-    >
-      <svg viewBox="0 0 20 20" className="size-5" aria-hidden="true">
-        <circle
-          cx="10"
-          cy="10"
-          r="7.5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          opacity="0.22"
-        />
-        {hasUsage && ringSegments.length > 0 ? (
-          ringSegments.map((seg) => (
-            <circle
-              key={seg.key}
-              data-testid={`context-ring-seg-${seg.key}`}
-              cx="10"
-              cy="10"
-              r="7.5"
-              fill="none"
-              pathLength="100"
-              stroke={seg.color}
-              strokeWidth="2.4"
-              strokeLinecap="butt"
-              strokeDasharray={`${seg.pct} ${100 - seg.pct}`}
-              strokeDashoffset={-seg.offset}
-              transform="rotate(-90 10 10)"
-              className="transition-[stroke-dasharray,stroke-dashoffset] duration-300"
-            />
-          ))
-        ) : hasUsage ? (
+  const ringSvg = (
+    <svg viewBox="0 0 20 20" className="size-5" aria-hidden="true">
+      <circle
+        cx="10"
+        cy="10"
+        r="7.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        opacity="0.22"
+      />
+      {hasUsage && ringSegments.length > 0 ? (
+        ringSegments.map((seg) => (
           <circle
+            key={seg.key}
+            data-testid={`context-ring-seg-${seg.key}`}
             cx="10"
             cy="10"
             r="7.5"
             fill="none"
             pathLength="100"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeDasharray="100"
-            strokeDashoffset={100 - drawnPercent}
+            stroke={seg.color}
+            strokeWidth="2.4"
+            strokeLinecap="butt"
+            strokeDasharray={`${seg.pct} ${100 - seg.pct}`}
+            strokeDashoffset={-seg.offset}
             transform="rotate(-90 10 10)"
-            className={cn(
-              'transition-[stroke-dashoffset,color] duration-300',
-              high ? 'text-status-error' : 'text-accent',
-            )}
+            className="transition-[stroke-dasharray,stroke-dashoffset] duration-300"
           />
-        ) : null}
-      </svg>
-    </span>
+        ))
+      ) : hasUsage ? (
+        <circle
+          cx="10"
+          cy="10"
+          r="7.5"
+          fill="none"
+          pathLength="100"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeDasharray="100"
+          strokeDashoffset={100 - drawnPercent}
+          transform="rotate(-90 10 10)"
+          className={cn(
+            'transition-[stroke-dashoffset,color] duration-300',
+            high ? 'text-status-error' : 'text-accent',
+          )}
+        />
+      ) : null}
+    </svg>
   )
 
   if (!interactive) {
     return (
       <Tooltip>
-        <TooltipTrigger asChild>{ringSpan}</TooltipTrigger>
+        <TooltipTrigger asChild>
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={label}
+            data-testid="context-ring"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-bg-tertiary focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            {ringSvg}
+          </span>
+        </TooltipTrigger>
         <TooltipContent side="top" sideOffset={6} className="font-mono">
           {label}
         </TooltipContent>
@@ -183,17 +174,41 @@ export function ContextRing({
     )
   }
 
+  const interactiveButton = (
+    <button
+      type="button"
+      aria-label={label}
+      data-testid="context-ring"
+      className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted outline-none hover:bg-bg-tertiary focus-visible:ring-1 focus-visible:ring-accent/50"
+    >
+      {ringSvg}
+    </button>
+  )
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <PopoverTrigger asChild>
-          <TooltipTrigger asChild>{ringSpan}</TooltipTrigger>
-        </PopoverTrigger>
-        <TooltipContent side="top" sideOffset={6} className="font-mono">
-          {label}
-        </TooltipContent>
-      </Tooltip>
-      <PopoverContent side="top" align="end" sideOffset={8} className="w-auto p-3">
+      {isTouch ? (
+        // On touch devices, Tooltip itself renders a click-toggled Popover;
+        // nesting two PopoverTriggers on the same element causes the tooltip
+        // to intercept the tap and prevent TelemetryRadarPopover from opening.
+        <PopoverTrigger asChild>{interactiveButton}</PopoverTrigger>
+      ) : (
+        <Tooltip>
+          <PopoverTrigger asChild>
+            <TooltipTrigger asChild>{interactiveButton}</TooltipTrigger>
+          </PopoverTrigger>
+          <TooltipContent side="top" sideOffset={6} className="font-mono">
+            {label}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        collisionPadding={12}
+        className="w-auto max-w-[calc(100vw-24px)] p-3"
+      >
         <TelemetryRadarPopover
           channel={channel!}
           chatID={chatID!}
