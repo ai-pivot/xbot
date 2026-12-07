@@ -198,8 +198,8 @@ func TestEmbeddedToolGuidanceArtifacts(t *testing.T) {
 			t.Errorf("explore agent must stay writable; unexpected %q", banned)
 		}
 	}
-	if !strings.Contains(string(explore), "FileReplace") {
-		t.Error("explore agent keeps its write tools (FileCreate/FileReplace)")
+	if !strings.Contains(string(explore), "ApplyPatch") {
+		t.Error("explore agent keeps its write tool (ApplyPatch)")
 	}
 
 	for _, want := range []string{"enumerate EVERY activation condition", "sole"} {

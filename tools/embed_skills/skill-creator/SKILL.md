@@ -212,7 +212,7 @@ Skill(name=my-skill, action=load, file=references/api-spec.md)
 ## Updating a Skill
 
 1. `Skill(name=..., action=load)` — read current content
-2. `FileReplace`/`FileCreate` tool — modify SKILL.md or other files
+2. `ApplyPatch` tool — create or modify SKILL.md and other files
 3. `Skill(name=..., action=list_files)` — verify file layout
 
 ## Writing Guidelines

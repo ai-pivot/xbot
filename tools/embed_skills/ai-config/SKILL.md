@@ -68,7 +68,7 @@ config action=model sub=switch sub_id=<id> model=<model>
 External themes are JSON files in `~/.xbot/themes/<name>.json`, loaded when the user selects the theme.
 
 **Correct workflow:**
-1. `FileCreate` the theme JSON to `~/.xbot/themes/<name>.json`
+1. Use `ApplyPatch` (`*** Add File`) to create the theme JSON at `~/.xbot/themes/<name>.json`
 2. Tell the user to pick it in the UI (`/theme <name>` or Settings → Appearance). There is **no tool** that switches the theme for them.
 3. Check the file is valid (`Shell: ls ~/.xbot/themes/`)
 
