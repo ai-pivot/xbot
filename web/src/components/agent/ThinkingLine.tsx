@@ -72,7 +72,7 @@ export const ThinkingLine = memo(function ThinkingLine({
         type="button"
         data-testid="thinking-line"
         onClick={toggle}
-        className="flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-[11.5px] font-medium text-text-muted/90 transition-colors hover:bg-text-primary/[0.04] hover:text-text-secondary"
+        className="flex h-6 w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left text-[11.5px] font-medium leading-none text-text-muted/90 transition-colors hover:bg-text-primary/[0.04] hover:text-text-secondary"
       >
         <Brain className="shrink-0 opacity-75" size={12} />
         <span className="min-w-0 truncate text-left">{label}</span>

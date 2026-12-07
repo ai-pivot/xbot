@@ -26,11 +26,12 @@ function isCJK(r: number): boolean {
   )
 }
 
-// Continuous exponential decay rate: 1 - exp(-8.1 * 0.05) ≈ 0.333 (gap/3 per 50ms)
-const DECAY_PER_SEC = 8.1
-// Gentle minimum glide speed (chars/sec) so small tails never stall
-const MIN_GLIDE_CHARS_PER_SEC = 28
-const CJK_PACE_FACTOR = 0.78
+// Continuous exponential decay rate: tightly tracks fast SSE streams (~8-15 char
+// buffer behind live frontier) so turn completion never dumps a huge backlog.
+const DECAY_PER_SEC = 13.5
+// Smooth minimum glide speed (chars/sec) so short tails flow like liquid ink
+const MIN_GLIDE_CHARS_PER_SEC = 48
+const CJK_PACE_FACTOR = 0.85
 const MAX_DT_SEC = 0.05
 
 // ── Shared rAF driver: all useTypewriter instances tick on the SAME frame ──

@@ -637,6 +637,7 @@ function appendFadeChunk(
   text: Text,
   delta: string,
   fadeSpansByText: Map<Text, HTMLSpanElement[]>,
+  initialDelayMs = 0,
 ): void {
   if (!delta) return;
   const parent = text.parentNode;
@@ -659,6 +660,9 @@ function appendFadeChunk(
   const span = document.createElement("span");
   span.className = "v4-tw-reveal";
   span.dataset.twFade = "1";
+  if (initialDelayMs !== 0) {
+    span.style.animationDelay = `${initialDelayMs}ms`;
+  }
   span.textContent = delta;
   const anchor = spans.length > 0 ? spans[spans.length - 1] : text;
   parent.insertBefore(span, anchor.nextSibling);
@@ -689,12 +693,19 @@ function appendFadeChunk(
 const UNREACHED_BLOCK_SELECTOR =
   "p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, tr, hr, .md-code-block, .katex-display";
 
-function clearHiddenBlocks(hiddenEls: Set<HTMLElement>): void {
-  if (hiddenEls.size === 0) return;
-  for (const el of hiddenEls) {
-    el.removeAttribute("data-tw-hidden");
+function clearHiddenBlocks(hiddenEls: Set<HTMLElement>, root?: HTMLElement | null): void {
+  if (hiddenEls.size > 0) {
+    for (const el of hiddenEls) {
+      el.removeAttribute("data-tw-hidden");
+    }
+    hiddenEls.clear();
   }
-  hiddenEls.clear();
+  if (root) {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-tw-first], [data-tw-last]")) {
+      el.removeAttribute("data-tw-first");
+      el.removeAttribute("data-tw-last");
+    }
+  }
 }
 
 /**
@@ -709,7 +720,7 @@ function syncUnreachedBlocks(
   hiddenEls: Set<HTMLElement>,
   hasUnreachedTail: boolean,
 ): void {
-  clearHiddenBlocks(hiddenEls);
+  clearHiddenBlocks(hiddenEls, root);
   if (!hasUnreachedTail) return;
 
   const hide = (el: HTMLElement) => {
@@ -761,6 +772,19 @@ function syncUnreachedBlocks(
       hide(container);
     }
   }
+
+  // Mark the true first & last VISIBLE direct children so margin-top/bottom
+  // never bounce when hidden future siblings appear or disappear on re-parse.
+  let firstVisible: HTMLElement | null = null;
+  let lastVisible: HTMLElement | null = null;
+  for (let i = 0; i < root.children.length; i++) {
+    const child = root.children[i] as HTMLElement;
+    if (child.getAttribute("data-tw-hidden") === "1") continue;
+    if (!firstVisible) firstVisible = child;
+    lastVisible = child;
+  }
+  if (firstVisible) firstVisible.setAttribute("data-tw-first", "1");
+  if (lastVisible) lastVisible.setAttribute("data-tw-last", "1");
 }
 
 function clipTextNodes(
@@ -796,10 +820,15 @@ function clipTextNodes(
       const commCount = Math.min(committedRemaining, visCount);
       flushFadeSpans(text, fadeSpansByText);
       if (canFadeTextNode(text) && visCount > commCount) {
-        const committed = commCount > 0 ? runes.slice(0, commCount).join("") : "";
+        // Carry over a soft ~6-char mid-fade tail across remounts so the fade
+        // frontier continues smoothly instead of snapping to 100% solid.
+        const carryStart = Math.max(0, commCount - 6);
+        const committed = carryStart > 0 ? runes.slice(0, carryStart).join("") : "";
+        const carryTail = commCount > carryStart ? runes.slice(carryStart, commCount).join("") : "";
         const fresh = runes.slice(commCount, visCount).join("");
         updateTextNode(text, committed);
-        appendFadeChunk(text, fresh, fadeSpansByText);
+        if (carryTail) appendFadeChunk(text, carryTail, fadeSpansByText, -180);
+        if (fresh) appendFadeChunk(text, fresh, fadeSpansByText);
       } else {
         updateTextNode(text, visible);
       }
@@ -938,7 +967,7 @@ export const MarkdownRenderer = memo(
         // fold transient ink-fade spans back into owning Text nodes, and
         // restore clipped text nodes from sourceRef.
         prevVisibleCharsRef.current = 0;
-        clearHiddenBlocks(hiddenElsRef.current);
+        clearHiddenBlocks(hiddenElsRef.current, root);
         flushAllFadeSpans(fadeSpansRef.current);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node: Node | null;
