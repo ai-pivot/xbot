@@ -1182,4 +1182,22 @@ describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
     fireEvent.click(openBtn)
     expect(openFile).toHaveBeenCalledWith(absPath, { line: 64, endLine: undefined, split: false })
   })
+
+  it('parses structured JSON diff hints (kind=diff) preserving canonical paths and inner backticks', () => {
+    const absPath = '/opt/custom-root/docs/GUIDE.md'
+    const rawDiff = [
+      '--- a/opt/custom-root/docs/GUIDE.md',
+      '+++ b/opt/custom-root/docs/GUIDE.md',
+      '@@ -1,2 +1,4 @@',
+      ' ```bash',
+      '+echo hello',
+      '+echo world',
+      ' ```',
+    ].join('\n')
+    const structuredHints = JSON.stringify({ kind: 'diff', diff: rawDiff, files: [absPath] })
+    const tool = makeTool({ name: 'ApplyPatch', toolHints: structuredHints })
+    expect(extractDiffSource(structuredHints)).toBe(rawDiff)
+    expect(extractApplyPatchPaths(tool)).toEqual([absPath])
+    expect(primaryFilePathOfTool(tool)).toBe(absPath)
+  })
 })

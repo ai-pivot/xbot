@@ -5,12 +5,12 @@
  * @iconify-json/mdi. Each file type gets a brand color via inline style.
  */
 import { Icon, addCollection } from '@iconify/react'
-import mdiIcons from '@iconify-json/mdi/icons.json'
+import { MDI_FILE_ICONS } from './mdiSubset'
 import type { CSSProperties } from 'react'
 import type { FileNode } from '@/types/file'
 
-// Register the full mdi collection locally (no network needed at runtime).
-addCollection(mdiIcons)
+// Register only the 30 file-type mdi icons locally (17 KB vs 3.1 MB full set).
+addCollection(MDI_FILE_ICONS)
 
 interface IconDef {
   icon: string

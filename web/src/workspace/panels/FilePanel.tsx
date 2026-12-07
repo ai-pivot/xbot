@@ -251,8 +251,14 @@ export function FilePanel({ params, api }: PanelProps) {
         {loading ? (
           <PanelLoading />
         ) : error ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-text-secondary">
-            {error}
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+            <div className="text-sm font-medium text-text-primary">{error}</div>
+            <code className="max-w-full truncate rounded-md bg-bg-secondary px-2 py-0.5 font-mono text-[11px] text-text-muted">
+              {filePath}
+            </code>
+            <p className="max-w-xs text-xs leading-relaxed text-text-muted">
+              文件可能已被移动或删除；若来自历史修改记录，仍可在左侧工具弹窗中查看当年的 Diff 快照。
+            </p>
           </div>
         ) : canToggle && mode === 'preview' ? (
           isHtmlFile(fileName) ? (

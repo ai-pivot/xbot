@@ -905,6 +905,7 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 	summaryLines = append(summaryLines, fmt.Sprintf("Successfully applied patch (%d operation(s)):", len(plan.summaries)))
 
 	var diffs []string
+	var diffFiles []string
 	var syntaxDiags []string
 	syntaxChecked := make(map[string]bool)
 
@@ -912,21 +913,25 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 		switch s.action {
 		case "A":
 			summaryLines = append(summaryLines, fmt.Sprintf("A %s", s.displayPath))
+			diffFiles = append(diffFiles, s.displayPath)
 			if d := computeUnifiedDiff(s.displayPath, "", s.newContent); d != "" {
 				diffs = append(diffs, d)
 			}
 		case "M":
 			summaryLines = append(summaryLines, fmt.Sprintf("M %s", s.displayPath))
+			diffFiles = append(diffFiles, s.displayPath)
 			if d := computeUnifiedDiff(s.displayPath, s.oldContent, s.newContent); d != "" {
 				diffs = append(diffs, d)
 			}
 		case "R":
 			summaryLines = append(summaryLines, fmt.Sprintf("R %s -> %s", s.displayPath, s.moveToPath))
+			diffFiles = append(diffFiles, s.moveToPath)
 			if d := computeUnifiedDiff(s.moveToPath, s.oldContent, s.newContent); d != "" {
 				diffs = append(diffs, d)
 			}
 		case "D":
 			summaryLines = append(summaryLines, fmt.Sprintf("D %s", s.displayPath))
+			diffFiles = append(diffFiles, s.displayPath)
 			if d := computeUnifiedDiff(s.displayPath, s.oldContent, ""); d != "" {
 				diffs = append(diffs, d)
 			}
@@ -955,9 +960,7 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 		Tips:    tipPatchApplied,
 	}
 	if len(diffs) > 0 {
-		res.Metadata = map[string]string{
-			"diff": strings.Join(diffs, "\n"),
-		}
+		res.Metadata = diffMetadata(strings.Join(diffs, "\n"), diffFiles...)
 	}
 	return res, nil
 }

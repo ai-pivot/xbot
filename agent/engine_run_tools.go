@@ -282,11 +282,15 @@ func (s *runState) updateToolResultProgress(ctx context.Context, entry toolCallE
 		}
 	}
 
-	// Built-in diff: if no plugin hints, generate diff from tool result metadata.
-	// This makes diff work without the external file-diff.sh plugin.
+	// Built-in diff: if no plugin hints, emit structured JSON diff hints from
+	// tool result metadata (raw unified diff + canonical file paths).
 	if s.structuredProgress.ActiveTools[entry.index].ToolHints == "" && result != nil && result.Metadata != nil {
 		if diff, ok := result.Metadata["diff"]; ok && diff != "" {
-			s.structuredProgress.ActiveTools[entry.index].ToolHints = "```diff\n" + diff + "\n```"
+			var files []string
+			if rawFiles := result.Metadata["diff_files"]; rawFiles != "" {
+				_ = json.Unmarshal([]byte(rawFiles), &files)
+			}
+			s.structuredProgress.ActiveTools[entry.index].ToolHints = tools.EncodeDiffToolHints(diff, files)
 		}
 	}
 }

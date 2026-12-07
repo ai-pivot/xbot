@@ -129,11 +129,37 @@ export function codexPatchToUnifiedDiff(patchText: string): string {
   return out.join('\n')
 }
 
-/** Extract the diff source from a ToolHints markdown string.
- *  ToolHints format: "```diff\n<diff>\n```" (see engine_run_tools.go).
- *  Uses the OUTERMOST closing fence (`lastIndexOf`) so diffs of Markdown files
- *  containing inner triple-backtick code blocks are NEVER truncated! */
+export interface StructuredDiffHints {
+  diff: string
+  files: string[]
+}
+
+/** Parse structured JSON diff hints (`{"kind":"diff","diff":...,"files":[...]}`). */
+export function parseStructuredDiffHints(hints: string): StructuredDiffHints | null {
+  const trimmed = hints.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed = JSON.parse(trimmed) as { kind?: unknown; diff?: unknown; files?: unknown }
+    if (parsed.kind === 'diff' && typeof parsed.diff === 'string') {
+      const files = Array.isArray(parsed.files)
+        ? parsed.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : []
+      return { diff: parsed.diff, files }
+    }
+  } catch {
+    // Not JSON — fall through to legacy markdown fence parser.
+  }
+  return null
+}
+
+/** Extract the diff source from a ToolHints string.
+ *  Supports both:
+ *    1. Structured JSON hints: `{"kind":"diff","diff":"...","files":[...]}`
+ *    2. Legacy markdown fence: "```diff\n<diff>\n```" (outermost closing fence
+ *       so diffs of Markdown files containing inner triple-backticks never truncate). */
 export function extractDiffSource(hints: string): string {
+  const structured = parseStructuredDiffHints(hints)
+  if (structured) return structured.diff
   const openIdx = hints.indexOf('```diff\n')
   if (openIdx >= 0) {
     const start = openIdx + '```diff\n'.length

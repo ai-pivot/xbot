@@ -103,7 +103,7 @@ func (t *FileCreateTool) sandboxCreate(ctx *ToolContext, filePath, content strin
 	summary = appendSyntaxDiag(summary, filePath, []byte(content))
 	result := &ToolResult{Summary: summary, Tips: tipFileCreated}
 	if diff := computeUnifiedDiff(filePath, "", content); diff != "" {
-		result.Metadata = map[string]string{"diff": diff}
+		result.Metadata = diffMetadata(diff, filePath)
 	}
 	return result, nil
 }
@@ -159,7 +159,7 @@ func (t *FileCreateTool) executeLocal(ctx *ToolContext, params FileCreateParams)
 	diff := computeUnifiedDiff(filePath, "", params.Content)
 	result := &ToolResult{Summary: summary, Tips: tipFileCreated}
 	if diff != "" {
-		result.Metadata = map[string]string{"diff": diff}
+		result.Metadata = diffMetadata(diff, filePath)
 	}
 	return result, nil
 }
@@ -274,7 +274,7 @@ func (t *FileReplaceTool) executeInSandbox(ctx *ToolContext, path string, params
 	summary := appendSyntaxDiag(result, path, []byte(newContent))
 	res := &ToolResult{Summary: summary, Tips: tipEditCompleted}
 	if diff := computeUnifiedDiff(path, oldContent, newContent); diff != "" {
-		res.Metadata = map[string]string{"diff": diff}
+		res.Metadata = diffMetadata(diff, path)
 	}
 	return res, nil
 }
@@ -348,7 +348,7 @@ func (t *FileReplaceTool) executeLocal(ctx *ToolContext, params FileReplaceParam
 	summary := appendSyntaxDiag(result, filePath, []byte(newContent))
 	toolResult := &ToolResult{Summary: summary, Tips: tipEditCompleted}
 	if diff != "" {
-		toolResult.Metadata = map[string]string{"diff": diff}
+		toolResult.Metadata = diffMetadata(diff, filePath)
 	}
 	return toolResult, nil
 }

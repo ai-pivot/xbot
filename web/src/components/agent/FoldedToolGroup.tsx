@@ -22,6 +22,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ArgsView } from './ToolCallBlock'
 import { SweepText } from './SweepText'
 import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
+import { extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
 import { getToolIcon } from './toolIcons'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { isToolInProgress } from './statusVisual'
@@ -31,7 +32,7 @@ import { useRegionActions, useTurnID } from './RegionActionsContext'
 import { syntheticKindOf } from './SyntheticToolCard'
 import { CATEGORY_COLOR, syntheticKindColor, toolCategory } from './toolVisuals'
 
-import { Check, Columns2, ExternalLink, Loader2, Minus, RefreshCw, X } from 'lucide-react'
+import { Check, Columns2, ExternalLink, FileDiff, Loader2, Minus, RefreshCw, X } from 'lucide-react'
 import type { WebToolProgress } from '@/types/shared'
 import i18n from '@/i18n'
 
@@ -321,6 +322,14 @@ function ToolPopoverDetail({
   const { t } = useI18n()
   const workspace = useWorkspaceActions()
   const filePath = useMemo(() => primaryFilePathOfTool(tool), [tool])
+  const primaryDiffFile = useMemo(() => {
+    if (!tool.toolHints) return null
+    if (tool.name !== 'ApplyPatch' && tool.name !== 'FileCreate' && tool.name !== 'FileReplace') return null
+    const src = extractDiffSource(tool.toolHints)
+    if (!src) return null
+    const known = tool.name === 'ApplyPatch' ? extractApplyPatchPaths(tool) : (filePath ? [filePath] : undefined)
+    return parseUnifiedDiff(src, known)[0] ?? null
+  }, [tool, filePath])
   const status = singleStatus(tool)
   const color = statusColorVar(status)
   const running = status === 'running'
@@ -375,6 +384,28 @@ function ToolPopoverDetail({
             >
               <Columns2 className="size-2.5" />
             </button>
+            {primaryDiffFile && (
+              <button
+                type="button"
+                data-testid="popover-open-diff"
+                title={t('agent.tool.openDiff')}
+                aria-label={t('agent.tool.openDiff')}
+                onClick={(e) => {
+                  const sides = reconstructDiffSides(primaryDiffFile)
+                  workspace.openDiff({
+                    path: primaryDiffFile.path || filePath,
+                    original: sides.original,
+                    modified: sides.modified,
+                    diffKey: `tool-diff:${primaryDiffFile.path || filePath}:${primaryDiffFile.adds}:${primaryDiffFile.dels}`,
+                    split: e.metaKey || e.ctrlKey,
+                  })
+                  onClose?.()
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+              >
+                <FileDiff className="size-2.5" />
+              </button>
+            )}
           </>
         )}
         {tool.elapsedMs > 0 && (

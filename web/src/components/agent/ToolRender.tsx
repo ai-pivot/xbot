@@ -28,7 +28,7 @@ import { postAPI } from '@/lib/api'
 import { appResourceUrl } from '@/lib/appUrl'
 import { dispatchBgTaskPromoted } from '@/lib/sessionEvents'
 import { ToolCallBlock } from './ToolCallBlock'
-import { DiffView, codexPatchToUnifiedDiff, extractDiffSource, normalizeDiffPath } from './DiffView'
+import { DiffView, codexPatchToUnifiedDiff, extractDiffSource, normalizeDiffPath, parseStructuredDiffHints } from './DiffView'
 import { CodeView } from './CodeView'
 import { AnsiText } from './AnsiText'
 import { isToolInProgress } from './statusVisual'
@@ -82,7 +82,14 @@ export function extractApplyPatchPaths(tool: WebToolProgress): string[] {
       paths.push(clean)
     }
   }
-  // 1) Parse args.patch / args.input first — preserves exact leading `/` for absolute paths.
+  // 0) Prefer canonical paths from structured JSON diff hints (exact leading `/`).
+  if (tool.toolHints) {
+    const structured = parseStructuredDiffHints(tool.toolHints)
+    if (structured) {
+      for (const f of structured.files) push(f)
+    }
+  }
+  // 1) Parse args.patch / args.input — preserves exact leading `/` for absolute paths.
   const args = parseArgs(tool)
   const patchText = (typeof args?.patch === 'string' ? args.patch : typeof args?.input === 'string' ? args.input : '')
   if (patchText) {
