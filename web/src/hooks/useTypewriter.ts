@@ -40,7 +40,7 @@ function isCJK(r: number): boolean {
   )
 }
 
-const TICK_MS = 50
+const TICK_MS = 33
 
 // ── Shared timer: all useTypewriter instances tick on the SAME setInterval ──
 // This guarantees their setState calls land in the same event-loop tick,

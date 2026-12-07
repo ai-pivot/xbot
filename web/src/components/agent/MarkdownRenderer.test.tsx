@@ -646,4 +646,22 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
     fireEvent.click(link, { ctrlKey: true })
     expect(openFile).toHaveBeenCalledWith('file:///repo/tools/apply_patch.go#L18', { split: true })
   })
+
+  it('fades newly revealed prose chunks in transient v4-tw-reveal spans and folds them on finish', () => {
+    const content = 'Hello streaming ink world'
+    const { container, rerender } = render(
+      <MarkdownRenderer content={content} streaming visibleChars={5} />,
+    )
+    expect(container.textContent).toBe('Hello')
+
+    rerender(<MarkdownRenderer content={content} streaming visibleChars={15} />)
+    expect(container.textContent).toBe('Hello streaming')
+    const fadeSpans = container.querySelectorAll('span.v4-tw-reveal[data-tw-fade="1"]')
+    expect(fadeSpans.length).toBeGreaterThan(0)
+    expect(fadeSpans[fadeSpans.length - 1].textContent).toBe(' streaming')
+
+    rerender(<MarkdownRenderer content={content} streaming={false} visibleChars={undefined} />)
+    expect(container.textContent).toBe(content)
+    expect(container.querySelectorAll('span[data-tw-fade="1"]').length).toBe(0)
+  })
 })

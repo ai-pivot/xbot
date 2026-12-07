@@ -1081,22 +1081,40 @@
   will-change: opacity;
 }
 
-/* ── Typewriter fade-in effect ──────────────────────────────────────────────
- * While the typewriter is revealing text, the trailing edge fades from
- * semi-transparent to full opacity. This creates a smooth "text materializing"
- * effect that the TUI can't do (TUI is character-by-character only).
- *
- * The mask fades the last ~1.5em of content to 35% opacity while typing,
- * then snaps to full opacity when typing completes.
+/* ── Typewriter AGY-style ink fade-in effect ───────────────────────────────
+ * Newly revealed typewriter chunks fade in smoothly (opacity + subtle soft
+ * blur clearing over 240ms) right at the horizontal typing frontier instead of
+ * snapping in abruptly or uniformly dimming the entire bottom line.
  */
-.typewriter-fade {
-  mask-image: linear-gradient(180deg, black 0%, black calc(100% - 1.5em), rgba(0, 0, 0, 0.35) 100%);
-  -webkit-mask-image: linear-gradient(180deg, black 0%, black calc(100% - 1.5em), rgba(0, 0, 0, 0.35) 100%);
-  transition: mask-image 0.2s ease-out, -webkit-mask-image 0.2s ease-out;
+@keyframes v4-tw-ink-in {
+  from {
+    opacity: 0;
+    filter: blur(1.4px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
 }
+
+.v4-tw-reveal {
+  display: inline;
+  animation: v4-tw-ink-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, filter;
+}
+
+.typewriter-fade,
 .typewriter-done {
   mask-image: none;
   -webkit-mask-image: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v4-tw-reveal {
+    animation: none;
+    opacity: 1;
+    filter: none;
+  }
 }
 
 /* ── Compositor promotion for infinite CSS animations ──────────────────────────

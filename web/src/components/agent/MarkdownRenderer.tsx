@@ -590,20 +590,137 @@ function updateTextNode(text: Text, value: string): void {
   text.replaceData(prefixLength, previous.length - prefixLength, value.slice(prefixLength));
 }
 
-function clipTextNodes(root: HTMLElement, visibleChars: number, sourceCache: ReadonlyMap<Text, string>): void {
+const MAX_FADE_SPANS_PER_NODE = 6;
+
+function isInsideFadeSpan(node: Node): boolean {
+  const parent = node.parentElement;
+  return Boolean(parent && parent.getAttribute("data-tw-fade") === "1");
+}
+
+function canFadeTextNode(text: Text): boolean {
+  const parent = text.parentElement;
+  if (!parent) return false;
+  if (parent.closest("code, pre, svg, .katex, script, style, textarea")) return false;
+  return true;
+}
+
+function getCombinedText(text: Text, spans: HTMLSpanElement[] | undefined): string {
+  if (!spans || spans.length === 0) return text.data;
+  let out = text.data;
+  for (const span of spans) {
+    out += span.textContent ?? "";
+  }
+  return out;
+}
+
+function flushFadeSpans(text: Text, fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
+  const spans = fadeSpansByText.get(text);
+  if (!spans || spans.length === 0) return;
+  let merged = "";
+  for (const span of spans) {
+    merged += span.textContent ?? "";
+    span.remove();
+  }
+  fadeSpansByText.delete(text);
+  if (merged) {
+    text.appendData(merged);
+  }
+}
+
+function flushAllFadeSpans(fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
+  for (const text of Array.from(fadeSpansByText.keys())) {
+    flushFadeSpans(text, fadeSpansByText);
+  }
+}
+
+function appendFadeChunk(
+  text: Text,
+  delta: string,
+  fadeSpansByText: Map<Text, HTMLSpanElement[]>,
+): void {
+  if (!delta) return;
+  const parent = text.parentNode;
+  if (!parent) {
+    text.appendData(delta);
+    return;
+  }
+  let spans = fadeSpansByText.get(text);
+  if (!spans) {
+    spans = [];
+    fadeSpansByText.set(text, spans);
+  }
+  // Fold oldest spans into the committed text node when cap is exceeded
+  while (spans.length >= MAX_FADE_SPANS_PER_NODE) {
+    const oldest = spans.shift()!;
+    const chunk = oldest.textContent ?? "";
+    oldest.remove();
+    if (chunk) text.appendData(chunk);
+  }
+  const span = document.createElement("span");
+  span.className = "v4-tw-reveal";
+  span.dataset.twFade = "1";
+  span.textContent = delta;
+  const anchor = spans.length > 0 ? spans[spans.length - 1] : text;
+  parent.insertBefore(span, anchor.nextSibling);
+  spans.push(span);
+  span.addEventListener(
+    "animationend",
+    () => {
+      const list = fadeSpansByText.get(text);
+      if (!list) return;
+      // Only fold contiguous finished spans from the head to preserve exact order
+      const idx = list.indexOf(span);
+      if (idx === -1) return;
+      span.dataset.twDone = "1";
+      while (list.length > 0 && list[0].dataset.twDone === "1") {
+        const doneSpan = list.shift()!;
+        const chunk = doneSpan.textContent ?? "";
+        doneSpan.remove();
+        if (chunk) text.appendData(chunk);
+      }
+      if (list.length === 0) {
+        fadeSpansByText.delete(text);
+      }
+    },
+    { once: true },
+  );
+}
+
+function clipTextNodes(
+  root: HTMLElement,
+  visibleChars: number,
+  sourceCache: ReadonlyMap<Text, string>,
+  fadeSpansByText: Map<Text, HTMLSpanElement[]>,
+): void {
   let remaining = Math.max(0, visibleChars);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
+    if (isInsideFadeSpan(node)) continue;
     const text = node as Text;
     if (remaining === 0) {
+      flushFadeSpans(text, fadeSpansByText);
       updateTextNode(text, "");
       continue;
     }
-    const source = sourceCache.get(text)!;
+    const source = sourceCache.get(text);
+    if (source === undefined) continue;
     const runes = Array.from(source);
     const visible = remaining >= runes.length ? source : runes.slice(0, remaining).join("");
-    updateTextNode(text, visible);
+    const currentSpans = fadeSpansByText.get(text);
+    const current = getCombinedText(text, currentSpans);
+    if (visible !== current) {
+      if (
+        canFadeTextNode(text) &&
+        visible.length > current.length &&
+        visible.startsWith(current)
+      ) {
+        appendFadeChunk(text, visible.slice(current.length), fadeSpansByText);
+      } else {
+        flushFadeSpans(text, fadeSpansByText);
+        updateTextNode(text, visible);
+      }
+    }
     remaining = Math.max(0, remaining - runes.length);
   }
 }
@@ -709,19 +826,20 @@ export const MarkdownRenderer = memo(
     // source on typewriter ticks without restoring/replacing selected text.
     const sourceRef = useRef(new Map<Text, string>());
     const sourceContentRef = useRef<string | null>(null);
+    const fadeSpansRef = useRef(new Map<Text, HTMLSpanElement[]>());
 
     useLayoutEffect(() => {
       const root = rootRef.current;
       if (!root) return;
       if (visibleChars === undefined) {
-        // Streaming stopped (cancel/freeze/done): restore any clipped text
-        // nodes from sourceRef. clipTextNodes mutates text.data behind React's
-        // back — React's reconciler won't restore it because the virtual DOM
-        // text value is unchanged, leaving the content stuck at the last
-        // typewriter position (e.g. "I am thinking about thi" after cancel).
+        // Streaming stopped (cancel/freeze/done): fold any transient ink-fade
+        // spans back into their owning Text nodes and restore any clipped text
+        // nodes from sourceRef.
+        flushAllFadeSpans(fadeSpansRef.current);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node: Node | null;
         while ((node = walker.nextNode())) {
+          if (isInsideFadeSpan(node)) continue;
           const text = node as Text;
           const saved = sourceRef.current.get(text);
           if (saved !== undefined) {
@@ -738,6 +856,7 @@ export const MarkdownRenderer = memo(
         // (React just set it, so text.data is the full value). No restore needed.
         sourceContentRef.current = debouncedContent;
         sourceRef.current = new Map();
+        fadeSpansRef.current = new Map();
       }
 
       // Capture fresh nodes once. Existing nodes retain their visible prefix;
@@ -748,6 +867,7 @@ export const MarkdownRenderer = memo(
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node: Node | null;
       while ((node = walker.nextNode())) {
+        if (isInsideFadeSpan(node)) continue;
         const text = node as Text;
         if (!sourceCache.has(text)) {
           // Capture: full text from fresh DOM (React just set it).
@@ -755,7 +875,7 @@ export const MarkdownRenderer = memo(
         }
       }
 
-      clipTextNodes(root, visibleChars, sourceCache);
+      clipTextNodes(root, visibleChars, sourceCache, fadeSpansRef.current);
     }, [visibleChars, debouncedContent]);
 
     return (
