@@ -1,34 +1,20 @@
 /**
- * useTypewriter — adaptive typewriter hook mirroring TUI's algorithm.
+ * useTypewriter — 60fps continuous exponential-glide typewriter hook.
  *
- * TUI algorithm (channel/cli/cli_animation.go advanceWriterCJK):
- *   - 50ms tick interval
- *   - Exponential catch-up: advance = gap / 3 per tick (min 1)
- *   - CJK awareness: CJK runes advance at half speed (skip every other tick)
- *   - Converges in ~log1.5(gap) ticks regardless of gap size
- *
- * Web adaptation:
- *   - Returns only visibleChars; the rendered Markdown DOM is clipped in place
- *   - Returns isTyping (true when visible < target)
- *   - The typewriter never reparses Markdown on timer ticks
- *
- * Synchronisation: a 50ms setInterval drives ALL catch-up — no
- * useLayoutEffect advance. The previous useLayoutEffect that advanced gap/3
- * on every SSE chunk caused "sawtooth" jumps (big jump on chunk, then slow
- * catch-up). The 50ms interval alone produces smooth, continuous typewriter
- * motion.
- *
- * Performance: ALL useTypewriter instances share a SINGLE setInterval timer
- * (sharedTimer). This ensures React batches their setState calls into one
- * render per tick — critical when LiveIteration uses two instances (text +
- * reasoning). Without sharing, two independent 50ms timers fire at different
- * event-loop ticks, causing two separate renders per 50ms cycle (trace
- * analysis: 343 React renders in 13s, 5 >100ms each with 82-94ms
- * UpdateLayoutTree).
+ * Algorithm:
+ *   - Driven by a single shared requestAnimationFrame loop (60/120Hz) so all
+ *     live instances (content + reasoning) batch into one React render per frame.
+ *   - Continuous exponential decay: over dt seconds, advances by
+ *       gap * (1 - exp(-DECAY_PER_SEC * dt))
+ *     with DECAY_PER_SEC ≈ 8.1/s (equivalent to ~gap/3 per 50ms macroscopically,
+ *     but spread smoothly across every 16.6ms display frame — zero 50ms sawtooth).
+ *   - Fractional accumulator (`carry`) with a gentle minimum glide speed ensures
+ *     small gaps and CJK text advance smoothly without ever dropping to 10fps
+ *     or stalling between characters.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-/** CJK range check — matches TUI isCJK (cli_animation.go:53). */
+/** CJK range check — used only for gentle pace scaling (never frame skipping). */
 function isCJK(r: number): boolean {
   return (
     (r >= 0x1100 && r <= 0x11ff) || // Hangul Jamo
@@ -40,31 +26,49 @@ function isCJK(r: number): boolean {
   )
 }
 
-const TICK_MS = 33
+// Continuous exponential decay rate: 1 - exp(-8.1 * 0.05) ≈ 0.333 (gap/3 per 50ms)
+const DECAY_PER_SEC = 8.1
+// Gentle minimum glide speed (chars/sec) so small tails never stall
+const MIN_GLIDE_CHARS_PER_SEC = 28
+const CJK_PACE_FACTOR = 0.78
+const MAX_DT_SEC = 0.05
 
-// ── Shared timer: all useTypewriter instances tick on the SAME setInterval ──
-// This guarantees their setState calls land in the same event-loop tick,
-// so React batches them into a single render (instead of N separate renders).
-const subscribers = new Set<() => void>()
-let sharedTimer: ReturnType<typeof setInterval> | null = null
+// ── Shared rAF driver: all useTypewriter instances tick on the SAME frame ──
+const subscribers = new Set<(dtSec: number) => void>()
+let rafId: number | null = null
+let lastFrameMs = 0
 
-function ensureTimer() {
-  if (sharedTimer) return
-  sharedTimer = setInterval(() => {
+function scheduleFrame() {
+  if (rafId !== null) return
+  lastFrameMs = performance.now()
+  const step = (now: number) => {
+    rafId = null
+    if (subscribers.size === 0) return
+    const rawDt = Math.max(0.004, (now - lastFrameMs) / 1000)
+    lastFrameMs = now
+    const dtSec = Math.min(rawDt, MAX_DT_SEC)
     for (const fn of subscribers) {
-      try { fn() } catch (err) { console.error('typewriter tick failed', err) }
+      try {
+        fn(dtSec)
+      } catch (err) {
+        console.error('typewriter frame failed', err)
+      }
     }
-  }, TICK_MS)
+    if (subscribers.size > 0) {
+      rafId = window.requestAnimationFrame(step)
+    }
+  }
+  rafId = window.requestAnimationFrame(step)
 }
 
-function subscribe(fn: () => void): () => void {
+function subscribe(fn: (dtSec: number) => void): () => void {
   subscribers.add(fn)
-  ensureTimer()
+  scheduleFrame()
   return () => {
     subscribers.delete(fn)
-    if (subscribers.size === 0 && sharedTimer) {
-      clearInterval(sharedTimer)
-      sharedTimer = null
+    if (subscribers.size === 0 && rafId !== null) {
+      window.cancelAnimationFrame(rafId)
+      rafId = null
     }
   }
 }
@@ -82,67 +86,43 @@ export function useTypewriter(fullText: string): TypewriterState {
     isTyping: false,
   })
   const visibleRef = useRef(0)
-  const skipFlipRef = useRef(false)
+  const carryRef = useRef(0)
   const fullTextRef = useRef('')
 
-  // Cache the runes array — Array.from(fullText) is O(n) and was previously
-  // called on every 50ms tick. For long reasoning (10K+ chars), this allocated
-  // a 10K-element array 20 times/second. Now we only rebuild when fullText changes.
+  // Cache the runes array — only rebuild when fullText changes.
   const runesRef = useRef<string[]>([])
   const runesTextRef = useRef('')
 
   fullTextRef.current = fullText
 
-  // Advance visible runes by the TUI exponential catch-up formula.
-  // Returns the new visible count.
-  const advanceVisible = (runes: string[], visible: number): number => {
-    const gap = runes.length - visible
-    if (gap <= 0) return visible
-
-    const nextIsCJK = visible < runes.length && isCJK(runes[visible].codePointAt(0) ?? 0)
-    const advance = Math.max(1, Math.floor(gap / 3))
-
-    // CJK penalty: if next rune is CJK and we're at slow speed, skip
-    // every other tick (effectively half speed for CJK)
-    if (nextIsCJK && advance <= 3 && gap <= 20) {
-      skipFlipRef.current = !skipFlipRef.current
-      if (skipFlipRef.current) return visible // skip this advance
-    }
-
-    return Math.min(visible + advance, runes.length)
-  }
-
   // ── Reset on empty / shrink (new turn) ──
-  // Synchronous reset so the next render shows empty content immediately,
-  // without waiting for the 50ms interval tick.
   useLayoutEffect(() => {
     if (!fullText) {
       runesRef.current = []
       runesTextRef.current = ''
+      carryRef.current = 0
       if (visibleRef.current !== 0) {
         visibleRef.current = 0
         setState({ visibleChars: 0, isTyping: false })
       }
       return
     }
-    // Rebuild runes cache only when text changes
     if (runesTextRef.current !== fullText) {
       runesRef.current = Array.from(fullText)
       runesTextRef.current = fullText
     }
     if (runesRef.current.length < visibleRef.current) {
       visibleRef.current = 0
+      carryRef.current = 0
       setState({ visibleChars: 0, isTyping: false })
     }
   }, [fullText])
 
-  // Subscribe to the shared timer — all instances tick on the same interval,
-  // so React batches their setState calls into one render per tick.
+  // Subscribe to the shared 60fps rAF loop.
   useEffect(() => {
-    const tick = () => {
+    const tick = (dtSec: number) => {
       const text = fullTextRef.current
       if (!text) return
-      // Use cached runes — only rebuild when fullText changed
       if (runesTextRef.current !== text) {
         runesRef.current = Array.from(text)
         runesTextRef.current = text
@@ -151,10 +131,22 @@ export function useTypewriter(fullText: string): TypewriterState {
       const visible = visibleRef.current
       const gap = runes.length - visible
       if (gap <= 0) {
-        setState((prev) => prev.isTyping ? { visibleChars: runes.length, isTyping: false } : prev)
+        carryRef.current = 0
+        setState((prev) => (prev.isTyping ? { visibleChars: runes.length, isTyping: false } : prev))
         return
       }
-      const newVisible = advanceVisible(runes, visible)
+
+      const nextIsCJK = visible < runes.length && isCJK(runes[visible].codePointAt(0) ?? 0)
+      const expStep = gap * (1 - Math.exp(-DECAY_PER_SEC * dtSec))
+      const glideStep = MIN_GLIDE_CHARS_PER_SEC * dtSec * (nextIsCJK ? CJK_PACE_FACTOR : 1)
+      const rawStep = Math.max(expStep, glideStep)
+
+      carryRef.current += rawStep
+      const advance = Math.floor(carryRef.current)
+      if (advance <= 0) return
+
+      carryRef.current -= advance
+      const newVisible = Math.min(visible + advance, runes.length)
       if (newVisible !== visible) {
         visibleRef.current = newVisible
         setState({
@@ -163,6 +155,7 @@ export function useTypewriter(fullText: string): TypewriterState {
         })
       }
     }
+
     return subscribe(tick)
   }, [])
 
