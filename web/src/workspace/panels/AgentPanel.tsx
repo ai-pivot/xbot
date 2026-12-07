@@ -1026,6 +1026,21 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     })
   }, [chatID, messageChannel, isSubAgent])
 
+  const navSession = useMemo(
+    () => (!isSubAgent && chatID ? { channel: messageChannel, chatID } : null),
+    [isSubAgent, chatID, messageChannel],
+  )
+  const handleJumpToTurn = useCallback(
+    (target: { turnID: number; dbID?: number }) => {
+      setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() })
+    },
+    [],
+  )
+  const toolSessionValue = useMemo(
+    () => ({ channel: progressChannel, chatID: progressChatID }),
+    [progressChannel, progressChatID],
+  )
+
   // ⛔ 幽灵面板（2026-09-18 用户截图「切换会话闪烁一瞬间错误布局」根因之一）：
   // 占位 tab（无 sessionId）在**已有别的 agent 面板承载 activeSession** 时 chatID=null
   // （不镜像，避免同一会话两个面板渲染两份）。但它此前**仍然渲染整块面板 UI**（欢迎
@@ -1050,7 +1065,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   return (
     <RegionActionsContext.Provider value={regionActions}>
     <ToolSessionContext.Provider
-      value={{ channel: progressChannel, chatID: progressChatID }}
+      value={toolSessionValue}
     >
     <div
       ref={agentPanelRootRef}
@@ -1119,8 +1134,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         onStartEdit={handleStartEdit}
         onEndEdit={handleEndEdit}
         focusTurnRequest={focusTurnRequest}
-        session={!isSubAgent && chatID ? { channel: messageChannel, chatID } : null}
-        onJumpToTurn={!isSubAgent ? (target) => setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() }) : undefined}
+        session={navSession}
+        onJumpToTurn={isSubAgent ? undefined : handleJumpToTurn}
         spotlightComposer={isSpotlightStage}
       />
       </RetryLastTurnContext.Provider>

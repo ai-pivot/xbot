@@ -200,6 +200,8 @@ export const MessageUserNav = memo(function MessageUserNav({
   const [loadingOlderOutline, setLoadingOlderOutline] = useState(false)
 
   const sessionKey = session?.channel && session?.chatID ? `${session.channel}:${session.chatID}` : ''
+  const sessionRef = useRef(session)
+  sessionRef.current = session
 
   // Reset pagination & expanded dates when switching sessions.
   const prevSessionKeyRef = useRef(sessionKey)
@@ -215,10 +217,11 @@ export const MessageUserNav = memo(function MessageUserNav({
 
   const loadedUserCount = userRowIndexes.length
   useEffect(() => {
-    if (!session?.channel || !session?.chatID) return
+    const currentSession = sessionRef.current
+    if (!sessionKey || !currentSession?.channel || !currentSession?.chatID) return
     let cancelled = false
-    const key = `${session.channel}:${session.chatID}`
-    void fetchHistoryOutline(session, { limit: 60 })
+    const key = sessionKey
+    void fetchHistoryOutline(currentSession, { limit: 60 })
       .then((res) => {
         if (cancelled) return
         setRemoteOutline((prev) => {
@@ -242,7 +245,7 @@ export const MessageUserNav = memo(function MessageUserNav({
     return () => {
       cancelled = true
     }
-  }, [session, loadedUserCount])
+  }, [sessionKey, loadedUserCount])
 
   const hasMoreOutline = Boolean(
     remoteOutline && remoteOutline.sessionKey === sessionKey && remoteOutline.hasMore,

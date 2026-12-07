@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
@@ -42,6 +42,9 @@ describe('buildSmartRailNodes (smart date folding + inline collapse cap)', () =>
 })
 
 describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unloaded jump', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
   it('fetches full-session outline, shows hover preview card, jumps to unloaded turn, and dynamically loads older outline pages', async () => {
     const fetchSpy = vi.spyOn(api, 'fetchHistoryOutline')
       .mockResolvedValueOnce({
@@ -186,5 +189,43 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     fireEvent.click(screen.getByTestId('dot-rail-prev-page'))
     expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('1/2')
     expect(document.querySelectorAll('[data-dot-rail-turn]').length).toBe(RAIL_PAGE_SIZE)
+  })
+
+  it('does NOT refetch outline when parent re-renders with a fresh session object of identical channel/chatID', async () => {
+    const fetchSpy = vi.spyOn(api, 'fetchHistoryOutline').mockResolvedValue({
+      total: 2,
+      hasMore: false,
+      turns: [
+        { seq: 1, turn_id: 1, db_id: 1, user_text: 'A', assistant_text: 'a', timestamp: '2026-12-07T09:00:00Z' },
+        { seq: 2, turn_id: 2, db_id: 2, user_text: 'B', assistant_text: 'b', timestamp: '2026-12-07T10:00:00Z' },
+      ],
+    })
+    const rows: ChatMessage[] = [
+      { id: 'u1', role: 'user', content: 'A', iterations: [], timestamp: '2026-12-07T09:00:00Z', isPartial: false, turnID: 1 },
+      { id: 'u2', role: 'user', content: 'B', iterations: [], timestamp: '2026-12-07T10:00:00Z', isPartial: false, turnID: 2 },
+    ]
+    const { rerender } = render(
+      <MessageUserNav
+        rows={rows}
+        userRowIndexes={[0, 1]}
+        visibleStart={0}
+        onNavigate={vi.fn()}
+        session={{ channel: 'web', chatID: 'chat-stable' }}
+      />,
+    )
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+
+    // Simulate streaming frames re-rendering parent with fresh inline object literal
+    rerender(
+      <MessageUserNav
+        rows={rows}
+        userRowIndexes={[0, 1]}
+        visibleStart={0}
+        onNavigate={vi.fn()}
+        session={{ channel: 'web', chatID: 'chat-stable' }}
+      />,
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 })

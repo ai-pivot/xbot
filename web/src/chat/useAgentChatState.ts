@@ -11,7 +11,7 @@
  */
 
 import {useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { subscribeAgentIdle } from '@/lib/sessionEvents'
+import { dispatchAgentIdle, subscribeAgentIdle } from '@/lib/sessionEvents'
 import type { ChatMessage, GoalInfo, ProgressSnapshot, QueueItemPayload, TodoItem, WebIteration } from '@/types/shared'
 import type { WSConnection } from '@/hooks/useWSConnection'
 import { deriveRows } from './derive'
@@ -30,6 +30,18 @@ import { initialChatState, type DomainEvent } from './types'
  *   `web:web-4/court.shoufu:main`       → `web-4/court.shoufu:main`
  * 不相等 ⇒ 子代理的 session(idle) 收不到 ⇒ 面板永久 busy（2026-11-04 P0）。
  */
+function splitProgressIdentity(v: string): { channel?: string; chatID: string } {
+  const s = v.trim()
+  if (s.startsWith('agent:')) {
+    return { channel: 'agent', chatID: s.slice('agent:'.length) }
+  }
+  const i = s.indexOf(':')
+  if (i > 0) {
+    return { channel: s.slice(0, i), chatID: s.slice(i + 1) }
+  }
+  return { chatID: s }
+}
+
 function bareChatID(v: string): string {
   let s = v.trim()
   while (s.startsWith('agent:')) s = s.slice('agent:'.length)
@@ -156,9 +168,21 @@ export function useAgentChatState(args: UseAgentChatStateArgs): AgentChatState {
         chatDiag(`drop:${diagDropReason(raw)}`, null, store)
         return
       }
+      const identity = splitProgressIdentity(progressChatID)
       for (const ev of evs) {
         chatDiag(ev.type, ev, store)
         store.dispatch(ev)
+        // PhaseDone / non-empty text_final arrive before backend post-turn
+        // teardown emits session(idle). Notify useSessionStore immediately so
+        // the composer/sidebar never stalls in busy after the reply finishes.
+        // Skip empty text_final (WaitingUser pause envelope) and commandReply.
+        if (
+          identity.chatID &&
+          (ev.type === 'phase_done' ||
+            (ev.type === 'text_final' && !ev.commandReply && (ev.content !== '' || ev.cancelled === true)))
+        ) {
+          dispatchAgentIdle(identity.chatID, identity.channel)
+        }
       }
     })
     return off
