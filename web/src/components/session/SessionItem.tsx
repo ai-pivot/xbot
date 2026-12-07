@@ -355,22 +355,26 @@ export const SessionItem = memo(function SessionItem({
       )}
       style={isSubAgent ? { marginLeft: `${depth}rem` } : undefined}
     >
-      {/* Crisp Editorial Active Pill — elevated surface without loud borders */}
+      {/* V4 Precision Active Card — elevated porcelain card + 3px cobalt left indicator */}
       {active && !multiSelectMode && (
         disableLayoutAnimation || isMobile || isTouch ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-lg bg-bg-elevated"
+            className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
             style={{ boxShadow: 'var(--shadow-sm)' }}
-          />
+          >
+            <span className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
+          </div>
         ) : (
           <motion.div
             layoutId="chrono-active-session-pill"
             aria-hidden
             transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-            className="pointer-events-none absolute inset-0 rounded-lg bg-bg-elevated"
+            className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
             style={{ boxShadow: 'var(--shadow-sm)' }}
-          />
+          >
+            <span className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
+          </motion.div>
         )
       )}
 

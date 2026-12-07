@@ -169,17 +169,23 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
           />
         </div>
         {!searchOpen && (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span
+              aria-hidden
+              className="flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-accent text-[12px] font-bold tracking-tight text-white shadow-[0_2px_8px_-2px_rgba(37,99,235,0.45)]"
+            >
+              X
+            </span>
             <span
               data-testid="panel-title"
-              className="shrink-0 text-[13.5px] font-semibold tracking-tight text-text-primary"
+              className="shrink-0 text-[14.5px] font-bold tracking-tight text-text-primary"
             >
-              {t('sidebar.sessions')}
+              xbot
             </span>
-            <ChannelPicker className="max-w-[6.5rem]" />
+            <ChannelPicker className="max-w-[5.5rem]" />
           </div>
         )}
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-1">
           <SessionSearchToggle open={searchOpen} onToggle={toggleSearch} />
           {!searchOpen && (
             <>
@@ -195,9 +201,10 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
                 title={t('session.newSession')}
                 aria-label={t('session.newSession')}
                 data-testid="sidebar-new-session-btn"
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-text-primary/[0.06] text-text-primary transition-colors hover:bg-text-primary/[0.11] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent/10 px-2.5 text-[11.5px] font-semibold text-accent transition-colors hover:bg-accent/16 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
-                <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+                <svg className="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+                <span className="leading-none">{t('session.newSession')}</span>
               </button>
             </>
           )}

@@ -503,7 +503,7 @@ export function AppShell() {
             {/* V4 Precision 单行顶栏（44px）：Zen 折叠 + 会话标题 + 居中灵动状态岛 + TopRail + 右侧操作 */}
             <div
               data-testid="studio-top-bar"
-              className="relative flex h-11 min-w-0 shrink-0 items-center gap-2.5 bg-bg-primary px-4 text-[12px]"
+              className="relative flex h-11 min-w-0 shrink-0 items-center gap-2.5 border-b border-border/80 bg-bg-primary px-4 text-[12px]"
             >
               <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 hidden -translate-y-1/2 justify-center md:flex">
                 <DynamicIsland

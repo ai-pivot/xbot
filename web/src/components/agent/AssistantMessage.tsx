@@ -123,7 +123,14 @@ function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessa
   // Action bar shown for completed (non-streaming) messages with content.
 
   return (
-    <CopyTarget kind="message" message={message} className="group/msg px-1"
+    <CopyTarget
+      kind="message"
+      message={message}
+      className={
+        isStreaming
+          ? 'group/msg v4-turn-timeline v4-turn-timeline--live relative pl-5 pr-1'
+          : 'group/msg v4-turn-timeline relative pl-5 pr-1'
+      }
       annotationSource={!isStreaming && finalContent && !message.displayOnly ? { turnID: message.turnID || undefined, messageID: message.dbID } : undefined}>
       {/* turn 身份供组件树深处消费（浮层详情的 (turnID, iteration) 寻址）——
           不逐层透传 props（会击穿 TurnBody/CommittedTurn 的 memo）。 */}

@@ -1672,14 +1672,76 @@
   animation: composerStopPulse 1.8s ease-in-out infinite;
 }
 
+/* ── V4 Precision Cobalt User Bubble readability ──────────────────────────── */
+.v4-user-bubble,
+.v4-user-bubble .markdown-body {
+  color: #ffffff;
+}
+
+.v4-user-bubble .markdown-body a {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.v4-user-bubble .markdown-body code:not(pre code) {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* ── V4 Precision Assistant Turn Continuous 1px Timeline Rail ─────────────── */
+.v4-turn-timeline::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  border: 2px solid color-mix(in srgb, var(--accent) 82%, transparent);
+  background: var(--bg-primary);
+}
+
+.v4-turn-timeline--live::before {
+  border-color: var(--accent);
+  animation: v4RailPulse 1.6s ease-in-out infinite;
+}
+
+.v4-turn-timeline::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  left: 6px;
+  top: 16px;
+  bottom: 6px;
+  width: 1px;
+  background: color-mix(in srgb, var(--border-strong) 72%, transparent);
+}
+
+/* Avoid double vertical rails when FoldedToolGroup sits inside an AssistantMessage timeline */
+.v4-turn-timeline .v4-timeline-rail {
+  padding-left: 0;
+}
+
+.v4-turn-timeline .v4-timeline-rail::before,
+.v4-turn-timeline .v4-timeline-node {
+  display: none;
+}
+
 /* ── V4 Precision Markdown Code Block chrome (floating copy pill, no heavy top bar) ── */
 .md-code-block {
-  border: 1px solid var(--md-code-border);
-  background-color: var(--md-code-bg);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border);
+  background-color: var(--bg-elevated);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .dark .md-code-block {
+  border-color: var(--md-code-border);
+  background-color: var(--md-code-bg);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 

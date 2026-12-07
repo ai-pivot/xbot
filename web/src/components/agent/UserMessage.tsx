@@ -291,21 +291,20 @@ export const UserMessage = memo(function UserMessage({
             // 气泡再 `max-w-full`（=100% 的父项）也只好跟着 620px ⇒ 手机上左右两端被裁。
             // `anywhere` 才会把软换行机会计入 min-content ⇒ min-content 收缩 ⇒ 整条链正常收敛。
             // （同一个道理的先例：tiptap composer 的 `.ProseMirror.xbot-editor{}` 用 anywhere。）
-            'relative min-w-0 max-w-full wrap-anywhere [&_*]:max-w-full rounded-2xl rounded-br-md px-4 py-2.5 shadow-[var(--shadow-sm)]',
+            'relative min-w-0 max-w-full wrap-anywhere [&_*]:max-w-full rounded-[16px] rounded-br-[4px] px-4 py-2.5',
             // 触屏：禁用原生文本选择与 iOS 长按 callout —— 长按归我们的复制菜单，且原生
             // 蓝色选中控件在虚拟滚动容器里位置不受我们控制（用户 2026-09-16 报告「位置根本不对」）。
             isTouch ? 'select-none [-webkit-touch-callout:none]' : '',
             isNotification
-              ? 'border border-border bg-bg-secondary text-text-muted'
-              : 'border border-border-strong/75 text-text-primary',
+              ? 'border border-border bg-bg-secondary text-text-muted shadow-[var(--shadow-sm)]'
+              : 'v4-user-bubble border border-transparent bg-accent text-white',
           )}
           style={
             isNotification
               ? undefined
               : {
-                  background:
-                    'linear-gradient(180deg, color-mix(in srgb, var(--bg-tertiary) 90%, var(--accent) 10%) 0%, color-mix(in srgb, var(--bg-secondary) 95%, var(--accent) 5%) 100%)',
-                  boxShadow: 'var(--shadow-sm), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+                  boxShadow:
+                    '0 6px 18px -6px color-mix(in srgb, var(--accent) 42%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
                 }
           }
         >
