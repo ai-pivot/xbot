@@ -547,9 +547,10 @@ func (wc *WebChannel) handleHistoryOutline(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		Channel string `json:"channel"`
-		ChatID  string `json:"chat_id"`
-		Limit   int    `json:"limit"`
+		Channel  string `json:"channel"`
+		ChatID   string `json:"chat_id"`
+		BeforeID int64  `json:"before_id"`
+		Limit    int    `json:"limit"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
@@ -560,10 +561,10 @@ func (wc *WebChannel) handleHistoryOutline(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if wc.callbacks.HistoryOutline == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": []protocol.HistoryTurnOutline{}, "total": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": []protocol.HistoryTurnOutline{}, "total": 0, "has_more": false})
 		return
 	}
-	turns, total, err := wc.callbacks.HistoryOutline(senderID, sel, body.Limit)
+	turns, total, hasMore, err := wc.callbacks.HistoryOutline(senderID, sel, body.BeforeID, body.Limit)
 	if err != nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
@@ -571,7 +572,7 @@ func (wc *WebChannel) handleHistoryOutline(w http.ResponseWriter, r *http.Reques
 	if turns == nil {
 		turns = []protocol.HistoryTurnOutline{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": turns, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": turns, "total": total, "has_more": hasMore})
 }
 
 // handleHistoryRewind handles POST /api/history/rewind.

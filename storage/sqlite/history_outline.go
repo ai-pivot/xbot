@@ -14,8 +14,17 @@ type TurnOutlineEntry = common.TurnOutlineEntry
 // GetTurnOutline returns the latest `limit` visible user turns in chronological
 // order together with the total visible user turn count for the tenant.
 func (s *SessionService) GetTurnOutline(tenantID int64, limit int) ([]TurnOutlineEntry, int, error) {
+	entries, total, _, err := s.GetTurnOutlineBefore(tenantID, 0, limit)
+	return entries, total, err
+}
+
+// GetTurnOutlineBefore returns up to `limit` visible user turns older than
+// `beforeID` (when beforeID > 0; otherwise the latest `limit` turns) in
+// chronological ascending order, together with total visible user turns and
+// whether even older turns exist before the returned slice.
+func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]TurnOutlineEntry, int, bool, error) {
 	if limit <= 0 {
-		limit = 200
+		limit = 60
 	}
 	if limit > 500 {
 		limit = 500
@@ -25,7 +34,7 @@ func (s *SessionService) GetTurnOutline(tenantID int64, limit int) ([]TurnOutlin
 	defer lock.Unlock()
 	conn, err := s.conn()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	var total int
@@ -35,56 +44,92 @@ func (s *SessionService) GetTurnOutline(tenantID int64, limit int) ([]TurnOutlin
 		  AND role = 'user' AND COALESCE(content, '') != ''`,
 		tenantID,
 	).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count turn outline: %w", err)
+		return nil, 0, false, fmt.Errorf("count turn outline: %w", err)
 	}
 	if total == 0 {
-		return nil, 0, nil
+		return nil, 0, false, nil
 	}
 
-	rows, err := conn.Query(`
-		SELECT id, COALESCE(turn_id, 0), substr(content, 1, 240), created_at
-		FROM session_messages
-		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-		  AND role = 'user' AND COALESCE(content, '') != ''
-		ORDER BY id DESC
-		LIMIT ?`,
-		tenantID, limit,
-	)
+	var query string
+	var qArgs []any
+	if beforeID > 0 {
+		query = `
+			SELECT id, COALESCE(turn_id, 0), substr(content, 1, 240), created_at
+			FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?
+			ORDER BY id DESC
+			LIMIT ?`
+		qArgs = []any{tenantID, beforeID, limit + 1}
+	} else {
+		query = `
+			SELECT id, COALESCE(turn_id, 0), substr(content, 1, 240), created_at
+			FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND role = 'user' AND COALESCE(content, '') != ''
+			ORDER BY id DESC
+			LIMIT ?`
+		qArgs = []any{tenantID, limit + 1}
+	}
+
+	rows, err := conn.Query(query, qArgs...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("query turn outline: %w", err)
+		return nil, 0, false, fmt.Errorf("query turn outline: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	var desc []TurnOutlineEntry
-	turnIDSet := make(map[uint64]struct{})
-	var turnIDs []uint64
 	for rows.Next() {
 		var e TurnOutlineEntry
 		var createdAt string
 		if err := rows.Scan(&e.DBID, &e.TurnID, &e.UserText, &createdAt); err != nil {
-			return nil, 0, fmt.Errorf("scan turn outline: %w", err)
+			return nil, 0, false, fmt.Errorf("scan turn outline: %w", err)
 		}
 		e.Timestamp = normalizeOutlineTimestamp(createdAt)
 		desc = append(desc, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, fmt.Errorf("iterate turn outline: %w", err)
+	}
+
+	hasMore := len(desc) > limit
+	if hasMore {
+		desc = desc[:limit]
+	}
+	n := len(desc)
+	if n == 0 {
+		return nil, total, false, nil
+	}
+
+	// Count how many visible user turns are strictly older than our oldest returned row
+	// so every entry carries its exact 1-based global sequence number across pages.
+	oldestID := desc[n-1].DBID
+	var olderCount int
+	if hasMore {
+		if err := conn.QueryRow(`
+			SELECT COUNT(*) FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?`,
+			tenantID, oldestID,
+		).Scan(&olderCount); err != nil {
+			return nil, 0, false, fmt.Errorf("count older turn outline: %w", err)
+		}
+	}
+
+	// Reverse into chronological ascending order and collect distinct turn_ids.
+	out := make([]TurnOutlineEntry, n)
+	turnIDSet := make(map[uint64]struct{}, n)
+	var turnIDs []uint64
+	for i := 0; i < n; i++ {
+		e := desc[n-1-i]
+		e.Seq = olderCount + i + 1
+		out[i] = e
 		if e.TurnID > 0 {
 			if _, seen := turnIDSet[e.TurnID]; !seen {
 				turnIDSet[e.TurnID] = struct{}{}
 				turnIDs = append(turnIDs, e.TurnID)
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("iterate turn outline: %w", err)
-	}
-
-	// Reverse into chronological ascending order and assign 1-based global seq.
-	n := len(desc)
-	out := make([]TurnOutlineEntry, n)
-	baseSeq := total - n
-	for i := 0; i < n; i++ {
-		e := desc[n-1-i]
-		e.Seq = baseSeq + i + 1
-		out[i] = e
 	}
 
 	// Batch-fetch first non-empty assistant preview for each structured turn_id.
@@ -122,7 +167,7 @@ func (s *SessionService) GetTurnOutline(tenantID int64, limit int) ([]TurnOutlin
 		}
 	}
 
-	return out, total, nil
+	return out, total, hasMore, nil
 }
 
 func normalizeOutlineTimestamp(raw string) string {

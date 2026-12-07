@@ -1008,7 +1008,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   }, [])
 
   // 会话时光机跳轮次定位：严格校验 (channel, chatID) 身份，消费挂载前排队的 pending 请求与实时事件。
-  const [focusTurnRequest, setFocusTurnRequest] = useState<{ turnID: number; token: number } | null>(null)
+  const [focusTurnRequest, setFocusTurnRequest] = useState<{ turnID: number; dbID?: number; token: number } | null>(null)
   useEffect(() => {
     if (!chatID || isSubAgent) {
       setFocusTurnRequest(null)
@@ -1120,7 +1120,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         onEndEdit={handleEndEdit}
         focusTurnRequest={focusTurnRequest}
         session={!isSubAgent && chatID ? { channel: messageChannel, chatID } : null}
-        onJumpToTurn={!isSubAgent ? (tid) => setFocusTurnRequest({ turnID: tid, token: Date.now() }) : undefined}
+        onJumpToTurn={!isSubAgent ? (target) => setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() }) : undefined}
         spotlightComposer={isSpotlightStage}
       />
       </RetryLastTurnContext.Provider>

@@ -663,32 +663,32 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		}
 		return channel.MapIterationRecord(recs[0], false), true, nil
 	}
-	callbacks.HistoryOutline = func(senderID string, sel web.SessionSelector, limit int) ([]protocol.HistoryTurnOutline, int, error) {
+	callbacks.HistoryOutline = func(senderID string, sel web.SessionSelector, beforeID int64, limit int) ([]protocol.HistoryTurnOutline, int, bool, error) {
 		if ag.MultiSession() == nil {
-			return nil, 0, fmt.Errorf("multi-session not available")
+			return nil, 0, false, fmt.Errorf("multi-session not available")
 		}
 		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		tenantID := sess.TenantID()
 		if tenantID <= 0 {
-			return nil, 0, nil
+			return nil, 0, false, nil
 		}
 		svc, err := ag.MultiSession().SessionServiceFor(tenantID)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
-		type turnOutlineReader interface {
-			GetTurnOutline(tenantID int64, limit int) ([]common.TurnOutlineEntry, int, error)
+		type turnOutlinePagedReader interface {
+			GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error)
 		}
-		reader, ok := svc.(turnOutlineReader)
+		reader, ok := svc.(turnOutlinePagedReader)
 		if !ok {
-			return nil, 0, nil
+			return nil, 0, false, nil
 		}
-		entries, total, err := reader.GetTurnOutline(tenantID, limit)
+		entries, total, hasMore, err := reader.GetTurnOutlineBefore(tenantID, beforeID, limit)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		out := make([]protocol.HistoryTurnOutline, len(entries))
 		for i, e := range entries {
@@ -701,7 +701,7 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 				Timestamp:     e.Timestamp,
 			}
 		}
-		return out, total, nil
+		return out, total, hasMore, nil
 	}
 	callbacks.Timeline = func(sel web.SessionSelector, q web.TimelineQuery) (web.TimelinePage, error) {
 		if ag.MultiSession() == nil {

@@ -10,6 +10,7 @@ function makeTurn(seq: number, dateKey: string, turnID = seq, rowIndex = seq - 1
   return {
     seq,
     turnID,
+    dbID: seq * 10,
     rowIndex,
     userText: `Question ${seq}`,
     assistantText: `Answer ${seq}`,
@@ -41,20 +42,30 @@ describe('buildSmartRailNodes (smart date folding + inline collapse cap)', () =>
 })
 
 describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unloaded jump', () => {
-  it('fetches full-session outline, shows hover preview card, and jumps to unloaded turnID', async () => {
-    vi.spyOn(api, 'fetchHistoryOutline').mockResolvedValue({
-      total: 4,
-      turns: [
-        { seq: 1, turn_id: 10, db_id: 1, user_text: 'Old unloaded turn', assistant_text: 'Old reply', timestamp: '2026-12-06T08:00:00Z' },
-        { seq: 2, turn_id: 11, db_id: 2, user_text: 'Loaded turn A', assistant_text: 'Reply A', timestamp: '2026-12-07T09:00:00Z' },
-        { seq: 3, turn_id: 12, db_id: 3, user_text: 'Loaded turn B', assistant_text: 'Reply B', timestamp: '2026-12-07T10:00:00Z' },
-        { seq: 4, turn_id: 13, db_id: 4, user_text: 'Loaded turn C', assistant_text: 'Reply C', timestamp: '2026-12-07T11:00:00Z' },
-      ],
-    })
+  it('fetches full-session outline, shows hover preview card, jumps to unloaded turn, and dynamically loads older outline pages', async () => {
+    const fetchSpy = vi.spyOn(api, 'fetchHistoryOutline')
+      .mockResolvedValueOnce({
+        total: 6,
+        hasMore: true,
+        turns: [
+          { seq: 3, turn_id: 10, db_id: 30, user_text: 'Old unloaded turn', assistant_text: 'Old reply', timestamp: '2026-12-06T08:00:00Z' },
+          { seq: 4, turn_id: 11, db_id: 40, user_text: 'Loaded turn A', assistant_text: 'Reply A', timestamp: '2026-12-07T09:00:00Z' },
+          { seq: 5, turn_id: 12, db_id: 50, user_text: 'Loaded turn B', assistant_text: 'Reply B', timestamp: '2026-12-07T10:00:00Z' },
+          { seq: 6, turn_id: 13, db_id: 60, user_text: 'Loaded turn C', assistant_text: 'Reply C', timestamp: '2026-12-07T11:00:00Z' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        total: 6,
+        hasMore: false,
+        turns: [
+          { seq: 1, turn_id: 8, db_id: 10, user_text: 'Earliest turn', assistant_text: 'Earliest reply', timestamp: '2026-12-05T08:00:00Z' },
+          { seq: 2, turn_id: 9, db_id: 20, user_text: 'Second earliest', assistant_text: 'Reply 2', timestamp: '2026-12-05T09:00:00Z' },
+        ],
+      })
 
     const loadedRows: ChatMessage[] = [
-      { id: 'u2', role: 'user', content: 'Loaded turn A', iterations: [], timestamp: '2026-12-07T09:00:00Z', isPartial: false, turnID: 11 },
-      { id: 'a2', role: 'assistant', content: 'Reply A', iterations: [], timestamp: '2026-12-07T09:00:01Z', isPartial: false, turnID: 11 },
+      { id: 'u4', role: 'user', content: 'Loaded turn A', iterations: [], timestamp: '2026-12-07T09:00:00Z', isPartial: false, turnID: 11 },
+      { id: 'a4', role: 'assistant', content: 'Reply A', iterations: [], timestamp: '2026-12-07T09:00:01Z', isPartial: false, turnID: 11 },
     ]
     const onNavigate = vi.fn()
     const onJumpToTurn = vi.fn()
@@ -74,18 +85,28 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
       expect(screen.getByTestId('turn-dot-rail')).toBeInTheDocument()
     })
 
-    const unloadedDot = document.querySelector<HTMLElement>('[data-dot-rail-turn="1"]')!
+    const unloadedDot = document.querySelector<HTMLElement>('[data-dot-rail-turn="3"]')!
     expect(unloadedDot).toBeInTheDocument()
 
     fireEvent.mouseEnter(unloadedDot)
     const preview = screen.getByTestId('dot-rail-preview')
     expect(preview).toHaveTextContent('Old unloaded turn')
     expect(preview).toHaveTextContent('Old reply')
-    expect(preview).toHaveTextContent('1 / 4')
+    expect(preview).toHaveTextContent('3 / 6')
 
     fireEvent.click(unloadedDot)
-    expect(onJumpToTurn).toHaveBeenCalledWith(10)
+    expect(onJumpToTurn).toHaveBeenCalledWith({ turnID: 10, dbID: 30 })
     expect(onNavigate).not.toHaveBeenCalled()
+
+    // Clicking prev page at page 0 dynamically fetches older outline with beforeID=30
+    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('1/1+')
+    fireEvent.click(screen.getByTestId('dot-rail-prev-page'))
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith({ channel: 'web', chatID: 'chat-1' }, { limit: 60, beforeID: 30 })
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-dot-rail-turn="1"]')).toBeInTheDocument()
+    })
   })
 
   it('clears hover preview immediately on expand and lets user collapse the date back', () => {

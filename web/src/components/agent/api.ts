@@ -245,19 +245,21 @@ export interface HistoryTurnOutline {
   timestamp: string
 }
 
-/** Fetch lightweight user-turn outline across the whole session (including unloaded turns). */
+/** Fetch lightweight paginated user-turn outline across the session (supports dynamic older-page loading via beforeID). */
 export async function fetchHistoryOutline(
   session: SessionSelector,
-  limit = 200,
-): Promise<{ turns: HistoryTurnOutline[]; total: number }> {
-  const data = await postAPI<{ turns?: HistoryTurnOutline[]; total?: number }>('/api/history/outline', {
+  opts: { limit?: number; beforeID?: number } = {},
+): Promise<{ turns: HistoryTurnOutline[]; total: number; hasMore: boolean }> {
+  const data = await postAPI<{ turns?: HistoryTurnOutline[]; total?: number; has_more?: boolean }>('/api/history/outline', {
     channel: session.channel,
     chat_id: session.chatID,
-    limit,
+    limit: opts.limit ?? 60,
+    ...(opts.beforeID && opts.beforeID > 0 ? { before_id: opts.beforeID } : {}),
   })
   return {
     turns: Array.isArray(data?.turns) ? data.turns : [],
     total: typeof data?.total === 'number' ? data.total : 0,
+    hasMore: data?.has_more === true,
   }
 }
 

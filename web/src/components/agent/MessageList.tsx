@@ -71,11 +71,11 @@ interface MessageListProps {
   /** Callback to end editing (cancel or confirm). */
   onEndEdit?: () => void
   /** Optional turn jump request from SessionTimeMachine or dot-rail scrubber. */
-  focusTurnRequest?: { turnID: number; token: number } | null
+  focusTurnRequest?: { turnID: number; dbID?: number; token: number } | null
   /** Current session selector for full-session turn outline scrubber. */
   session?: { channel: string; chatID: string } | null
-  /** Jump to an unloaded historical turnID (triggers progressive load + scroll). */
-  onJumpToTurn?: (turnID: number) => void
+  /** Jump to an unloaded historical turn (triggers progressive load + scroll). */
+  onJumpToTurn?: (target: { turnID: number; dbID?: number }) => void
   /** True when AgentPanel places the Floating Composer in the Centered Spotlight Stage. */
   spotlightComposer?: boolean
   /** Optional footer rendered after the message list (e.g. AskUserPanel). */
@@ -1729,35 +1729,61 @@ export const MessageList = memo(function MessageList({
     [pauseFollowing, virtualizer],
   )
 
-  // SessionTimeMachine jump-to-turn handler with bounded older-page fetch + 2.4s glow ring.
+  // SessionTimeMachine / dot-rail jump-to-turn handler with progressive older-page fetch + 2.4s glow ring.
   const handledFocusTokenRef = useRef<number | null>(null)
   const focusLoadAttemptsRef = useRef<{ token: number; count: number }>({ token: 0, count: 0 })
   const [highlightedTurnID, setHighlightedTurnID] = useState<number | null>(null)
+  const [jumpingToHistory, setJumpingToHistory] = useState(false)
 
   useEffect(() => {
-    if (!focusTurnRequest || focusTurnRequest.turnID <= 0) return
+    if (!focusTurnRequest || (focusTurnRequest.turnID <= 0 && !(focusTurnRequest.dbID && focusTurnRequest.dbID > 0))) return
     if (handledFocusTokenRef.current === focusTurnRequest.token) return
     if (loading || rows.length === 0) return
 
-    const idx = rows.findIndex((r) => r.turnID === focusTurnRequest.turnID)
-    if (idx >= 0) {
-      handledFocusTokenRef.current = focusTurnRequest.token
-      navigateToRow(idx)
-      setHighlightedTurnID(focusTurnRequest.turnID)
-      const timer = setTimeout(() => setHighlightedTurnID(null), 2400)
-      return () => clearTimeout(timer)
+    // Prefer the user message row of the target turn (or match by dbID for legacy turnID=0 rows).
+    let idx = -1
+    if (focusTurnRequest.turnID > 0) {
+      idx = rows.findIndex((r) => r.role === 'user' && r.turnID === focusTurnRequest.turnID)
+      if (idx < 0) idx = rows.findIndex((r) => r.turnID === focusTurnRequest.turnID)
+    }
+    if (idx < 0 && focusTurnRequest.dbID && focusTurnRequest.dbID > 0) {
+      idx = rows.findIndex((r) => r.dbID === focusTurnRequest.dbID)
     }
 
-    if (hasMore && !loadingMore && onLoadMore) {
+    if (idx >= 0) {
+      handledFocusTokenRef.current = focusTurnRequest.token
+      setJumpingToHistory(false)
+      navigateToRow(idx)
+      // Re-align on next animation frame in case a recent prepend scroll-preservation adjusted scrollTop.
+      const raf = requestAnimationFrame(() => navigateToRow(idx))
+      const hlTurn = focusTurnRequest.turnID > 0 ? focusTurnRequest.turnID : (rows[idx]?.turnID ?? 0)
+      if (hlTurn > 0) setHighlightedTurnID(hlTurn)
+      const timer = setTimeout(() => setHighlightedTurnID(null), 2400)
+      return () => {
+        cancelAnimationFrame(raf)
+        clearTimeout(timer)
+      }
+    }
+
+    // Critical: while an older page fetch is in flight, wait for it to finish
+    // instead of prematurely marking this jump token as handled!
+    if (loadingMore) {
+      setJumpingToHistory(true)
+      return
+    }
+
+    if (hasMore && onLoadMore) {
       if (focusLoadAttemptsRef.current.token !== focusTurnRequest.token) {
         focusLoadAttemptsRef.current = { token: focusTurnRequest.token, count: 0 }
       }
       if (focusLoadAttemptsRef.current.count < 25) {
         focusLoadAttemptsRef.current.count += 1
+        setJumpingToHistory(true)
         void onLoadMore()
         return
       }
     }
+    setJumpingToHistory(false)
     handledFocusTokenRef.current = focusTurnRequest.token
   }, [focusTurnRequest, loading, rows, hasMore, loadingMore, onLoadMore, navigateToRow])
 
@@ -2014,6 +2040,16 @@ export const MessageList = memo(function MessageList({
           </motion.button>
         )}
       </AnimatePresence>
+
+      {/* ── Jumping to unloaded historical turn indicator ───────────────────── */}
+      {jumpingToHistory && (
+        <div
+          data-testid="history-jump-loading"
+          className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-lg border border-border-subtle bg-bg-elevated/95 px-3 py-1 text-[11.5px] font-medium text-text-secondary shadow-[var(--shadow-sm)]"
+        >
+          正在加载更早历史消息…
+        </div>
+      )}
 
       {/* ── Antigravity 风格竖排圆点导览 + 智能日期折叠 + 全历史跳转 ─────────── */}
       <MessageUserNav

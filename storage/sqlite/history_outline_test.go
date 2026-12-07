@@ -50,4 +50,16 @@ func TestGetTurnOutline_ChronologicalAndAssistantPreview(t *testing.T) {
 	if entries[1].Seq != 3 || entries[1].TurnID != 103 || entries[1].UserText != "third question" || entries[1].AssistantText != "third reply" {
 		t.Fatalf("entries[1] = %+v, want seq=3 turn=103 third question/reply", entries[1])
 	}
+
+	// Dynamic cursor pagination: fetch turns strictly older than entries[0].DBID.
+	older, total2, hasMore, err := svc.GetTurnOutlineBefore(tenantID, entries[0].DBID, 2)
+	if err != nil {
+		t.Fatalf("GetTurnOutlineBefore: %v", err)
+	}
+	if total2 != 3 || hasMore {
+		t.Fatalf("older total=%d hasMore=%v, want total=3 hasMore=false", total2, hasMore)
+	}
+	if len(older) != 1 || older[0].Seq != 1 || older[0].TurnID != 101 || older[0].UserText != "first question" || older[0].AssistantText != "first reply" {
+		t.Fatalf("older = %+v, want seq=1 turn=101 first question/reply", older)
+	}
 }

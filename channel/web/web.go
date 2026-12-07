@@ -195,9 +195,9 @@ type WebCallbacks struct {
 	// Segment boundaries always align with display regions (region atomic — a
 	// folded tool group is never split).
 	HistoryRegions func(senderID string, sel SessionSelector, turnID uint64, beforeIter, regionLimit int) ([]protocol.HistoryIteration, int, error)
-	// HistoryOutline returns a lightweight list of user turns across the whole
-	// session for the Antigravity-style dot-rail scrubber (POST /api/history/outline).
-	HistoryOutline func(senderID string, sel SessionSelector, limit int) ([]protocol.HistoryTurnOutline, int, error)
+	// HistoryOutline returns a lightweight paginated list of user turns across
+	// the session for the Antigravity-style dot-rail scrubber (POST /api/history/outline).
+	HistoryOutline func(senderID string, sel SessionSelector, beforeID int64, limit int) ([]protocol.HistoryTurnOutline, int, bool, error)
 	// IterationDetail returns ONE iteration with full tool details
 	// (POST /api/iteration_detail) — the fold-view's on-demand detail path.
 	// found=false ⇒ (zero, false, nil): "not there" is a normal business result

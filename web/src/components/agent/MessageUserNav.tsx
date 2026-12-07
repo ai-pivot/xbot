@@ -13,7 +13,7 @@
  *   the server outline triggers progressive older-page loading & jumps right to it.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Calendar, ChevronDown, ChevronRight, ChevronUp, ListTree, Minimize2 } from 'lucide-react'
+import { Calendar, ChevronDown, ChevronRight, ChevronUp, ListTree, Loader2, Minimize2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fetchHistoryOutline, type HistoryTurnOutline } from './api'
 import type { ChatMessage } from '@/types/agent'
@@ -32,6 +32,8 @@ export interface ScrubberTurn {
   seq: number
   /** Server turn_id (0 if legacy/unstructured). */
   turnID: number
+  /** Server DB row id (used for dynamic cursor pagination and legacy jump fallback). */
+  dbID: number
   /** Row index inside currently loaded `rows`, or -1 if not yet loaded. */
   rowIndex: number
   userText: string
@@ -142,6 +144,7 @@ function extractLoadedTurns(rows: ChatMessage[], userRowIndexes: number[]): Scru
     return {
       seq: k + 1,
       turnID: userRow?.turnID ?? 0,
+      dbID: userRow?.dbID ?? 0,
       rowIndex,
       userText: userRow?.content ?? '',
       assistantText,
@@ -159,8 +162,8 @@ interface Props {
   visibleStart: number
   /** 跳转已加载行回调（pauseFollowing + scrollToIndex(rowIndex, align start)）。 */
   onNavigate: (rowIndex: number) => void
-  /** 跳转未加载历史轮次（触发渐进加载并定位到 turnID）。 */
-  onJumpToTurn?: (turnID: number) => void
+  /** 跳转未加载历史轮次（触发渐进加载并定位到 turnID / dbID）。 */
+  onJumpToTurn?: (target: { turnID: number; dbID?: number }) => void
   /** 当前会话标识（提供时自动拉取全量会话大纲，支持跳转未加载历史）。 */
   session?: SessionSelector | null
 }
@@ -192,7 +195,9 @@ export const MessageUserNav = memo(function MessageUserNav({
     sessionKey: string
     turns: HistoryTurnOutline[]
     total: number
+    hasMore: boolean
   } | null>(null)
+  const [loadingOlderOutline, setLoadingOlderOutline] = useState(false)
 
   const sessionKey = session?.channel && session?.chatID ? `${session.channel}:${session.chatID}` : ''
 
@@ -204,6 +209,7 @@ export const MessageUserNav = memo(function MessageUserNav({
       setManualPage(null)
       setExpandedDates(new Set())
       setHoveredTarget(null)
+      setLoadingOlderOutline(false)
     }
   }, [sessionKey])
 
@@ -212,10 +218,23 @@ export const MessageUserNav = memo(function MessageUserNav({
     if (!session?.channel || !session?.chatID) return
     let cancelled = false
     const key = `${session.channel}:${session.chatID}`
-    void fetchHistoryOutline(session, 300)
+    void fetchHistoryOutline(session, { limit: 60 })
       .then((res) => {
         if (cancelled) return
-        setRemoteOutline({ sessionKey: key, turns: res.turns, total: res.total })
+        setRemoteOutline((prev) => {
+          // Preserve any older pages already dynamically loaded for this same session.
+          if (prev && prev.sessionKey === key && prev.turns.length > 0 && res.turns.length > 0) {
+            const freshByID = new Map(res.turns.map((t) => [t.db_id, t]))
+            const older = prev.turns.filter((t) => !freshByID.has(t.db_id) && t.db_id < res.turns[0].db_id)
+            return {
+              sessionKey: key,
+              turns: [...older, ...res.turns],
+              total: res.total,
+              hasMore: older.length > 0 ? prev.hasMore : res.hasMore,
+            }
+          }
+          return { sessionKey: key, turns: res.turns, total: res.total, hasMore: res.hasMore }
+        })
       })
       .catch(() => {
         // Offline / unsupported backend — fall back seamlessly to loaded turns.
@@ -224,6 +243,43 @@ export const MessageUserNav = memo(function MessageUserNav({
       cancelled = true
     }
   }, [session, loadedUserCount])
+
+  const hasMoreOutline = Boolean(
+    remoteOutline && remoteOutline.sessionKey === sessionKey && remoteOutline.hasMore,
+  )
+
+  const loadOlderOutline = useCallback(async () => {
+    if (!session?.channel || !session?.chatID || loadingOlderOutline) return
+    if (!remoteOutline || remoteOutline.sessionKey !== sessionKey || !remoteOutline.hasMore) return
+    const oldestDBID = remoteOutline.turns[0]?.db_id ?? 0
+    if (oldestDBID <= 0) return
+    setLoadingOlderOutline(true)
+    const key = sessionKey
+    try {
+      const res = await fetchHistoryOutline(session, { limit: 60, beforeID: oldestDBID })
+      if (res.turns.length > 0) {
+        setRemoteOutline((prev) => {
+          if (!prev || prev.sessionKey !== key) return prev
+          const existingIDs = new Set(prev.turns.map((t) => t.db_id))
+          const freshOlder = res.turns.filter((t) => !existingIDs.has(t.db_id))
+          return {
+            sessionKey: key,
+            turns: [...freshOlder, ...prev.turns],
+            total: Math.max(prev.total, res.total),
+            hasMore: res.hasMore,
+          }
+        })
+        // Keep the user viewing the newly fetched older page (page 0).
+        setManualPage(0)
+      } else {
+        setRemoteOutline((prev) => (prev && prev.sessionKey === key ? { ...prev, hasMore: false } : prev))
+      }
+    } catch {
+      // Ignore transient network error; user can click prev again.
+    } finally {
+      setLoadingOlderOutline(false)
+    }
+  }, [session, sessionKey, remoteOutline, loadingOlderOutline])
 
   const loadedTurns = useMemo(
     () => extractLoadedTurns(rows, userRowIndexes),
@@ -235,17 +291,24 @@ export const MessageUserNav = memo(function MessageUserNav({
       return loadedTurns
     }
     const loadedByTurnID = new Map<number, ScrubberTurn>()
+    const loadedByDBID = new Map<number, ScrubberTurn>()
     for (const lt of loadedTurns) {
       if (lt.turnID > 0) loadedByTurnID.set(lt.turnID, lt)
+      if (lt.dbID > 0) loadedByDBID.set(lt.dbID, lt)
     }
     const seenTurnIDs = new Set<number>()
+    const seenDBIDs = new Set<number>()
     const merged: ScrubberTurn[] = remoteOutline.turns.map((rt) => {
-      const hit = rt.turn_id > 0 ? loadedByTurnID.get(rt.turn_id) : undefined
+      const hit =
+        (rt.turn_id > 0 ? loadedByTurnID.get(rt.turn_id) : undefined) ??
+        (rt.db_id > 0 ? loadedByDBID.get(rt.db_id) : undefined)
       if (rt.turn_id > 0) seenTurnIDs.add(rt.turn_id)
+      if (rt.db_id > 0) seenDBIDs.add(rt.db_id)
       const ts = hit?.timestamp || rt.timestamp || ''
       return {
         seq: rt.seq,
         turnID: rt.turn_id,
+        dbID: rt.db_id,
         rowIndex: hit ? hit.rowIndex : -1,
         userText: hit?.userText || rt.user_text || '',
         assistantText: hit?.assistantText || rt.assistant_text || '',
@@ -256,6 +319,7 @@ export const MessageUserNav = memo(function MessageUserNav({
     let maxSeq = merged.length > 0 ? merged[merged.length - 1].seq : 0
     for (const lt of loadedTurns) {
       if (lt.turnID > 0 && seenTurnIDs.has(lt.turnID)) continue
+      if (lt.dbID > 0 && seenDBIDs.has(lt.dbID)) continue
       if (lt.turnID === 0 && merged.some((m) => m.userText === lt.userText && m.timestamp === lt.timestamp)) continue
       maxSeq += 1
       merged.push({ ...lt, seq: maxSeq })
@@ -352,8 +416,8 @@ export const MessageUserNav = memo(function MessageUserNav({
     (turn: ScrubberTurn) => {
       if (turn.rowIndex >= 0) {
         onNavigate(turn.rowIndex)
-      } else if (turn.turnID > 0 && onJumpToTurn) {
-        onJumpToTurn(turn.turnID)
+      } else if ((turn.turnID > 0 || turn.dbID > 0) && onJumpToTurn) {
+        onJumpToTurn({ turnID: turn.turnID, dbID: turn.dbID })
       }
       setOpen(false)
       setHoveredTarget(null)
@@ -378,12 +442,16 @@ export const MessageUserNav = memo(function MessageUserNav({
     (delta: number) => {
       cancelHide()
       setHoveredTarget(null)
+      if (delta < 0 && currentPage <= 0 && hasMoreOutline) {
+        void loadOlderOutline()
+        return
+      }
       setManualPage((prev) => {
         const base = prev ?? activeNodePage
         return Math.max(0, Math.min(totalPages - 1, base + delta))
       })
     },
-    [cancelHide, activeNodePage, totalPages],
+    [cancelHide, currentPage, hasMoreOutline, loadOlderOutline, activeNodePage, totalPages],
   )
 
   const computeAnchorY = useCallback((el: HTMLElement): number => {
@@ -431,6 +499,18 @@ export const MessageUserNav = memo(function MessageUserNav({
               <span>对话大纲</span>
               <span className="tabular-nums">{totalCount} 轮</span>
             </div>
+            {hasMoreOutline && (
+              <button
+                type="button"
+                data-testid="outline-load-older"
+                disabled={loadingOlderOutline}
+                onClick={() => void loadOlderOutline()}
+                className="mb-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/70 px-2.5 py-1.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:opacity-50"
+              >
+                {loadingOlderOutline && <Loader2 className="size-3 animate-spin" />}
+                <span>{loadingOlderOutline ? '正在加载更早对话…' : '加载更早对话'}</span>
+              </button>
+            )}
             {allTurns.map((turn, idx) => {
               const prevDate = idx > 0 ? allTurns[idx - 1].dateKey : ''
               const showDateDivider = turn.dateKey !== '' && turn.dateKey !== prevDate
@@ -485,24 +565,24 @@ export const MessageUserNav = memo(function MessageUserNav({
         className="pointer-events-auto relative my-auto mr-2.5 hidden flex-col items-center justify-center gap-1 py-2 sm:flex"
         onMouseLeave={scheduleHide}
         onWheel={(e) => {
-          if (totalPages <= 1) return
+          if (totalPages <= 1 && !hasMoreOutline) return
           if (Math.abs(e.deltaY) < 4) return
           e.preventDefault()
           goPage(e.deltaY > 0 ? 1 : -1)
         }}
       >
-        {/* Previous (older) page button */}
-        {totalPages > 1 && (
+        {/* Previous (older) page button — also dynamically loads older outline pages */}
+        {(totalPages > 1 || hasMoreOutline) && (
           <button
             type="button"
             data-testid="dot-rail-prev-page"
-            aria-label="上一页（更早轮次）"
-            title="上一页（更早轮次）"
-            disabled={currentPage <= 0}
+            aria-label={currentPage <= 0 && hasMoreOutline ? '加载更早轮次' : '上一页（更早轮次）'}
+            title={currentPage <= 0 && hasMoreOutline ? '加载更早轮次' : '上一页（更早轮次）'}
+            disabled={(currentPage <= 0 && !hasMoreOutline) || loadingOlderOutline}
             onClick={() => goPage(-1)}
             className="flex size-5 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:cursor-default disabled:opacity-25"
           >
-            <ChevronUp className="size-3" />
+            {loadingOlderOutline ? <Loader2 className="size-3 animate-spin" /> : <ChevronUp className="size-3" />}
           </button>
         )}
 
@@ -603,7 +683,7 @@ export const MessageUserNav = memo(function MessageUserNav({
         </div>
 
         {/* Next (newer) page button + compact page indicator */}
-        {totalPages > 1 && (
+        {(totalPages > 1 || hasMoreOutline) && (
           <>
             <button
               type="button"
@@ -620,7 +700,7 @@ export const MessageUserNav = memo(function MessageUserNav({
               data-testid="dot-rail-page-indicator"
               className="select-none font-mono text-[9px] tabular-nums text-text-muted/75"
             >
-              {currentPage + 1}/{totalPages}
+              {currentPage + 1}/{totalPages}{hasMoreOutline ? '+' : ''}
             </span>
           </>
         )}
