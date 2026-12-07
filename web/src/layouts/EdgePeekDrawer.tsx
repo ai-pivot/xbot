@@ -28,6 +28,7 @@ export function EdgePeekDrawer({
 }: EdgePeekDrawerProps): ReactNode {
   const { t } = useI18n()
   const [peeking, setPeeking] = useState(false)
+  const [hasPeeked, setHasPeeked] = useState(false)
   const [popoverPinned, setPopoverPinned] = useState(false)
   const closeTimerRef = useRef<number | null>(null)
 
@@ -40,6 +41,7 @@ export function EdgePeekDrawer({
 
   const openPeek = useCallback(() => {
     clearCloseTimer()
+    setHasPeeked(true)
     setPeeking(true)
   }, [clearCloseTimer])
 
@@ -91,7 +93,7 @@ export function EdgePeekDrawer({
             : 'translate3d(calc(-100% - 20px), 0, 0)',
         }}
         className={cn(
-          'fixed top-2.5 bottom-2.5 left-2.5 z-40 flex flex-col overflow-hidden rounded-2xl border border-border-strong/80 bg-[var(--studio-island)]/94 shadow-[var(--shadow-elevated)] backdrop-blur-2xl transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform',
+          'fixed top-2.5 bottom-2.5 left-2.5 z-40 flex flex-col overflow-hidden rounded-2xl border border-border-strong/80 bg-bg-secondary shadow-[var(--shadow-elevated)] [contain:layout_style_paint] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform',
           isVisible ? 'pointer-events-auto' : 'pointer-events-none',
         )}
       >
@@ -115,8 +117,12 @@ export function EdgePeekDrawer({
           </button>
         </div>
 
-        <PanelDock />
-        <SidebarMiniDock scope="peek" onPopoverOpenChange={setPopoverPinned} />
+        {hasPeeked && (
+          <>
+            <PanelDock />
+            <SidebarMiniDock scope="peek" onPopoverOpenChange={setPopoverPinned} />
+          </>
+        )}
       </aside>
     </>
   )

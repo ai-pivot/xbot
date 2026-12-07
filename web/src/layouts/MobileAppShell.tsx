@@ -41,7 +41,6 @@ import { BUILTIN_LAYOUT_ITEMS, type LayoutItem } from '@/plugin-runtime/layoutTy
 const SettingsDialog = lazy(() =>
   import('@/components/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { DockviewContext, type DockviewContextValue } from '@/workspace/types'
 import { RightSidebarControlContext } from '@/components/sidebar/RightSidebarControl'
 import { useAuth } from '@/hooks/useAuth'
@@ -105,6 +104,27 @@ export function MobileAppShell() {
   // 实测的键盘高度把内容区垫上去。桌面无软键盘 ⇒ 恒 0，零副作用。
   const keyboardInset = useKeyboardInset()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // Keep SessionSidebar permanently mounted after first open (or idle warm-up)
+  // so opening/closing the mobile drawer is a pure GPU translate3d transition
+  // with ZERO React mount/unmount or virtualizer rebuild on the animation frame.
+  const [drawerMounted, setDrawerMounted] = useState(false)
+  useEffect(() => {
+    if (drawerOpen) {
+      setDrawerMounted(true)
+      return
+    }
+    if (drawerMounted) return
+    const timer = window.setTimeout(() => setDrawerMounted(true), 600)
+    return () => window.clearTimeout(timer)
+  }, [drawerOpen, drawerMounted])
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [drawerOpen])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [view, setView] = useState<MobileView>('agent')
   const [activePanel, setActivePanel] = useState<SidebarPanel>('info')
@@ -509,14 +529,39 @@ export function MobileAppShell() {
             </nav>
           )}
 
-          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
-            <SheetContent side="left" className="w-[86vw] max-w-none p-0" showCloseButton={false}>
-              <SheetHeader className="sr-only">
-                <SheetTitle>{t('sidebar.sessions')}</SheetTitle>
-              </SheetHeader>
-              <SessionSidebar tabManager={tabManager} onSessionSelected={() => setDrawerOpen(false)} onSubAgentSelect={handleSubAgentSelect} />
-            </SheetContent>
-          </Sheet>
+          {/* Persistent GPU-composited mobile session drawer: pure translate3d + opacity, zero mount/unmount jank */}
+          <div
+            aria-hidden={!drawerOpen}
+            className={cn(
+              'fixed inset-0 z-50 transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              drawerOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
+            )}
+          >
+            <div
+              onClick={() => setDrawerOpen(false)}
+              className="absolute inset-0 bg-black/40"
+            />
+            <aside
+              role="dialog"
+              aria-modal={drawerOpen}
+              aria-label={drawerOpen ? t('sidebar.sessions') : undefined}
+              data-testid="mobile-session-drawer"
+              data-open={drawerOpen ? 'true' : 'false'}
+              style={{
+                paddingTop: 'var(--safe-area-top)',
+                transform: drawerOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-100%, 0, 0)',
+              }}
+              className="absolute inset-y-0 left-0 flex h-full w-[86vw] max-w-[360px] flex-col border-r border-border bg-bg-secondary shadow-xl will-change-transform [contain:layout_style_paint] transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            >
+              {drawerMounted && (
+                <SessionSidebar
+                  tabManager={tabManager}
+                  onSessionSelected={() => setDrawerOpen(false)}
+                  onSubAgentSelect={handleSubAgentSelect}
+                />
+              )}
+            </aside>
+          </div>
 
           <Suspense fallback={null}>
             <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
@@ -728,7 +773,7 @@ function MobileDetail({
               aria-selected={active}
               onClick={() => onPanelChange(panel)}
               className={cn(
-                'flex h-9 shrink-0 select-none items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-all active:scale-95',
+                'flex h-9 shrink-0 select-none items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-colors active:scale-95',
                 active
                   ? 'bg-accent/15 text-accent'
                   : 'text-text-secondary active:bg-bg-tertiary',

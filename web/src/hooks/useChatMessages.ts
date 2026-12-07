@@ -389,6 +389,8 @@ export function useChatMessages({
   hasNewerRef.current = hasNewer
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadingNewer, setLoadingNewer] = useState(false)
+  const loadingMoreInFlightRef = useRef(false)
+  const loadingNewerInFlightRef = useRef(false)
   const oldestIdRef = useRef<number | null>(null)
   const newestIdRef = useRef<number | null>(null)
 
@@ -618,7 +620,7 @@ export function useChatMessages({
 
   // Load older messages (scroll-up pagination).
   const loadMore = useCallback(async (): Promise<boolean> => {
-    if (loadingMore || !hasMore || !oldestIdRef.current) return false
+    if (loadingMoreInFlightRef.current || loadingMore || !hasMore || !oldestIdRef.current) return false
     // 🔴 子代理面板（agentChatID 为空、subAgentRole 存在）的 loadMore 修复（2026-10-06 P0）：
     // AgentPanel 传给本 hook 的 chatID = parentChatID（父会话 ID）—— reload() 走
     // get_agent_session_dump 拉子代理专属数据，但 loadMore 的 fetchHistory(chatID)
@@ -631,6 +633,7 @@ export function useChatMessages({
     }
     const w = wsRef.current
     if (!w) return false
+    loadingMoreInFlightRef.current = true
     setLoadingMore(true)
     try {
       // Loop2 F4：本批的 beforeId cursor（fetch 前捕获）作批判别符 —— id-less
@@ -681,19 +684,21 @@ export function useChatMessages({
     } catch {
       return false
     } finally {
+      loadingMoreInFlightRef.current = false
       setLoadingMore(false)
     }
   }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
 
   // Load newer messages (scroll-down pagination when viewing a historical jump window).
   const loadNewer = useCallback(async (): Promise<boolean> => {
-    if (loadingNewer || !hasNewer || !newestIdRef.current) return false
+    if (loadingNewerInFlightRef.current || loadingNewer || !hasNewer || !newestIdRef.current) return false
     if (!chatID || (!agentChatID && subAgentRole && parentChatID)) {
       setHasNewer(false)
       return false
     }
     const w = wsRef.current
     if (!w) return false
+    loadingNewerInFlightRef.current = true
     setLoadingNewer(true)
     try {
       const afterId = newestIdRef.current
@@ -724,6 +729,7 @@ export function useChatMessages({
     } catch {
       return false
     } finally {
+      loadingNewerInFlightRef.current = false
       setLoadingNewer(false)
     }
   }, [loadingNewer, hasNewer, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])

@@ -53,6 +53,11 @@ export const IterationGroup = memo(function IterationGroup({
       {iteration.reasoning && (
         <ThinkingLine
           label={t('agent.thoughtChars', { count: iteration.reasoning.length })}
+          persistKey={
+            turnID
+              ? `t:${turnID}:i:${iteration.iteration}:len:${iteration.reasoning.length}:${iteration.reasoning.slice(0, 16)}`
+              : undefined
+          }
         >
           <ReasoningBlock content={iteration.reasoning} />
         </ThinkingLine>

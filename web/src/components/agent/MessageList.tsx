@@ -749,12 +749,16 @@ export const MessageList = memo(function MessageList({
   hasMoreRef.current = hasMore ?? false
   const loadingMoreRef = useRef(false)
   loadingMoreRef.current = loadingMore ?? false
+  const loadMorePendingRef = useRef(false)
+  const loadMoreCooldownUntilRef = useRef(0)
   const onLoadMoreRef = useRef<MessageListProps['onLoadMore']>(undefined)
   onLoadMoreRef.current = onLoadMore
   const hasNewerRef = useRef(false)
   hasNewerRef.current = hasNewer ?? false
   const loadingNewerRef = useRef(false)
   loadingNewerRef.current = loadingNewer ?? false
+  const loadNewerPendingRef = useRef(false)
+  const loadNewerCooldownUntilRef = useRef(0)
   const onLoadNewerRef = useRef<MessageListProps['onLoadNewer']>(undefined)
   onLoadNewerRef.current = onLoadNewer
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
@@ -1462,15 +1466,20 @@ export const MessageList = memo(function MessageList({
         // ② 由不可见变为可见 ⇒ 一次真实"到达顶部"手势
         if (wasVisible !== true) loadMoreArmedRef.current = true
         if (!loadMoreArmedRef.current) return // 本轮「可见回合」已触发过 ⇒ 不再发请求
-        if (!hasMoreRef.current || loadingMoreRef.current) return
+        if (!hasMoreRef.current || loadingMoreRef.current || loadMorePendingRef.current) return
+        if (performance.now() < loadMoreCooldownUntilRef.current) return
         const cb = onLoadMoreRef.current
         const scroller = scrollRef.current
         if (!cb || !scroller) return
         loadMoreArmedRef.current = false // 触发即 disarm
+        loadMorePendingRef.current = true
         // 锚必须在 onLoadMore **之前**拍下（DOM 真相 = 视口里最上方那行）。prepend 落地后
         // settlePrependAnchor 把它的视口内 top 钉回原值 ⇒ 用户视角一动不动。
         beginPrependAnchorRef.current()
-        void cb()
+        void Promise.resolve(cb()).finally(() => {
+          loadMorePendingRef.current = false
+          loadMoreCooldownUntilRef.current = performance.now() + 450
+        })
       },
       { root: scrollRef.current, threshold: 0 },
     )
@@ -1485,14 +1494,18 @@ export const MessageList = memo(function MessageList({
     if (!scroller) return
     let touchStartY: number | null = null
     const maybeTriggerUpwardLoadMore = () => {
-      if (!sentinelVisibleRef.current || !hasMoreRef.current || loadingMoreRef.current) return
+      if (!sentinelVisibleRef.current || !hasMoreRef.current || loadingMoreRef.current || loadMorePendingRef.current) return
+      if (performance.now() < loadMoreCooldownUntilRef.current) return
       if (loadMoreArmedRef.current) return
       const cb = onLoadMoreRef.current
       if (!cb) return
-      loadMoreArmedRef.current = true
       loadMoreArmedRef.current = false
+      loadMorePendingRef.current = true
       beginPrependAnchorRef.current()
-      void cb()
+      void Promise.resolve(cb()).finally(() => {
+        loadMorePendingRef.current = false
+        loadMoreCooldownUntilRef.current = performance.now() + 450
+      })
     }
     const handleWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) maybeTriggerUpwardLoadMore()
@@ -1538,11 +1551,16 @@ export const MessageList = memo(function MessageList({
         }
         if (wasVisible !== true) loadNewerArmedRef.current = true
         if (!loadNewerArmedRef.current) return
-        if (!hasNewerRef.current || loadingNewerRef.current) return
+        if (!hasNewerRef.current || loadingNewerRef.current || loadNewerPendingRef.current) return
+        if (performance.now() < loadNewerCooldownUntilRef.current) return
         const cb = onLoadNewerRef.current
         if (!cb) return
         loadNewerArmedRef.current = false
-        void cb()
+        loadNewerPendingRef.current = true
+        void Promise.resolve(cb()).finally(() => {
+          loadNewerPendingRef.current = false
+          loadNewerCooldownUntilRef.current = performance.now() + 450
+        })
       },
       { root: scrollRef.current, threshold: 0 },
     )
@@ -1556,12 +1574,17 @@ export const MessageList = memo(function MessageList({
     if (!scroller) return
     const handleWheel = (e: WheelEvent) => {
       if (e.deltaY <= 0) return
-      if (!bottomSentinelVisibleRef.current || !hasNewerRef.current || loadingNewerRef.current) return
+      if (!bottomSentinelVisibleRef.current || !hasNewerRef.current || loadingNewerRef.current || loadNewerPendingRef.current) return
+      if (performance.now() < loadNewerCooldownUntilRef.current) return
       if (loadNewerArmedRef.current) return
       const cb = onLoadNewerRef.current
       if (!cb) return
       loadNewerArmedRef.current = false
-      void cb()
+      loadNewerPendingRef.current = true
+      void Promise.resolve(cb()).finally(() => {
+        loadNewerPendingRef.current = false
+        loadNewerCooldownUntilRef.current = performance.now() + 450
+      })
     }
     scroller.addEventListener('wheel', handleWheel, { passive: true })
     return () => scroller.removeEventListener('wheel', handleWheel)
