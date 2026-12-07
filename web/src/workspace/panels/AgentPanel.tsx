@@ -449,6 +449,9 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   const { gapReloadToken, gapReloadSig, reset: resetAgentChat } = agentChat
   const { markHistoryStale } = chat
   useEffect(() => {
+    // Do not auto-reload back to the live tail while the user is browsing a
+    // jumped historical window (`chat.hasNewer === true`).
+    if (chat.hasNewer) return
     const key = `${messageChannel}:${chatID ?? ''}:${params.agentChatID ?? ''}`
     const token = gapReloadToken ?? 0
     const sig = gapReloadSig ?? ''
@@ -461,6 +464,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     setResumeLoading(true)
     void reloadChat()
   }, [
+    chat.hasNewer,
     gapReloadToken,
     gapReloadSig,
     resetAgentChat,

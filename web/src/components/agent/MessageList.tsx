@@ -1932,9 +1932,20 @@ export const MessageList = memo(function MessageList({
       // Assistant/streaming or DB messages: only follow if already sticky
       if (!stickToBottomRef.current) return
     }
+    // Never auto-scroll to bottom when opening a jumped historical window (`hasNewer`)
+    // or while a `focusTurnRequest` jump is pending — otherwise `initialLoad` (0 → N
+    // after resetAgentChat) fires `scheduleFollow()` and yanks the viewport away from
+    // the target turn (and triggers `bottomSentinelRef` loadNewer!).
+    if (
+      hasNewer ||
+      (focusTurnRequest && handledFocusTokenRef.current !== focusTurnRequest.token)
+    ) {
+      pauseFollowing()
+      return
+    }
     resumeFollowing()
     scheduleFollow()
-  }, [chatKey, followResetToken, rows.length, resumeFollowing, scheduleFollow, virtualizer, loading])
+  }, [chatKey, followResetToken, rows.length, resumeFollowing, pauseFollowing, scheduleFollow, virtualizer, loading, hasNewer, focusTurnRequest])
 
   // ── Loading→false: scroll to bottom after history is fully loaded ──────────
   // (Removed polling — was not effective. Investigating root cause.)

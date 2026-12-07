@@ -385,6 +385,8 @@ export function useChatMessages({
   const [resolvedChatID, setResolvedChatID] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [hasNewer, setHasNewer] = useState(false)
+  const hasNewerRef = useRef(false)
+  hasNewerRef.current = hasNewer
   const [loadingMore, setLoadingMore] = useState(false)
   const [loadingNewer, setLoadingNewer] = useState(false)
   const oldestIdRef = useRef<number | null>(null)
@@ -747,6 +749,7 @@ export function useChatMessages({
       store.clear()
       store.mergeHistory(parsed)
       syncMessages()
+      setInitialProgress(null)
       setHasMore(Boolean(data.has_more))
       setHasNewer(Boolean(data.has_newer))
       oldestIdRef.current = data.oldest_id ?? null
@@ -790,6 +793,7 @@ export function useChatMessages({
       // cross-turn), show a loading spinner during reload — the UI is too
       // stale to render incrementally.
       if (msg.type === 'replay_gap') {
+        if (hasNewerRef.current) return
         if (msg.metadata?.force_reload === 'true') {
           setLoading(true)
         }
@@ -804,6 +808,7 @@ export function useChatMessages({
       // DB to restore the authoritative iteration history; otherwise the
       // live message keeps an incomplete iteration list (漏 iter).
       if (msg.type === 'resync_required') {
+        if (hasNewerRef.current) return
         setLoading(true)
         void reload()
         return
@@ -817,6 +822,7 @@ export function useChatMessages({
       // (onHistoryCompacted → reload) which became dead code after the M4
       // dual-track removal — rewire here, same pattern as resync_required.
       if (msg.type === 'progress_structured' && msg.progress?.history_compacted) {
+        if (hasNewerRef.current) return
         void reload()
         return
       }
