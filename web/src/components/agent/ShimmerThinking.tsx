@@ -5,7 +5,6 @@
 import { memo, useEffect, useRef } from 'react'
 
 import { useI18n } from '@/providers/i18n'
-import { PointCloudLoader } from '@/components/brand/PointCloudLoader'
 import { SweepText } from './SweepText'
 
 export const ShimmerThinking = memo(function ShimmerThinking() {
@@ -84,8 +83,7 @@ export const ShimmerThinking = memo(function ShimmerThinking() {
   })
 
   return (
-    <div ref={ref} data-thinking-marker className="mt-1.5 flex items-center gap-2">
-      <PointCloudLoader size="sm" />
+    <div ref={ref} data-thinking-marker className="mt-1">
       <SweepText text={text} className="text-sm font-semibold tracking-tight" />
     </div>
   )
