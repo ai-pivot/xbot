@@ -216,33 +216,43 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           : executing
             ? tr('statusRunning', 'Running')
             : ''
-  const statusFg = failed ? '#fff' : killed || pending ? 'var(--text-muted)' : hue
+  const statusFg = failed ? errColor : killed || pending ? 'var(--text-muted)' : hue
   const statusBg = failed
-    ? errColor
+    ? `color-mix(in srgb, ${errColor} 12%, transparent)`
     : killed || pending
-      ? 'color-mix(in srgb, var(--text-muted) 18%, transparent)'
-      : `color-mix(in srgb, ${hue} 16%, transparent)`
+      ? 'color-mix(in srgb, var(--text-muted) 14%, transparent)'
+      : `color-mix(in srgb, ${hue} 14%, transparent)`
   const border = failed
-    ? `1px solid color-mix(in srgb, ${errColor} 32%, transparent)`
+    ? `1px solid color-mix(in srgb, ${errColor} 30%, transparent)`
     : killed
       ? '1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent)'
       : '1px solid var(--border-subtle)'
   const bg = failed
-    ? `color-mix(in srgb, ${errColor} 7%, var(--bg-secondary))`
-    : 'var(--bg-secondary)'
+    ? `color-mix(in srgb, ${errColor} 5%, var(--bg-elevated))`
+    : 'var(--bg-elevated)'
+  const iconWellBg = failed
+    ? `color-mix(in srgb, ${errColor} 12%, transparent)`
+    : killed || pending
+      ? 'color-mix(in srgb, var(--text-muted) 10%, transparent)'
+      : `color-mix(in srgb, ${hue} 11%, transparent)`
   const nameColor = failed
-    ? 'color-mix(in srgb, var(--destructive) 80%, var(--text-primary))'
+    ? 'color-mix(in srgb, var(--destructive) 85%, var(--text-primary))'
     : 'var(--text-primary)'
+  const doneOk = !failed && !killed && !pending && !executing && !generating
   return (
     <span
       data-tool-name={tool.name}
       data-tool-status={failed ? 'error' : killed ? 'killed' : pending ? 'pending' : executing || generating ? 'running' : 'done'}
-      className="tool-pill inline-flex h-[26px] min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[7px] px-2 text-[11.5px] leading-[26px] transition-[border-color,background-color,box-shadow] duration-150 hover:border-border-strong hover:bg-bg-elevated hover:shadow-[var(--shadow-sm)]"
+      className="tool-pill inline-flex h-[28px] min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[8px] px-1.5 pr-2 text-[11.5px] leading-[28px] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,background-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-[var(--shadow-sm)]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
-      {/* 单一克制图标槽（Editorial V3）：成功态只呈现一个精致单色工具图标，不叠左色条与绿圈勾；
-          仅运行中/失败/终止态通过轻量状态符表达状态。 */}
-      <span aria-hidden data-testid="tool-pill-icon" className="flex size-3.5 shrink-0 items-center justify-center">
+      {/* 精致图标微容器（Editorial V3）：按工具分类/状态柔染底色，让成功态与失败态都具备清晰层次与高级质感。 */}
+      <span
+        aria-hidden
+        data-testid="tool-pill-icon"
+        className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px]"
+        style={{ background: iconWellBg }}
+      >
         {failed ? (
           <X className="size-3" strokeWidth={2.5} style={{ color: errColor }} />
         ) : killed ? (
@@ -255,7 +265,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           <span className="size-1.5 rounded-full bg-accent/70" />
         ) : (() => {
           const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
-          return <Icon className="size-3 text-text-muted" />
+          return <Icon className="size-3" style={{ color: hue }} />
         })()}
       </span>
       {((executing || (tool as { streaming?: boolean }).streaming === true) && !isSubAgentTool(tool))
@@ -281,14 +291,16 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
               )}
             </>
           )}
+      {doneOk && !isSyn && (
+        <Check aria-hidden className="size-2.5 shrink-0 text-emerald-600/75 dark:text-emerald-400/75" strokeWidth={2.5} />
+      )}
       {isSyn && (
         <span aria-hidden className="shrink-0 rounded bg-text-primary/[0.05] px-1 text-[9.5px] font-medium leading-4 text-text-muted">{tr('syntheticBadge', 'System')}</span>
       )}
       {statusText && (
-        <span aria-hidden className="shrink-0 rounded px-1.5 py-px text-[9.5px] font-medium leading-4" style={{ color: statusFg, background: statusBg }}>{statusText}</span>
-      )}
-      {failed && exit !== undefined && (
-        <span aria-hidden className="shrink-0 rounded border px-1 py-px font-mono text-[9.5px] font-medium leading-4" style={{ color: errColor, borderColor: `color-mix(in srgb, ${errColor} 35%, transparent)` }}>exit {exit}</span>
+        <span aria-hidden className="shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] font-medium leading-4" style={{ color: statusFg, background: statusBg }}>
+          {failed && exit !== undefined ? `${statusText} · exit ${exit}` : statusText}
+        </span>
       )}
     </span>
   )
