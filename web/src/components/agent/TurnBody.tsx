@@ -371,9 +371,31 @@ function prefixUnchanged(prev: ContiguousScan, iters: WebIteration[]): boolean {
 function extendContiguous(prev: ContiguousScan | null, iters: WebIteration[]): ContiguousScan {
   if (prev === null) return fullScan(iters)
   if (iters === prev.input) return prev
-  if (iters.length >= prev.scanned && prefixUnchanged(prev, iters)) {
-    if (prev.stopped || iters.length === prev.scanned) {
-      // 已断（尾部进不了前缀）或没有新增 → 结果不变，只更新 input 引用
+  // 同长但数组引用变了（如 iterations_loaded 原地把某个非锚点下标的 toolsFolded
+  // 迭代替换成完整详情）：必须逐项指针比对，不能只抽查步长锚点，否则会返回旧
+  // prev.out 导致浮层详情永远为空。
+  if (iters.length === prev.scanned) {
+    let same = true
+    for (let i = 0; i < prev.scanned; i++) {
+      if (iters[i] !== prev.input[i]) {
+        same = false
+        break
+      }
+    }
+    if (same) {
+      return {
+        input: iters,
+        out: prev.out,
+        anchors: prev.anchors,
+        scanned: prev.scanned,
+        stopped: prev.stopped,
+      }
+    }
+    return fullScan(iters)
+  }
+  if (iters.length > prev.scanned && prefixUnchanged(prev, iters)) {
+    if (prev.stopped) {
+      // 已断（尾部进不了前缀）→ 结果不变，只更新 input 引用
       return {
         input: iters,
         out: prev.out,
