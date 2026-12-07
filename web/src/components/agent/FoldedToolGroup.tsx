@@ -22,7 +22,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { ArgsView } from './ToolCallBlock'
 import { SweepText } from './SweepText'
 import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
-import { extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
+import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
 import { getToolIcon } from './toolIcons'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { isToolInProgress } from './statusVisual'
@@ -67,6 +67,54 @@ interface FoldedToolGroupProps {
    * 工具自带 `iteration` 时以工具自己的编号为准（吸收进本块的纯工具迭代）。
    */
   iterationNumber?: number
+}
+
+/** Tool names that may carry unified diff or Codex patch stats for inline `+N -M` pill badges. */
+const DIFF_STAT_TOOLS = new Set(['ApplyPatch', 'Edit', 'FileReplace', 'FileCreate'])
+
+/**
+ * Extract compact `+N -M` line counts from an edit/patch tool's diff source
+ * (`toolHints`, `detail`, or Codex patch in `args`). Returns null when unavailable
+ * or when both counts are zero.
+ */
+export function extractToolDiffStats(tool: WebToolProgress): { adds: number; dels: number } | null {
+  if (!DIFF_STAT_TOOLS.has(tool.name)) return null
+  const sources: string[] = []
+  if (tool.toolHints) {
+    const src = extractDiffSource(tool.toolHints)
+    if (src) sources.push(src)
+  }
+  if (sources.length === 0 && tool.detail) {
+    const src = extractDiffSource(tool.detail)
+    if (src) sources.push(src)
+  }
+  if (sources.length === 0 && tool.args) {
+    let rawPatch = ''
+    if (tool.args.includes('*** Begin Patch')) {
+      try {
+        const parsed = JSON.parse(tool.args) as Record<string, unknown>
+        const candidate = parsed.input ?? parsed.patch
+        if (typeof candidate === 'string') rawPatch = candidate
+      } catch {
+        rawPatch = tool.args
+      }
+      if (rawPatch.includes('*** Begin Patch')) {
+        const unified = codexPatchToUnifiedDiff(rawPatch)
+        if (unified) sources.push(unified)
+      }
+    }
+  }
+  if (sources.length === 0) return null
+  let adds = 0
+  let dels = 0
+  for (const src of sources) {
+    const files = parseUnifiedDiff(src)
+    for (const f of files) {
+      adds += f.adds
+      dels += f.dels
+    }
+  }
+  return adds > 0 || dels > 0 ? { adds, dels } : null
 }
 
 /** Extract a short parameter hint from the tool label (text after ": "). */
@@ -239,6 +287,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
     ? 'color-mix(in srgb, var(--destructive) 85%, var(--text-primary))'
     : 'var(--text-primary)'
   const doneOk = !failed && !killed && !pending && !executing && !generating
+  const diffStats = isSyn ? null : extractToolDiffStats(tool)
   return (
     <span
       data-tool-name={tool.name}
@@ -291,8 +340,22 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
               )}
             </>
           )}
+      {diffStats && (
+        <span data-testid="tool-pill-diff-stats" className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] font-semibold tabular-nums leading-none">
+          {diffStats.adds > 0 && (
+            <span data-testid="tool-pill-diff-adds" className="text-emerald-600 dark:text-emerald-400">
+              +{diffStats.adds}
+            </span>
+          )}
+          {diffStats.dels > 0 && (
+            <span data-testid="tool-pill-diff-dels" className="text-rose-600 dark:text-rose-400">
+              -{diffStats.dels}
+            </span>
+          )}
+        </span>
+      )}
       {doneOk && !isSyn && (
-        <Check aria-hidden className="size-2.5 shrink-0 text-emerald-600/75 dark:text-emerald-400/75" strokeWidth={2.5} />
+        <Check aria-hidden className="tool-pill-check size-2.5 shrink-0 text-emerald-600/75 dark:text-emerald-400/75" strokeWidth={2.5} />
       )}
       {isSyn && (
         <span aria-hidden className="shrink-0 rounded bg-text-primary/[0.05] px-1 text-[9.5px] font-medium leading-4 text-text-muted">{tr('syntheticBadge', 'System')}</span>
@@ -685,7 +748,13 @@ function ToolPopoverContent({
   const { t } = useI18n()
   const [sel, setSel] = useState<number | null>(null)
   return (
-    <div className="flex flex-col">
+    <div className="relative flex flex-col">
+      {tools.length > 1 && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-[11px] top-3 bottom-3 w-px bg-border-strong/70"
+        />
+      )}
       {tools.map((tool, i) => {
         const status = singleStatus(tool)
         const running = status === 'running'
@@ -694,10 +763,11 @@ function ToolPopoverContent({
           ? 'var(--accent)'
           : failed
             ? 'var(--destructive)'
-            : 'var(--status-success, #22c55e)'
+            : 'var(--success, #10b981)'
         const active = sel === i
+        const rowDiff = extractToolDiffStats(tool)
         return (
-          <div key={`${tool.name}-${tool.label}-${i}`}>
+          <div key={`${tool.name}-${tool.label}-${i}`} className="relative">
             <button
               type="button"
               data-testid="tool-row"
@@ -705,19 +775,28 @@ function ToolPopoverContent({
               onClick={() => setSel(active ? null : i)}
               className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-hover"
             >
-              {running
-                ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: c, animation: 'pulse-blue 1.2s infinite' }} />
-                : failed
-                  ? <X className="shrink-0" size={11} strokeWidth={3} style={{ color: c }} />
-                  : <Check className="shrink-0" size={11} strokeWidth={3} style={{ color: c }} />}
+              <span
+                aria-hidden
+                className="relative z-10 size-[7px] shrink-0 rounded-full ring-2 ring-bg-elevated"
+                style={{
+                  background: c,
+                  ...(running ? { animation: 'v4TimelinePulse 1.5s ease-in-out infinite' } : undefined),
+                }}
+              />
               <span className="shrink-0 font-mono text-[11px] font-medium" style={{ color: c }}>{displayName(tool, t)}</span>
               <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tool.label}</span>
+              {rowDiff && (
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold tabular-nums">
+                  {rowDiff.adds > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{rowDiff.adds}</span>}
+                  {rowDiff.dels > 0 && <span className="text-rose-600 dark:text-rose-400">-{rowDiff.dels}</span>}
+                </span>
+              )}
               {tool.elapsedMs > 0 && (
                 <span className="shrink-0 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
               )}
             </button>
             {active && (
-              <div className="px-2 pb-2">
+              <div className="pl-5 pr-2 pb-2">
                 <ToolCardGated
                   tool={tool}
                   toolsFolded={toolsFolded}
@@ -800,8 +879,10 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
     [otherTools, toolsFolded, iterationNumber],
   )
 
-  // 行级失败告警：组内任一工具失败 ⇒ 行左侧红条 + `N 失败` chip（折叠/滚动时也不漏）。
+  // 行级失败告警与语义时间线节点：cobalt 运行中 / rose 失败 / emerald 完成。
   const failedCount = useMemo(() => otherTools.filter((x) => isFailed(x.status)).length, [otherTools])
+  const hasRunning = useMemo(() => otherTools.some((x) => isToolInProgress(x.status)), [otherTools])
+  const groupNodeStatus: 'running' | 'error' | 'done' = hasRunning ? 'running' : failedCount > 0 ? 'error' : 'done'
 
   if (!tools.length) return null
 
@@ -818,8 +899,8 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
     )
   }
 
-  // 唯一形态：pill 行——每个 pill 独立浮窗（该工具 summary+参数+fancy 渲染），
-  // +N 徽标弹溢出列表。行本身不是 trigger（无 ▸ 箭头，用户要求）。
+  // V4 Precision 1px Timeline Rail: 垂直 1px 细轨 + 语义状态节点串联工具胶囊行，
+  // 每个 pill 独立浮窗（该工具 summary+参数+fancy 渲染），+N 徽标弹溢出列表。
   return (
     <div
       className="flex flex-col gap-1.5"
@@ -827,23 +908,32 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
       data-failed-count={failedCount > 0 ? failedCount : undefined}
       title={failedCount > 0 ? (i18n.t('agent.tool.groupFailed', { count: failedCount, defaultValue: '{{count}} failed' }) as string) : undefined}
       aria-label={failedCount > 0 ? (i18n.t('agent.tool.groupFailed', { count: failedCount, defaultValue: '{{count}} failed' }) as string) : undefined}
-      style={
-        failedCount > 0
-          ? {
-              // 「工具组失败」新机制（用户 2026-09-15 要求换机制）：整组左侧 2px 红导轨 + 极淡红渐变。
-              // 导轨**不参与 pill wrap** ⇒ 与 pill 行天然对齐（浮动 chip 是所有对齐问题的根源，已删除）；
-              // 计数通过 title / aria-label 暴露（信息不丢、不占位）。
-              borderLeft: '2px solid color-mix(in srgb, var(--destructive) 62%, transparent)',
-              paddingLeft: '8px',
-              borderRadius: '6px',
-              backgroundImage:
-                'linear-gradient(90deg, color-mix(in srgb, var(--destructive) 7%, transparent), transparent 45%)',
-            }
-          : undefined
-      }
     >
       {genuiElements}
-      <div className="flex min-w-0 flex-wrap items-start gap-1.5">
+      <div
+        data-testid="tool-timeline-rail"
+        data-rail-single={otherTools.length === 1 ? 'true' : undefined}
+        className="v4-timeline-rail flex min-w-0 flex-wrap items-start gap-1.5 rounded-md"
+        style={
+          failedCount > 0
+            ? ({
+                '--v4-rail-color': 'color-mix(in srgb, var(--destructive) 52%, transparent)',
+                backgroundImage:
+                  'linear-gradient(90deg, color-mix(in srgb, var(--destructive) 6%, transparent), transparent 48%)',
+              } as React.CSSProperties)
+            : hasRunning
+              ? ({
+                  '--v4-rail-color': 'color-mix(in srgb, var(--accent) 42%, transparent)',
+                } as React.CSSProperties)
+              : undefined
+        }
+      >
+        <span
+          aria-hidden
+          data-testid="tool-timeline-node"
+          data-node-status={groupNodeStatus}
+          className="v4-timeline-node"
+        />
         <div data-testid="tool-pill-row" className={ROW_ROW_CLASS}>{pillsRow}</div>
       </div>
     </div>

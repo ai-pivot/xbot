@@ -1251,6 +1251,9 @@ const en: Translations = {
     openSettings: 'Settings',
     updateReminder: 'Update available: {{current}} → {{latest}}',
     dismissUpdateReminder: 'Dismiss update reminder',
+    dynamicIslandBgTasks: '{{count}} background tasks running',
+    dynamicIslandActive: 'Agent running',
+    dynamicIslandTitle: 'Open background tasks panel',
   },
   plugins: {
     view: {

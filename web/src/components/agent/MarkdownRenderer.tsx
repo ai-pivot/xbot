@@ -33,6 +33,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import type { PluggableList } from "unified";
+import i18n from "@/i18n";
 import { Check, Copy } from "lucide-react";
 
 import { highlightSync, normalizeLanguage, ensureHljsLoaded, useHljsReady } from './highlight'
@@ -80,7 +81,7 @@ function useDebouncedValue<T>(value: T, delay: number, enabled: boolean): T {
  * Clipboard API with a transient "copied" state. Self-contained so the memoized
  * parent never re-renders on click.
  */
-function CopyButton({ getText }: { getText: () => string }) {
+function CopyButton({ getText, lang }: { getText: () => string; lang?: string }) {
   const [copied, setCopied] = useState(false);
   const isTouch = useIsTouch();
   // "已复制"复位定时器必须由组件自己持有、卸载时清掉（与 UserMessage 同一模式）。
@@ -120,21 +121,35 @@ function CopyButton({ getText }: { getText: () => string }) {
     }
   }, [getText]);
 
+  const copyLabel = copied
+    ? (i18n.t("common.copied", { defaultValue: "Copied" }) as string)
+    : (i18n.t("agent.tool.copy", { defaultValue: "Copy" }) as string);
+
   return (
     <button
       type="button"
+      data-testid="code-copy-pill"
       aria-label="Copy code"
       title={copied ? "Copied" : "Copy code"}
       onClick={onClick}
       className={cn(
-        "absolute right-2 top-1.5 z-10 flex size-6 items-center justify-center rounded-md border border-transparent transition-all hover:border-border hover:bg-bg-tertiary/80 hover:text-text-primary active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-        copied ? "opacity-100 text-success" : isTouch ? "opacity-70" : "opacity-0 group-hover/code:opacity-100",
+        "absolute right-2.5 top-2 z-10 inline-flex h-6 cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[10.5px] font-medium backdrop-blur-md transition-all duration-150 active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+        copied
+          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 opacity-100 dark:text-emerald-400"
+          : cn(
+              "border-border-subtle/90 bg-bg-elevated/85 text-text-secondary shadow-[var(--shadow-sm)] hover:border-border-strong hover:bg-bg-elevated hover:text-text-primary",
+              lang || isTouch ? "opacity-85 group-hover/code:opacity-100" : "opacity-0 group-hover/code:opacity-100",
+            ),
       )}
-      style={{
-        color: copied ? "var(--success)" : "var(--md-code-lang-text)",
-      }}
     >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      {lang && (
+        <>
+          <span className="font-mono text-[10px] opacity-80">{lang}</span>
+          <span aria-hidden className="opacity-35">·</span>
+        </>
+      )}
+      {copied ? <Check className="size-3 shrink-0" strokeWidth={2.4} /> : <Copy className="size-3 shrink-0" />}
+      <span>{copyLabel}</span>
     </button>
   );
 }
@@ -265,18 +280,10 @@ const CodeBlock = memo(function CodeBlock({
 
   return (
     <div className="md-code-block group/code relative my-2.5 overflow-hidden rounded-xl">
-      {lang && (
-        <span
-          className="absolute left-3 top-[7px] z-10 select-none rounded-md bg-bg-tertiary/70 px-1.5 py-0.5 font-mono text-[10.5px] font-medium uppercase tracking-wider"
-          style={{ color: "var(--md-code-lang-text)" }}
-        >
-          {lang}
-        </span>
-      )}
-      <CopyButton getText={() => text} />
+      <CopyButton getText={() => text} lang={lang} />
       <pre
         className={cn(
-          "px-3.5 pb-3.5 pt-11 text-[13px] leading-[1.65]",
+          "px-3.5 pb-3.5 pt-9 text-[13px] leading-[1.65]",
           wordWrap
             ? "whitespace-pre-wrap break-words"
             : "overflow-x-auto whitespace-pre",

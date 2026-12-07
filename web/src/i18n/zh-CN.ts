@@ -1245,6 +1245,9 @@ const zhCN = {
     openSettings: '设置',
     updateReminder: '可更新：{{current}} → {{latest}}',
     dismissUpdateReminder: '关闭更新提醒',
+    dynamicIslandBgTasks: '{{count}} 个后台任务运行中',
+    dynamicIslandActive: '任务运行中',
+    dynamicIslandTitle: '展开后台任务面板',
   },
   plugins: {
     view: {

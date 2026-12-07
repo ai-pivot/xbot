@@ -1249,6 +1249,9 @@ const ja: Translations = {
     openSettings: '設定',
     updateReminder: '更新可能：{{current}} → {{latest}}',
     dismissUpdateReminder: '更新通知を閉じる',
+    dynamicIslandBgTasks: '{{count}} 件のバックグラウンドタスク実行中',
+    dynamicIslandActive: 'エージェント実行中',
+    dynamicIslandTitle: 'バックグラウンドタスクパネルを開く',
   },
   plugins: {
     view: {

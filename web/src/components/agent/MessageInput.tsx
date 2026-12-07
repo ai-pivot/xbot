@@ -781,8 +781,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       className={cn(
         'w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
         spotlight
-          ? 'mx-auto max-w-2xl bg-transparent px-4 py-1 sm:px-6'
-          : 'mx-auto max-w-[828px] bg-transparent px-4 pb-4 pt-1 sm:px-6',
+          ? 'mx-auto max-w-2xl bg-transparent px-3 py-1 sm:px-6'
+          : 'mx-auto max-w-[828px] bg-transparent px-3 pb-3.5 pt-1.5 sm:px-6 sm:pb-4',
       )}
     >
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
@@ -835,12 +835,12 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* Floating Composer card — Antigravity levitating graphite deck with specular filament */}
+      {/* V4 Precision Floating Command Dock — rounded 16px glass deck with 1px hairline & specular rim */}
       <div
         data-testid="floating-composer-card"
         data-goal-aura={goalAuraActive ? 'true' : undefined}
         className={cn(
-          'relative rounded-[20px] border bg-bg-elevated/94 px-3.5 py-2 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
+          'relative rounded-[16px] border bg-bg-elevated/92 px-3.5 py-2.5 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
           goalAuraActive
             ? 'border-amber-400/70 shadow-[var(--shadow-composer),0_0_32px_-6px_var(--goal-aura),0_0_0_2px_rgba(245,158,11,0.2)]'
             : interruptMode
@@ -954,8 +954,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           <SelectionToolbar editor={editor} hidden={completion.visible} linkEditSignal={linkEditSignal} />
         </div>
 
-        {/* Bottom row: attach button (left) + goal toggle + send/cancel button (right) */}
-        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-transparent pt-1">
+        {/* Bottom row: attach button (left) + goal toggle + model/context/send compact action bar */}
+        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle/70 pt-1.5">
           <div className="flex items-center gap-1">
             <input
               ref={fileRef}

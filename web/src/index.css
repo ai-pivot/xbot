@@ -168,9 +168,9 @@
    * 的 src 值经 CSS 级联自动重算，glass 不需要 JS 重新读色（原实现读
    * getComputedStyle 时机早于 ThemeProvider 的 class 更新（子组件 effect 先
    * 于父组件），读到旧主题色 → 切主题后色调反转）。 */
-  --bg-primary-src: #faf9f6;
-  --bg-secondary-src: #f3f2ee;
-  --bg-tertiary-src: #eceae4;
+  --bg-primary-src: #f9f7f3;
+  --bg-secondary-src: #f2f0ea;
+  --bg-tertiary-src: #ebe8e0;
   --bg-primary: var(--bg-primary-src);
   --bg-secondary: var(--bg-secondary-src);
   --bg-tertiary: var(--bg-tertiary-src);
@@ -217,16 +217,17 @@
   --editor-bg: #f6f5f0;
   --editor-gutter: #efede7;
 
-  /* V3 Warm Editorial Paper surface tokens */
-  --canvas-outer: #f3f2ee;
-  --studio-island: #faf9f6;
+  /* V4 Warm Editorial Paper surface tokens */
+  --canvas-outer: #f2f0ea;
+  --studio-island: #f9f7f3;
   --goal-aura: rgba(217, 119, 6, 0.24);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 
   /* Semantic elevation, glass surface & focus ring tokens (light) */
   --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05), 0 0 0 1px rgba(28, 25, 23, 0.03);
   --shadow-md: 0 6px 16px -4px rgba(28, 25, 23, 0.07), 0 2px 6px -2px rgba(28, 25, 23, 0.03);
   --shadow-elevated: 0 16px 40px -12px rgba(28, 25, 23, 0.12), 0 4px 12px -4px rgba(28, 25, 23, 0.05);
-  --shadow-composer: 0 8px 28px -6px rgba(28, 25, 23, 0.08), 0 2px 6px rgba(28, 25, 23, 0.03);
+  --shadow-composer: 0 10px 30px -8px rgba(28, 25, 23, 0.09), 0 2px 8px -2px rgba(28, 25, 23, 0.04), var(--specular-rim);
   --surface-glass: color-mix(in srgb, var(--bg-primary) 92%, transparent);
   --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 
@@ -315,17 +316,18 @@
 
   /* dark 主题只覆盖 src 原色（glass 的 color-mix 引用 var(--bg-*-src) 经 CSS
    * 级联自动重算——主题切换零 JS 参与，无竞态）。 */
+  /* V4 Obsidian Specular Dark palette */
   --bg-primary-src: #090a0f;
-  --bg-secondary-src: #0d0f16;
-  --bg-tertiary-src: #151924;
-  --bg-elevated: #11141e;
+  --bg-secondary-src: #11131c;
+  --bg-tertiary-src: #161925;
+  --bg-elevated: #161925;
   --bg-hover: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
-  --border: rgba(255, 255, 255, 0.075);
-  --border-subtle: rgba(255, 255, 255, 0.048);
-  --text-primary: #f1f3f9;
-  --text-secondary: #9aa3b8;
-  --text-muted: #626b82;
-  --foreground-3: #424a5e;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --foreground-3: #475569;
 
   --status-running: #5b8def;
   --status-waiting: #eab308;
@@ -355,18 +357,19 @@
   --editor-bg: #0b0d13;
   --editor-gutter: #0b0d13;
 
-  /* Zero-G Canvas-in-Frame studio tokens (Obsidian Graphite) */
+  /* V4 Obsidian Specular Dark studio tokens */
   --canvas-outer: #07080c;
-  --studio-island: #0c0e15;
+  --studio-island: #090a0f;
   --goal-aura: rgba(245, 158, 11, 0.34);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-  /* Semantic elevation, glass surface & focus ring tokens (dark) */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --shadow-md: 0 8px 22px -4px rgba(0, 0, 0, 0.52), 0 2px 6px -2px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --shadow-elevated: 0 24px 60px -12px rgba(0, 0, 0, 0.78), 0 6px 18px -4px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.065);
-  --shadow-composer: 0 14px 36px -8px rgba(0, 0, 0, 0.65), 0 2px 12px -2px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --surface-glass: color-mix(in srgb, var(--bg-secondary) 82%, transparent);
-  --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  /* Semantic elevation, glass surface & focus ring tokens (dark — 1px top specular rim) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), var(--specular-rim);
+  --shadow-md: 0 8px 22px -4px rgba(0, 0, 0, 0.56), 0 2px 6px -2px rgba(0, 0, 0, 0.36), var(--specular-rim);
+  --shadow-elevated: 0 24px 60px -12px rgba(0, 0, 0, 0.8), 0 6px 18px -4px rgba(0, 0, 0, 0.48), var(--specular-rim);
+  --shadow-composer: 0 16px 40px -8px rgba(0, 0, 0, 0.7), 0 4px 14px -2px rgba(0, 0, 0, 0.42), var(--specular-rim);
+  --surface-glass: color-mix(in srgb, var(--bg-secondary) 84%, transparent);
+  --ring-accent-soft: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
 
   /* Dark-theme diff tints: slightly higher alpha so they stay visible on the
    * dark editor surface (VSCode uses ~rgba(155,185,85,.2)/rgba(255,0,0,.2)). */
@@ -1676,21 +1679,111 @@
   animation: composerStopPulse 1.8s ease-in-out infinite;
 }
 
-/* ── Refined Markdown Code Block chrome (zero text-node changes) ─────────── */
+/* ── V4 Precision Markdown Code Block chrome (floating copy pill, no heavy top bar) ── */
 .md-code-block {
   border: 1px solid var(--md-code-border);
   background-color: var(--md-code-bg);
   box-shadow: var(--shadow-sm);
 }
 
-.md-code-block::before {
+.dark .md-code-block {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.dark .tool-pill {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* ── V4 Precision 1px Timeline Rail (FoldedToolGroup & expanded list) ────── */
+@keyframes v4TimelinePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+.v4-timeline-rail {
+  position: relative;
+  padding-left: 14px;
+}
+
+.v4-timeline-rail::before {
   content: '';
   position: absolute;
-  inset: 0 0 auto 0;
-  height: 34px;
+  left: 3.5px;
+  top: 14px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--v4-rail-color, var(--border-strong));
   pointer-events: none;
-  background: color-mix(in srgb, var(--bg-tertiary) 42%, transparent);
-  border-bottom: 1px solid var(--border-subtle);
+}
+
+.v4-timeline-rail[data-rail-single="true"]::before {
+  bottom: 14px;
+}
+
+.v4-timeline-node {
+  position: absolute;
+  left: 0;
+  top: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--bg-primary);
+  pointer-events: none;
+}
+
+.v4-timeline-node[data-node-status="running"] {
+  background: var(--accent);
+  animation: v4TimelinePulse 1.5s ease-in-out infinite;
+}
+
+.v4-timeline-node[data-node-status="done"] {
+  background: var(--success);
+}
+
+.v4-timeline-node[data-node-status="error"] {
+  background: var(--destructive);
+}
+
+/* ── V4 Precision Top Dynamic Island ─────────────────────────────────────── */
+@keyframes v4IslandBreath {
+  0%, 100% {
+    opacity: 0.7;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0);
+  }
+}
+
+.v4-dynamic-island {
+  background: rgba(17, 19, 28, 0.94);
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow:
+    0 8px 24px -6px rgba(9, 10, 15, 0.36),
+    0 2px 6px -1px rgba(9, 10, 15, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.dark .v4-dynamic-island {
+  background: rgba(22, 25, 37, 0.94);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 10px 28px -6px rgba(0, 0, 0, 0.65),
+    0 2px 8px -2px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.v4-island-dot {
+  background: #3b82f6;
+  animation: v4IslandBreath 1.8s ease-in-out infinite;
 }
 
 /* ── Kinetic Top Horizon Scanning Beam (upward pagination telemetry) ─────── */
@@ -1767,6 +1860,8 @@
   .xbot-line-spotlight,
   .tool-pill[data-tool-status="running"]::after,
   .tool-pill[data-tool-status="done"] .tool-pill-check,
+  .v4-timeline-node[data-node-status="running"],
+  .v4-island-dot,
   .antigravity-orbit-cw,
   .antigravity-orbit-ccw,
   .antigravity-levitate {
