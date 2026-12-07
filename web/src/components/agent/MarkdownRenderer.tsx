@@ -68,12 +68,21 @@ interface MarkdownRendererProps {
  */
 function useDebouncedValue<T>(value: T, delay: number, enabled: boolean): T {
   const [debounced, setDebounced] = useState(value);
+  const prevEnabledRef = useRef(enabled);
   useEffect(() => {
-    if (!enabled) return; // bypass: use raw value
+    if (!enabled) {
+      setDebounced(value);
+      return;
+    }
     const timer = setTimeout(() => setDebounced(value), delay);
     return () => clearTimeout(timer);
   }, [value, delay, enabled]);
-  return enabled ? debounced : value;
+  // If transitioning from disabled (streaming) → enabled (finished), never flash
+  // a stale pre-stream debounced value for `delay` ms.
+  const justEnabled = enabled && !prevEnabledRef.current;
+  prevEnabledRef.current = enabled;
+  if (!enabled || justEnabled) return value;
+  return debounced;
 }
 
 /**
@@ -597,9 +606,22 @@ function isInsideFadeSpan(node: Node): boolean {
   return Boolean(parent && parent.getAttribute("data-tw-fade") === "1");
 }
 
+const NON_FADE_DIRECT_PARENTS = new Set([
+  "UL",
+  "OL",
+  "TABLE",
+  "THEAD",
+  "TBODY",
+  "TFOOT",
+  "TR",
+  "BLOCKQUOTE",
+]);
+
 function canFadeTextNode(text: Text): boolean {
   const parent = text.parentElement;
   if (!parent) return false;
+  if (parent.classList.contains("markdown-body")) return false;
+  if (NON_FADE_DIRECT_PARENTS.has(parent.tagName)) return false;
   if (parent.closest("code, pre, svg, .katex, script, style, textarea")) return false;
   return true;
 }
@@ -640,6 +662,10 @@ function appendFadeChunk(
   initialDelayMs = 0,
 ): void {
   if (!delta) return;
+  if (delta.trim().length === 0) {
+    text.appendData(delta);
+    return;
+  }
   const parent = text.parentNode;
   if (!parent) {
     text.appendData(delta);

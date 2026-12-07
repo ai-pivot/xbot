@@ -690,4 +690,23 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
     rerender(<MarkdownRenderer content={content} streaming={false} visibleChars={undefined} />)
     expect(container.querySelectorAll('[data-tw-hidden="1"]').length).toBe(0)
   })
+
+  it('never wraps structural whitespace under .markdown-body in fade spans and never flashes stale content when streaming ends', () => {
+    const initial = '首段'
+    const full = '首先我们需要排查。\n\n1. 第一项\n2. 第二项\n\n结尾段落。'
+    const { container, rerender } = render(
+      <MarkdownRenderer content={initial} streaming visibleChars={2} />,
+    )
+    rerender(<MarkdownRenderer content={full} streaming visibleChars={16} />)
+    // Direct children of .markdown-body must NEVER be transient v4-tw-reveal spans
+    const mdBody = container.querySelector('.markdown-body')!
+    const directFadeSpans = Array.from(mdBody.children).filter(
+      (el) => el.getAttribute('data-tw-fade') === '1',
+    )
+    expect(directFadeSpans.length).toBe(0)
+
+    // When streaming flips true → false, content must NEVER flash back to `initial`
+    rerender(<MarkdownRenderer content={full} streaming={false} visibleChars={undefined} />)
+    expect(container.textContent).toContain('结尾段落')
+  })
 })
