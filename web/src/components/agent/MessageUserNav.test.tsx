@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
-import { buildSmartRailNodes, MessageUserNav, type ScrubberTurn } from './MessageUserNav'
+import { buildSmartRailNodes, MessageUserNav, RAIL_PAGE_SIZE, type ScrubberTurn } from './MessageUserNav'
 import * as api from './api'
 import type { ChatMessage } from '@/types/agent'
 
@@ -18,8 +18,8 @@ function makeTurn(seq: number, dateKey: string, turnID = seq, rowIndex = seq - 1
   }
 }
 
-describe('buildSmartRailNodes (smart date folding)', () => {
-  it('folds earlier dates with >=2 turns into date clusters while keeping latest day expanded', () => {
+describe('buildSmartRailNodes (smart date folding + inline collapse cap)', () => {
+  it('folds earlier dates with >=2 turns into date clusters and inserts a collapse cap when expanded', () => {
     const turns: ScrubberTurn[] = [
       ...Array.from({ length: 10 }, (_, i) => makeTurn(i + 1, '2026-12-05')),
       ...Array.from({ length: 5 }, (_, i) => makeTurn(i + 11, '2026-12-06')),
@@ -33,13 +33,14 @@ describe('buildSmartRailNodes (smart date folding)', () => {
     expect(nodes[1].kind).toBe('date-cluster')
     expect(nodes.slice(2).every((n) => n.kind === 'turn')).toBe(true)
 
-    // Expanding 2026-12-06 expands its 5 dots inline
+    // Expanding 2026-12-06 inserts 1 date-collapse cap + its 5 dots = 12 nodes total
     const expanded = buildSmartRailNodes(turns, new Set(['2026-12-06']))
-    expect(expanded).toHaveLength(11)
+    expect(expanded).toHaveLength(12)
+    expect(expanded[1]).toMatchObject({ kind: 'date-collapse', dateKey: '2026-12-06', count: 5 })
   })
 })
 
-describe('MessageUserNav Antigravity dot-rail & unloaded history jump', () => {
+describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unloaded jump', () => {
   it('fetches full-session outline, shows hover preview card, and jumps to unloaded turnID', async () => {
     vi.spyOn(api, 'fetchHistoryOutline').mockResolvedValue({
       total: 4,
@@ -76,16 +77,93 @@ describe('MessageUserNav Antigravity dot-rail & unloaded history jump', () => {
     const unloadedDot = document.querySelector<HTMLElement>('[data-dot-rail-turn="1"]')!
     expect(unloadedDot).toBeInTheDocument()
 
-    // Hovering dot reveals Antigravity preview card
     fireEvent.mouseEnter(unloadedDot)
     const preview = screen.getByTestId('dot-rail-preview')
     expect(preview).toHaveTextContent('Old unloaded turn')
     expect(preview).toHaveTextContent('Old reply')
     expect(preview).toHaveTextContent('1 / 4')
 
-    // Clicking unloaded dot calls onJumpToTurn(10)
     fireEvent.click(unloadedDot)
     expect(onJumpToTurn).toHaveBeenCalledWith(10)
     expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('clears hover preview immediately on expand and lets user collapse the date back', () => {
+    const rows: ChatMessage[] = []
+    const userIndexes: number[] = []
+    // 10 turns on 2026-12-06 + 10 turns on 2026-12-07 = 20 turns (> 16 fold threshold)
+    for (let i = 0; i < 20; i++) {
+      const date = i < 10 ? '2026-12-06' : '2026-12-07'
+      userIndexes.push(rows.length)
+      rows.push({
+        id: `u-${i}`,
+        role: 'user',
+        content: `Msg ${i + 1}`,
+        iterations: [],
+        timestamp: `${date}T10:00:00.000Z`,
+        isPartial: false,
+        turnID: i + 1,
+      })
+    }
+
+    render(
+      <MessageUserNav
+        rows={rows}
+        userRowIndexes={userIndexes}
+        visibleStart={0}
+        onNavigate={vi.fn()}
+      />,
+    )
+
+    const cluster = screen.getByTestId('dot-rail-cluster-2026-12-06')
+    fireEvent.mouseEnter(cluster)
+    expect(screen.getByTestId('dot-rail-preview')).toBeInTheDocument()
+
+    // Click expand inside preview card -> hover preview closes immediately & collapse cap appears
+    fireEvent.click(screen.getByTestId('dot-rail-expand-date'))
+    expect(screen.queryByTestId('dot-rail-preview')).toBeNull()
+    const collapseBtn = screen.getByTestId('dot-rail-collapse-2026-12-06')
+    expect(collapseBtn).toBeInTheDocument()
+
+    // Clicking collapse cap folds 2026-12-06 back into a single cluster
+    fireEvent.click(collapseBtn)
+    expect(screen.getByTestId('dot-rail-cluster-2026-12-06')).toBeInTheDocument()
+    expect(screen.queryByTestId('dot-rail-collapse-2026-12-06')).toBeNull()
+  })
+
+  it('paginates rail nodes when total nodes exceed RAIL_PAGE_SIZE and supports prev/next buttons', () => {
+    const total = RAIL_PAGE_SIZE + 8 // all on same day -> 26 individual dots -> 2 pages
+    const rows: ChatMessage[] = []
+    const userIndexes: number[] = []
+    for (let i = 0; i < total; i++) {
+      userIndexes.push(rows.length)
+      rows.push({
+        id: `u-${i}`,
+        role: 'user',
+        content: `Same day ${i + 1}`,
+        iterations: [],
+        timestamp: '2026-12-07T10:00:00.000Z',
+        isPartial: false,
+        turnID: i + 1,
+      })
+    }
+
+    render(
+      <MessageUserNav
+        rows={rows}
+        userRowIndexes={userIndexes}
+        visibleStart={total - 1}
+        onNavigate={vi.fn()}
+      />,
+    )
+
+    // Starts on latest page (2/2)
+    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('2/2')
+    expect(document.querySelectorAll('[data-dot-rail-turn]').length).toBe(8)
+
+    // Click prev page -> page 1/2 with RAIL_PAGE_SIZE dots
+    fireEvent.click(screen.getByTestId('dot-rail-prev-page'))
+    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('1/2')
+    expect(document.querySelectorAll('[data-dot-rail-turn]').length).toBe(RAIL_PAGE_SIZE)
   })
 })

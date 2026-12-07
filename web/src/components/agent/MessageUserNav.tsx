@@ -1,20 +1,19 @@
 /**
- * MessageUserNav — Antigravity-style vertical dot-rail turn scrubber with
- * smart date folding and full-history jump (loaded + unloaded turns).
+ * MessageUserNav — Antigravity-style paginated vertical dot-rail turn scrubber
+ * with smart date folding, inline collapse, and full-history jump.
  *
- * - Desktop (`sm+`): sleek right-edge vertical dot rail. Recent / today's turns
- *   render as individual dots; earlier dates with multiple turns intelligently
- *   fold into compact date-cluster pills (hover to preview & pick any turn, or
- *   click to expand that day inline).
- * - Hovering any dot floats an editorial preview card (bold user prompt, muted
- *   assistant preview, "seq / total", and formatted timestamp).
+ * - Desktop (`sm+`): sleek right-edge vertical dot rail with clean page controls
+ *   (▲ / page / ▼ + wheel paging) when nodes exceed PAGE_SIZE.
+ * - Smart date folding: latest day renders as individual dots; earlier dates
+ *   with >= 2 turns fold into compact date-cluster pills. Expanding a date adds
+ *   a subtle inline collapse cap + a "收起当日" button inside the preview card,
+ *   and immediately clears the stale hover card so layout never glitches.
+ * - Hovering any dot floats an editorial preview card clamped within the rail.
  * - Clicking a loaded turn scrolls immediately; clicking an unloaded turn from
  *   the server outline triggers progressive older-page loading & jumps right to it.
- * - Compact outline button (`data-testid="message-user-nav"`) remains available
- *   for touch/mobile and quick keyboard/test access.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Calendar, ChevronRight, ListTree } from 'lucide-react'
+import { Calendar, ChevronDown, ChevronRight, ChevronUp, ListTree, Minimize2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fetchHistoryOutline, type HistoryTurnOutline } from './api'
 import type { ChatMessage } from '@/types/agent'
@@ -25,6 +24,8 @@ const PREVIEW_HIDE_DELAY = 220
 const ACTIVE_ANCHOR_ROWS = 2
 /** 超过此轮数时，将更早日期（非最近一天）的多轮对话智能折叠成日期胶囊。 */
 const SMART_FOLD_TURN_THRESHOLD = 16
+/** 侧边圆点轨每页最多显示的节点数，超出自动翻页（默认停在最新页）。 */
+export const RAIL_PAGE_SIZE = 18
 
 export interface ScrubberTurn {
   /** 1-based global turn sequence number. */
@@ -41,8 +42,9 @@ export interface ScrubberTurn {
 }
 
 export type RailNode =
-  | { kind: 'turn'; turn: ScrubberTurn }
+  | { kind: 'turn'; turn: ScrubberTurn; expandedDateKey?: string }
   | { kind: 'date-cluster'; dateKey: string; label: string; turns: ScrubberTurn[] }
+  | { kind: 'date-collapse'; dateKey: string; label: string; count: number }
 
 function toLocalDateKey(iso: string): string {
   if (!iso) return ''
@@ -81,7 +83,7 @@ function formatTurnTimestamp(iso: string): string {
 
 /** Build smart-folded rail nodes: latest day stays expanded as individual dots;
  *  earlier dates with >= 2 turns fold into compact date-cluster pills unless
- *  explicitly expanded by the user. */
+ *  explicitly expanded by the user (in which case a collapse cap is inserted). */
 export function buildSmartRailNodes(
   turns: readonly ScrubberTurn[],
   expandedDates: ReadonlySet<string>,
@@ -98,18 +100,24 @@ export function buildSmartRailNodes(
     let j = i + 1
     while (j < turns.length && turns[j].dateKey === dk) j++
     const group = turns.slice(i, j)
-    const shouldFold =
-      dk !== '' &&
-      dk !== latestDateKey &&
-      group.length >= 2 &&
-      !expandedDates.has(dk)
-    if (shouldFold) {
+    const isFoldablePastDate = dk !== '' && dk !== latestDateKey && group.length >= 2
+    if (isFoldablePastDate && !expandedDates.has(dk)) {
       nodes.push({
         kind: 'date-cluster',
         dateKey: dk,
         label: formatDateHeading(dk),
         turns: group,
       })
+    } else if (isFoldablePastDate && expandedDates.has(dk)) {
+      nodes.push({
+        kind: 'date-collapse',
+        dateKey: dk,
+        label: formatDateHeading(dk),
+        count: group.length,
+      })
+      for (const turn of group) {
+        nodes.push({ kind: 'turn', turn, expandedDateKey: dk })
+      }
     } else {
       for (const turn of group) nodes.push({ kind: 'turn', turn })
     }
@@ -158,7 +166,7 @@ interface Props {
 }
 
 type HoveredTarget =
-  | { kind: 'turn'; turn: ScrubberTurn; anchorY: number }
+  | { kind: 'turn'; turn: ScrubberTurn; expandedDateKey?: string; anchorY: number }
   | { kind: 'cluster'; dateKey: string; label: string; turns: ScrubberTurn[]; anchorY: number }
 
 export const MessageUserNav = memo(function MessageUserNav({
@@ -178,6 +186,8 @@ export const MessageUserNav = memo(function MessageUserNav({
   const [open, setOpen] = useState(false)
   const [hoveredTarget, setHoveredTarget] = useState<HoveredTarget | null>(null)
   const [expandedDates, setExpandedDates] = useState<Set<string>>(() => new Set())
+  /** Manual page override (0-based, null = follow latest / active page). */
+  const [manualPage, setManualPage] = useState<number | null>(null)
   const [remoteOutline, setRemoteOutline] = useState<{
     sessionKey: string
     turns: HistoryTurnOutline[]
@@ -186,14 +196,23 @@ export const MessageUserNav = memo(function MessageUserNav({
 
   const sessionKey = session?.channel && session?.chatID ? `${session.channel}:${session.chatID}` : ''
 
-  // Fetch lightweight full-session turn outline whenever session changes or
-  // user turn count grows (e.g. after sending a new message).
+  // Reset pagination & expanded dates when switching sessions.
+  const prevSessionKeyRef = useRef(sessionKey)
+  useEffect(() => {
+    if (prevSessionKeyRef.current !== sessionKey) {
+      prevSessionKeyRef.current = sessionKey
+      setManualPage(null)
+      setExpandedDates(new Set())
+      setHoveredTarget(null)
+    }
+  }, [sessionKey])
+
   const loadedUserCount = userRowIndexes.length
   useEffect(() => {
     if (!session?.channel || !session?.chatID) return
     let cancelled = false
     const key = `${session.channel}:${session.chatID}`
-    void fetchHistoryOutline(session, 200)
+    void fetchHistoryOutline(session, 300)
       .then((res) => {
         if (cancelled) return
         setRemoteOutline({ sessionKey: key, turns: res.turns, total: res.total })
@@ -206,14 +225,11 @@ export const MessageUserNav = memo(function MessageUserNav({
     }
   }, [session, loadedUserCount])
 
-  // Loaded turns (always up-to-date for live & in-memory messages).
   const loadedTurns = useMemo(
     () => extractLoadedTurns(rows, userRowIndexes),
     [rows, userRowIndexes],
   )
 
-  // Merge remote full-session outline with loaded turns so unloaded history is
-  // visible & clickable while loaded turns keep exact `rowIndex` + live previews.
   const allTurns = useMemo<ScrubberTurn[]>(() => {
     if (!remoteOutline || remoteOutline.sessionKey !== sessionKey || remoteOutline.turns.length === 0) {
       return loadedTurns
@@ -237,7 +253,6 @@ export const MessageUserNav = memo(function MessageUserNav({
         dateKey: toLocalDateKey(ts),
       }
     })
-    // Append any brand-new optimistic/live loaded turns not yet reflected in remoteOutline.
     let maxSeq = merged.length > 0 ? merged[merged.length - 1].seq : 0
     for (const lt of loadedTurns) {
       if (lt.turnID > 0 && seenTurnIDs.has(lt.turnID)) continue
@@ -255,7 +270,6 @@ export const MessageUserNav = memo(function MessageUserNav({
     return allTurns.length
   }, [remoteOutline, sessionKey, allTurns.length])
 
-  // Active turn seq: latest loaded turn at or before visibleStart + tolerance.
   const activeSeq = useMemo(() => {
     let activeRowIdx = -1
     for (const idx of userRowIndexes) {
@@ -271,6 +285,31 @@ export const MessageUserNav = memo(function MessageUserNav({
     () => buildSmartRailNodes(allTurns, expandedDates),
     [allTurns, expandedDates],
   )
+
+  // Pagination: slice railNodes into pages of RAIL_PAGE_SIZE (latest page last).
+  const totalPages = Math.max(1, Math.ceil(railNodes.length / RAIL_PAGE_SIZE))
+  const activeNodePage = useMemo(() => {
+    if (activeSeq <= 0) return totalPages - 1
+    const idx = railNodes.findIndex((n) =>
+      n.kind === 'turn'
+        ? n.turn.seq === activeSeq
+        : n.kind === 'date-cluster'
+          ? n.turns.some((t) => t.seq === activeSeq)
+          : false,
+    )
+    if (idx < 0) return totalPages - 1
+    return Math.floor(idx / RAIL_PAGE_SIZE)
+  }, [railNodes, activeSeq, totalPages])
+
+  const currentPage = useMemo(() => {
+    const raw = manualPage ?? activeNodePage
+    return Math.max(0, Math.min(totalPages - 1, raw))
+  }, [manualPage, activeNodePage, totalPages])
+
+  const pagedNodes = useMemo(() => {
+    const start = currentPage * RAIL_PAGE_SIZE
+    return railNodes.slice(start, start + RAIL_PAGE_SIZE)
+  }, [railNodes, currentPage])
 
   const cancelHide = useCallback(() => {
     if (hideTimerRef.current) {
@@ -300,7 +339,6 @@ export const MessageUserNav = memo(function MessageUserNav({
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [open])
 
-  // Auto-scroll full outline panel to active item when opened.
   useEffect(() => {
     if (!open || activeSeq <= 0) return
     const panel = panelRef.current
@@ -323,20 +361,39 @@ export const MessageUserNav = memo(function MessageUserNav({
     [onNavigate, onJumpToTurn],
   )
 
+  // Always clear hoveredTarget immediately when expanding/collapsing a date so
+  // no stale floating preview card lingers at the old anchorY.
   const toggleDateExpanded = useCallback((dateKey: string) => {
+    cancelHide()
+    setHoveredTarget(null)
     setExpandedDates((prev) => {
       const next = new Set(prev)
       if (next.has(dateKey)) next.delete(dateKey)
       else next.add(dateKey)
       return next
     })
-  }, [])
+  }, [cancelHide])
+
+  const goPage = useCallback(
+    (delta: number) => {
+      cancelHide()
+      setHoveredTarget(null)
+      setManualPage((prev) => {
+        const base = prev ?? activeNodePage
+        return Math.max(0, Math.min(totalPages - 1, base + delta))
+      })
+    },
+    [cancelHide, activeNodePage, totalPages],
+  )
 
   const computeAnchorY = useCallback((el: HTMLElement): number => {
     const railRect = railRef.current?.getBoundingClientRect()
     const elRect = el.getBoundingClientRect()
     if (!railRect) return 0
-    return elRect.top - railRect.top + elRect.height / 2
+    const raw = elRect.top - railRect.top + elRect.height / 2
+    // Clamp inside rail bounds so preview cards never clip off top/bottom edges.
+    const pad = Math.min(56, railRect.height / 2)
+    return Math.max(pad, Math.min(railRect.height - pad, raw))
   }, [])
 
   if (allTurns.length < 2) return null
@@ -350,7 +407,10 @@ export const MessageUserNav = memo(function MessageUserNav({
           data-testid="message-user-nav"
           aria-label="用户消息导航"
           title="历史消息导航"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            setHoveredTarget(null)
+            setOpen((v) => !v)
+          }}
           className={cn(
             'flex size-7 cursor-pointer items-center justify-center rounded-lg border border-transparent text-text-muted transition-colors',
             open
@@ -418,15 +478,56 @@ export const MessageUserNav = memo(function MessageUserNav({
         )}
       </div>
 
-      {/* Antigravity-style vertical dot rail (desktop sm+) */}
+      {/* Antigravity-style paginated vertical dot rail (desktop sm+) */}
       <div
         ref={railRef}
         data-testid="turn-dot-rail"
-        className="pointer-events-auto relative my-auto mr-2.5 hidden max-h-[68vh] flex-col items-center justify-center py-2 sm:flex"
+        className="pointer-events-auto relative my-auto mr-2.5 hidden flex-col items-center justify-center gap-1 py-2 sm:flex"
         onMouseLeave={scheduleHide}
+        onWheel={(e) => {
+          if (totalPages <= 1) return
+          if (Math.abs(e.deltaY) < 4) return
+          e.preventDefault()
+          goPage(e.deltaY > 0 ? 1 : -1)
+        }}
       >
-        <div className="flex max-h-[64vh] flex-col items-center gap-1 overflow-y-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {railNodes.map((node) => {
+        {/* Previous (older) page button */}
+        {totalPages > 1 && (
+          <button
+            type="button"
+            data-testid="dot-rail-prev-page"
+            aria-label="上一页（更早轮次）"
+            title="上一页（更早轮次）"
+            disabled={currentPage <= 0}
+            onClick={() => goPage(-1)}
+            className="flex size-5 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:cursor-default disabled:opacity-25"
+          >
+            <ChevronUp className="size-3" />
+          </button>
+        )}
+
+        <div className="flex flex-col items-center gap-1 px-1 py-0.5">
+          {pagedNodes.map((node) => {
+            if (node.kind === 'date-collapse') {
+              return (
+                <button
+                  key={`collapse-${node.dateKey}`}
+                  type="button"
+                  data-testid={`dot-rail-collapse-${node.dateKey}`}
+                  aria-label={`收起 ${node.label} (${node.count} 轮)`}
+                  title={`点击收起 ${node.label} (${node.count} 轮)`}
+                  onMouseEnter={() => {
+                    cancelHide()
+                    setHoveredTarget(null)
+                  }}
+                  onClick={() => toggleDateExpanded(node.dateKey)}
+                  className="group flex h-4 w-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-text-muted transition-colors hover:bg-text-primary/[0.07] hover:text-text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  <Minimize2 className="size-2.5" />
+                </button>
+              )
+            }
+
             if (node.kind === 'date-cluster') {
               const containsActive = node.turns.some((t) => t.seq === activeSeq)
               const isHovered = hoveredTarget?.kind === 'cluster' && hoveredTarget.dateKey === node.dateKey
@@ -461,7 +562,7 @@ export const MessageUserNav = memo(function MessageUserNav({
               )
             }
 
-            const { turn } = node
+            const { turn, expandedDateKey } = node
             const isActive = activeSeq === turn.seq
             const isHovered = hoveredTarget?.kind === 'turn' && hoveredTarget.turn.seq === turn.seq
             const isUnloaded = turn.rowIndex < 0
@@ -477,6 +578,7 @@ export const MessageUserNav = memo(function MessageUserNav({
                   setHoveredTarget({
                     kind: 'turn',
                     turn,
+                    expandedDateKey,
                     anchorY: computeAnchorY(e.currentTarget),
                   })
                 }}
@@ -500,6 +602,29 @@ export const MessageUserNav = memo(function MessageUserNav({
           })}
         </div>
 
+        {/* Next (newer) page button + compact page indicator */}
+        {totalPages > 1 && (
+          <>
+            <button
+              type="button"
+              data-testid="dot-rail-next-page"
+              aria-label="下一页（更新轮次）"
+              title="下一页（更新轮次）"
+              disabled={currentPage >= totalPages - 1}
+              onClick={() => goPage(1)}
+              className="flex size-5 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:cursor-default disabled:opacity-25"
+            >
+              <ChevronDown className="size-3" />
+            </button>
+            <span
+              data-testid="dot-rail-page-indicator"
+              className="select-none font-mono text-[9px] tabular-nums text-text-muted/75"
+            >
+              {currentPage + 1}/{totalPages}
+            </span>
+          </>
+        )}
+
         {/* Floating Antigravity editorial preview card to the left of the rail */}
         {hoveredTarget && !open && (
           <div
@@ -510,22 +635,24 @@ export const MessageUserNav = memo(function MessageUserNav({
               top: `${Math.max(0, hoveredTarget.anchorY)}px`,
               transform: 'translateY(-50%)',
             }}
-            className="absolute right-7 z-30 w-[308px] rounded-xl border border-border-subtle bg-bg-elevated p-3.5 shadow-[var(--shadow-elevated)]"
+            className="absolute right-8 z-30 w-[308px] rounded-xl border border-border-subtle bg-bg-elevated p-3.5 shadow-[var(--shadow-elevated)]"
           >
             {hoveredTarget.kind === 'turn' ? (
-              <button
-                type="button"
-                onClick={() => handleSelectTurn(hoveredTarget.turn)}
-                className="block w-full cursor-pointer text-left"
-              >
-                <div className="line-clamp-2 text-[13px] font-semibold leading-snug text-text-primary">
-                  {hoveredTarget.turn.userText || '(empty)'}
-                </div>
-                {hoveredTarget.turn.assistantText && (
-                  <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-text-secondary">
-                    {hoveredTarget.turn.assistantText}
-                  </p>
-                )}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTurn(hoveredTarget.turn)}
+                  className="block w-full cursor-pointer text-left"
+                >
+                  <div className="line-clamp-2 text-[13px] font-semibold leading-snug text-text-primary">
+                    {hoveredTarget.turn.userText || '(empty)'}
+                  </div>
+                  {hoveredTarget.turn.assistantText && (
+                    <p className="mt-1.5 line-clamp-3 text-[12px] leading-relaxed text-text-secondary">
+                      {hoveredTarget.turn.assistantText}
+                    </p>
+                  )}
+                </button>
                 <div className="mt-2.5 flex items-center justify-between border-t border-border-subtle/70 pt-2 text-[11px] tabular-nums text-text-muted">
                   <span className="flex items-center gap-1.5">
                     <span>
@@ -536,10 +663,20 @@ export const MessageUserNav = memo(function MessageUserNav({
                         点击加载
                       </span>
                     )}
+                    {hoveredTarget.expandedDateKey && (
+                      <button
+                        type="button"
+                        data-testid="dot-rail-preview-collapse"
+                        onClick={() => toggleDateExpanded(hoveredTarget.expandedDateKey!)}
+                        className="cursor-pointer rounded bg-text-primary/[0.06] px-1.5 py-px text-[10px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.12] hover:text-text-primary"
+                      >
+                        收起当日
+                      </button>
+                    )}
                   </span>
                   <span>{formatTurnTimestamp(hoveredTarget.turn.timestamp)}</span>
                 </div>
-              </button>
+              </div>
             ) : (
               <div>
                 <div className="mb-2 flex items-center justify-between border-b border-border-subtle/70 pb-2">
@@ -550,6 +687,7 @@ export const MessageUserNav = memo(function MessageUserNav({
                   </div>
                   <button
                     type="button"
+                    data-testid="dot-rail-expand-date"
                     onClick={() => toggleDateExpanded(hoveredTarget.dateKey)}
                     className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
                   >
