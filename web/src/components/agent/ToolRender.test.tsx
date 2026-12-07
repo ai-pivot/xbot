@@ -190,6 +190,16 @@ describe('extractDiffSource', () => {
   it('treats non-fenced input as raw diff', () => {
     expect(extractDiffSource('@@ -1 +1 @@')).toBe('@@ -1 +1 @@')
   })
+  it('does NOT truncate markdown diffs that contain inner triple-backtick code fences', () => {
+    const body = '--- a/home/smith/docs/README.md\n+++ b/home/smith/docs/README.md\n@@ -63,2 +63,5 @@\n grep -a foo\n ```\n+new line 1\n+new line 2\n'
+    const hints = '```diff\n' + body + '```'
+    const extracted = extractDiffSource(hints)
+    expect(extracted).toBe(body)
+    const files = parseUnifiedDiff(extracted)
+    expect(files).toHaveLength(1)
+    expect(files[0].path).toBe('/home/smith/docs/README.md')
+    expect(files[0].adds).toBe(2)
+  })
 })
 
 describe('parseUnifiedDiff', () => {

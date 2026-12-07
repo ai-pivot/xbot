@@ -390,7 +390,7 @@ function ToolPopoverDetail({
           ANSI 渲染：Shell 等工具的 summary 取自命令输出首行，携带 SGR 颜色码
           （vitest/ls 等）——用 AnsiText 渲染成彩色，而非 raw 转义序列泄漏。 */}
       {tool.summary && tool.summary !== tool.detail ? <p className="text-[11.5px] leading-relaxed text-text-secondary"><AnsiText text={tool.summary} /></p> : null}
-      {tool.args ? (
+      {tool.args && tool.name !== 'ApplyPatch' ? (
         <div>
           <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
           <div className="max-h-[150px] overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/65">

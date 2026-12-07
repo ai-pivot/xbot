@@ -951,7 +951,7 @@ function ApplyPatchRender({ tool, summary }: { tool: WebToolProgress; summary: s
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
       {effectiveDiff ? (
-        <DiffView diff={effectiveDiff} />
+        <DiffView diff={effectiveDiff} knownPaths={paths} />
       ) : (
         <div className="flex flex-col gap-1">
           {paths.map((p) => (

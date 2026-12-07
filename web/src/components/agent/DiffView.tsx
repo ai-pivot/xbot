@@ -131,15 +131,38 @@ export function codexPatchToUnifiedDiff(patchText: string): string {
 
 /** Extract the diff source from a ToolHints markdown string.
  *  ToolHints format: "```diff\n<diff>\n```" (see engine_run_tools.go).
- *  Non-fenced input is treated as raw diff text. */
+ *  Uses the OUTERMOST closing fence (`lastIndexOf`) so diffs of Markdown files
+ *  containing inner triple-backtick code blocks are NEVER truncated! */
 export function extractDiffSource(hints: string): string {
-  const fence = /```diff\n([\s\S]*?)```/.exec(hints)
-  if (fence?.[1]) return fence[1]
+  const openIdx = hints.indexOf('```diff\n')
+  if (openIdx >= 0) {
+    const start = openIdx + '```diff\n'.length
+    const trimmedEnd = hints.trimEnd()
+    if (trimmedEnd.endsWith('```')) {
+      return trimmedEnd.slice(start, trimmedEnd.length - '```'.length)
+    }
+    return hints.slice(start)
+  }
   return hints
 }
 
+const UNIX_ROOT_PREFIX_RE = /^(?:home|Users|etc|opt|var|tmp|usr|root|srv|nvme|mnt|data)\//
+
+/** Restore leading `/` stripped by `computeUnifiedDiff` (`a/home/...` → `/home/...`). */
+function normalizeDiffPath(rawPath: string, knownPaths?: readonly string[]): string {
+  const p = rawPath.replace(/^b\//, '').trim()
+  if (!p || p.startsWith('/')) return p
+  if (knownPaths) {
+    for (const kp of knownPaths) {
+      if (kp === p || kp.replace(/^\/+/, '') === p) return kp
+    }
+  }
+  if (UNIX_ROOT_PREFIX_RE.test(p)) return `/${p}`
+  return p
+}
+
 /** Parse a unified diff into per-file groups. */
-export function parseUnifiedDiff(diff: string): DiffFile[] {
+export function parseUnifiedDiff(diff: string, knownPaths?: readonly string[]): DiffFile[] {
   const files: DiffFile[] = []
   let current: DiffFile | null = null
   let oldLine = 0
@@ -157,8 +180,8 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
 
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('+++ ')) {
-      // Start of a new file section — "+++ b/path" (b/ prefix from our diff labels).
-      const p = raw.slice(4).replace(/^b\//, '').trim()
+      // Start of a new file section — "+++ b/path" (restore leading / for abs paths).
+      const p = normalizeDiffPath(raw.slice(4), knownPaths)
       current = { path: p, lines: [], adds: 0, dels: 0 }
       files.push(current)
       continue
@@ -297,14 +320,16 @@ function DiffLineRow({
 interface DiffViewProps {
   /** Raw unified diff text (NOT the full markdown hints — use extractDiffSource). */
   diff: string
+  /** Optional original file paths (e.g. from ApplyPatch args) to restore absolute leading `/`. */
+  knownPaths?: readonly string[]
   /** Max rendered body height before scrolling. */
   maxHeight?: number
 }
 
-export const DiffView = memo(function DiffView({ diff, maxHeight = 320 }: DiffViewProps) {
+export const DiffView = memo(function DiffView({ diff, knownPaths, maxHeight = 320 }: DiffViewProps) {
   const { t } = useI18n()
   const workspace = useWorkspaceActions()
-  const files = useMemo(() => parseUnifiedDiff(diff), [diff])
+  const files = useMemo(() => parseUnifiedDiff(diff, knownPaths), [diff, knownPaths])
   if (files.length === 0) return null
   const totalAdds = files.reduce((s, f) => s + f.adds, 0)
   const totalDels = files.reduce((s, f) => s + f.dels, 0)
