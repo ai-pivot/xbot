@@ -23,6 +23,8 @@ const FilePanel = lazy(() =>
   import('@/workspace/panels/FilePanel').then(m => ({ default: m.FilePanel })))
 const DiffPanel = lazy(() =>
   import('@/workspace/panels/DiffPanel').then(m => ({ default: m.DiffPanel })))
+const ReviewPanel = lazy(() =>
+  import('@/workspace/panels/ReviewPanel').then(m => ({ default: m.ReviewPanel })))
 const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import type { SessionInfo as SessionInfoType } from '@/types/shared'
@@ -469,7 +471,28 @@ export function MobileAppShell() {
                       containerApi={{} as PanelProps['containerApi']}
                     />
                   </Suspense>
-                ) : workView.kind === 'background' ? (
+                ) : workView.kind === 'review' ? (
+                  <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+                    <ReviewPanel
+                      params={{
+                        tabId: 'mobile-review',
+                        type: 'review',
+                        title: workView.title,
+                        icon: 'file-diff',
+                        closable: true,
+                        active: true,
+                        reviewTurnLabel: workView.turnLabel,
+                        reviewFiles: workView.files,
+                        reviewTotalAdded: workView.totalAdded,
+                        reviewTotalRemoved: workView.totalRemoved,
+                        reviewFocusPath: workView.focusPath,
+                        revealNonce: workView.revealNonce,
+                      }}
+                      api={{} as PanelProps['api']}
+                      containerApi={{} as PanelProps['containerApi']}
+                    />
+                  </Suspense>
+               ) : workView.kind === 'background' ? (
                   <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
                     <BackgroundPanel
                       params={{

@@ -9,7 +9,7 @@ import type { StructuredMessage } from '@/structured/types'
 
 export type Theme = 'dark' | 'light'
 export type Locale = 'zh-CN' | 'en' | 'ja'
-export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel'
+export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel' | 'review'
 export type SessionStatus = 'running' | 'waiting_input' | 'pending' | 'idle' | 'unread' | 'error'
 export type SessionCategory = 'time' | 'status' | 'path'
 
@@ -81,6 +81,12 @@ export interface TabData {
   diffPath?: string
   /** diff 范围标注（如 "commit abc1234" / "工作区"）。 */
   diffScope?: string
+  /** Turn Review 面板数据（右侧并排审查本轮所有改动文件）。 */
+  reviewTurnLabel?: string
+  reviewFiles?: unknown[]
+  reviewTotalAdded?: number
+  reviewTotalRemoved?: number
+  reviewFocusPath?: string
 }
 
 export interface SessionInfo {

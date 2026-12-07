@@ -42,6 +42,16 @@ export interface OpenWorkspaceBgTaskOptions {
   split?: boolean
 }
 
+export interface OpenWorkspaceReviewOptions {
+  turnLabel?: string
+  files: unknown[]
+  totalAdded: number
+  totalRemoved: number
+  focusPath?: string
+  /** 默认 true：在右侧分屏打开，方便边看左侧 transcript 边审 diff。 */
+  split?: boolean
+}
+
 export interface ParsedFileDeepLink {
   filePath: string
   line?: number
@@ -53,6 +63,7 @@ export interface WorkspaceActions {
   hasOpener: boolean
   openFile: (rawPath: string, opts?: OpenWorkspaceFileOptions) => boolean
   openDiff: (opts: OpenWorkspaceDiffOptions) => boolean
+  openReview: (opts: OpenWorkspaceReviewOptions) => boolean
   openBackgroundTask: (opts: OpenWorkspaceBgTaskOptions) => boolean
 }
 
@@ -185,6 +196,7 @@ export type WorkspaceActionHandler = Omit<WorkspaceActions, 'hasOpener'>
 type PendingWorkspaceAction =
   | { kind: 'file'; rawPath: string; opts?: OpenWorkspaceFileOptions }
   | { kind: 'diff'; opts: OpenWorkspaceDiffOptions }
+  | { kind: 'review'; opts: OpenWorkspaceReviewOptions }
   | { kind: 'bg'; opts: OpenWorkspaceBgTaskOptions }
 
 let activeHandler: WorkspaceActionHandler | null = null
@@ -216,6 +228,8 @@ export function registerWorkspaceActionHandler(handler: WorkspaceActionHandler |
       handler.openFile(queued.rawPath, queued.opts)
     } else if (queued.kind === 'diff') {
       handler.openDiff(queued.opts)
+    } else if (queued.kind === 'review') {
+      handler.openReview(queued.opts)
     } else {
       handler.openBackgroundTask(queued.opts)
     }
@@ -244,6 +258,10 @@ const DEFAULT_ACTIONS: WorkspaceActions = {
   openDiff(opts) {
     if (activeHandler) return activeHandler.openDiff(opts)
     return enqueueAndNavigate({ kind: 'diff', opts })
+  },
+  openReview(opts) {
+    if (activeHandler) return activeHandler.openReview(opts)
+    return enqueueAndNavigate({ kind: 'review', opts })
   },
   openBackgroundTask(opts) {
     if (activeHandler) return activeHandler.openBackgroundTask(opts)
@@ -360,6 +378,41 @@ export function createTabWorkspaceActionHandler({
         },
       })
       if (opts.split && tabId) {
+        splitRight(tabId)
+      }
+      return true
+    },
+    openReview: (opts) => {
+      if (!opts.files || opts.files.length === 0) return false
+      const revealNonce = Date.now() + Math.random()
+      if (isMobile) {
+        pushMobileWorkView({
+          kind: 'review',
+          title: 'Review',
+          turnLabel: opts.turnLabel,
+          files: opts.files,
+          totalAdded: opts.totalAdded,
+          totalRemoved: opts.totalRemoved,
+          focusPath: opts.focusPath,
+          revealNonce,
+        })
+        return true
+      }
+      const tabId = openTab({
+        type: 'review',
+        title: 'Review',
+        icon: 'file-diff',
+        closable: true,
+        data: {
+          reviewTurnLabel: opts.turnLabel,
+          reviewFiles: opts.files,
+          reviewTotalAdded: opts.totalAdded,
+          reviewTotalRemoved: opts.totalRemoved,
+          reviewFocusPath: opts.focusPath,
+          revealNonce,
+        },
+      })
+      if ((opts.split ?? true) && tabId) {
         splitRight(tabId)
       }
       return true

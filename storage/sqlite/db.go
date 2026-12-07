@@ -771,6 +771,9 @@ CREATE TABLE IF NOT EXISTS session_timeline (
 	if err := ensureSessionMessagesLookupIndexes(db.Conn()); err != nil {
 		log.WithError(err).Warn("ensure session_messages lookup indexes failed; history reads may stay slow")
 	}
+	if _, err := db.Conn().Exec(messageFeedbackTableDDL); err != nil {
+		log.WithError(err).Warn("ensure message_feedback table failed; continuing without it")
+	}
 	return nil
 }
 

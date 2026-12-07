@@ -921,6 +921,9 @@ func NewSQLiteStorage(
 func (s *sqliteStorage) Session(tenantID int64) (SessionStore, error) {
 	return s.sessionFn(tenantID)
 }
+func (s *sqliteStorage) Feedback() common.MessageFeedbackStore {
+	return NewMessageFeedbackService(s.mainDB)
+}
 func (s *sqliteStorage) Tenant() TenantStore                      { return s.tenant }
 func (s *sqliteStorage) Memory() MemoryStore                      { return s.memory }
 func (s *sqliteStorage) Config() ConfigStore                      { return s.config }

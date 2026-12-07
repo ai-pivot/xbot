@@ -51,6 +51,16 @@ export type MobileWorkView =
       taskChannel?: string
       taskChatID?: string
     }
+  | {
+      kind: 'review'
+      title: string
+      turnLabel?: string
+      files: unknown[]
+      totalAdded: number
+      totalRemoved: number
+      focusPath?: string
+      revealNonce?: number
+    }
 
 let current: MobileWorkView | null = null
 const listeners = new Set<(v: MobileWorkView | null) => void>()

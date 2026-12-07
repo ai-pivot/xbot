@@ -862,6 +862,7 @@ describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
       hasOpener: true,
       openFile,
       openDiff,
+      openReview: vi.fn(() => true),
       openBackgroundTask,
     }
     return { actions, openFile, openDiff, openBackgroundTask }
@@ -1037,6 +1038,7 @@ describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
       hasOpener: true,
       openFile,
       openDiff,
+      openReview: vi.fn(() => true),
       openBackgroundTask,
     }
     return { actions, openFile, openDiff, openBackgroundTask }

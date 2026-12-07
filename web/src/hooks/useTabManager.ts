@@ -92,6 +92,15 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
                 }
               : params.type === 'panel'
             ? { panelId: params.panelId }
+              : params.type === 'review'
+                ? {
+                    reviewTurnLabel: params.reviewTurnLabel,
+                    reviewFiles: params.reviewFiles,
+                    reviewTotalAdded: params.reviewTotalAdded,
+                    reviewTotalRemoved: params.reviewTotalRemoved,
+                    reviewFocusPath: params.reviewFocusPath,
+                    revealNonce: params.revealNonce,
+                  }
               : undefined,
   }
 }
@@ -231,6 +240,22 @@ function useTabManagerImpl(): TabManager {
               },
             })
             resync()
+          } else if (
+            input.type === 'review' &&
+            input.data
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                reviewTurnLabel: input.data.reviewTurnLabel,
+                reviewFiles: input.data.reviewFiles ?? params.reviewFiles,
+                reviewTotalAdded: input.data.reviewTotalAdded ?? params.reviewTotalAdded,
+                reviewTotalRemoved: input.data.reviewTotalRemoved ?? params.reviewTotalRemoved,
+                reviewFocusPath: input.data.reviewFocusPath,
+                revealNonce: input.data.revealNonce ?? Date.now() + Math.random(),
+              },
+            })
+            resync()
           }
           panel?.api.setActive()
           return tabId
@@ -292,8 +317,13 @@ function useTabManagerImpl(): TabManager {
       initialHighlight: input.type === 'file' ? input.data?.initialHighlight : undefined,
       fileLanguage: input.type === 'file' ? input.data?.fileLanguage : undefined,
       fileViewMode: input.type === 'file' ? input.data?.fileViewMode : undefined,
-      revealNonce: input.type === 'file' ? input.data?.revealNonce : undefined,
+      revealNonce: (input.type === 'file' || input.type === 'review') ? input.data?.revealNonce : undefined,
       panelId: input.type === 'panel' ? input.data?.panelId : undefined,
+      reviewTurnLabel: input.type === 'review' ? input.data?.reviewTurnLabel : undefined,
+      reviewFiles: input.type === 'review' ? input.data?.reviewFiles : undefined,
+      reviewTotalAdded: input.type === 'review' ? input.data?.reviewTotalAdded : undefined,
+      reviewTotalRemoved: input.type === 'review' ? input.data?.reviewTotalRemoved : undefined,
+      reviewFocusPath: input.type === 'review' ? input.data?.reviewFocusPath : undefined,
     }
     // File/work tabs open in the same group as Agent, as a sibling tab
     // (not a separate right-side column). Agent panels use renderer 'always'
@@ -516,6 +546,8 @@ export function tabLogicalKey(input: Pick<Tab, 'type' | 'data'>): string {
   if (input.type === 'plugin' && input.data?.viewId) return `plugin:${input.data.viewId}`
   // 原生 diff tab：按 diffKey 去重（同一文件/commit 的 diff 只开一个 tab）。
   if (input.type === 'diff' && input.data?.diffKey) return `diff:${input.data.diffKey}`
+  // Turn Review 面板：全局复用单个右侧 Review tab，切换轮次或文件原地更新。
+  if (input.type === 'review') return 'review:singleton'
   return ''
 }
 
@@ -532,6 +564,7 @@ export function tabLogicalKeyFromParams(p: PanelParams): string {
   if (p.type === 'plugin' && p.viewKey) return `plugin-view:${p.viewKey}`
   if (p.type === 'plugin') return p.viewId ? `plugin:${p.viewId}` : ''
   if (p.type === 'diff') return p.diffKey ? `diff:${p.diffKey}` : ''
+  if (p.type === 'review') return 'review:singleton'
   return ''
 }
 

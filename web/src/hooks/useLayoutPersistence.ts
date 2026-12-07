@@ -60,6 +60,8 @@ function stripDiffContents(layout: {
     if (panel.params?.type === 'diff') {
       delete panel.params.original
       delete panel.params.modified
+    } else if (panel.params?.type === 'review') {
+      delete panel.params.reviewFiles
     }
   }
 }

@@ -620,6 +620,7 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
       hasOpener: true,
       openFile,
       openDiff: vi.fn(() => false),
+      openReview: vi.fn(() => false),
       openBackgroundTask: vi.fn(() => false),
     }
     const { container } = render(

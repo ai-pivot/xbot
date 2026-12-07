@@ -75,6 +75,12 @@ export interface PanelParams {
   diffPath?: string
   /** diff 范围标注（如 "commit abc1234" / "工作区"）。 */
   diffScope?: string
+  /** Turn Review 面板参数（右侧并排审查本轮所有改动文件）。 */
+  reviewTurnLabel?: string
+  reviewFiles?: unknown[]
+  reviewTotalAdded?: number
+  reviewTotalRemoved?: number
+  reviewFocusPath?: string
   /** True when this dockview panel is the active panel. */
   active?: boolean
 }

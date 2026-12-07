@@ -70,6 +70,7 @@ describe('CommandPalette', () => {
       hasOpener: true,
       openFile,
       openDiff: vi.fn(() => false),
+      openReview: vi.fn(() => false),
       openBackgroundTask: vi.fn(() => false),
     }
     const onOpenChange = vi.fn()
@@ -136,6 +137,7 @@ describe('CommandPalette', () => {
                 hasOpener: true,
                 openFile: vi.fn(() => true),
                 openDiff: vi.fn(() => false),
+      openReview: vi.fn(() => false),
                 openBackgroundTask: vi.fn(() => false),
               }}
             >

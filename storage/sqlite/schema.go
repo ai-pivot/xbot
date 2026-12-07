@@ -594,4 +594,7 @@ func ensureStartupSchema(ctx context.Context, db *DB) {
 	`); err != nil {
 		log.WithError(err).Warn("Ensure idx_sm_tenant_turn failed; /api/iteration_detail may stay slow")
 	}
+	if _, err := db.Conn().ExecContext(ctx, messageFeedbackTableDDL); err != nil {
+		log.WithError(err).Warn("Ensure message_feedback schema failed; continuing without it")
+	}
 }

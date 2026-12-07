@@ -39,6 +39,7 @@ const TYPE_ICONS: Record<PanelParams['type'], IconComponent> = {
   background: ListVideo,
   plugin: Box,
   diff: FileDiff,
+  review: FileDiff,
   panel: Folder,
 }
 

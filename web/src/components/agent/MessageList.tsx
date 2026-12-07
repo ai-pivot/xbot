@@ -2277,6 +2277,17 @@ export const MessageList = memo(function MessageList({
                       message={row}
                       liveProgress={row.id === liveId ? liveProgress : null}
                       heightScope={heightScope}
+                      promptText={
+                        row.role === 'assistant'
+                          ? (() => {
+                              for (let pi = item.index - 1; pi >= 0; pi--) {
+                                const prev = rows[pi]
+                                if (prev?.role === 'user') return prev.content
+                              }
+                              return undefined
+                            })()
+                          : undefined
+                      }
                       onRewind={onRewind ? handleRewindRow : undefined}
                       isEditing={isEditing}
                       onStartEdit={onStartEdit ? handleStartEditRow : undefined}
