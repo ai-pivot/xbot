@@ -299,7 +299,7 @@ describe('FoldedToolGroup', () => {
   function foldedPills(root: HTMLElement): HTMLElement[] {
     const triggers = root.querySelectorAll('[data-testid="tool-pill"]')
     return Array.from(triggers).map((trigger) => {
-      const pill = trigger.querySelector('span.rounded-full')
+      const pill = trigger.querySelector('span.tool-pill')
       expect(pill).not.toBeNull()
       return pill as HTMLElement
     })

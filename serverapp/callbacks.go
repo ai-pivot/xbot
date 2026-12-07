@@ -663,6 +663,46 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		}
 		return channel.MapIterationRecord(recs[0], false), true, nil
 	}
+	callbacks.HistoryOutline = func(senderID string, sel web.SessionSelector, limit int) ([]protocol.HistoryTurnOutline, int, error) {
+		if ag.MultiSession() == nil {
+			return nil, 0, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return nil, 0, err
+		}
+		tenantID := sess.TenantID()
+		if tenantID <= 0 {
+			return nil, 0, nil
+		}
+		svc, err := ag.MultiSession().SessionServiceFor(tenantID)
+		if err != nil {
+			return nil, 0, err
+		}
+		type turnOutlineReader interface {
+			GetTurnOutline(tenantID int64, limit int) ([]common.TurnOutlineEntry, int, error)
+		}
+		reader, ok := svc.(turnOutlineReader)
+		if !ok {
+			return nil, 0, nil
+		}
+		entries, total, err := reader.GetTurnOutline(tenantID, limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		out := make([]protocol.HistoryTurnOutline, len(entries))
+		for i, e := range entries {
+			out[i] = protocol.HistoryTurnOutline{
+				Seq:           e.Seq,
+				TurnID:        e.TurnID,
+				DBID:          e.DBID,
+				UserText:      e.UserText,
+				AssistantText: e.AssistantText,
+				Timestamp:     e.Timestamp,
+			}
+		}
+		return out, total, nil
+	}
 	callbacks.Timeline = func(sel web.SessionSelector, q web.TimelineQuery) (web.TimelinePage, error) {
 		if ag.MultiSession() == nil {
 			return web.TimelinePage{}, fmt.Errorf("multi-session not available")

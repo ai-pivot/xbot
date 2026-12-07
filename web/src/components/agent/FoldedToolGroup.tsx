@@ -29,7 +29,7 @@ import { syntheticShortName, syntheticSubject } from './SyntheticToolCard'
 import { useI18n } from '@/providers/i18n'
 import { useRegionActions, useTurnID } from './RegionActionsContext'
 import { syntheticKindOf } from './SyntheticToolCard'
-import { CATEGORY_COLOR, syntheticKindBadge, syntheticKindColor, toolCategory } from './toolVisuals'
+import { CATEGORY_COLOR, syntheticKindColor, toolCategory } from './toolVisuals'
 
 import { Check, Columns2, ExternalLink, Loader2, Minus, RefreshCw, X } from 'lucide-react'
 import type { WebToolProgress } from '@/types/shared'
@@ -190,7 +190,6 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
   const isSyn = synName !== null
   const kind = isSyn ? syntheticKindOf(tool) : ''
   const hue = isSyn ? syntheticKindColor(kind) : CATEGORY_COLOR[toolCategory(tool.name)]
-  const okColor = 'var(--status-success, #22c55e)'
   const errColor = 'var(--destructive, #ef4444)'
   const name = synName ?? displayName(tool, t)
   const rawParam = isSyn ? syntheticSubject(tool) : toolParam(tool)
@@ -223,86 +222,49 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
       ? 'color-mix(in srgb, var(--text-muted) 18%, transparent)'
       : `color-mix(in srgb, ${hue} 16%, transparent)`
   const border = failed
-    ? `1px solid color-mix(in srgb, ${errColor} 45%, transparent)`
-    : (isSyn || killed)
-      ? `1px dashed color-mix(in srgb, ${isSyn ? hue : 'var(--text-muted)'} 38%, transparent)`
+    ? `1px solid color-mix(in srgb, ${errColor} 32%, transparent)`
+    : killed
+      ? '1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent)'
       : '1px solid var(--border-subtle)'
-  // ⚠️ 底色一律**不透明**：此前失败/假工具把颜色 mix 到 `transparent` ⇒ 真的半透明（能看到背景），
-  // 与成功态（`--bg-secondary` 不透明）在同一排里**透明度不一致**（用户 2026-09-15 指出：失败像半透明）。
   const bg = failed
-    ? `color-mix(in srgb, ${errColor} 10%, var(--bg-secondary))`
-    : isSyn ? `color-mix(in srgb, ${hue} 6%, var(--bg-secondary))` : 'var(--bg-secondary)'
-  // 设计原则「色彩只表达状态，成功要安静」：名称一律**中性前景色**，分类色只留在左侧 3px 条 + 图标槽。
-  // 原因（用户 2026-09-15）：写入类的琥珀黄名字看着像 warn —— 黄/橙/红必须只属于失败与终止。
-  // 设计原则「色彩只表达状态」的精确边界（用户 2026-09-15）：
-  //   - **运行/生成中** = 需要注意力 ⇒ 名称保留**分类色**（sweep 动效也是分类色，契约测试守护）；
-  //   - **成功/排队/终止** = 安静 ⇒ 名称用中性前景色，分类色只留在左侧 3px 条 + 图标槽
-  //     （此前"写入"的琥珀黄名字看着像 warn —— 黄/橙/红只应属于失败与终止）。
-  // ── 设计（依据业界 color-system 指南：**categorical 色必须低彩度**，且绝不与 semantic
-  // （success/warning/danger）色争抢注意力；中性色是主力、semantic 是例外）────────────
-  // 用户 2026-09-15：「分类色不应该直接抓人眼球导致像是警报，但分类我是支持的」⇒ 换表现方案：
-  //   分类色**只以低彩度形态**出现在 ① 图标 ② 极细左条（对位用，恒定槽位）；
-  //   pill 底色/边框保持**中性**；只有**失败/终止**使用高饱和 semantic 色（响亮是它的语义）。
-  const hueQuiet = `color-mix(in srgb, ${hue} 62%, var(--text-secondary))` // 图标：静音分类色
+    ? `color-mix(in srgb, ${errColor} 7%, var(--bg-secondary))`
+    : 'var(--bg-secondary)'
   const nameColor = failed
-    ? 'color-mix(in srgb, var(--destructive) 78%, var(--text-primary))'
-    // ⚠️ 名称颜色**与 done 完全一致**（用户 2026-09-15：「生成中文字和生成完毕不一样」）：
-    // 运行中不再用满饱和分类色 —— "进行中"改由 sweep 动画 + 脉动环 + `执行中` chip 表达（非颜色通道）。
+    ? 'color-mix(in srgb, var(--destructive) 80%, var(--text-primary))'
     : 'var(--text-primary)'
   return (
     <span
       data-tool-name={tool.name}
       data-tool-status={failed ? 'error' : killed ? 'killed' : pending ? 'pending' : executing || generating ? 'running' : 'done'}
-      // ⚠️ 上限**不能**写在这里：pill 的包含块是外层 `LazyPillPopover` wrapper（内容定宽 = indefinite），
-      // 规范规定百分比 max-width 对 indefinite 包含块**按 none 处理** ⇒ `calc(50% - 8px)` 完全失效，
-      // 只剩 15rem=240px 生效 ⇒ 手机 362px 行宽下 240×2+gap > 362 ⇒ **每个 pill 独占一行**
-      // （2026-09-15 用户真机截图 + E2E 实测：4 个 pill 占 4 行）。上限见 wrapper（那里包含块=行宽，definite）。
-      className="tool-pill inline-flex h-[24px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1.5 pr-2.5 text-[11px] leading-[24px] font-medium transition-[transform,border-color,background-color] duration-150 hover:-translate-y-[0.5px]"
+      className="tool-pill inline-flex h-[26px] min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[7px] px-2 text-[11.5px] leading-[26px] transition-[border-color,background-color,box-shadow] duration-150 hover:border-border-strong hover:bg-bg-elevated hover:shadow-[var(--shadow-sm)]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
-      {/* 左 3px 色条：**每个** pill 都有（失败=红实条 / 终止=灰虚线 / 其余=分类色）——
-          恒定槽位是"所有 pill 的 icon 与首字符左对齐"的前提（用户 2026-09-15 明确要求）。 */}
-      <span
-        aria-hidden
-        className="tool-pill-bar h-3.5 w-[3px] shrink-0 rounded-full"
-        style={killed || failed ? { background: killed ? 'transparent' : errColor, borderRight: killed ? '3px dotted var(--text-muted)' : undefined } : undefined}
-      />
-      {/* 状态标记：**恒定 14px 槽**，所有状态都塞进同一个 `size-3.5` 盒子 —— running 的点（6px）比
-          done 的勾（14px）小 8px，槽位不定宽会让 icon 与名字整体左移（用户 2026-09-15 实测
-          「执行中的工具和执行完毕的 align 有问题」）。 */}
-      <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">
+      {/* 单一克制图标槽（Editorial V3）：成功态只呈现一个精致单色工具图标，不叠左色条与绿圈勾；
+          仅运行中/失败/终止态通过轻量状态符表达状态。 */}
+      <span aria-hidden data-testid="tool-pill-icon" className="flex size-3.5 shrink-0 items-center justify-center">
         {failed ? (
-          <span className="flex size-3.5 items-center justify-center rounded-full text-white" style={{ background: errColor }}><X className="size-2.5" strokeWidth={3.5} /></span>
+          <X className="size-3" strokeWidth={2.5} style={{ color: errColor }} />
         ) : killed ? (
-          <span className="flex size-3.5 items-center justify-center rounded-full" style={{ color: 'var(--text-muted)', border: '1.5px dashed var(--border)' }}><Minus className="size-2.5" strokeWidth={3} /></span>
+          <Minus className="size-3 text-text-muted" strokeWidth={2.5} />
         ) : executing || generating ? (
-          <span className="size-1.5 rounded-full" style={{ background: hue, animation: 'pulse-blue 1.2s infinite' }} />
+          <span className="size-1.5 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
         ) : pending ? (
-          <span className="size-1.5 rounded-full" style={{ border: '1.5px solid var(--text-muted)' }} />
-        ) : (
-          <span className="tool-pill-check flex size-3.5 items-center justify-center rounded-full" style={{ color: okColor, border: `1.5px solid ${okColor}` }}><Check className="size-2.5" strokeWidth={3.5} /></span>
-        )}
-      </span>
-      {/* 图标槽位：真工具（12px glyph）与假工具（16px 字母头像）都塞进**同一个 16px 方槽** ——
-          槽位宽度恒定是"所有 pill 的 icon 列与名字首字符左对齐"的前提（用户 2026-09-15 要求）。 */}
-      <span aria-hidden data-testid="tool-pill-icon" className="flex size-4 shrink-0 items-center justify-center">
-        {isSyn
-          ? <span className="flex size-4 items-center justify-center rounded-full text-[8px] font-extrabold leading-none text-black/80" style={{ background: hue }}>{syntheticKindBadge(kind)}</span>
-          : (() => {
-              const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
-              return <Icon className="size-3" style={{ color: executing || generating ? hue : failed ? errColor : hueQuiet }} />
-            })()}
+          <span className="size-1.5 rounded-full border border-text-muted" />
+        ) : isSyn ? (
+          <span className="size-1.5 rounded-full bg-accent/70" />
+        ) : (() => {
+          const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
+          return <Icon className="size-3 text-text-muted" />
+        })()}
       </span>
       {((executing || (tool as { streaming?: boolean }).streaming === true) && !isSubAgentTool(tool))
-        ? <SweepText text={label} color={nameColor} className={`min-w-0 truncate ${isSyn ? '' : 'font-mono'}`} />
+        ? <SweepText text={label} color={nameColor} className={`min-w-0 truncate ${isSyn ? 'font-medium' : 'font-mono font-medium'}`} />
         : isSyn
           ? (
             <>
-              {/* 假工具名字是句子（"BG task done"）⇒ 允许截断；「系统」徽标 shrink-0 ⇒ **永不被裁**
-                  （此前名字 shrink-0 + pill overflow-hidden ⇒ 窄视口下徽标被裁成 "Sys…"，我自己看 mobile 样张发现的）。 */}
-              <span data-testid="tool-pill-name" className="min-w-0 shrink truncate" style={{ color: nameColor }}>{name}</span>
+              <span data-testid="tool-pill-name" className="min-w-0 shrink truncate font-medium" style={{ color: nameColor }}>{name}</span>
               {param && (
-                <span className="min-w-0 truncate font-mono text-text-secondary" style={{ flexShrink: 1000 }}>
+                <span className="min-w-0 truncate font-mono text-[11px] text-text-muted" style={{ flexShrink: 1000 }}>
                   {truncate(formatParam(param), MAX_PARAM_LEN)}
                 </span>
               )}
@@ -310,23 +272,22 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           )
           : (
             <>
-              {/* 名字优先：**不截断**（用户 2026-09-15：「工具名尽可能显示全」）——先截参数 */}
-              <span data-testid="tool-pill-name" className="min-w-0 truncate font-mono" style={{ color: nameColor, flexShrink: 1 }}>{name}</span>
+              <span data-testid="tool-pill-name" className="min-w-0 truncate font-mono font-medium" style={{ color: nameColor, flexShrink: 1 }}>{name}</span>
               {param && (
-                <span className="min-w-0 truncate font-mono text-text-secondary" style={{ flexShrink: 1000 }}>
+                <span className="min-w-0 truncate font-mono text-[11px] text-text-muted" style={{ flexShrink: 1000 }}>
                   {truncate(formatParam(param), MAX_PARAM_LEN)}
                 </span>
               )}
             </>
           )}
       {isSyn && (
-        <span aria-hidden className="shrink-0 rounded-[4px] border px-1 text-[9px] font-extrabold leading-4" style={{ color: hue, borderColor: `color-mix(in srgb, ${hue} 50%, transparent)` }}>{tr('syntheticBadge', 'System')}</span>
+        <span aria-hidden className="shrink-0 rounded bg-text-primary/[0.05] px-1 text-[9.5px] font-medium leading-4 text-text-muted">{tr('syntheticBadge', 'System')}</span>
       )}
       {statusText && (
-        <span aria-hidden className="shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold leading-4" style={{ color: statusFg, background: statusBg }}>{statusText}</span>
+        <span aria-hidden className="shrink-0 rounded px-1.5 py-px text-[9.5px] font-medium leading-4" style={{ color: statusFg, background: statusBg }}>{statusText}</span>
       )}
       {failed && exit !== undefined && (
-        <span aria-hidden className="shrink-0 rounded-full border px-1.5 py-px text-[9.5px] font-bold leading-4" style={{ color: errColor, borderColor: `color-mix(in srgb, ${errColor} 50%, transparent)` }}>exit {exit}</span>
+        <span aria-hidden className="shrink-0 rounded border px-1 py-px font-mono text-[9.5px] font-medium leading-4" style={{ color: errColor, borderColor: `color-mix(in srgb, ${errColor} 35%, transparent)` }}>exit {exit}</span>
       )}
     </span>
   )
@@ -654,7 +615,7 @@ function OverflowPillsMenu({
       toolName="__overflow__"
       content={<ToolPopoverContent tools={hidden} toolsFolded={toolsFolded} iterationNumber={iterationNumber} />}
     >
-      <span className="inline-flex h-[24px] shrink-0 cursor-pointer items-center rounded-full border border-border bg-bg-secondary px-2.5 text-[11px] font-medium text-text-secondary shadow-[var(--shadow-sm)] transition-all duration-150 hover:-translate-y-[0.5px] hover:border-border-strong hover:bg-bg-tertiary hover:text-text-primary hover:shadow-[var(--shadow-md)]">
+      <span className="inline-flex h-[26px] shrink-0 cursor-pointer items-center rounded-[7px] border border-border-subtle bg-bg-secondary px-2 text-[11px] font-medium tabular-nums text-text-muted transition-colors duration-150 hover:border-border-strong hover:bg-bg-elevated hover:text-text-primary">
         {i18n.t('agent.tool.overflowBadge', { count: hidden.length, defaultValue: `+${hidden.length}` }) as string}
       </span>
     </LazyPillPopover>

@@ -70,8 +70,12 @@ interface MessageListProps {
   onStartEdit?: (messageId: string) => void
   /** Callback to end editing (cancel or confirm). */
   onEndEdit?: () => void
-  /** Optional turn jump request from SessionTimeMachine. */
+  /** Optional turn jump request from SessionTimeMachine or dot-rail scrubber. */
   focusTurnRequest?: { turnID: number; token: number } | null
+  /** Current session selector for full-session turn outline scrubber. */
+  session?: { channel: string; chatID: string } | null
+  /** Jump to an unloaded historical turnID (triggers progressive load + scroll). */
+  onJumpToTurn?: (turnID: number) => void
   /** True when AgentPanel places the Floating Composer in the Centered Spotlight Stage. */
   spotlightComposer?: boolean
   /** Optional footer rendered after the message list (e.g. AskUserPanel). */
@@ -484,6 +488,8 @@ export const MessageList = memo(function MessageList({
   onStartEdit,
   onEndEdit,
   focusTurnRequest = null,
+  session = null,
+  onJumpToTurn,
   spotlightComposer = false,
   footer,
 }: MessageListProps) {
@@ -1746,7 +1752,7 @@ export const MessageList = memo(function MessageList({
       if (focusLoadAttemptsRef.current.token !== focusTurnRequest.token) {
         focusLoadAttemptsRef.current = { token: focusTurnRequest.token, count: 0 }
       }
-      if (focusLoadAttemptsRef.current.count < 5) {
+      if (focusLoadAttemptsRef.current.count < 25) {
         focusLoadAttemptsRef.current.count += 1
         void onLoadMore()
         return
@@ -2009,13 +2015,14 @@ export const MessageList = memo(function MessageList({
         )}
       </AnimatePresence>
 
-      {/* ── 用户消息导航（右上角悬浮按钮 + hover/click 展开列表 + 点击跳转）。
-          替换原 4 按钮导航组与 ChatMinimap 竖条。 ─────────────────────────── */}
+      {/* ── Antigravity 风格竖排圆点导览 + 智能日期折叠 + 全历史跳转 ─────────── */}
       <MessageUserNav
         rows={rows}
         userRowIndexes={userMessageIndices}
         visibleStart={visibleRange.start}
         onNavigate={navigateToRow}
+        onJumpToTurn={onJumpToTurn}
+        session={session}
       />
     </div>
   )

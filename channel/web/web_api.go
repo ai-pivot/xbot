@@ -533,6 +533,47 @@ func (wc *WebChannel) handleIterationDetail(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "iteration": iteration})
 }
 
+// handleHistoryOutline handles POST /api/history/outline — returns lightweight
+// user turn summaries across the whole session so the scrubber can preview and
+// jump to unloaded historical turns.
+func (wc *WebChannel) handleHistoryOutline(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel string `json:"channel"`
+		ChatID  string `json:"chat_id"`
+		Limit   int    `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.HistoryOutline == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": []protocol.HistoryTurnOutline{}, "total": 0})
+		return
+	}
+	turns, total, err := wc.callbacks.HistoryOutline(senderID, sel, body.Limit)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if turns == nil {
+		turns = []protocol.HistoryTurnOutline{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": turns, "total": total})
+}
+
 // handleHistoryRewind handles POST /api/history/rewind.
 func (wc *WebChannel) handleHistoryRewind(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

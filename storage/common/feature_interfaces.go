@@ -7,6 +7,16 @@ import (
 	"xbot/llm"
 )
 
+// TurnOutlineEntry is a lightweight user-turn summary for the session turn scrubber.
+type TurnOutlineEntry struct {
+	Seq           int
+	TurnID        uint64
+	DBID          int64
+	UserText      string
+	AssistantText string
+	Timestamp     string
+}
+
 // StructuredStore is the session-scoped structured-message capability
 // (report / ask_user / answer / decision / inbox). It is embedded into
 // SessionStore so callers never have to type-assert a backend implementation.

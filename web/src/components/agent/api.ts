@@ -236,6 +236,31 @@ export async function fetchIterationDetail(
   return normalizeWebIteration(rec)
 }
 
+export interface HistoryTurnOutline {
+  seq: number
+  turn_id: number
+  db_id: number
+  user_text: string
+  assistant_text?: string
+  timestamp: string
+}
+
+/** Fetch lightweight user-turn outline across the whole session (including unloaded turns). */
+export async function fetchHistoryOutline(
+  session: SessionSelector,
+  limit = 200,
+): Promise<{ turns: HistoryTurnOutline[]; total: number }> {
+  const data = await postAPI<{ turns?: HistoryTurnOutline[]; total?: number }>('/api/history/outline', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    limit,
+  })
+  return {
+    turns: Array.isArray(data?.turns) ? data.turns : [],
+    total: typeof data?.total === 'number' ? data.total : 0,
+  }
+}
+
 export async function setCwd(session: SessionSelector, dir: string): Promise<{ dir?: string }> {
   await postAPI('/api/rpc', {
     method: 'set_cwd',

@@ -1119,6 +1119,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         onStartEdit={handleStartEdit}
         onEndEdit={handleEndEdit}
         focusTurnRequest={focusTurnRequest}
+        session={!isSubAgent && chatID ? { channel: messageChannel, chatID } : null}
+        onJumpToTurn={!isSubAgent ? (tid) => setFocusTurnRequest({ turnID: tid, token: Date.now() }) : undefined}
         spotlightComposer={isSpotlightStage}
       />
       </RetryLastTurnContext.Provider>

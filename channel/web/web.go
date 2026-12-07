@@ -195,6 +195,9 @@ type WebCallbacks struct {
 	// Segment boundaries always align with display regions (region atomic — a
 	// folded tool group is never split).
 	HistoryRegions func(senderID string, sel SessionSelector, turnID uint64, beforeIter, regionLimit int) ([]protocol.HistoryIteration, int, error)
+	// HistoryOutline returns a lightweight list of user turns across the whole
+	// session for the Antigravity-style dot-rail scrubber (POST /api/history/outline).
+	HistoryOutline func(senderID string, sel SessionSelector, limit int) ([]protocol.HistoryTurnOutline, int, error)
 	// IterationDetail returns ONE iteration with full tool details
 	// (POST /api/iteration_detail) — the fold-view's on-demand detail path.
 	// found=false ⇒ (zero, false, nil): "not there" is a normal business result
@@ -1298,6 +1301,7 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/share/", wc.handleShareGet)
 
 	mux.HandleFunc("/api/history", wc.authenticatedPOST(wc.handleHistory))
+	mux.HandleFunc("/api/history/outline", wc.authenticatedPOST(wc.handleHistoryOutline))
 	mux.HandleFunc("/api/history/rewind", wc.authenticatedPOST(wc.handleHistoryRewind))
 	// Fold view（docs/plan-history-fold-windowing.md §3.2/§3.3）：内层区域分页取回 +
 	// 按需工具详情。与 /api/history 同鉴权/属主校验（resolveAPISession）。

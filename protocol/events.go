@@ -214,6 +214,17 @@ type ProgressEvent struct {
 	ToolsFolded bool `json:"tools_folded,omitempty"`
 }
 
+// HistoryTurnOutline is a lightweight summary of one user turn for the chat
+// scrubber / jump-to-turn outline (POST /api/history/outline).
+type HistoryTurnOutline struct {
+	Seq           int    `json:"seq"`
+	TurnID        uint64 `json:"turn_id"`
+	DBID          int64  `json:"db_id"`
+	UserText      string `json:"user_text"`
+	AssistantText string `json:"assistant_text,omitempty"`
+	Timestamp     string `json:"timestamp"`
+}
+
 // StreamStats holds timing statistics for a single LLM streaming response.
 // Mirrors llm.StreamStats — duplicated here to avoid circular import
 // (protocol ← llm would create a cycle).
