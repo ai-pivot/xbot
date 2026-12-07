@@ -349,6 +349,8 @@ func (a *Agent) SessionBusy(channelName, chatID string) bool {
 	return false
 }
 
+const structuredDisplayContentKey = "structured_display_content"
+
 func (a *Agent) DeliverStructuredMessage(item *StructuredQueueItem) bool {
 	if item == nil || item.Channel == "" || item.ChatID == "" {
 		return false
@@ -371,6 +373,9 @@ func (a *Agent) DeliverStructuredMessage(item *StructuredQueueItem) bool {
 	}
 	if item.CorrelationID != "" {
 		metadata["correlation_id"] = item.CorrelationID
+	}
+	if item.Content != "" {
+		metadata[structuredDisplayContentKey] = item.Content
 	}
 	// 结构化行已经在会话库中（调用方通过 persist 先落库）——空 content +
 	// structured_delivery 让 processMessage 跳过再次落 user 行。
@@ -422,6 +427,9 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 	}
 	if item.CorrelationID != "" {
 		metadata["correlation_id"] = item.CorrelationID
+	}
+	if content == "" && item.Content != "" {
+		metadata[structuredDisplayContentKey] = item.Content
 	}
 	a.injectInboundWithMetadata(item.Channel, item.ChatID, item.SenderID, content, metadata)
 	a.ackMailboxIDs(item.mailboxID)

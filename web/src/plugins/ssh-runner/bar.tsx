@@ -421,7 +421,7 @@ export function RunnerBarPicker({
 export function RunnerBarView(): ReactNode {
   const data = useRunnerBar()
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null)
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const pickerRef = useRef<HTMLSpanElement | null>(null)
 
@@ -432,11 +432,15 @@ export function RunnerBarView(): ReactNode {
     const rect = rootRef.current?.getBoundingClientRect()
     if (rect) {
       const viewport = window.innerWidth || PICKER_WIDTH + 16
-      setPos({
-        left: Math.max(8, Math.min(rect.left, viewport - PICKER_WIDTH - 8)),
-        // 向上展开：底栏在窗口下沿，向下会被裁掉。
-        bottom: Math.max(8, (window.innerHeight || 0) - rect.top + 6),
-      })
+      const vh = window.innerHeight || 0
+      const left = Math.max(8, Math.min(rect.left, viewport - PICKER_WIDTH - 8))
+      if (vh > 0 && rect.top < vh / 2) {
+        // 顶栏（上半屏）→ 向下展开，避免溢出视口顶部。
+        setPos({ left, top: Math.round(rect.bottom + 6) })
+      } else {
+        // 底栏（下半屏）→ 向上展开，避免被视口底沿裁掉。
+        setPos({ left, bottom: Math.max(8, Math.round(vh - rect.top + 6)) })
+      }
     }
     setOpen(true)
     void data.reloadList()
@@ -520,7 +524,7 @@ export function RunnerBarView(): ReactNode {
           role="menu"
           data-testid="ssh-runner-bar-picker"
           onClick={(e) => e.stopPropagation()}
-          style={{ position: 'fixed', left: pos?.left, bottom: pos?.bottom, zIndex: 60 }}
+          style={{ position: 'fixed', left: pos?.left, top: pos?.top, bottom: pos?.bottom, zIndex: 60 }}
           className="block w-60 rounded-lg border border-border bg-bg-elevated p-1 text-left font-normal shadow-lg"
         >
           <RunnerBarPicker data={data} orphans={data.registry?.orphans ?? []} onSelect={onSelect} />

@@ -190,6 +190,36 @@ describe('切换失败回滚', () => {
     expect(screen.getByTestId('ssh-runner-bar-picker')).toBeInTheDocument()
     expect(screen.getByTestId('ssh-runner-bar-error')).toHaveTextContent('switch denied')
   })
+
+  it('在顶栏（上半屏）渲染时选择器向下展开，而非向上溢出屏幕顶部', async () => {
+    setPluginSession('web', 'c1')
+    makeCtx((method) => {
+      if (method === 'runner_session_get') return { name: '' }
+      if (method === 'runner_registry') return { entries: [], orphans: [] }
+      return {}
+    })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+    render(<bar.default />)
+    await waitFor(() => expect(screen.getByTestId('ssh-runner-bar-label')).toHaveTextContent('本机'))
+
+    const trigger = screen.getByTestId('ssh-runner-bar')
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      top: 8,
+      bottom: 34,
+      left: 420,
+      right: 500,
+      width: 80,
+      height: 26,
+      x: 420,
+      y: 8,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.click(trigger)
+    const picker = await screen.findByTestId('ssh-runner-bar-picker')
+    expect(picker.style.top).toBe('40px')
+    expect(picker.style.bottom).toBe('')
+  })
 })
 
 // ---------- 4) 身份未就绪 ----------

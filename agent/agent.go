@@ -4951,6 +4951,9 @@ func (a *Agent) emitTurnStarted(msg bus.InboundMessage, turnID uint64) {
 	// ignores content for trigger=user (its user row is already displayed
 	// locally by sendMessage) — carrying it is harmless there.
 	content := msg.Content
+	if content == "" && msg.Metadata != nil && msg.Metadata["structured_delivery"] == "true" {
+		content = msg.Metadata[structuredDisplayContentKey]
+	}
 	if msg.Metadata != nil {
 		if msg.Metadata[bgNotificationMetadataKey] == "true" {
 			trigger = "notification"

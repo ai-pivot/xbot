@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"xbot/bus"
+	"xbot/protocol"
 )
 
 // 用户指出的设计问题（2026-11-15）：既然有统一投递机制（自动按 idle/busy 分支），
@@ -80,5 +81,46 @@ func TestDeliverStructuredMessagePersisting_PersistFailureCarriesContent(t *test
 		}
 	default:
 		t.Fatal("persist failed and nothing was delivered")
+	}
+}
+
+// 回归测试（2026-12-07 用户实测）：侧栏批量忽略/处理卡片唤醒空闲会话时，
+// msg.Content 为空以避免二次落库，但 emitTurnStarted 仍必须把回执文本放进
+// TurnStart.Content，否则前端只切到 busy 而丢失中间的 user msg。
+func TestEmitTurnStarted_StructuredDeliveryCarriesDisplayContent(t *testing.T) {
+	a := &Agent{bus: bus.NewMessageBus()}
+	item := &StructuredQueueItem{
+		Channel:       "web",
+		ChatID:        "chat_dismiss_sync",
+		SenderID:      "u1",
+		Content:       "[系统] 用户处理了卡片 #9（kind=ask_user）：已忽略。",
+		Kind:          "answer",
+		Priority:      StructuredPriorityHigh,
+		CorrelationID: "ask-9",
+	}
+	if ok := a.DeliverStructuredMessagePersisting(item, func() error { return nil }); !ok {
+		t.Fatal("delivery failed")
+	}
+	var m bus.InboundMessage
+	select {
+	case m = <-a.bus.Inbound:
+	default:
+		t.Fatal("expected inbound message")
+	}
+	if m.Content != "" {
+		t.Fatalf("m.Content = %q, want empty (DB row already persisted)", m.Content)
+	}
+
+	a.emitTurnStarted(m, 42)
+	raw, ok := a.lastProgressSnapshot.Load(qualifyChatID("web", "chat_dismiss_sync"))
+	if !ok {
+		t.Fatal("missing turn_started progress snapshot")
+	}
+	ev, ok := raw.(*protocol.ProgressEvent)
+	if !ok || ev.TurnStart == nil {
+		t.Fatalf("unexpected progress event: %#v", raw)
+	}
+	if ev.TurnStart.Content != item.Content {
+		t.Fatalf("TurnStart.Content = %q, want %q (frontend needs this to render the user message)", ev.TurnStart.Content, item.Content)
 	}
 }

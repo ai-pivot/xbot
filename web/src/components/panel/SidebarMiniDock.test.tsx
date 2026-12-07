@@ -85,10 +85,14 @@ describe('SidebarMiniDock & Bento Tool Launcher', () => {
     expect(screen.getByTestId('body-files')).toBeInTheDocument()
     expect(screen.queryByTestId('body-sessions')).toBeNull()
 
-    // Open ⊞ 百宝箱 Bento Popover and activate secondary Memory panel
-    fireEvent.click(screen.getByTestId('bento-launcher-trigger'))
+    // Open secondary tools popover and activate Memory panel
+    const trigger = screen.getByTestId('bento-launcher-trigger')
+    expect(trigger.textContent).not.toContain('百宝箱')
+    fireEvent.click(trigger)
     const popover = screen.getByTestId('bento-launcher-popover')
     expect(popover).toBeInTheDocument()
+    expect(popover.textContent).not.toContain('百宝箱')
+    expect(popover.textContent).not.toContain('BENTO')
     const memoryTile = popover.querySelector<HTMLElement>('[data-bento-item="core.memory"]')!
     expect(memoryTile).toBeInTheDocument()
     fireEvent.click(memoryTile)

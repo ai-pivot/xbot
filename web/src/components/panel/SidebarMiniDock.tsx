@@ -5,9 +5,9 @@ import {
   FolderTree,
   History,
   Info,
-  LayoutGrid,
   ListChecks,
   MessageSquare,
+  MoreHorizontal,
   Search,
   Settings,
   Sparkles,
@@ -36,22 +36,11 @@ const PRIMARY_FALLBACK_META: Record<
   'core.terminal': { Icon: TerminalSquare, labelKey: 'session.dockTerminal' },
 }
 
-const BENTO_PALETTE = [
-  '#8b5cf6', // violet
-  '#f59e0b', // amber
-  '#06b6d4', // cyan
-  '#10b981', // emerald
-  '#f43f5e', // rose
-  '#3b82f6', // sky/blue
-] as const
-
-interface BentoTileItem {
+interface WorkspaceMenuItem {
   id: string
   title: string
-  subtitle?: string
   shortcut?: string
   badge?: PanelBadge | null
-  tint: string
   Icon: LucideIcon
   onSelect: () => void
 }
@@ -113,12 +102,11 @@ export function SidebarMiniDock({
     activePanelId && !primarySet.has(activePanelId),
   )
 
-  const bentoTiles = useMemo<BentoTileItem[]>(() => {
-    const panelTiles: BentoTileItem[] = secondaryPanelDefs.map((def, idx) => ({
+  const bentoTiles = useMemo<WorkspaceMenuItem[]>(() => {
+    const panelTiles: WorkspaceMenuItem[] = secondaryPanelDefs.map((def) => ({
       id: def.id,
       title: def.labelKey ? t(def.labelKey) : def.title,
       badge: def.badges?.() ?? null,
-      tint: BENTO_PALETTE[idx % BENTO_PALETTE.length]!,
       Icon: resolveBentoIcon(def),
       onSelect: () => {
         dock.focusPanel(def.id)
@@ -126,12 +114,11 @@ export function SidebarMiniDock({
       },
     }))
 
-    const utilityFallbacks: BentoTileItem[] = [
+    const utilityFallbacks: WorkspaceMenuItem[] = [
       {
         id: 'util.timeMachine',
         title: t('session.timeMachineTitle'),
         shortcut: '⌘⇧F',
-        tint: '#6366f1',
         Icon: History,
         onSelect: () => {
           handleBentoOpenChange(false)
@@ -142,7 +129,6 @@ export function SidebarMiniDock({
         id: 'util.spotlight',
         title: t('palette.title'),
         shortcut: '⌘K',
-        tint: '#10b981',
         Icon: Sparkles,
         onSelect: () => {
           handleBentoOpenChange(false)
@@ -152,7 +138,6 @@ export function SidebarMiniDock({
       {
         id: 'util.settings',
         title: t('settings.title'),
-        tint: '#ec4899',
         Icon: Settings,
         onSelect: () => {
           handleBentoOpenChange(false)
@@ -239,13 +224,13 @@ export function SidebarMiniDock({
               title={t('session.bentoTitle')}
               aria-expanded={bentoOpen}
               className={cn(
-                'relative flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-spring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 active:scale-95',
+                'relative flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45 active:scale-95',
                 bentoOpen || isSecondaryActive
-                  ? 'border border-accent/30 bg-accent/14 text-accent'
-                  : 'text-text-secondary hover:bg-bg-tertiary/70 hover:text-text-primary',
+                  ? 'bg-text-primary/[0.08] text-accent'
+                  : 'text-text-muted hover:bg-bg-tertiary/65 hover:text-text-primary',
               )}
             >
-              <LayoutGrid className="size-3.5 shrink-0" />
+              <MoreHorizontal className="size-3.5 shrink-0" />
               <span className="hidden min-[240px]:inline">{t('session.dockToolbox')}</span>
             </button>
           </PopoverTrigger>
@@ -253,25 +238,15 @@ export function SidebarMiniDock({
           <PopoverContent
             data-testid="bento-launcher-popover"
             side="top"
-            align="start"
-            sideOffset={10}
-            className="w-[276px] rounded-2xl border border-border-strong/80 bg-bg-elevated/96 p-3 shadow-[var(--shadow-elevated)] backdrop-blur-2xl"
+            align="end"
+            sideOffset={8}
+            className="w-[224px] rounded-xl border border-border-subtle bg-bg-elevated p-1.5 shadow-[var(--shadow-elevated)]"
           >
-            <div className="mb-2.5 flex items-center justify-between px-0.5">
-              <div>
-                <div className="text-xs font-semibold tracking-tight text-text-primary">
-                  {t('session.bentoTitle')}
-                </div>
-                <div className="text-[10.5px] text-text-muted">
-                  {t('session.bentoSubtitle')}
-                </div>
-              </div>
-              <span className="rounded-full border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-accent">
-                BENTO
-              </span>
+            <div className="px-2.5 pb-1.5 pt-1 text-[10.5px] font-medium text-text-muted">
+              {t('session.bentoTitle')}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-0.5">
               {bentoTiles.map((tile) => {
                 const TileIcon = tile.Icon
                 const isTileActive = activePanelId === tile.id
@@ -282,42 +257,34 @@ export function SidebarMiniDock({
                     data-bento-item={tile.id}
                     onClick={tile.onSelect}
                     className={cn(
-                      'group flex cursor-pointer flex-col items-start gap-2 rounded-xl border p-2.5 text-left transition-spring hover:-translate-y-0.5 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45',
+                      'group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45',
                       isTileActive
-                        ? 'border-accent/45 bg-accent/10 shadow-[var(--shadow-sm)]'
-                        : 'border-border-subtle/85 bg-bg-secondary/65 hover:border-border-strong hover:bg-bg-tertiary/75 hover:shadow-[var(--shadow-sm)]',
+                        ? 'bg-text-primary/[0.07] font-medium text-accent'
+                        : 'text-text-primary hover:bg-text-primary/[0.05]',
                     )}
                   >
-                    <div className="flex w-full items-center justify-between gap-1">
+                    <TileIcon
+                      className={cn(
+                        'size-3.5 shrink-0 transition-colors',
+                        isTileActive ? 'text-accent' : 'text-text-muted group-hover:text-text-secondary',
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{tile.title}</span>
+                    {tile.badge ? (
                       <span
-                        className="flex size-7 items-center justify-center rounded-lg border transition-transform duration-150 group-hover:scale-105"
+                        className="max-w-[48px] shrink-0 truncate rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold tabular-nums"
                         style={{
-                          background: `color-mix(in srgb, ${tile.tint} 14%, transparent)`,
-                          borderColor: `color-mix(in srgb, ${tile.tint} 28%, transparent)`,
-                          color: tile.tint,
+                          background: `color-mix(in srgb, ${tile.badge.color} 18%, transparent)`,
+                          color: tile.badge.color,
                         }}
                       >
-                        <TileIcon className="size-3.5" />
+                        {tile.badge.text}
                       </span>
-                      {tile.badge ? (
-                        <span
-                          className="max-w-[48px] truncate rounded-full px-1.5 py-0.5 text-[9px] font-semibold tabular-nums"
-                          style={{
-                            background: `color-mix(in srgb, ${tile.badge.color} 20%, transparent)`,
-                            color: tile.badge.color,
-                          }}
-                        >
-                          {tile.badge.text}
-                        </span>
-                      ) : tile.shortcut ? (
-                        <kbd className="rounded border border-border bg-bg-primary/80 px-1 py-0.5 font-mono text-[9px] text-text-muted">
-                          {tile.shortcut}
-                        </kbd>
-                      ) : null}
-                    </div>
-                    <span className="w-full truncate text-xs font-medium text-text-primary">
-                      {tile.title}
-                    </span>
+                    ) : tile.shortcut ? (
+                      <kbd className="shrink-0 font-mono text-[10px] text-text-muted">
+                        {tile.shortcut}
+                      </kbd>
+                    ) : null}
                   </button>
                 )
               })}

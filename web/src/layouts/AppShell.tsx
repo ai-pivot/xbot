@@ -517,7 +517,7 @@ export function AppShell() {
               {activeSessionTitle && (
                 <span
                   data-testid="studio-active-session-title"
-                  className="max-w-[260px] shrink-0 truncate text-[14px] font-semibold tracking-tight text-text-primary"
+                  className="min-w-0 max-w-[220px] shrink truncate text-[14px] font-semibold tracking-tight text-text-primary"
                   title={activeSessionTitle}
                 >
                   {activeSessionTitle}
@@ -551,7 +551,7 @@ export function AppShell() {
                 }}
               />
               <TopRail className="min-w-0 flex-1" />
-              <BottomRailBadges />
+              <BottomRailBadges className="min-w-0 max-w-[200px] shrink" />
               <Suspense fallback={null}>
                 <SWUpdateButton />
               </Suspense>
