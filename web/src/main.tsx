@@ -10,6 +10,7 @@ import { I18nProvider } from '@/providers/i18n'
 import { registerSW } from '@/components/PWAUpdatePrompt'
 import { PreviewGate } from '@/components/preview/PreviewGate'
 import { previewEnabled } from '@/lib/previewConnection'
+import { isBenignRejection } from '@/lib/globalErrorFilter'
 
 // Disable browser scroll restoration — the app manages scroll position
 // (virtualizer + scheduleFollow). Browser restoration fights our scroll,
@@ -55,10 +56,21 @@ function showGlobalErrorOverlay(message: string) {
       'position:fixed;inset:0;background:#1e1e1e;color:#ff6b6b;padding:12px;' +
       'font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.5;' +
       'overflow:auto;white-space:pre-wrap;z-index:2147483647;'
+    const header = document.createElement('div')
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;'
     const title = document.createElement('div')
     title.textContent = '⚠ 应用崩溃（错误已捕获，滚动查看详情）'
-    title.style.cssText = 'font-size:16px;font-weight:700;margin-bottom:10px;color:#fff;'
-    el.appendChild(title)
+    title.style.cssText = 'font-size:16px;font-weight:700;color:#fff;'
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.textContent = '关闭'
+    closeBtn.style.cssText =
+      'padding:4px 10px;border-radius:6px;border:1px solid #555;background:#2d2d2d;color:#eee;' +
+      'font-size:12px;cursor:pointer;flex-shrink:0;'
+    closeBtn.addEventListener('click', () => el?.remove())
+    header.appendChild(title)
+    header.appendChild(closeBtn)
+    el.appendChild(header)
     document.body.appendChild(el)
   }
   const line = document.createElement('div')
@@ -79,6 +91,13 @@ window.addEventListener('error', (e) => {
   showGlobalErrorOverlay(`[window.onerror]\n${msg}`)
 })
 window.addEventListener('unhandledrejection', (e) => {
+  // Monaco 编辑器 dispose/切换 tab 时内部 Delayer.cancel() 会抛出无害的
+  // `Canceled: Canceled`（与 VS Code 自身忽略 isCancellationError 一致），
+  // 以及标准 AbortError，都不应触发全屏崩溃覆盖层。
+  if (isBenignRejection(e.reason)) {
+    e.preventDefault()
+    return
+  }
   const r = e.reason
   const msg = r instanceof Error ? `${r.message}\n\n${r.stack || '(no stack)'}` : String(r)
   showGlobalErrorOverlay(`[unhandledrejection]\n${msg}`)
