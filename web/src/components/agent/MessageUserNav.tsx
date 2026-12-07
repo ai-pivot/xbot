@@ -304,9 +304,13 @@ export const MessageUserNav = memo(function MessageUserNav({
     let maxRemoteTurnID = 0
     let maxRemoteDBID = 0
     const merged: ScrubberTurn[] = remoteOutline.turns.map((rt) => {
-      const hit =
-        (rt.turn_id > 0 ? loadedByTurnID.get(rt.turn_id) : undefined) ??
-        (rt.db_id > 0 ? loadedByDBID.get(rt.db_id) : undefined)
+      const hitByDB = rt.db_id > 0 ? loadedByDBID.get(rt.db_id) : undefined
+      const rawHitByTurn = rt.turn_id > 0 ? loadedByTurnID.get(rt.turn_id) : undefined
+      const hitByTurn =
+        rawHitByTurn && (rawHitByTurn.dbID === 0 || rt.db_id === 0 || rawHitByTurn.dbID === rt.db_id)
+          ? rawHitByTurn
+          : undefined
+      const hit = hitByDB ?? hitByTurn
       if (rt.turn_id > 0) {
         seenTurnIDs.add(rt.turn_id)
         if (rt.turn_id > maxRemoteTurnID) maxRemoteTurnID = rt.turn_id
@@ -315,14 +319,14 @@ export const MessageUserNav = memo(function MessageUserNav({
         seenDBIDs.add(rt.db_id)
         if (rt.db_id > maxRemoteDBID) maxRemoteDBID = rt.db_id
       }
-      const ts = hit?.timestamp || rt.timestamp || ''
+      const ts = rt.timestamp || hit?.timestamp || ''
       return {
         seq: rt.seq,
         turnID: rt.turn_id,
         dbID: rt.db_id,
         rowIndex: hit ? hit.rowIndex : -1,
-        userText: hit?.userText || rt.user_text || '',
-        assistantText: hit?.assistantText || rt.assistant_text || '',
+        userText: rt.user_text || hit?.userText || '',
+        assistantText: rt.assistant_text || hit?.assistantText || '',
         timestamp: ts,
         dateKey: toLocalDateKey(ts),
       }

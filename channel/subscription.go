@@ -1003,20 +1003,34 @@ func compactionAnchor(
 }
 
 func deriveTurnIDs(msgs []llm.ChatMessage) {
-	// Pass 1 (forward, user only): assign the first turn_id>0 to preceding user rows.
-	nextTurnID := uint64(0)
-	for i := len(msgs) - 1; i >= 0; i-- {
+	// Pass 1 (forward, user only): a user row with turn_id=0 belongs to the
+	// first turn_id>0 row that follows it BEFORE the next user row.
+	// Never cross a user boundary — otherwise a turn_id=0 user row (e.g. a card
+	// notification whose own turn is 6832) hijacks the NEXT user's turn_id (6833)
+	// and steals its user slot in the frontend!
+	for i := range msgs {
 		if msgs[i].CommandRow || isCompactMarkerMsg(msgs[i]) {
 			continue // 命令行 / 压缩标记：无 turn 的独立行，绝不参与 turn 推导
 		}
-		if msgs[i].Role == "user" && msgs[i].TurnID > 0 {
-			nextTurnID = msgs[i].TurnID
+		if msgs[i].Role != "user" || msgs[i].TurnID > 0 {
+			continue
 		}
-		if msgs[i].Role == "user" && msgs[i].TurnID == 0 && nextTurnID > 0 {
-			msgs[i].TurnID = nextTurnID
+		for j := i + 1; j < len(msgs); j++ {
+			if msgs[j].CommandRow || isCompactMarkerMsg(msgs[j]) {
+				continue
+			}
+			if msgs[j].Role == "user" {
+				break // 绝不跨过下一条用户消息边界
+			}
+			if msgs[j].TurnID > 0 {
+				msgs[i].TurnID = msgs[j].TurnID
+				break
+			}
 		}
 	}
-	// Pass 2 (backward): assign nearest preceding turn_id>0 to assistant/tool rows.
+	// Pass 2 (backward, assistant/tool only): assign nearest following turn_id>0
+	// to un-stamped assistant/tool rows. Never overwrite a turn_id=0 user row
+	// (which would hijack the next turn's user slot).
 	var lastTurnID uint64
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].CommandRow || isCompactMarkerMsg(msgs[i]) {
@@ -1024,6 +1038,8 @@ func deriveTurnIDs(msgs []llm.ChatMessage) {
 		}
 		if msgs[i].TurnID > 0 {
 			lastTurnID = msgs[i].TurnID
+		} else if msgs[i].Role == "user" {
+			lastTurnID = 0
 		} else if lastTurnID > 0 {
 			msgs[i].TurnID = lastTurnID
 		}
