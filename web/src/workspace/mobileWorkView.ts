@@ -55,6 +55,9 @@ export type MobileWorkView =
       kind: 'review'
       title: string
       turnLabel?: string
+      channel?: string
+      chatID?: string
+      turnID?: number
       files: unknown[]
       totalAdded: number
       totalRemoved: number

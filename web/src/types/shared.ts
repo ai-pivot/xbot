@@ -83,6 +83,9 @@ export interface TabData {
   diffScope?: string
   /** Turn Review 面板数据（右侧并排审查本轮所有改动文件）。 */
   reviewTurnLabel?: string
+  reviewChannel?: string
+  reviewChatID?: string
+  reviewTurnID?: number
   reviewFiles?: unknown[]
   reviewTotalAdded?: number
   reviewTotalRemoved?: number

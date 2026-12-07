@@ -1285,6 +1285,7 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/agents", wc.authMiddleware(wc.handleAgentActivity))
 	mux.HandleFunc("/api/messages", wc.authMiddleware(wc.handleStructuredMessages))
 	mux.HandleFunc("/api/feedback", wc.authMiddleware(wc.handleFeedback))
+	mux.HandleFunc("/api/turn-diff", wc.authMiddleware(wc.handleTurnDiff))
 	mux.HandleFunc("/api/rpc", wc.authenticatedPOST(wc.handleRPC))
 	// Per-method /api/rpc latency snapshot (n / p50 / p95 / p99), see web_rpc_stats.go.
 	mux.HandleFunc("/api/rpc-stats", wc.authMiddleware(wc.handleRPCStats))

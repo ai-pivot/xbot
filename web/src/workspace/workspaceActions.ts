@@ -44,6 +44,9 @@ export interface OpenWorkspaceBgTaskOptions {
 
 export interface OpenWorkspaceReviewOptions {
   turnLabel?: string
+  channel?: string
+  chatID?: string
+  turnID?: number
   files: unknown[]
   totalAdded: number
   totalRemoved: number
@@ -390,6 +393,9 @@ export function createTabWorkspaceActionHandler({
           kind: 'review',
           title: 'Review',
           turnLabel: opts.turnLabel,
+          channel: opts.channel,
+          chatID: opts.chatID,
+          turnID: opts.turnID,
           files: opts.files,
           totalAdded: opts.totalAdded,
           totalRemoved: opts.totalRemoved,
@@ -405,6 +411,9 @@ export function createTabWorkspaceActionHandler({
         closable: true,
         data: {
           reviewTurnLabel: opts.turnLabel,
+          reviewChannel: opts.channel,
+          reviewChatID: opts.chatID,
+          reviewTurnID: opts.turnID,
           reviewFiles: opts.files,
           reviewTotalAdded: opts.totalAdded,
           reviewTotalRemoved: opts.totalRemoved,

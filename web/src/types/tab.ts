@@ -77,6 +77,9 @@ export interface PanelParams {
   diffScope?: string
   /** Turn Review 面板参数（右侧并排审查本轮所有改动文件）。 */
   reviewTurnLabel?: string
+  reviewChannel?: string
+  reviewChatID?: string
+  reviewTurnID?: number
   reviewFiles?: unknown[]
   reviewTotalAdded?: number
   reviewTotalRemoved?: number

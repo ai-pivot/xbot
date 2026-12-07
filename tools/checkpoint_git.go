@@ -17,11 +17,14 @@ import (
 )
 
 const (
-	gitShadowDirName     = "shadow.git"
-	gitShadowIndexName   = "shadow.index"
-	gitShadowTurnsFile   = "turns.jsonl"
-	gitShadowTimeout     = 5 * time.Second
-	gitShadowMaxFileSize = 20 << 20 // 20 MiB
+	gitShadowDirName          = "shadow.git"
+	gitShadowIndexName        = "shadow.index"
+	gitShadowTurnsFile        = "turns.jsonl"
+	gitShadowTimeout          = 5 * time.Second
+	gitShadowMaxFileSize      = 20 << 20  // 20 MiB
+	gitShadowMaxRetainedTurns = 30        // Cap retained turn snapshots to prevent unbounded shadow.git disk bloat
+	gitShadowGCInterval       = 15        // Run bounded `git gc --auto` every N captures
+	turnContextMaxFileBytes   = 256 << 10 // 256 KiB cap for full-context review payloads
 )
 
 var gitShadowExcludePatterns = []string{
@@ -132,6 +135,9 @@ func (s *CheckpointStore) CaptureTurn(turnIdx int, workDir string) error {
 	if cerr != nil {
 		return fmt.Errorf("checkpoint git close turns.jsonl: %w", cerr)
 	}
+	// Anti-bloat: pin retained turn trees via lightweight refs, evict turns older
+	// than gitShadowMaxRetainedTurns, and periodically pack/prune unreachable objects.
+	s.pruneAndCompactLocked(gitBin, turnIdx, treeSHA)
 	return nil
 }
 
@@ -603,4 +609,176 @@ func parseNameStatusZ(data []byte) []nameStatusChange {
 		out = append(out, nameStatusChange{status: status, path: p})
 	}
 	return out
+}
+
+// TurnFileContextResult holds full-file before/after text and unified diff
+// for a single file modified during a turn, retrieved strictly read-only from
+// shadow.git (zero new git objects written).
+type TurnFileContextResult struct {
+	Available bool   `json:"available"`
+	Source    string `json:"source,omitempty"` // "shadow_git" or "workspace_disk"
+	Path      string `json:"path,omitempty"`
+	Before    string `json:"before,omitempty"`
+	After     string `json:"after,omitempty"`
+	Diff      string `json:"diff,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+}
+
+func isBinaryBytes(b []byte) bool {
+	check := b
+	if len(check) > 8192 {
+		check = check[:8192]
+	}
+	return bytes.IndexByte(check, 0) >= 0
+}
+
+func resolveRelPathInWorkDir(workDir, rawPath string) (string, bool) {
+	cleaned := strings.TrimSpace(rawPath)
+	if cleaned == "" {
+		return "", false
+	}
+	absWork, err := filepath.Abs(workDir)
+	if err != nil {
+		return "", false
+	}
+	var candidate string
+	if filepath.IsAbs(cleaned) {
+		candidate = filepath.Clean(cleaned)
+	} else {
+		candidate = filepath.Clean(filepath.Join(absWork, cleaned))
+	}
+	rel, err := filepath.Rel(absWork, candidate)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// TurnFileContext returns full before/after file content and unified diff for
+// filePath during turnIdx using the shadow.git snapshot taken before turnIdx
+// and either the next turn's snapshot (if one exists) or the live workspace file.
+// Strictly read-only: never writes objects into shadow.git.
+func (s *CheckpointStore) TurnFileContext(turnIdx int, filePath string) (TurnFileContextResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	gitBin, err := s.findGitBinary()
+	if err != nil || !s.shadowRepoExistsLocked() {
+		return TurnFileContextResult{Available: false}, nil
+	}
+	turns, err := s.readTurnsLocked()
+	if err != nil || len(turns) == 0 {
+		return TurnFileContextResult{Available: false}, nil
+	}
+
+	fromRec, ok := findTurnExact(turns, turnIdx)
+	if !ok {
+		return TurnFileContextResult{Available: false}, nil
+	}
+	relPath, ok := resolveRelPathInWorkDir(fromRec.WorkDir, filePath)
+	if !ok {
+		return TurnFileContextResult{Available: false}, nil
+	}
+
+	// Find earliest subsequent turn snapshot (exact post-state of turnIdx).
+	var nextRec turnSnapshot
+	hasNext := false
+	for _, rec := range turns {
+		if rec.TurnIdx > turnIdx && (!hasNext || rec.TurnIdx < nextRec.TurnIdx) {
+			nextRec = rec
+			hasNext = true
+		}
+	}
+
+	beforeBytes, _ := s.runGitLocked(gitBin, "", "", "cat-file", "-p", fromRec.TreeSHA+":"+relPath)
+	var afterBytes []byte
+	if hasNext {
+		afterBytes, _ = s.runGitLocked(gitBin, "", "", "cat-file", "-p", nextRec.TreeSHA+":"+relPath)
+	} else {
+		absFile := filepath.Join(fromRec.WorkDir, filepath.FromSlash(relPath))
+		if data, rerr := os.ReadFile(absFile); rerr == nil {
+			afterBytes = data
+		}
+	}
+
+	if len(beforeBytes) == 0 && len(afterBytes) == 0 {
+		return TurnFileContextResult{Available: false}, nil
+	}
+	if isBinaryBytes(beforeBytes) || isBinaryBytes(afterBytes) {
+		return TurnFileContextResult{
+			Available: true,
+			Source:    "shadow_git",
+			Path:      relPath,
+			Binary:    true,
+		}, nil
+	}
+
+	res := TurnFileContextResult{
+		Available: true,
+		Source:    "shadow_git",
+		Path:      relPath,
+	}
+	if len(beforeBytes) > turnContextMaxFileBytes || len(afterBytes) > turnContextMaxFileBytes {
+		res.Truncated = true
+		if len(beforeBytes) > turnContextMaxFileBytes {
+			beforeBytes = beforeBytes[:turnContextMaxFileBytes]
+		}
+		if len(afterBytes) > turnContextMaxFileBytes {
+			afterBytes = afterBytes[:turnContextMaxFileBytes]
+		}
+	}
+	res.Before = string(beforeBytes)
+	res.After = string(afterBytes)
+
+	// Compute unified diff directly from git when both trees exist (fast & exact).
+	if hasNext {
+		if diffOut, derr := s.runGitLocked(gitBin, "", "", "diff", "-U3", fromRec.TreeSHA, nextRec.TreeSHA, "--", relPath); derr == nil && len(diffOut) > 0 {
+			res.Diff = string(diffOut)
+		}
+	}
+	return res, nil
+}
+
+// pruneAndCompactLocked keeps shadow.git bounded to the latest
+// gitShadowMaxRetainedTurns snapshots and periodically runs `git gc --auto`
+// so unreachable blobs are reclaimed and retained blobs are delta-packed.
+func (s *CheckpointStore) pruneAndCompactLocked(gitBin string, turnIdx int, treeSHA string) {
+	// Pin this turn's tree with a lightweight ref so gc retains it.
+	if commitOut, err := s.runGitLocked(gitBin, "", "", "commit-tree", treeSHA, "-m", fmt.Sprintf("turn-%d", turnIdx)); err == nil {
+		commitSHA := strings.TrimSpace(string(commitOut))
+		if commitSHA != "" {
+			_, _ = s.runGitLocked(gitBin, "", "", "update-ref", fmt.Sprintf("refs/turns/t-%d", turnIdx), commitSHA)
+		}
+	}
+
+	turns, err := s.readTurnsLocked()
+	if err != nil || len(turns) == 0 {
+		return
+	}
+
+	evicted := false
+	if len(turns) > gitShadowMaxRetainedTurns {
+		dropCount := len(turns) - gitShadowMaxRetainedTurns
+		dropped := turns[:dropCount]
+		kept := turns[dropCount:]
+		for _, rec := range dropped {
+			_, _ = s.runGitLocked(gitBin, "", "", "update-ref", "-d", fmt.Sprintf("refs/turns/t-%d", rec.TurnIdx))
+		}
+		var buf bytes.Buffer
+		for _, rec := range kept {
+			if data, merr := json.Marshal(rec); merr == nil {
+				buf.Write(data)
+				buf.WriteByte('\n')
+			}
+		}
+		if werr := os.WriteFile(s.turnsFilePath(), buf.Bytes(), 0644); werr != nil {
+			log.WithError(werr).Debug("checkpoint git prune: rewrite turns.jsonl failed")
+		}
+		evicted = true
+	}
+
+	if evicted || (len(turns)%gitShadowGCInterval == 0) {
+		_, _ = s.runGitLocked(gitBin, "", "", "gc", "--auto", "--prune=now")
+	}
 }

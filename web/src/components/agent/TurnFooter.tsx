@@ -130,6 +130,9 @@ export const TurnFooter = memo(function TurnFooter({
       if (diffSummary.files.length === 0) return
       wsActions.openReview({
         turnLabel: promptText?.trim().slice(0, 80) || undefined,
+        channel,
+        chatID: chatID ?? undefined,
+        turnID: message.turnID,
         files: diffSummary.files,
         totalAdded: diffSummary.totalAdded,
         totalRemoved: diffSummary.totalRemoved,
@@ -137,7 +140,7 @@ export const TurnFooter = memo(function TurnFooter({
         split: true,
       })
     },
-    [diffSummary, promptText, wsActions],
+    [channel, chatID, diffSummary, message.turnID, promptText, wsActions],
   )
 
   const relTime = useMemo(

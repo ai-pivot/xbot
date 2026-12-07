@@ -95,6 +95,9 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
               : params.type === 'review'
                 ? {
                     reviewTurnLabel: params.reviewTurnLabel,
+                    reviewChannel: params.reviewChannel,
+                    reviewChatID: params.reviewChatID,
+                    reviewTurnID: params.reviewTurnID,
                     reviewFiles: params.reviewFiles,
                     reviewTotalAdded: params.reviewTotalAdded,
                     reviewTotalRemoved: params.reviewTotalRemoved,
@@ -248,6 +251,9 @@ function useTabManagerImpl(): TabManager {
               params: {
                 ...params,
                 reviewTurnLabel: input.data.reviewTurnLabel,
+                reviewChannel: input.data.reviewChannel,
+                reviewChatID: input.data.reviewChatID,
+                reviewTurnID: input.data.reviewTurnID,
                 reviewFiles: input.data.reviewFiles ?? params.reviewFiles,
                 reviewTotalAdded: input.data.reviewTotalAdded ?? params.reviewTotalAdded,
                 reviewTotalRemoved: input.data.reviewTotalRemoved ?? params.reviewTotalRemoved,
@@ -320,6 +326,9 @@ function useTabManagerImpl(): TabManager {
       revealNonce: (input.type === 'file' || input.type === 'review') ? input.data?.revealNonce : undefined,
       panelId: input.type === 'panel' ? input.data?.panelId : undefined,
       reviewTurnLabel: input.type === 'review' ? input.data?.reviewTurnLabel : undefined,
+      reviewChannel: input.type === 'review' ? input.data?.reviewChannel : undefined,
+      reviewChatID: input.type === 'review' ? input.data?.reviewChatID : undefined,
+      reviewTurnID: input.type === 'review' ? input.data?.reviewTurnID : undefined,
       reviewFiles: input.type === 'review' ? input.data?.reviewFiles : undefined,
       reviewTotalAdded: input.type === 'review' ? input.data?.reviewTotalAdded : undefined,
       reviewTotalRemoved: input.type === 'review' ? input.data?.reviewTotalRemoved : undefined,

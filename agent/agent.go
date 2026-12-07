@@ -3082,8 +3082,8 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 		return
 	}
 
-	// Only CLI sessions need checkpoint tracking (rewind is a CLI feature).
-	if channel != "cli" {
+	// Enable checkpoint tracking for CLI (rewind) and Web (full-context turn Review & rewind).
+	if channel != "cli" && channel != "web" {
 		return
 	}
 
@@ -3093,7 +3093,9 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 		if raw, ok := a.checkpointStores.Load(sessionKey); ok {
 			a.checkpointState.SetStore(raw.(*tools.CheckpointStore))
 		}
-		a.wireCheckpointStateToCLI()
+		if channel == "cli" {
+			a.wireCheckpointStateToCLI()
+		}
 		return
 	}
 
@@ -3107,7 +3109,9 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 
 	a.checkpointStores.Store(sessionKey, store)
 	a.checkpointState.SetStore(store)
-	a.wireCheckpointStateToCLI()
+	if channel == "cli" {
+		a.wireCheckpointStateToCLI()
+	}
 
 	log.Ctx(ctx).WithField("session", sessionKey).Debug("Created checkpoint store for session")
 }
