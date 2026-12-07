@@ -25,18 +25,28 @@ export function AnimatedCollapse({
 }: AnimatedCollapseProps) {
   const [mounted, setMounted] = useState(open || !lazy)
   const [revealed, setRevealed] = useState(open)
+  const [settled, setSettled] = useState(open)
 
   useEffect(() => {
     if (open) {
       setMounted(true)
       // lazy：先以 0fr 渲染一帧，再切到 1fr 触发展开过渡。
       if (lazy) {
-        const frame = requestAnimationFrame(() => setRevealed(true))
-        return () => cancelAnimationFrame(frame)
+        let settleTimer: ReturnType<typeof setTimeout> | null = null
+        const frame = requestAnimationFrame(() => {
+          setRevealed(true)
+          settleTimer = setTimeout(() => setSettled(true), 210)
+        })
+        return () => {
+          cancelAnimationFrame(frame)
+          if (settleTimer !== null) clearTimeout(settleTimer)
+        }
       }
       setRevealed(true)
-      return
+      const settleTimer = setTimeout(() => setSettled(true), 210)
+      return () => clearTimeout(settleTimer)
     }
+    setSettled(false)
     // 折叠。unmountOnClose：先播放 180ms 收起动画（revealed=false），动画
     // 结束后卸载（stream 期间折叠的重内容不再参与渲染）。
     if (unmountOnClose) {
@@ -51,7 +61,12 @@ export function AnimatedCollapse({
 
   return (
     <div
-      className={cn('fold-container', revealed && 'open', className)}
+      className={cn(
+        'fold-container',
+        revealed && 'open',
+        settled && 'fold-settled',
+        className,
+      )}
       data-state={revealed ? 'open' : 'closed'}
       aria-hidden={!revealed}
       inert={!revealed}

@@ -716,14 +716,15 @@
 .markdown-body li,
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4,
 .markdown-body blockquote { overflow-x: auto; overflow-y: hidden; }
-/* During live streaming, avoid BFC/transient scrollbar height flashes on subpixel wrap */
-.streaming-content .markdown-body p,
-.streaming-content .markdown-body li,
-.streaming-content .markdown-body h1,
-.streaming-content .markdown-body h2,
-.streaming-content .markdown-body h3,
-.streaming-content .markdown-body h4,
-.streaming-content .markdown-body blockquote { overflow: visible; }
+/* During live streaming (both main reply AND expanded ReasoningBlock), avoid
+   BFC/transient scrollbar height flashes on subpixel wrap */
+.markdown-body[data-streaming="true"] p,
+.markdown-body[data-streaming="true"] li,
+.markdown-body[data-streaming="true"] h1,
+.markdown-body[data-streaming="true"] h2,
+.markdown-body[data-streaming="true"] h3,
+.markdown-body[data-streaming="true"] h4,
+.markdown-body[data-streaming="true"] blockquote { overflow: visible; }
 
 /* 卡片圆角统一（uiux-shadcn §4 Card radius lg=8px）
  * dockview group 卡片 + PanelDock 面板（rounded-lg=8px）——视觉一致 */
@@ -908,6 +909,15 @@
 .fold-container.open {
   grid-template-rows: 1fr;
   opacity: 1;
+}
+/* Once expand animation settles, drop grid-template-rows transition so live
+   streaming inside an expanded ThinkingLine never triggers grid-track reflows */
+.fold-container.fold-settled {
+  display: block;
+  transition: none;
+}
+.fold-container.fold-settled > .fold-content {
+  overflow: visible;
 }
 .fold-content {
   overflow: hidden;
