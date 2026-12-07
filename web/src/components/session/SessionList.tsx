@@ -2,7 +2,7 @@
  * SessionList — virtualized Chrono-Stream session list with singleton
  * ContextMenu, right-edge Time Scrubber, and drift-free pagination.
  */
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
@@ -166,10 +166,9 @@ export function SessionList({
     else if (del) deleteCancelRef.current?.focus()
   }, [rename, forkTarget, exportTarget, del])
 
-  const [isScrolling, setIsScrolling] = useState(false)
   const scrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = scrollAreaRef.current
     if (!root) return
     const vp = root.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
@@ -178,9 +177,11 @@ export function SessionList({
     setViewportHeight(vp.clientHeight)
 
     const onScroll = () => {
-      setIsScrolling(true)
+      root.classList.add('is-scrolling')
       if (scrollDebounceRef.current) clearTimeout(scrollDebounceRef.current)
-      scrollDebounceRef.current = setTimeout(() => setIsScrolling(false), 150)
+      scrollDebounceRef.current = setTimeout(() => {
+        root.classList.remove('is-scrolling')
+      }, 150)
     }
     vp.addEventListener('scroll', onScroll, { passive: true })
 
@@ -191,6 +192,8 @@ export function SessionList({
     }
     return () => {
       vp.removeEventListener('scroll', onScroll)
+      if (scrollDebounceRef.current) clearTimeout(scrollDebounceRef.current)
+      root.classList.remove('is-scrolling')
       ro?.disconnect()
     }
   }, [])
@@ -313,13 +316,23 @@ export function SessionList({
     return rows
   }, [searching, searchResults, mainGroups, category, collapsedGroups, matchesQuery, pinnedExpanded])
 
-  const shouldVirtualize = viewportHeight > 0 && flatRows.length > 40 && !multiSelectMode
+  const VIRTUALIZE_THRESHOLD = 40
+  const INITIAL_PREMEASURE_CAP = 24
+  const shouldVirtualize = viewportHeight > 0 && flatRows.length > VIRTUALIZE_THRESHOLD && !multiSelectMode
+  const premeasureRows =
+    !shouldVirtualize && !multiSelectMode && flatRows.length > VIRTUALIZE_THRESHOLD
+      ? flatRows.slice(0, INITIAL_PREMEASURE_CAP)
+      : flatRows
 
   const virtualizer = useVirtualizer({
     count: shouldVirtualize ? flatRows.length : 0,
     getScrollElement: () => viewportEl,
     estimateSize: (index) => (flatRows[index]?.kind === 'header' ? 30 : 34),
-    overscan: 12,
+    overscan: 8,
+    initialRect: {
+      width: 320,
+      height: typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800,
+    },
   })
 
   const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : []
@@ -611,13 +624,13 @@ export function SessionList({
     </div>
   ) : (
     <div className="flex w-full min-w-0 flex-1 flex-col gap-0.5 overflow-hidden p-1">
-      {flatRows.map((row) => renderFlatRow(row, false))}
+      {premeasureRows.map((row) => renderFlatRow(row, false))}
       {hasMore && <div ref={sentinelRef} className="h-px" aria-hidden />}
     </div>
   )
 
   return (
-    <div ref={scrollAreaRef} className={`relative flex h-full flex-col${isScrolling ? ' is-scrolling' : ''}`}>
+    <div ref={scrollAreaRef} className="relative flex h-full flex-col">
       {multiSelectMode ? (
         <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">{listBody}</ScrollArea>
       ) : (

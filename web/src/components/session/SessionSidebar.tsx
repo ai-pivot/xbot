@@ -101,10 +101,10 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
     )
   }, [store.sessions, store.activeChannel])
 
-  // Re-derive groups and sortedSessions for filtered sessions
+  // Re-derive groups and sortedSessions for filtered sessions (always chronological timeline)
   const filteredGroups = useMemo(
-    () => groupSessions(filteredSessions, store.category, store.starredIds),
-    [filteredSessions, store.category, store.starredIds],
+    () => groupSessions(filteredSessions, 'time', store.starredIds),
+    [filteredSessions, store.starredIds],
   )
   const filteredSorted = useMemo(
     () => sortSessions(filteredSessions, store.starredIds),
@@ -335,7 +335,7 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
           sessions={filteredSessions}
           groups={filteredGroups}
           sortedSessions={filteredSorted}
-          category={store.category}
+          category="time"
           collapsedGroups={store.collapsedGroups}
           onToggleGroup={store.toggleGroupCollapsed}
           starredIds={store.starredIds}

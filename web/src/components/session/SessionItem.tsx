@@ -2,7 +2,7 @@
  * SessionItem — tactile Chrono-Stream session row with Magnetic Active Pill,
  * 3-bar live equalizer, curved SubAgent tree connector, and hover quick-actions.
  */
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Star,
@@ -208,7 +208,7 @@ export function SessionRowMenuItems({
   )
 }
 
-export function SessionItem({
+export const SessionItem = memo(function SessionItem({
   session,
   starred,
   unread,
@@ -357,7 +357,7 @@ export function SessionItem({
     >
       {/* Crisp Editorial Active Pill — elevated surface without loud borders */}
       {active && !multiSelectMode && (
-        disableLayoutAnimation ? (
+        disableLayoutAnimation || isMobile || isTouch ? (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-0 rounded-lg bg-bg-elevated"
@@ -513,57 +513,8 @@ export function SessionItem({
             {relativeTime(session.lastActive, t)}
           </span>
 
-          <div
-            className={cn(
-              'flex items-center gap-0.5 rounded-lg border border-border-subtle/80 bg-bg-elevated/95 px-1 py-0.5 shadow-[var(--shadow-sm)] backdrop-blur-md transition-opacity duration-150',
-              isTouch
-                ? 'ml-1 opacity-80'
-                : 'pointer-events-none absolute right-0 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
-            )}
-          >
-            {!isPinned && (
-              <button
-                type="button"
-                aria-label={t('session.star')}
-                title={t('session.star')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onToggleStar(key)
-                }}
-                className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-[#e6a700]"
-              >
-                <Star className="size-3" />
-              </button>
-            )}
-            {onArchive && (
-              <button
-                type="button"
-                aria-label={isArchived ? t('session.unarchive') : t('session.archive')}
-                title={isArchived ? t('session.unarchive') : t('session.archive')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onArchive(session, !isArchived)
-                }}
-                className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
-              >
-                {isArchived ? <ArchiveRestore className="size-3" /> : <Archive className="size-3" />}
-              </button>
-            )}
-            {onFork && (
-              <button
-                type="button"
-                aria-label={t('session.fork')}
-                title={t('session.fork')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onFork(session)
-                }}
-                className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
-              >
-                <GitFork className="size-3" />
-              </button>
-            )}
-            {onOpenRowMenu && (
+          {isTouch ? (
+            onOpenRowMenu ? (
               <button
                 type="button"
                 aria-label={t('session.moreActions')}
@@ -572,12 +523,73 @@ export function SessionItem({
                   e.stopPropagation()
                   onOpenRowMenu(session, !!isSubAgent, e.currentTarget)
                 }}
-                className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                className="ml-1 rounded p-1 text-text-muted active:bg-bg-tertiary active:text-text-primary"
               >
-                <MoreHorizontal className="size-3" />
+                <MoreHorizontal className="size-3.5" />
               </button>
-            )}
-          </div>
+            ) : null
+          ) : (
+            <div
+              className="pointer-events-none absolute right-0 flex items-center gap-0.5 rounded-lg border border-border-subtle/80 bg-bg-elevated px-1 py-0.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+            >
+              {!isPinned && (
+                <button
+                  type="button"
+                  aria-label={t('session.star')}
+                  title={t('session.star')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onToggleStar(key)
+                  }}
+                  className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-[#e6a700]"
+                >
+                  <Star className="size-3" />
+                </button>
+              )}
+              {onArchive && (
+                <button
+                  type="button"
+                  aria-label={isArchived ? t('session.unarchive') : t('session.archive')}
+                  title={isArchived ? t('session.unarchive') : t('session.archive')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onArchive(session, !isArchived)
+                  }}
+                  className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                >
+                  {isArchived ? <ArchiveRestore className="size-3" /> : <Archive className="size-3" />}
+                </button>
+              )}
+              {onFork && (
+                <button
+                  type="button"
+                  aria-label={t('session.fork')}
+                  title={t('session.fork')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onFork(session)
+                  }}
+                  className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                >
+                  <GitFork className="size-3" />
+                </button>
+              )}
+              {onOpenRowMenu && (
+                <button
+                  type="button"
+                  aria-label={t('session.moreActions')}
+                  title={t('session.moreActions')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenRowMenu(session, !!isSubAgent, e.currentTarget)
+                  }}
+                  className="rounded p-0.5 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                >
+                  <MoreHorizontal className="size-3" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -614,7 +626,7 @@ export function SessionItem({
       </ContextMenuContent>
     </ContextMenu>
   )
-}
+})
 
 function subAgentTitle(session: SessionInfo): string {
   if (session.role) return session.instance ? `${session.role}/${session.instance}` : session.role
