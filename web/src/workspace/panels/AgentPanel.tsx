@@ -798,6 +798,36 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     void refreshSessionContext()
   }, [chatID, isSubAgent, messageChannel, progressPromptTokens, refreshSessionContext])
 
+  // Refresh authoritative breakdown whenever a turn finishes (busy: true → false)
+  // or committed message count changes (rewind / compaction / new reply).
+  const prevContextTriggerRef = useRef<{ key: string; busy: boolean; msgCount: number }>({
+    key: '',
+    busy: false,
+    msgCount: 0,
+  })
+  useEffect(() => {
+    if (isSubAgent || !chatID) return
+    const key = `${messageChannel}:${chatID}`
+    const msgCount = chat.messages.length
+    const prev = prevContextTriggerRef.current
+    prevContextTriggerRef.current = { key, busy, msgCount }
+    if (prev.key !== key) return
+    if ((prev.busy && !busy) || prev.msgCount !== msgCount) {
+      void refreshSessionContext()
+    }
+  }, [busy, chat.messages.length, chatID, isSubAgent, messageChannel, refreshSessionContext])
+
+  const livePromptTokens =
+    busy && typeof progressPromptTokens === 'number' && progressPromptTokens > 0
+      ? progressPromptTokens
+      : sessionContext.promptTokens
+  const liveUsagePercent =
+    sessionContext.maxContext > 0 && livePromptTokens > 0
+      ? (livePromptTokens / sessionContext.maxContext) * 100
+      : sessionContext.usagePercent
+  const liveContextAvailable =
+    sessionContext.available || (livePromptTokens > 0 && sessionContext.maxContext > 0)
+
   // Keep sendMessageRef before rewindTo so rewindTo can call sendMessage
   // (which increments followResetToken for scroll-follow behavior)
   const sendMessageRef = useRef(chat.sendMessage)
@@ -1203,10 +1233,15 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
             chatID ? (
               <>
                 <ContextRing
-                  available={sessionContext.available}
-                  promptTokens={sessionContext.promptTokens}
+                  available={liveContextAvailable}
+                  promptTokens={livePromptTokens}
                   maxContext={sessionContext.maxContext}
-                  usagePercent={sessionContext.usagePercent}
+                  usagePercent={liveUsagePercent}
+                  breakdown={sessionContext.breakdown}
+                  updatedAt={sessionContext.updatedAt}
+                  onRefresh={() => {
+                    void refreshSessionContext()
+                  }}
                   channel={messageChannel}
                   chatID={chatID}
                 />

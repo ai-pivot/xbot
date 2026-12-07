@@ -143,6 +143,15 @@ export interface SessionSelector {
 }
 
 /** Authoritative context-usage snapshot returned by get_context_usage. */
+export interface ContextBreakdown {
+  system: number
+  user: number
+  assistant: number
+  thinking: number
+  tools: number
+  message_count: number
+}
+
 export interface ContextUsage {
   available: boolean
   prompt_tokens: number
@@ -152,6 +161,8 @@ export interface ContextUsage {
   model: string
   subscription_id: string
   subscription_name: string
+  breakdown?: ContextBreakdown | null
+  updated_at?: number
 }
 
 /* ---------------------------------------------------------------------------

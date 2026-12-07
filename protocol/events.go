@@ -398,18 +398,31 @@ type PerModelConfig struct {
 	VisionDetail string `json:"vision_detail,omitempty"`
 }
 
+// ContextBreakdown describes how the active context window is distributed across
+// semantic categories (normalized to the authoritative API prompt_tokens total).
+type ContextBreakdown struct {
+	System       int64 `json:"system"`
+	User         int64 `json:"user"`
+	Assistant    int64 `json:"assistant"`
+	Thinking     int64 `json:"thinking"`
+	Tools        int64 `json:"tools"`
+	MessageCount int   `json:"message_count"`
+}
+
 // ContextUsage is the authoritative context snapshot for one session.
 // UsagePercent is nil until the model API has returned an exact prompt token
 // count. It is intentionally not capped at 100.
 type ContextUsage struct {
-	Available        bool     `json:"available"`
-	PromptTokens     int64    `json:"prompt_tokens"`
-	CompletionTokens int64    `json:"completion_tokens"`
-	MaxContextTokens int      `json:"max_context_tokens"`
-	UsagePercent     *float64 `json:"usage_percent"`
-	Model            string   `json:"model"`
-	SubscriptionID   string   `json:"subscription_id"`
-	SubscriptionName string   `json:"subscription_name"`
+	Available        bool              `json:"available"`
+	PromptTokens     int64             `json:"prompt_tokens"`
+	CompletionTokens int64             `json:"completion_tokens"`
+	MaxContextTokens int               `json:"max_context_tokens"`
+	UsagePercent     *float64          `json:"usage_percent"`
+	Model            string            `json:"model"`
+	SubscriptionID   string            `json:"subscription_id"`
+	SubscriptionName string            `json:"subscription_name"`
+	Breakdown        *ContextBreakdown `json:"breakdown,omitempty"`
+	UpdatedAt        int64             `json:"updated_at,omitempty"`
 }
 
 // ModelEntry is a selectable model paired with the subscription that provides it.

@@ -14,9 +14,10 @@ import {
   fetchTimelineDetail,
   type TimelineBlock,
 } from '@/components/agent/api'
-import { formatTokensAsK } from '@/components/agent/ContextRing'
+import { CONTEXT_SEGMENTS, formatTokensAsK } from '@/components/agent/ContextRing'
 import { cn } from '@/lib/utils'
 import { getLastSeq, getServerEpoch, sessionCacheKey } from '@/lib/webCache'
+import type { ContextBreakdown } from '@/types/shared'
 
 interface TelemetryRadarPopoverProps {
   channel: string
@@ -26,6 +27,9 @@ interface TelemetryRadarPopoverProps {
   promptTokens: number
   maxContext: number
   usagePercent: number | null
+  breakdown?: ContextBreakdown | null
+  updatedAt?: number | null
+  onRefreshContext?: () => void
 }
 
 function summarizeTimelineBlock(block: TimelineBlock): string {
@@ -68,6 +72,9 @@ export function TelemetryRadarPopover({
   promptTokens,
   maxContext,
   usagePercent,
+  breakdown,
+  updatedAt,
+  onRefreshContext,
 }: TelemetryRadarPopoverProps) {
   const [blocks, setBlocks] = useState<TimelineBlock[]>([])
   const [headSeq, setHeadSeq] = useState(0)
@@ -157,7 +164,10 @@ export function TelemetryRadarPopover({
         </div>
         <button
           type="button"
-          onClick={() => setRefreshTick((v) => v + 1)}
+          onClick={() => {
+            setRefreshTick((v) => v + 1)
+            onRefreshContext?.()
+          }}
           aria-label="Refresh telemetry"
           className="rounded p-1 text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
         >
@@ -165,31 +175,87 @@ export function TelemetryRadarPopover({
         </button>
       </div>
 
-      {/* 1. Context Saturation Gauge */}
-      <div className="space-y-1.5 rounded-lg border border-border/70 bg-bg-secondary/70 p-2.5">
+      {/* 1. Context Composition & Saturation Gauge */}
+      <div className="space-y-2 rounded-lg border border-border/70 bg-bg-secondary/70 p-2.5">
         <div className="flex items-center justify-between">
           <span className="font-mono text-[10px] uppercase tracking-wider text-text-muted">
-            Context Saturation
+            Context Composition
           </span>
-          <span className={cn('rounded border px-1.5 py-px font-mono text-[9px] font-semibold', status.cls)}>
-            {status.label}
-          </span>
-        </div>
-        <div className="relative h-2 w-full overflow-hidden rounded-full bg-bg-tertiary">
-          <div
-            className={cn(
-              'h-full rounded-full transition-all duration-300',
-              pct >= 80 ? 'bg-destructive' : pct >= 65 ? 'bg-amber-400' : 'bg-accent',
+          <div className="flex items-center gap-1.5">
+            {breakdown && breakdown.message_count > 0 && (
+              <span className="font-mono text-[9.5px] tabular-nums text-text-muted">
+                {breakdown.message_count} msgs
+              </span>
             )}
-            style={{ width: `${clampedPct}%` }}
-          />
+            <span className={cn('rounded border px-1.5 py-px font-mono text-[9px] font-semibold', status.cls)}>
+              {status.label}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-text-secondary">
+        {/* Stacked multi-color composition bar */}
+        <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-bg-tertiary">
+          {breakdown && promptTokens > 0 && maxContext > 0 ? (
+            CONTEXT_SEGMENTS.map((seg) => {
+              const val = Math.max(0, breakdown[seg.key])
+              if (val <= 0) return null
+              const totalB =
+                Math.max(0, breakdown.system) +
+                Math.max(0, breakdown.user) +
+                Math.max(0, breakdown.assistant) +
+                Math.max(0, breakdown.thinking) +
+                Math.max(0, breakdown.tools)
+              const widthPct = totalB > 0 ? (val / totalB) * clampedPct : 0
+              if (widthPct <= 0) return null
+              return (
+                <div
+                  key={seg.key}
+                  data-testid={`context-bar-seg-${seg.key}`}
+                  title={`${seg.label}: ${formatTokensAsK(val)}`}
+                  style={{ width: `${widthPct}%`, backgroundColor: seg.color }}
+                  className="h-full transition-[width] duration-300"
+                />
+              )
+            })
+          ) : (
+            <div
+              className={cn(
+                'h-full rounded-full transition-all duration-300',
+                pct >= 80 ? 'bg-destructive' : pct >= 65 ? 'bg-amber-400' : 'bg-accent',
+              )}
+              style={{ width: `${clampedPct}%` }}
+            />
+          )}
+        </div>
+        {/* Detailed 5-category breakdown table */}
+        {breakdown && promptTokens > 0 && (
+          <div data-testid="context-breakdown-list" className="grid grid-cols-1 gap-1 pt-0.5">
+            {CONTEXT_SEGMENTS.map((seg) => {
+              const val = Math.max(0, breakdown[seg.key])
+              const share = promptTokens > 0 ? (val / promptTokens) * 100 : 0
+              return (
+                <div key={seg.key} className="flex items-center justify-between text-[10.5px]">
+                  <span className="flex items-center gap-1.5 text-text-secondary">
+                    <span className={cn('size-2 shrink-0 rounded-full', seg.dotClass)} />
+                    <span>{seg.label}</span>
+                  </span>
+                  <span className="font-mono tabular-nums text-text-primary">
+                    {formatTokensAsK(val)}
+                    <span className="ml-1.5 text-[9.5px] text-text-muted">
+                      {share >= 0.1 ? `${share.toFixed(1)}%` : '0%'}
+                    </span>
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        <div className="flex items-center justify-between border-t border-border/50 pt-1.5 font-mono text-[10px] tabular-nums text-text-secondary">
           <span>
             {available ? `${formatTokensAsK(promptTokens)} / ${maxContext > 0 ? formatTokensAsK(maxContext) : '—'}` : 'Pending telemetry'}
           </span>
           <span className="text-text-muted">
-            {maxContext > 0 ? `Headroom ${formatTokensAsK(headroom)}` : '—'}
+            {maxContext > 0 ? `剩余 ${formatTokensAsK(headroom)}` : '—'}
+            {updatedAt ? ` · ${new Date(updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
           </span>
         </div>
       </div>

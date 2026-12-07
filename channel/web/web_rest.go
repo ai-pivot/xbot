@@ -993,6 +993,8 @@ func (wc *WebChannel) sessionTokenUsage(identity RPCIdentity, sel SessionSelecto
 		"completion_tokens":  usage.CompletionTokens,
 		"max_context_tokens": usage.MaxContextTokens,
 		"usage_percent":      usage.UsagePercent,
+		"breakdown":          usage.Breakdown,
+		"updated_at":         usage.UpdatedAt,
 		"model":              usage.Model,
 		"subscription_id":    usage.SubscriptionID,
 		"subscription_name":  usage.SubscriptionName,

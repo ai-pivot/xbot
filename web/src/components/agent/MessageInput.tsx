@@ -835,21 +835,21 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* V4 Precision Floating Command Dock — elevated rounded 18px glass deck with ambient depth & specular rim */}
+      {/* V4 Precision Dual-Zone Command Studio Deck — clean editorial writing canvas + recessed tinted command rail */}
       <div
         data-testid="floating-composer-card"
         data-goal-aura={goalAuraActive ? 'true' : undefined}
         className={cn(
-          'v4-command-dock relative rounded-[18px] border bg-bg-elevated/96 px-4 pt-3 pb-2.5 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
+          'v4-command-dock relative rounded-[20px] border bg-bg-elevated backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
           goalAuraActive
             ? 'border-amber-400/70 shadow-[var(--shadow-composer),0_0_32px_-6px_var(--goal-aura),0_0_0_2px_rgba(245,158,11,0.2)]'
             : interruptMode
               ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
-                ? 'border-accent/60 shadow-[0_14px_38px_-10px_rgba(37,99,235,0.16),0_0_0_3px_color-mix(in_srgb,var(--accent)_11%,transparent)]'
+                ? 'border-accent/55 shadow-[0_18px_44px_-14px_rgba(37,99,235,0.18),0_0_0_3px_color-mix(in_srgb,var(--accent)_10%,transparent)]'
                 : spotlight
-                  ? 'border-border-strong/80 shadow-[var(--shadow-elevated)] hover:border-accent/45'
-                  : 'border-border shadow-[0_10px_30px_-10px_rgba(15,23,42,0.10),0_2px_6px_-1px_rgba(15,23,42,0.04)] hover:border-border-strong/80 dark:shadow-[0_16px_42px_-10px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.10)]',
+                  ? 'border-border-strong/75 shadow-[0_20px_50px_-16px_rgba(15,23,42,0.14),0_2px_8px_rgba(15,23,42,0.05)] hover:border-accent/45 dark:shadow-[0_24px_60px_-14px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.10)]'
+                  : 'border-border shadow-[0_14px_36px_-14px_rgba(15,23,42,0.11),0_2px_6px_-1px_rgba(15,23,42,0.04)] hover:border-border-strong/80 dark:shadow-[0_18px_46px_-12px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.10)]',
           dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
@@ -877,7 +877,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             in the sandbox (skips the LLM). Non-blocking — the text still sends
             verbatim; this only makes the `!` contract discoverable. */}
         {bangMode && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-app-accent/30 bg-app-accent/10 px-2.5 py-1.5" data-testid="bang-command-hint">
+          <div className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-app-accent/30 bg-app-accent/10 px-2.5 py-1.5" data-testid="bang-command-hint">
             <Terminal className="size-3.5 shrink-0 text-app-accent" aria-hidden />
             <span className="min-w-0 flex-1 text-[11px] leading-snug text-text-secondary">
               {t('agent.bangCommandHint')}
@@ -889,7 +889,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             the model will tell the user it can't see them). modelVision ===
             undefined = unknown state → no hint. */}
         {modelVision === false && pending.some(isImageAttachment) && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5" data-testid="vision-off-hint">
+          <div className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5" data-testid="vision-off-hint">
             <span className="shrink-0 text-[13px]" aria-hidden>👁</span>
             <span className="min-w-0 flex-1 text-[11px] leading-snug text-amber-600 dark:text-amber-400">
               {t('agent.visionOffHint')}
@@ -898,7 +898,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         )}
         {/* Attachment chips (inside container, above editor) */}
         {(pending.length > 0 || annotations.length > 0) && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
+          <div className="mx-4 mt-3 flex flex-wrap gap-1.5">
             <AnnotationChip />
             {pending.map((p, i) => (              <span
                 key={`${p.uploadKey}-${i}`}
@@ -940,7 +940,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         )}
 
         {/* tiptap WYSIWYG editor */}
-        <div className="relative">
+        {/* Top editorial writing canvas */}
+        <div className="relative px-4 pt-3.5 pb-2">
           <CompletionPopup
             candidates={completion.candidates}
             selectedIndex={completion.selectedIndex}
@@ -954,8 +955,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           <SelectionToolbar editor={editor} hidden={completion.visible} linkEditSignal={linkEditSignal} />
         </div>
 
-        {/* Bottom row: attach button (left) + goal toggle + model/context/send compact action bar */}
-        <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-border-subtle/70 pt-1.5">
+        {/* Bottom recessed command rail */}
+        <div className="flex min-w-0 items-center justify-between gap-2 rounded-b-[19px] border-t border-border/60 bg-bg-secondary/65 px-3 py-2 dark:bg-white/[0.025]">
           <div className="flex items-center gap-1">
             <input
               ref={fileRef}

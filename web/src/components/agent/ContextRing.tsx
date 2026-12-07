@@ -3,13 +3,32 @@ import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
 import { useI18n } from '@/providers/i18n'
+import type { ContextBreakdown } from '@/types/shared'
 import { TelemetryRadarPopover } from './TelemetryRadarPopover'
+
+export interface ContextSegmentMeta {
+  key: keyof Omit<ContextBreakdown, 'message_count'>
+  label: string
+  color: string
+  dotClass: string
+}
+
+export const CONTEXT_SEGMENTS: ContextSegmentMeta[] = [
+  { key: 'system', label: '系统 / 工具定义', color: '#6366f1', dotClass: 'bg-indigo-500' },
+  { key: 'user', label: '用户消息', color: '#3b82f6', dotClass: 'bg-blue-500' },
+  { key: 'assistant', label: '助手回复', color: '#10b981', dotClass: 'bg-emerald-500' },
+  { key: 'thinking', label: '思考推理', color: '#8b5cf6', dotClass: 'bg-violet-500' },
+  { key: 'tools', label: '工具调用与输出', color: '#f59e0b', dotClass: 'bg-amber-500' },
+]
 
 interface ContextRingProps {
   available: boolean
   promptTokens: number
   maxContext: number
   usagePercent: number | null
+  breakdown?: ContextBreakdown | null
+  updatedAt?: number | null
+  onRefresh?: () => void
   channel?: string
   chatID?: string
 }
@@ -29,6 +48,9 @@ export function ContextRing({
   promptTokens,
   maxContext,
   usagePercent,
+  breakdown,
+  updatedAt,
+  onRefresh,
   channel,
   chatID,
 }: ContextRingProps) {
@@ -38,6 +60,35 @@ export function ContextRing({
   const drawnPercent = hasUsage ? Math.min(100, Math.max(0, usagePercent)) : 0
   const high = hasUsage && usagePercent >= 80
   const interactive = Boolean(channel && chatID)
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next && onRefresh) {
+      onRefresh()
+    }
+  }
+
+  // Build multi-color SVG arc segments proportional to maxContext (capped at 100%).
+  const ringSegments: Array<{ key: string; color: string; pct: number; offset: number }> = []
+  if (hasUsage && breakdown && maxContext > 0) {
+    const totalBreakdown =
+      Math.max(0, breakdown.system) +
+      Math.max(0, breakdown.user) +
+      Math.max(0, breakdown.assistant) +
+      Math.max(0, breakdown.thinking) +
+      Math.max(0, breakdown.tools)
+    if (totalBreakdown > 0) {
+      let cursor = 0
+      for (const seg of CONTEXT_SEGMENTS) {
+        const val = Math.max(0, breakdown[seg.key])
+        if (val <= 0) continue
+        const segPct = (val / totalBreakdown) * drawnPercent
+        if (segPct < 0.4) continue
+        ringSegments.push({ key: seg.key, color: seg.color, pct: segPct, offset: cursor })
+        cursor += segPct
+      }
+    }
+  }
   const label = hasUsage
     ? t('agent.contextUsage', {
         percent: formatUsagePercent(usagePercent),
@@ -79,7 +130,26 @@ export function ContextRing({
           strokeWidth="2"
           opacity="0.22"
         />
-        {hasUsage ? (
+        {hasUsage && ringSegments.length > 0 ? (
+          ringSegments.map((seg) => (
+            <circle
+              key={seg.key}
+              data-testid={`context-ring-seg-${seg.key}`}
+              cx="10"
+              cy="10"
+              r="7.5"
+              fill="none"
+              pathLength="100"
+              stroke={seg.color}
+              strokeWidth="2.4"
+              strokeLinecap="butt"
+              strokeDasharray={`${seg.pct} ${100 - seg.pct}`}
+              strokeDashoffset={-seg.offset}
+              transform="rotate(-90 10 10)"
+              className="transition-[stroke-dasharray,stroke-dashoffset] duration-300"
+            />
+          ))
+        ) : hasUsage ? (
           <circle
             cx="10"
             cy="10"
@@ -87,7 +157,7 @@ export function ContextRing({
             fill="none"
             pathLength="100"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="2.2"
             strokeLinecap="round"
             strokeDasharray="100"
             strokeDashoffset={100 - drawnPercent}
@@ -114,7 +184,7 @@ export function ContextRing({
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <Tooltip>
         <PopoverTrigger asChild>
           <TooltipTrigger asChild>{ringSpan}</TooltipTrigger>
@@ -132,6 +202,9 @@ export function ContextRing({
           promptTokens={promptTokens}
           maxContext={maxContext}
           usagePercent={usagePercent}
+          breakdown={breakdown}
+          updatedAt={updatedAt}
+          onRefreshContext={onRefresh}
         />
       </PopoverContent>
     </Popover>
