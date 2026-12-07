@@ -664,4 +664,30 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
     expect(container.textContent).toBe(content)
     expect(container.querySelectorAll('span[data-tw-fade="1"]').length).toBe(0)
   })
+
+  it('hides unreached future paragraphs, list items, and code blocks during streaming to prevent height jumping', () => {
+    const content = [
+      'First paragraph text.',
+      '',
+      '- Bullet one',
+      '- Bullet two',
+      '',
+      '```bash',
+      'echo hello',
+      '```',
+    ].join('\n')
+
+    const { container, rerender } = render(
+      <MarkdownRenderer content={content} streaming visibleChars={10} />,
+    )
+    // Only inside first paragraph: future list and code block must be hidden (0px height)
+    const ul = container.querySelector('ul')!
+    const codeBlock = container.querySelector('.md-code-block')!
+    expect(ul.getAttribute('data-tw-hidden')).toBe('1')
+    expect(codeBlock.getAttribute('data-tw-hidden')).toBe('1')
+
+    // Once streaming finishes, everything is revealed with zero data-tw-hidden left
+    rerender(<MarkdownRenderer content={content} streaming={false} visibleChars={undefined} />)
+    expect(container.querySelectorAll('[data-tw-hidden="1"]').length).toBe(0)
+  })
 })

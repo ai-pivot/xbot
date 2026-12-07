@@ -686,14 +686,92 @@ function appendFadeChunk(
   );
 }
 
+const UNREACHED_BLOCK_SELECTOR =
+  "p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, tr, hr, .md-code-block, .katex-display";
+
+function clearHiddenBlocks(hiddenEls: Set<HTMLElement>): void {
+  if (hiddenEls.size === 0) return;
+  for (const el of hiddenEls) {
+    el.removeAttribute("data-tw-hidden");
+  }
+  hiddenEls.clear();
+}
+
+/**
+ * Hide block shells that have not yet been reached by `visibleChars` during
+ * streaming. Without this, empty `<pre>` code blocks (with copy buttons),
+ * empty `<li>` bullets, empty `<p>`/`<blockquote>`/`<tr>` margins, and `<hr>`
+ * pop in ahead of the typewriter frontier on every re-parse and make the
+ * message height jump up and down.
+ */
+function syncUnreachedBlocks(
+  root: HTMLElement,
+  hiddenEls: Set<HTMLElement>,
+  hasUnreachedTail: boolean,
+): void {
+  clearHiddenBlocks(hiddenEls);
+  if (!hasUnreachedTail) return;
+
+  const hide = (el: HTMLElement) => {
+    el.setAttribute("data-tw-hidden", "1");
+    hiddenEls.add(el);
+  };
+
+  const candidates = root.querySelectorAll<HTMLElement>(UNREACHED_BLOCK_SELECTOR);
+  for (const el of candidates) {
+    if (el.classList.contains("md-code-block")) {
+      const codeEl = el.querySelector("code");
+      if (!codeEl || (codeEl.textContent ?? "").length === 0) {
+        hide(el);
+      }
+      continue;
+    }
+    if (el.tagName === "HR") {
+      // Hide trailing <hr> while there is still unreached content after or at it
+      let next = el.nextElementSibling as HTMLElement | null;
+      let anyVisibleAfter = false;
+      while (next) {
+        if ((next.textContent ?? "").trim().length > 0) {
+          anyVisibleAfter = true;
+          break;
+        }
+        next = next.nextElementSibling as HTMLElement | null;
+      }
+      if (!anyVisibleAfter) hide(el);
+      continue;
+    }
+    if (el.classList.contains("katex-display")) {
+      if ((el.textContent ?? "").trim().length === 0) hide(el);
+      continue;
+    }
+    if (el.querySelector("img, video, audio, canvas")) continue;
+    if ((el.textContent ?? "").length === 0) {
+      hide(el);
+    }
+  }
+
+  // Hide parent containers (ul, ol, table) whose item/row children are all hidden
+  const containers = root.querySelectorAll<HTMLElement>("ul, ol, table");
+  for (const container of containers) {
+    const children =
+      container.tagName === "TABLE"
+        ? container.querySelectorAll<HTMLElement>("tr")
+        : container.querySelectorAll<HTMLElement>(":scope > li");
+    if (children.length > 0 && Array.from(children).every((c) => c.getAttribute("data-tw-hidden") === "1")) {
+      hide(container);
+    }
+  }
+}
+
 function clipTextNodes(
   root: HTMLElement,
   visibleChars: number,
   sourceCache: ReadonlyMap<Text, string>,
   fadeSpansByText: Map<Text, HTMLSpanElement[]>,
   prevVisibleOnRemount?: number,
-): void {
+): boolean {
   let remaining = Math.max(0, visibleChars);
+  let hasUnreached = false;
   let committedRemaining =
     prevVisibleOnRemount !== undefined ? Math.max(0, prevVisibleOnRemount) : undefined;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -701,16 +779,18 @@ function clipTextNodes(
   while ((node = walker.nextNode())) {
     if (isInsideFadeSpan(node)) continue;
     const text = node as Text;
+    const source = sourceCache.get(text);
+    if (source === undefined) continue;
     if (remaining === 0) {
+      if (source.length > 0) hasUnreached = true;
       flushFadeSpans(text, fadeSpansByText);
       updateTextNode(text, "");
       if (committedRemaining !== undefined) committedRemaining = 0;
       continue;
     }
-    const source = sourceCache.get(text);
-    if (source === undefined) continue;
     const runes = Array.from(source);
     const visCount = Math.min(remaining, runes.length);
+    if (visCount < runes.length) hasUnreached = true;
     const visible = visCount >= runes.length ? source : runes.slice(0, visCount).join("");
     if (committedRemaining !== undefined) {
       const commCount = Math.min(committedRemaining, visCount);
@@ -742,6 +822,7 @@ function clipTextNodes(
     }
     remaining = Math.max(0, remaining - runes.length);
   }
+  return hasUnreached;
 }
 
 function safeMarkdownUrlTransform(url: string): string {
@@ -846,16 +927,18 @@ export const MarkdownRenderer = memo(
     const sourceRef = useRef(new Map<Text, string>());
     const sourceContentRef = useRef<string | null>(null);
     const fadeSpansRef = useRef(new Map<Text, HTMLSpanElement[]>());
+    const hiddenElsRef = useRef(new Set<HTMLElement>());
     const prevVisibleCharsRef = useRef<number>(0);
 
     useLayoutEffect(() => {
       const root = rootRef.current;
       if (!root) return;
       if (visibleChars === undefined) {
-        // Streaming stopped (cancel/freeze/done): fold any transient ink-fade
-        // spans back into their owning Text nodes and restore any clipped text
-        // nodes from sourceRef.
+        // Streaming stopped (cancel/freeze/done): reveal any hidden blocks,
+        // fold transient ink-fade spans back into owning Text nodes, and
+        // restore clipped text nodes from sourceRef.
         prevVisibleCharsRef.current = 0;
+        clearHiddenBlocks(hiddenElsRef.current);
         flushAllFadeSpans(fadeSpansRef.current);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node: Node | null;
@@ -879,6 +962,7 @@ export const MarkdownRenderer = memo(
         sourceContentRef.current = debouncedContent;
         sourceRef.current = new Map();
         fadeSpansRef.current = new Map();
+        hiddenElsRef.current = new Set();
       }
 
       // Capture fresh nodes once. Existing nodes retain their visible prefix;
@@ -900,7 +984,14 @@ export const MarkdownRenderer = memo(
       const prevVis = prevVisibleCharsRef.current;
       const remountFadeFrom =
         contentChanged && hadPriorContent && visibleChars > prevVis ? prevVis : undefined;
-      clipTextNodes(root, visibleChars, sourceCache, fadeSpansRef.current, remountFadeFrom);
+      const hasUnreached = clipTextNodes(
+        root,
+        visibleChars,
+        sourceCache,
+        fadeSpansRef.current,
+        remountFadeFrom,
+      );
+      syncUnreachedBlocks(root, hiddenElsRef.current, hasUnreached);
       prevVisibleCharsRef.current = visibleChars;
     }, [visibleChars, debouncedContent]);
 

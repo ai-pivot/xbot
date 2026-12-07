@@ -1076,7 +1076,11 @@
 
 .v4-tw-reveal {
   display: inline;
-  animation: v4-tw-ink-in 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: v4-tw-ink-in 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+[data-tw-hidden="1"] {
+  display: none !important;
 }
 
 .typewriter-fade,
