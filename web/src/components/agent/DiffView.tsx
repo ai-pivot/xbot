@@ -362,8 +362,8 @@ export const DiffView = memo(function DiffView({ diff, knownPaths, maxHeight = 3
 
   return (
     <div
-      className="overflow-auto rounded-md"
-      style={{ border: '1px solid var(--border)', maxHeight }}
+      className="overflow-hidden rounded-md"
+      style={{ border: '1px solid var(--border)' }}
     >
       {files.map((f, fi) => {
         const target = firstChangedLine(f)
@@ -372,10 +372,10 @@ export const DiffView = memo(function DiffView({ diff, knownPaths, maxHeight = 3
           workspace.openFile(f.path, { line: lineNum, split })
         }
         return (
-          <div key={fi}>
-            {/* File header: sticky inside scrollport width so +N/−M & Open/Split/Diff actions never clip on long diff lines */}
+          <div key={fi} style={fi > 0 ? { borderTop: '1px solid var(--border)' } : undefined}>
+            {/* File header lives OUTSIDE the horizontal scroller so it NEVER scrolls left/right. */}
             <div
-              className="sticky left-0 top-0 z-[1] flex items-center gap-2 px-2 py-1"
+              className="flex items-center gap-2 px-2 py-1"
               style={{ backgroundColor: 'var(--bg-secondary)', borderBottom: '1px solid var(--border)' }}
             >
               {f.path ? (
@@ -454,22 +454,24 @@ export const DiffView = memo(function DiffView({ diff, knownPaths, maxHeight = 3
                 </span>
               )}
             </div>
-            <div className="min-w-max">
-              {f.lines.map((line, li) => (
-                <DiffLineRow
-                  key={li}
-                  line={line}
-                  onJumpLine={f.path ? jump : undefined}
-                  jumpTitle={t('agent.tool.openFile')}
-                />
-              ))}
+            <div className="overflow-auto" style={{ maxHeight }}>
+              <div className="min-w-max">
+                {f.lines.map((line, li) => (
+                  <DiffLineRow
+                    key={li}
+                    line={line}
+                    onJumpLine={f.path ? jump : undefined}
+                    jumpTitle={t('agent.tool.openFile')}
+                  />
+                ))}
+              </div>
             </div>
           </div>
         )
       })}
       {files.length > 1 && (
         <div
-          className="sticky bottom-0 left-0 flex items-center gap-2 px-2 py-0.5 font-mono text-[10px]"
+          className="flex items-center gap-2 px-2 py-0.5 font-mono text-[10px]"
           style={{ backgroundColor: 'var(--bg-secondary)', borderTop: '1px solid var(--border)' }}
         >
           <span className="text-text-muted">{files.length} files</span>
