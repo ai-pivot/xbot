@@ -1346,10 +1346,20 @@ export const MessageList = memo(function MessageList({
       const target = velocity > 2 ? 14 : velocity > 0.5 ? 8 : 5
       pendingOverscanRef.current = target
     }
-    // prepend 锚记的是「不许动的那一行」：用户一旦**自己**滚动，这个锚就失效（他有意换了
-    // 位置）⇒ 当场销账。程序化滚动（我们自己的钉回）不算。
+    // prepend 锚记的是「不许动的那一行」：
+    // - 若前插已落地并施加过钉回（applied > 0 || rowPinned），用户再自己滚动 ⇒ 当场销账；
+    // - 若异步请求（onLoadMore / loadRegionSegment）还在途中（applied === 0 && !rowPinned），
+    //   用户滚轮惯性（例如 scrollTop 20 → 0）绝不能把锚销毁（否则请求返回时无锚可钉，视角直接跳到最上方），
+    //   而是同步刷新锚到用户此刻真正看到的最新位置！
     if (el.scrollTop !== lastScrollTopRef.current && !programmaticScrollRef.current) {
-      prependAnchorRef.current = null
+      const snap = prependAnchorRef.current
+      if (snap) {
+        if (snap.applied > 0 || snap.rowPinned) {
+          prependAnchorRef.current = null
+        } else {
+          beginPrependAnchorRef.current()
+        }
+      }
     }
     lastScrollTopRef.current = el.scrollTop
     lastScrollTimeRef.current = now
