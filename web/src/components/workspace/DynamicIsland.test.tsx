@@ -73,9 +73,25 @@ describe('DynamicIsland (V4 Precision)', () => {
     mocks.activeSession = { channel: 'web', chatID: 'chat-1' }
   })
 
-  it('hides gracefully when idle', () => {
+  it('hides gracefully when idle or only foreground reply is running', () => {
+    mocks.sessions[0] = { ...mocks.sessions[0], running: true, status: 'running' }
     renderWithProviders(<DynamicIsland onOpenTasks={vi.fn()} />)
     expect(screen.queryByTestId('dynamic-island')).not.toBeInTheDocument()
+  })
+
+  it('shows command name when a single background task is running', () => {
+    mocks.bgTasks = [
+      {
+        id: 'bg-1',
+        command: 'npm run dev',
+        status: 'running',
+        startedAt: new Date(Date.now() - 8_000).toISOString(),
+        exitCode: 0,
+      },
+    ]
+    renderWithProviders(<DynamicIsland onOpenTasks={vi.fn()} />)
+    const island = screen.getByTestId('dynamic-island')
+    expect(island.textContent).toContain('npm run dev')
   })
 
   it('shows running background task + subagent count and opens tasks panel on click', () => {

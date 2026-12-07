@@ -74,8 +74,9 @@ export function DynamicIsland({ onOpenTasks }: DynamicIslandProps) {
   }, [activeNode])
 
   const bgCount = runningBgTasks.length + runningSubAgentsCount
-  const activeSessionRunning = Boolean(activeNode?.running || activeNode?.status === 'running')
-  const isActive = bgCount > 0 || activeSessionRunning
+  // Only show when real background shell tasks or sub-agents are running;
+  // normal foreground replies already have inline streaming/timeline feedback.
+  const isActive = bgCount > 0
 
   // Derive earliest known start timestamp from running background tasks; fall back
   // to the local wall-clock instant when the island became active.
@@ -112,10 +113,16 @@ export function DynamicIsland({ onOpenTasks }: DynamicIslandProps) {
 
   if (!isActive) return null
 
+  const singleBgCmd =
+    bgCount === 1 && runningBgTasks.length === 1
+      ? (runningBgTasks[0].command || '').trim().replace(/\s+/g, ' ')
+      : ''
   const label =
-    bgCount > 0
-      ? t('layout.dynamicIslandBgTasks', { count: bgCount })
-      : t('layout.dynamicIslandActive')
+    singleBgCmd.length > 0
+      ? singleBgCmd.length > 26
+        ? `${singleBgCmd.slice(0, 25)}…`
+        : singleBgCmd
+      : t('layout.dynamicIslandBgTasks', { count: bgCount })
 
   return (
     <button
@@ -130,7 +137,7 @@ export function DynamicIsland({ onOpenTasks }: DynamicIslandProps) {
       <span className="min-w-0 truncate">{label}</span>
       <span
         data-testid="dynamic-island-elapsed"
-        className="shrink-0 font-mono text-[10.5px] tabular-nums text-slate-400"
+        className="shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted"
       >
         {formatIslandElapsed(elapsedSec)}
       </span>
