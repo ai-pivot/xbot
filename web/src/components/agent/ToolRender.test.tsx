@@ -10,7 +10,7 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { renderWithProviders } from '@/test-utils'
-import { ToolRender, parseShell, parseRead, parseGrepResult, parseGlobResult, langFromPath, parseSyntheticHints, parseShareFile } from '@/components/agent/ToolRender'
+import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool, parseShell, parseRead, parseGrepResult, parseGlobResult, langFromPath, parseSyntheticHints, parseShareFile } from '@/components/agent/ToolRender'
 import { WorkspaceActionsContext, type WorkspaceActions } from '@/workspace/workspaceActions'
 import { SyntheticToolCard, syntheticShortName, syntheticSubject } from '@/components/agent/SyntheticToolCard'
 import { DiffView, extractDiffSource, parseUnifiedDiff } from '@/components/agent/DiffView'
@@ -1144,5 +1144,42 @@ describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
     expect(openBackgroundTask).toHaveBeenCalledWith(
       expect.objectContaining({ taskID: 'bg-77a', command: 'npm run dev' }),
     )
+  })
+
+  it('ApplyPatch restores leading / for both primaryFilePathOfTool and DiffView openFile', () => {
+    const absPath = '/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md'
+    const hints = [
+      '```diff',
+      '--- a/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md',
+      '+++ b/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md',
+      '@@ -63,2 +63,3 @@',
+      ' ```',
+      '+### Check',
+      '```',
+    ].join('\n')
+    const toolWithArgs = makeTool({
+      name: 'ApplyPatch',
+      args: JSON.stringify({ patch: `*** Begin Patch\n*** Update File: ${absPath}\n@@\n+\n*** End Patch` }),
+      toolHints: hints,
+    })
+    // Both args + toolHints: must deduplicate to the single absolute path with leading /
+    expect(extractApplyPatchPaths(toolWithArgs)).toEqual([absPath])
+    expect(primaryFilePathOfTool(toolWithArgs)).toBe(absPath)
+
+    // History-persisted (no args, toolHints only): must still restore leading /
+    const toolHintsOnly = makeTool({ name: 'ApplyPatch', toolHints: hints })
+    expect(extractApplyPatchPaths(toolHintsOnly)).toEqual([absPath])
+    expect(primaryFilePathOfTool(toolHintsOnly)).toBe(absPath)
+
+    const { actions, openFile } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <ToolRender tool={toolWithArgs} />
+      </WorkspaceActionsContext.Provider>,
+    )
+    const openBtn = screen.getByTestId('diff-open-file')
+    expect(openBtn).toHaveTextContent(absPath)
+    fireEvent.click(openBtn)
+    expect(openFile).toHaveBeenCalledWith(absPath, { line: 64, endLine: undefined, split: false })
   })
 })

@@ -149,12 +149,12 @@ export function extractDiffSource(hints: string): string {
 const UNIX_ROOT_PREFIX_RE = /^(?:home|Users|etc|opt|var|tmp|usr|root|srv|nvme|mnt|data)\//
 
 /** Restore leading `/` stripped by `computeUnifiedDiff` (`a/home/...` → `/home/...`). */
-function normalizeDiffPath(rawPath: string, knownPaths?: readonly string[]): string {
+export function normalizeDiffPath(rawPath: string, knownPaths?: readonly string[]): string {
   const p = rawPath.replace(/^b\//, '').trim()
   if (!p || p.startsWith('/')) return p
   if (knownPaths) {
     for (const kp of knownPaths) {
-      if (kp === p || kp.replace(/^\/+/, '') === p) return kp
+      if (kp.startsWith('/') && kp.replace(/^\/+/, '') === p) return kp
     }
   }
   if (UNIX_ROOT_PREFIX_RE.test(p)) return `/${p}`

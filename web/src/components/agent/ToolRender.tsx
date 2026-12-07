@@ -28,7 +28,7 @@ import { postAPI } from '@/lib/api'
 import { appResourceUrl } from '@/lib/appUrl'
 import { dispatchBgTaskPromoted } from '@/lib/sessionEvents'
 import { ToolCallBlock } from './ToolCallBlock'
-import { DiffView, codexPatchToUnifiedDiff, extractDiffSource } from './DiffView'
+import { DiffView, codexPatchToUnifiedDiff, extractDiffSource, normalizeDiffPath } from './DiffView'
 import { CodeView } from './CodeView'
 import { AnsiText } from './AnsiText'
 import { isToolInProgress } from './statusVisual'
@@ -71,7 +71,7 @@ function shellCommand(tool: WebToolProgress): string {
   return label
 }
 
-/** 从 ApplyPatch 的 toolHints/args/summary 提取所有涉及的文件路径。 */
+/** 从 ApplyPatch 的 args/toolHints/summary 提取所有涉及的文件路径（优先 args 原路径以保留前导 `/`）。 */
 export function extractApplyPatchPaths(tool: WebToolProgress): string[] {
   const paths: string[] = []
   const seen = new Set<string>()
@@ -82,14 +82,7 @@ export function extractApplyPatchPaths(tool: WebToolProgress): string[] {
       paths.push(clean)
     }
   }
-  const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
-  if (diff) {
-    for (const raw of diff.split('\n')) {
-      if (raw.startsWith('+++ ')) {
-        push(raw.slice(4).replace(/^b\//, ''))
-      }
-    }
-  }
+  // 1) Parse args.patch / args.input first — preserves exact leading `/` for absolute paths.
   const args = parseArgs(tool)
   const patchText = (typeof args?.patch === 'string' ? args.patch : typeof args?.input === 'string' ? args.input : '')
   if (patchText) {
@@ -98,6 +91,15 @@ export function extractApplyPatchPaths(tool: WebToolProgress): string[] {
       if (m?.[1]) push(m[1])
       const mv = /^\*\*\* Move to:\s*(.+)$/.exec(raw)
       if (mv?.[1]) push(mv[1])
+    }
+  }
+  // 2) Parse unified diff headers (+++ b/...) using normalizeDiffPath so stripped `/` is restored.
+  const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  if (diff) {
+    for (const raw of diff.split('\n')) {
+      if (raw.startsWith('+++ ')) {
+        push(normalizeDiffPath(raw.slice(4), paths))
+      }
     }
   }
   if (paths.length === 0 && tool.summary) {
