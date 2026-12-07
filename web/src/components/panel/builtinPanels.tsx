@@ -27,6 +27,7 @@ import { SessionFilterMenu, SessionViewBar } from '@/components/session/SessionV
 import { useSessionSelection } from '@/hooks/useSessionSelection'
 import { SessionBatchActions, SessionMultiSelectButton } from '@/components/session/SessionBatchActions'
 import { NewSessionDialog } from '@/components/session/NewSessionDialog'
+import { XbotLogo } from '@/components/brand/XbotLogo'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
 import { dispatchOpenInboxDrawer } from '@/lib/sessionEvents'
 import { useInboxPolling } from '@/structured/inboxStore'
@@ -146,68 +147,66 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg-secondary" onKeyDown={selection.onKeyDown}>
-      {/* V3 极简单行顶栏（44px）：标题 + 渠道 + [搜索 / 筛选弹层 / 多选 / 新建]，彻底消除 5 层工具条堆叠 */}
-      <div
-        className="flex h-11 shrink-0 items-center gap-1 px-3"
-        data-testid="session-list-toolbar"
-      >
-        <div
-          aria-hidden={!searchOpen}
-          className={
-            searchOpen
-              ? 'flex min-w-0 flex-1 items-center gap-1'
-              : 'pointer-events-none h-0 w-0 overflow-hidden opacity-0'
-          }
-        >
-          <SessionSearch
-            value={search}
-            onChange={setSearch}
-            open={searchOpen}
-            onClose={closeSearch}
-            inputRef={searchInputRef}
-            className="flex-1"
-          />
-        </div>
-        {!searchOpen && (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span
-              aria-hidden
-              className="flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-accent text-[12px] font-bold tracking-tight text-white shadow-[0_2px_8px_-2px_rgba(37,99,235,0.45)]"
-            >
-              X
-            </span>
-            <span
-              data-testid="panel-title"
-              className="shrink-0 text-[14.5px] font-bold tracking-tight text-text-primary"
-            >
-              xbot
-            </span>
-            <ChannelPicker className="max-w-[5.5rem]" />
+      {/* V4 Precision 侧边栏双行头：Row 1 品牌 + 搜索 + 新建胶囊；Row 2 渠道 + 多选/筛选，彻底零重叠 */}
+      <div className="shrink-0" data-testid="session-list-toolbar">
+        <div className="flex h-11 items-center justify-between gap-2 px-3">
+          <div
+            aria-hidden={!searchOpen}
+            className={
+              searchOpen
+                ? 'flex min-w-0 flex-1 items-center gap-1'
+                : 'pointer-events-none h-0 w-0 overflow-hidden opacity-0'
+            }
+          >
+            <SessionSearch
+              value={search}
+              onChange={setSearch}
+              open={searchOpen}
+              onClose={closeSearch}
+              inputRef={searchInputRef}
+              className="flex-1"
+            />
           </div>
-        )}
-        <div className="flex shrink-0 items-center gap-1">
-          <SessionSearchToggle open={searchOpen} onToggle={toggleSearch} />
           {!searchOpen && (
-            <>
-              <SessionMultiSelectButton selection={selection} />
-              <SessionFilterMenu
-                groupKeys={filteredGroups.map((g) => g.key)}
-                multiSelectMode={selection.mode}
-                onToggleMultiSelect={selection.toggleMode}
-              />
+            <div className="flex min-w-0 items-center gap-2">
+              <XbotLogo size={24} className="shrink-0 drop-shadow-[0_2px_6px_rgba(37,99,235,0.28)]" />
+              <span
+                data-testid="panel-title"
+                className="shrink-0 text-[15px] font-bold tracking-tight text-text-primary"
+              >
+                xbot
+              </span>
+            </div>
+          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <SessionSearchToggle open={searchOpen} onToggle={toggleSearch} />
+            {!searchOpen && (
               <button
                 type="button"
                 onClick={() => setNewOpen(true)}
                 title={t('session.newSession')}
                 aria-label={t('session.newSession')}
                 data-testid="sidebar-new-session-btn"
-                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent/10 px-2.5 text-[11.5px] font-semibold text-accent transition-colors hover:bg-accent/16 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-accent/20 bg-accent/10 px-2.5 text-[11.5px] font-semibold text-accent transition-colors hover:bg-accent/16 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
                 <svg className="size-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
                 <span className="leading-none">{t('session.newSession')}</span>
               </button>
-            </>
-          )}
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: 渠道筛选 + 多选/过滤工具条（独立一行，绝不挤压碰撞） */}
+        <div className="flex h-8 items-center justify-between gap-2 border-b border-border/60 px-3 pb-1">
+          <ChannelPicker className="max-w-[8.5rem]" />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <SessionMultiSelectButton selection={selection} />
+            <SessionFilterMenu
+              groupKeys={filteredGroups.map((g) => g.key)}
+              multiSelectMode={selection.mode}
+              onToggleMultiSelect={selection.toggleMode}
+            />
+          </div>
         </div>
       </div>
 

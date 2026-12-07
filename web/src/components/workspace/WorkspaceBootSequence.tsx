@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 
-import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
+import { PointCloudLoader } from '@/components/brand/PointCloudLoader'
 import { useI18n } from '@/providers/i18n'
 
 export const BOOT_SESSION_KEY = 'xbot:boot-played-v1'
@@ -143,14 +143,14 @@ export function WorkspaceBootSequence({
           />
 
           <div className="relative z-10 flex flex-col items-center">
-            {/* Levitating prism emblem pedestal */}
+            {/* 4K-ready 3D geometric point-cloud emblem pedestal */}
             <motion.div
               initial={{ opacity: 0, scale: 0.84, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               transition={{ type: 'spring', stiffness: 260, damping: 24 }}
-              className="mb-5 flex size-24 items-center justify-center rounded-3xl border border-white/10 bg-[#0e111b]/90 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.08)]"
+              className="mb-5 flex size-32 items-center justify-center rounded-3xl border border-white/10 bg-[#0e111b]/90 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.08)]"
             >
-              <AntigravityGlyph size="hero" animated />
+              <PointCloudLoader size="hero" animated />
             </motion.div>
 
             {/* Wordmark & telemetry subtitle */}

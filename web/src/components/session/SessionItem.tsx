@@ -348,7 +348,7 @@ export const SessionItem = memo(function SessionItem({
         }
       }}
       className={cn(
-        'group relative flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        'group relative flex w-full items-center gap-2 rounded-[10px] py-2 pl-3.5 pr-2.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
         active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
@@ -363,7 +363,7 @@ export const SessionItem = memo(function SessionItem({
             className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
             style={{ boxShadow: 'var(--shadow-sm)' }}
           >
-            <span className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
+            <span className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
           </div>
         ) : (
           <motion.div
@@ -373,7 +373,7 @@ export const SessionItem = memo(function SessionItem({
             className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
             style={{ boxShadow: 'var(--shadow-sm)' }}
           >
-            <span className="absolute left-0.5 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
+            <span className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
           </motion.div>
         )
       )}

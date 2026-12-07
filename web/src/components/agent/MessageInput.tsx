@@ -22,7 +22,7 @@ import { previewEnabled } from '@/lib/previewConnection'
 import { usePreviewResource } from '@/hooks/usePreviewResource'
 import { Placeholder } from '@tiptap/extension-placeholder'
 import { Markdown } from 'tiptap-markdown'
-import { Loader2, Mail, Paperclip, Send, Square, Target, X, Zap, Clock, Terminal } from 'lucide-react'
+import { ArrowUp, Loader2, Mail, Paperclip, Square, Target, X, Zap, Clock, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -835,21 +835,21 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* V4 Precision Floating Command Dock — rounded 16px glass deck with 1px hairline & specular rim */}
+      {/* V4 Precision Floating Command Dock — elevated rounded 18px glass deck with ambient depth & specular rim */}
       <div
         data-testid="floating-composer-card"
         data-goal-aura={goalAuraActive ? 'true' : undefined}
         className={cn(
-          'relative rounded-[16px] border bg-bg-elevated/92 px-3.5 py-2.5 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
+          'v4-command-dock relative rounded-[18px] border bg-bg-elevated/96 px-4 pt-3 pb-2.5 backdrop-blur-xl transition-[border-color,box-shadow] duration-200',
           goalAuraActive
             ? 'border-amber-400/70 shadow-[var(--shadow-composer),0_0_32px_-6px_var(--goal-aura),0_0_0_2px_rgba(245,158,11,0.2)]'
             : interruptMode
               ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
-                ? 'border-accent/65 shadow-[var(--shadow-composer),var(--ring-accent-soft)]'
+                ? 'border-accent/60 shadow-[0_14px_38px_-10px_rgba(37,99,235,0.16),0_0_0_3px_color-mix(in_srgb,var(--accent)_11%,transparent)]'
                 : spotlight
-                  ? 'border-border-strong/85 shadow-[var(--shadow-elevated)] hover:border-accent/45'
-                  : 'border-border-strong/75 shadow-[var(--shadow-composer)] hover:border-border-strong',
+                  ? 'border-border-strong/80 shadow-[var(--shadow-elevated)] hover:border-accent/45'
+                  : 'border-border shadow-[0_10px_30px_-10px_rgba(15,23,42,0.10),0_2px_6px_-1px_rgba(15,23,42,0.04)] hover:border-border-strong/80 dark:shadow-[0_16px_42px_-10px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.10)]',
           dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
@@ -1095,7 +1095,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               {(submitting || (cancelling && !canSend && busy)) ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : canSend || !busy ? (
-                goalMode ? <Target className="size-4" /> : interruptMode ? <Zap className="size-4" /> : busy ? <Mail className="size-4" /> : <Send className="size-4" />
+                goalMode ? <Target className="size-4" /> : interruptMode ? <Zap className="size-4" /> : busy ? <Mail className="size-4" /> : <ArrowUp className="size-4 stroke-[2.4]" />
               ) : (
                 <Square className="size-3.5 fill-current" />
               )}

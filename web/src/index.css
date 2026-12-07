@@ -1731,6 +1731,10 @@
   display: none;
 }
 
+.v4-command-dock .ProseMirror {
+  min-height: 40px;
+}
+
 /* ── V4 Precision Markdown Code Block chrome (floating copy pill, no heavy top bar) ── */
 .md-code-block {
   border: 1px solid var(--border);

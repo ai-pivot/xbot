@@ -117,10 +117,10 @@ export function SessionSearchToggle({ open, onToggle, className }: SessionSearch
       aria-label={t('session.searchToggle')}
       title={t('session.searchToggle')}
       className={cn(
-        'flex w-8 shrink-0 items-center justify-center rounded-xl border transition-all duration-150',
+        'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-all duration-150',
         open
           ? 'border-accent/45 bg-accent/12 text-accent'
-          : 'border-border bg-bg-primary/60 text-text-muted hover:border-border-strong hover:bg-bg-tertiary/70 hover:text-text-primary',
+          : 'border-transparent bg-transparent text-text-muted hover:border-border hover:bg-bg-tertiary/70 hover:text-text-primary',
         className,
       )}
     >
