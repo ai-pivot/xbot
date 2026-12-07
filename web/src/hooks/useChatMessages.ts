@@ -109,6 +109,8 @@ export interface UseChatMessagesResult {
   clearMessages: () => void
   /** Load older messages (scroll-up pagination). Returns false when no more. */
   loadMore: () => Promise<boolean>
+  /** Load newer messages (scroll-down pagination when viewing a historical jump window). */
+  loadNewer: () => Promise<boolean>
   /** Jump to a localized history window centered on a target turn (random-access). */
   jumpToHistory: (target: { turnID: number; dbID?: number }) => Promise<boolean>
   /** True if there are older messages available to load. */
@@ -117,6 +119,8 @@ export interface UseChatMessagesResult {
   hasNewer: boolean
   /** True while loadMore is fetching. */
   loadingMore: boolean
+  /** True while loadNewer is fetching. */
+  loadingNewer: boolean
   /** Cancel a queued message by msg_id (REST RPC queue_cancel). */
   cancelQueued: (msgID: string) => void
   /** Convert a queued message to an interjection: cancel it from the queue,
@@ -382,7 +386,9 @@ export function useChatMessages({
   const [hasMore, setHasMore] = useState(false)
   const [hasNewer, setHasNewer] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadingNewer, setLoadingNewer] = useState(false)
   const oldestIdRef = useRef<number | null>(null)
+  const newestIdRef = useRef<number | null>(null)
 
   const chatIDRef = useRef(chatID)
   chatIDRef.current = chatID
@@ -483,7 +489,9 @@ export function useChatMessages({
       messagesRef.current = []
       setMessages([])
       setHasMore(false)
+      setHasNewer(false)
       oldestIdRef.current = null
+      newestIdRef.current = null
       setLoading(true)
       // 切换会话/首次加载：history 未 ready —— live 延迟写入 MessageStore，
       // 与 history（fetchHistory committed）一起渲染（用户要求：live progress
@@ -577,6 +585,7 @@ export function useChatMessages({
       setHasMore(Boolean(data.has_more))
       setHasNewer(false)
       oldestIdRef.current = data.oldest_id ?? null
+      newestIdRef.current = messagesRef.current.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0) || null
       // Always restore active_progress — it contains the COMPLETE iterationHistory
       // from the server. Don't skip it when progressChanged (SSE delta arrived
       // during reload) — that's exactly when we need the full snapshot most,
@@ -665,7 +674,6 @@ export function useChatMessages({
       store.mergeHistory(noExactDups)
       syncMessages()
       setHasMore(Boolean(data.has_more))
-      setHasNewer(false)
       oldestIdRef.current = data.oldest_id ?? null
       return true
     } catch {
@@ -674,6 +682,49 @@ export function useChatMessages({
       setLoadingMore(false)
     }
   }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
+
+  // Load newer messages (scroll-down pagination when viewing a historical jump window).
+  const loadNewer = useCallback(async (): Promise<boolean> => {
+    if (loadingNewer || !hasNewer || !newestIdRef.current) return false
+    if (!chatID || (!agentChatID && subAgentRole && parentChatID)) {
+      setHasNewer(false)
+      return false
+    }
+    const w = wsRef.current
+    if (!w) return false
+    setLoadingNewer(true)
+    try {
+      const afterId = newestIdRef.current
+      const data = await fetchHistory(w, { channel, chatID }, { limit: 60, afterId })
+      const rows = data.messages ?? []
+      if (rows.length === 0) {
+        setHasNewer(false)
+        return false
+      }
+      const parsed = parseHistoryMessages(rows, afterId)
+      const prev = messagesRef.current
+      const existingIds = new Set(prev.map((m) => m.id))
+      const noExactDups = parsed.filter((m) => !existingIds.has(m.id))
+      const maxBatchDBID = parsed.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0)
+      if (noExactDups.length === 0 && maxBatchDBID <= afterId) {
+        setHasNewer(false)
+        return false
+      }
+      if (noExactDups.length > 0) {
+        store.mergeHistory(noExactDups)
+        syncMessages()
+      }
+      if (maxBatchDBID > afterId) {
+        newestIdRef.current = maxBatchDBID
+      }
+      setHasNewer(Boolean(data.has_newer))
+      return true
+    } catch {
+      return false
+    } finally {
+      setLoadingNewer(false)
+    }
+  }, [loadingNewer, hasNewer, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
 
   // Direct localized window jump: fetch ONLY a 40-message window centered around
   // a distant historical turn (1 HTTP request, zero intermediate pages loaded).
@@ -699,6 +750,7 @@ export function useChatMessages({
       setHasMore(Boolean(data.has_more))
       setHasNewer(Boolean(data.has_newer))
       oldestIdRef.current = data.oldest_id ?? null
+      newestIdRef.current = parsed.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0) || null
       return true
     } catch {
       return false
@@ -1042,10 +1094,12 @@ export function useChatMessages({
     upload,
     clearMessages,
     loadMore,
+    loadNewer,
     jumpToHistory,
     hasMore,
     hasNewer,
     loadingMore,
+    loadingNewer,
     cancelQueued,
     interjectQueued,
   }

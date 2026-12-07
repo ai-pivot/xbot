@@ -160,12 +160,13 @@ export interface UploadResponse {
 export async function fetchHistory(
   _ws: WSConnection,
   session?: SessionSelector | null,
-  opts?: { limit?: number; beforeId?: number; aroundId?: number; aroundTurnId?: number },
+  opts?: { limit?: number; beforeId?: number; afterId?: number; aroundId?: number; aroundTurnId?: number },
 ): Promise<HistoryResponse> {
   return postAPI<HistoryResponse>('/api/history', {
     ...sessionBody(session),
     ...(opts?.limit ? { limit: opts.limit } : {}),
     ...(opts?.beforeId ? { before_id: opts.beforeId } : {}),
+    ...(opts?.afterId ? { after_id: opts.afterId } : {}),
     ...(opts?.aroundId ? { around_id: opts.aroundId } : {}),
     ...(opts?.aroundTurnId ? { around_turn_id: opts.aroundTurnId } : {}),
   })

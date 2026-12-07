@@ -57,12 +57,16 @@ interface MessageListProps {
   loading: boolean
   /** True while loading older messages (scroll-up pagination). */
   loadingMore?: boolean
+  /** True while loading newer messages (scroll-down pagination in a historical jump window). */
+  loadingNewer?: boolean
   /** True if there are older messages available to load. */
   hasMore?: boolean
   /** True if newer messages exist after a jumped historical window. */
   hasNewer?: boolean
   /** Called when the user scrolls to the top — load older messages. */
   onLoadMore?: () => Promise<boolean>
+  /** Called when the user scrolls to the bottom of a historical jump window — load newer messages. */
+  onLoadNewer?: () => Promise<boolean>
   /** Called to return from a jumped historical window back to the latest live messages. */
   onReturnToLatest?: () => void
   error: string | null
@@ -524,9 +528,11 @@ export const MessageList = memo(function MessageList({
   busy = false,
   loading,
   loadingMore = false,
+  loadingNewer = false,
   hasMore = false,
   hasNewer = false,
   onLoadMore,
+  onLoadNewer,
   onReturnToLatest,
   error,
   onRewind,
@@ -724,10 +730,12 @@ export const MessageList = memo(function MessageList({
     /** 锚所在的**虚拟行**（key 稳定、prepend 不卸载）—— 其高度增量 = 本轮行内插入的真实高度。 */
     rowEl: HTMLElement
     rowHeight: number
-    /** 内容容器（`contentRef`）与滚动容器的快照高度 —— 用于 `onLoadMore` 整批前插（锚行自身
-     *  不长高、或锚行被虚拟列表推出 overscan 卸载）时的精确高度增量与位移补偿。 */
-    contentHeight: number
-    scrollHeight: number
+    /** 整批前插（onLoadMore）的稳定行锚：按 row.id + 视口内 top 偏移一次定位，
+     *  避免虚拟列表卸载旧 DOM 或 ResizeObserver 与 shouldAdjustScrollPositionOnItemSizeChange 双重补偿导致视角飘移。 */
+    anchorRowId: string | null
+    origIndex: number
+    offsetFromViewportTop: number
+    rowPinned: boolean
   } | null>(null)
   // 供 observer effect 现读（observer 只按 hasMore 建一次，绝不因回调身份变化重建）。
   const beginPrependAnchorRef = useRef<() => void>(() => {})
@@ -743,6 +751,15 @@ export const MessageList = memo(function MessageList({
   loadingMoreRef.current = loadingMore ?? false
   const onLoadMoreRef = useRef<MessageListProps['onLoadMore']>(undefined)
   onLoadMoreRef.current = onLoadMore
+  const hasNewerRef = useRef(false)
+  hasNewerRef.current = hasNewer ?? false
+  const loadingNewerRef = useRef(false)
+  loadingNewerRef.current = loadingNewer ?? false
+  const onLoadNewerRef = useRef<MessageListProps['onLoadNewer']>(undefined)
+  onLoadNewerRef.current = onLoadNewer
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
+  const loadNewerArmedRef = useRef(false)
+  const bottomSentinelVisibleRef = useRef<boolean | null>(null)
   // Invariant guard: the "thinking…" busy placeholder must never render below
   // a FINISHED assistant (copy button shown — turn complete). A finished turn
   // followed by "thinking…" would imply the completed turn is still running.
@@ -1490,6 +1507,56 @@ export const MessageList = memo(function MessageList({
     }
   }, [hasMore])
 
+  // ── 底部哨兵（历史跳转窗口向下自动加载更新历史）────────────────────────
+  useEffect(() => {
+    loadNewerArmedRef.current = false
+    bottomSentinelVisibleRef.current = null
+    if (!hasNewer) return
+    const el = bottomSentinelRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        const visible = entry.isIntersecting
+        const wasVisible = bottomSentinelVisibleRef.current
+        bottomSentinelVisibleRef.current = visible
+        if (!visible) {
+          loadNewerArmedRef.current = true
+          return
+        }
+        if (wasVisible !== true) loadNewerArmedRef.current = true
+        if (!loadNewerArmedRef.current) return
+        if (!hasNewerRef.current || loadingNewerRef.current) return
+        const cb = onLoadNewerRef.current
+        if (!cb) return
+        loadNewerArmedRef.current = false
+        void cb()
+      },
+      { root: scrollRef.current, threshold: 0 },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasNewer])
+
+  useEffect(() => {
+    if (!hasNewer) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY <= 0) return
+      if (!bottomSentinelVisibleRef.current || !hasNewerRef.current || loadingNewerRef.current) return
+      if (loadNewerArmedRef.current) return
+      const cb = onLoadNewerRef.current
+      if (!cb) return
+      loadNewerArmedRef.current = false
+      void cb()
+    }
+    scroller.addEventListener('wheel', handleWheel, { passive: true })
+    return () => scroller.removeEventListener('wheel', handleWheel)
+  }, [hasNewer])
+
   // ── prepend 锚：把「用户当前看到的那一行」钉住（两条 prepend 路径共用）────────
   // 触发源两处：a) `rows` 的 useLayoutEffect（prepend 落地那一帧、paint 之前）；
   // b) content 的 ResizeObserver（前置行「估算→实测」的二次长高）。
@@ -1573,16 +1640,17 @@ export const MessageList = memo(function MessageList({
       devAnchorDebug({ begun: 0, miss: 'no-row' })
       return
     }
+    const origIdxRaw = rowEl.getAttribute('data-index')
+    const origIndex = origIdxRaw !== null ? Number(origIdxRaw) : -1
     prependAnchorRef.current = {
       el: anchorEl,
       top: anchorEl.getBoundingClientRect().top,
-      // 行元素（虚拟行，key 稳定、prepend 不会卸载它）：它的**高度增量**是「这轮段插入让
-      // 内容长高了多少」的 DOM 真相 —— 与 contentRef / scrollHeight 增量取较大者，
-      // 同时覆盖「行内区域段前插」和「onLoadMore 视口上方整批新行前插」两条路径。
       rowEl,
       rowHeight: rowEl.getBoundingClientRect().height,
-      contentHeight: contentRef.current?.getBoundingClientRect().height ?? el.scrollHeight,
-      scrollHeight: el.scrollHeight,
+      anchorRowId: rowEl.getAttribute('data-message-id'),
+      origIndex: Number.isFinite(origIndex) ? origIndex : -1,
+      offsetFromViewportTop: rowEl.getBoundingClientRect().top - rect.top,
+      rowPinned: false,
       applied: 0,
       stable: 0,
       // 安全上限：请求失败（段永不到达）也不能让锚永久粘住视口。它只负责**清理**，
@@ -1609,23 +1677,62 @@ export const MessageList = memo(function MessageList({
       prependAnchorRef.current = null
       return
     }
-    const nowContentHeight = contentRef.current?.getBoundingClientRect().height ?? el.scrollHeight
+    // ── Case A: Whole-row prepend (`onLoadMore`) ────────────────────────────
+    // The anchor row shifted to a higher index (`newIndex !== snap.origIndex`).
+    // Jump `scrollTop` ONCE directly to `newIndex`'s virtual offset minus the
+    // original viewport offset, then disarm immediately so TanStack Virtual's
+    // `shouldAdjustScrollPositionOnItemSizeChange` owns subsequent offscreen
+    // row measurements with ZERO double-adjustment or drift.
+    if (snap.anchorRowId && snap.origIndex >= 0) {
+      const newIndex = rowsRef.current.findIndex((r) => r.id === snap.anchorRowId)
+      if (newIndex >= 0 && newIndex !== snap.origIndex) {
+        if (!snap.rowPinned) {
+          const offsetTuple = virtualizer.getOffsetForIndex(newIndex, 'start')
+          if (offsetTuple) {
+            snap.rowPinned = true
+            const targetScrollTop = Math.max(0, offsetTuple[0] + contentOriginRef.current - snap.offsetFromViewportTop)
+            programmaticScrollRef.current = true
+            el.scrollTop = targetScrollTop
+            lastScrollTopRef.current = el.scrollTop
+            const pinnedId = snap.anchorRowId
+            const targetOffset = snap.offsetFromViewportTop
+            queueMicrotask(() => { programmaticScrollRef.current = false })
+            // One-shot next-frame fine-tune once TanStack mounts `newIndex`, then disarm.
+            requestAnimationFrame(() => {
+              const scroller = scrollRef.current
+              if (!scroller) {
+                prependAnchorRef.current = null
+                return
+              }
+              const mounted = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(pinnedId)}"]`)
+              if (mounted) {
+                const desiredTop = scroller.getBoundingClientRect().top + targetOffset
+                const drift = mounted.getBoundingClientRect().top - desiredTop
+                if (Math.abs(drift) > 1 && Math.abs(drift) < scroller.scrollHeight) {
+                  programmaticScrollRef.current = true
+                  scroller.scrollTop = Math.max(0, scroller.scrollTop + drift)
+                  lastScrollTopRef.current = scroller.scrollTop
+                  queueMicrotask(() => { programmaticScrollRef.current = false })
+                }
+              }
+              prependAnchorRef.current = null
+            })
+          }
+        }
+        return
+      }
+    }
+
+    // ── Case B: In-row region prepend (`loadRegionSegment`) ─────────────────
+    if (!snap.el.isConnected) {
+      prependAnchorRef.current = null
+      return
+    }
     const nowRowHeight = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height : snap.rowHeight
-    const growth = Math.max(
-      measurePrependGrowth(
-        { content: snap.contentHeight, row: snap.rowHeight },
-        { content: nowContentHeight, row: nowRowHeight },
-      ),
-      el.scrollHeight - snap.scrollHeight,
-    )
-    // 锚还活着 ⇒ 用它（精确像素真相）；锚被 React 重新分组或被虚拟列表推出 overscan 卸载 ⇒
-    // 回退到 `growth`（前插内容总高增量），把视口拉回用户原本阅读的位置。
-    const moved = snap.el.isConnected ? snap.el.getBoundingClientRect().top - snap.top : null
-    const delta = moved ?? growth
+    const growth = nowRowHeight - snap.rowHeight
+    const delta = snap.el.getBoundingClientRect().top - snap.top
     devAnchorDebugSettle(delta, isSanePrependDelta(delta, growth), growth)
     snap.rowHeight = nowRowHeight
-    snap.contentHeight = nowContentHeight
-    snap.scrollHeight = el.scrollHeight
     if (delta === 0) {
       // ⚠️ **只有确实动过一次之后**才允许按"收敛"销账：段响应可能延迟几百 ms，若在它还
       // 没落地时就判"连续两帧零偏移 = 已收敛"而解除锚，段一到照样跳（E2E 实测 417px）。
@@ -1644,8 +1751,9 @@ export const MessageList = memo(function MessageList({
     snap.applied += 1
     programmaticScrollRef.current = true
     el.scrollTop += delta
+    lastScrollTopRef.current = el.scrollTop
     queueMicrotask(() => { programmaticScrollRef.current = false })
-  }, [])
+  }, [virtualizer])
 
   useLayoutEffect(() => {
     settlePrependAnchor()
@@ -2095,6 +2203,16 @@ export const MessageList = memo(function MessageList({
                 )
               })}
               </PrependAnchorContext.Provider>
+            </div>
+          )}
+          {/* Scroll-to-bottom sentinel: auto-loads newer history when viewing a jumped historical window */}
+          {hasNewer && (
+            <div ref={bottomSentinelRef} data-loadnewer-sentinel className="flex justify-center py-3">
+              {loadingNewer ? (
+                <Loader2 className="size-4 animate-spin text-text-muted" />
+              ) : (
+                <span className="text-xs text-text-muted">向下滚动加载更新历史…</span>
+              )}
             </div>
           )}
           {/* Busy placeholder: when agent is thinking but no streaming

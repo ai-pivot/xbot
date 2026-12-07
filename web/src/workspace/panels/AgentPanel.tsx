@@ -1137,9 +1137,11 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         busy={busy}
         loading={chat.loading}
         loadingMore={chat.loadingMore}
+        loadingNewer={chat.loadingNewer}
         hasMore={chat.hasMore}
         hasNewer={chat.hasNewer}
         onLoadMore={chat.loadMore}
+        onLoadNewer={chat.loadNewer}
         onReturnToLatest={handleReturnToLatest}
         error={chat.error}
         onRewind={isSubAgent ? undefined : rewindTo}

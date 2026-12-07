@@ -226,6 +226,7 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		ChatID       string `json:"chat_id"`
 		Limit        int    `json:"limit"`
 		BeforeID     int64  `json:"before_id"`
+		AfterID      int64  `json:"after_id"`
 		AroundID     int64  `json:"around_id"`
 		AroundTurnID uint64 `json:"around_turn_id"`
 	}
@@ -248,7 +249,9 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	var snapshot HistorySnapshot
 	var err error
-	if (body.AroundID > 0 || body.AroundTurnID > 0) && wc.callbacks.HistoryAround != nil {
+	if body.AfterID > 0 && wc.callbacks.HistoryAfter != nil {
+		snapshot, err = wc.callbacks.HistoryAfter(senderID, sel, limit, body.AfterID)
+	} else if (body.AroundID > 0 || body.AroundTurnID > 0) && wc.callbacks.HistoryAround != nil {
 		snapshot, err = wc.callbacks.HistoryAround(senderID, sel, limit, body.AroundID, body.AroundTurnID)
 	} else {
 		snapshot, err = wc.callbacks.HistorySnapshot(senderID, sel, limit, body.BeforeID)

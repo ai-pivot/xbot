@@ -189,6 +189,9 @@ type WebCallbacks struct {
 	// HistoryAround returns a localized history window centered around a distant
 	// target message/turn without loading intermediate pages from the tail.
 	HistoryAround func(senderID string, sel SessionSelector, limit int, aroundID int64, aroundTurnID uint64) (HistorySnapshot, error)
+	// HistoryAfter loads a newer page of messages after `afterID` when scrolling
+	// down from a historical jump window.
+	HistoryAfter func(senderID string, sel SessionSelector, limit int, afterID int64) (HistorySnapshot, error)
 	// HistoryRegions returns the next OLDER segment of a turn's display regions
 	// (POST /api/regions, docs/plan-history-fold-windowing.md §3.2).
 	// beforeIter = the caller's earliest loaded iteration (strictly older records

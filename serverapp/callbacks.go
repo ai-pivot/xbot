@@ -738,6 +738,37 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		snap.HasNewer = hasNewer
 		return snap, nil
 	}
+	callbacks.HistoryAfter = func(senderID string, sel web.SessionSelector, limit int, afterID int64) (web.HistorySnapshot, error) {
+		if ag.MultiSession() == nil {
+			return web.HistorySnapshot{}, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		tenantID := sess.TenantID()
+		var beforeID int64
+		var hasNewer bool
+		if tenantID > 0 {
+			if svc, sErr := ag.MultiSession().SessionServiceFor(tenantID); sErr == nil {
+				type windowBoundResolver interface {
+					ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error)
+				}
+				if resolver, ok := svc.(windowBoundResolver); ok {
+					if b, hn, rErr := resolver.ResolveDisplayWindowBoundAfter(tenantID, afterID, 0, limit); rErr == nil {
+						beforeID = b
+						hasNewer = hn
+					}
+				}
+			}
+		}
+		snap, err := callbacks.HistorySnapshot(senderID, sel, limit, beforeID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		snap.HasNewer = hasNewer
+		return snap, nil
+	}
 	callbacks.Timeline = func(sel web.SessionSelector, q web.TimelineQuery) (web.TimelinePage, error) {
 		if ag.MultiSession() == nil {
 			return web.TimelinePage{}, fmt.Errorf("multi-session not available")
