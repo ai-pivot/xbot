@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { buildSmartRailNodes, MessageUserNav, RAIL_PAGE_SIZE, type ScrubberTurn } from './MessageUserNav'
+import { computeViewportAnchorRow } from './MessageList'
 import * as api from './api'
 import type { ChatMessage } from '@/types/agent'
 
@@ -256,5 +257,23 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     // Must NOT create fake seq=101/102 out of older turns 50/51
     expect(document.querySelector('[data-dot-rail-turn="101"]')).toBeNull()
     expect(document.querySelector('[data-dot-rail-turn="102"]')).toBeNull()
+  })
+
+  it('computeViewportAnchorRow ignores overscan items above the viewport and pins to lastVisible at bottom', () => {
+    // Simulate 10 overscan items (indices 0..9, y=0..1000) above viewportTop=1000,
+    // plus visible items 10..15 (y=1000..1600) in a 600px viewport.
+    const items = Array.from({ length: 16 }, (_, i) => ({
+      index: i,
+      start: i * 100,
+      end: (i + 1) * 100,
+    }))
+    // Mid-list scroll: scrollTop=1020, contentOrigin=20 => viewportTop=1000, anchorY=1150 -> item 11 (NOT overscan item 0!)
+    const mid = computeViewportAnchorRow(items, 1020, 600, 3000, 20)
+    expect(mid?.start).toBe(11)
+    expect(mid?.end).toBe(15)
+
+    // Scrolled all the way to bottom: scrollTop=1020, clientHeight=600, scrollHeight=1620
+    const bottom = computeViewportAnchorRow(items, 1020, 600, 1620, 20)
+    expect(bottom?.start).toBe(15)
   })
 })

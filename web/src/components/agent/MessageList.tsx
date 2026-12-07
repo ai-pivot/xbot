@@ -476,6 +476,46 @@ export function measurePrependGrowth(
   return Math.max(now.content - prev.content, now.row - prev.row)
 }
 
+export function computeViewportAnchorRow(
+  items: readonly { index: number; start: number; end: number }[],
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  contentOrigin: number,
+): { start: number; end: number } | null {
+  if (items.length === 0) return null
+  const viewportTop = scrollTop - contentOrigin
+  const viewportBottom = viewportTop + clientHeight
+  const atBottom = clientHeight > 0 && scrollHeight > 0 && scrollHeight - scrollTop - clientHeight <= 8
+
+  let firstVisible = items[0].index
+  let lastVisible = items[items.length - 1].index
+  let foundVisible = false
+  for (const item of items) {
+    if (item.end > viewportTop && item.start < viewportBottom) {
+      if (!foundVisible) {
+        firstVisible = item.index
+        foundVisible = true
+      }
+      lastVisible = item.index
+    }
+  }
+
+  if (atBottom) {
+    return { start: lastVisible, end: lastVisible }
+  }
+
+  const anchorY = viewportTop + Math.min(clientHeight * 0.25, 160)
+  let anchorRow = firstVisible
+  for (const item of items) {
+    if (item.end > anchorY) {
+      anchorRow = item.index
+      break
+    }
+  }
+  return { start: anchorRow, end: lastVisible }
+}
+
 export const MessageList = memo(function MessageList({
   chatKey,
   followResetToken = 0,
@@ -1292,12 +1332,18 @@ export const MessageList = memo(function MessageList({
     }
     lastScrollTopRef.current = el.scrollTop
     lastScrollTimeRef.current = now
-    // 导航的可见范围：必须【无条件】更新（master 修复：程序化滚动期间
-    // programmaticScrollRef 频繁置位，旧守卫会让 visibleRange 停留在初始
-    // {0,0} → 导航 disabled / activeSeq 不更新）。程序化滚动时更新同样正确。
+    // 导航的可见范围：按视口真实像素坐标（scrollTop - contentOrigin）计算阅读锚点行，
+    // 彻底剥离 virtualizer overscan（5~14 行），避免滚动时右侧 active 点提前偏离数轮。
     const items = virtualizer.getVirtualItems()
-    if (items.length > 0) {
-      pendingRangeRef.current = { start: items[0].index, end: items[items.length - 1].index }
+    const computedRange = computeViewportAnchorRow(
+      items,
+      el.scrollTop,
+      el.clientHeight,
+      el.scrollHeight,
+      contentOriginRef.current,
+    )
+    if (computedRange) {
+      pendingRangeRef.current = computedRange
     }
 
     // ── Schedule ONE RAF for all setStates (max 1 React render per frame) ───
@@ -1319,6 +1365,29 @@ export const MessageList = memo(function MessageList({
       }
     })
   }, [virtualizer])
+
+  // Sync visibleRange on initial mount / rows change (e.g. session load or jumpToHistory)
+  // so the right-edge active dot immediately matches the viewport before any scroll event.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || rows.length === 0) return
+    const raf = requestAnimationFrame(() => {
+      const items = virtualizer.getVirtualItems()
+      const range = computeViewportAnchorRow(
+        items,
+        el.scrollTop,
+        el.clientHeight,
+        el.scrollHeight,
+        contentOriginRef.current,
+      )
+      if (range) {
+        setVisibleRange((prev) =>
+          prev && prev.start === range.start && prev.end === range.end ? prev : range,
+        )
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [rows.length, virtualizer])
 
   // Scroll-to-top sentinel ref — used by IntersectionObserver to detect
   // when the user scrolls to the top and trigger loadMore.

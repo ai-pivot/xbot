@@ -20,8 +20,6 @@ import type { ChatMessage } from '@/types/agent'
 import type { SessionSelector } from '@/types/shared'
 
 const PREVIEW_HIDE_DELAY = 220
-/** 可视首行 + 容差内视为 active（虚拟列表 overscan 不精确，容差防抖动）。 */
-const ACTIVE_ANCHOR_ROWS = 2
 /** 超过此轮数时，将更早日期（非最近一天）的多轮对话智能折叠成日期胶囊。 */
 const SMART_FOLD_TURN_THRESHOLD = 16
 /** 侧边圆点轨每页最多显示的节点数，超出自动翻页（默认停在最新页）。 */
@@ -356,13 +354,23 @@ export const MessageUserNav = memo(function MessageUserNav({
   const activeSeq = useMemo(() => {
     let activeRowIdx = -1
     for (const idx of userRowIndexes) {
-      if (idx <= visibleStart + ACTIVE_ANCHOR_ROWS) activeRowIdx = idx
+      if (idx <= visibleStart) activeRowIdx = idx
       else break
     }
     if (activeRowIdx < 0) return 0
     const found = allTurns.find((t) => t.rowIndex === activeRowIdx)
     return found?.seq ?? 0
   }, [userRowIndexes, visibleStart, allTurns])
+
+  // When the user scrolls to a different turn in the viewport, release any
+  // previous manual rail page override so the dot rail tracks the active turn.
+  const prevActiveSeqRef = useRef(activeSeq)
+  useEffect(() => {
+    if (activeSeq > 0 && prevActiveSeqRef.current !== activeSeq) {
+      setManualPage(null)
+    }
+    prevActiveSeqRef.current = activeSeq
+  }, [activeSeq])
 
   const railNodes = useMemo(
     () => buildSmartRailNodes(allTurns, expandedDates),
