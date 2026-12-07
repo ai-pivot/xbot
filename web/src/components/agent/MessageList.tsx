@@ -59,8 +59,12 @@ interface MessageListProps {
   loadingMore?: boolean
   /** True if there are older messages available to load. */
   hasMore?: boolean
+  /** True if newer messages exist after a jumped historical window. */
+  hasNewer?: boolean
   /** Called when the user scrolls to the top — load older messages. */
   onLoadMore?: () => Promise<boolean>
+  /** Called to return from a jumped historical window back to the latest live messages. */
+  onReturnToLatest?: () => void
   error: string | null
   /** Rewind callback — receives the edited content string. */
   onRewind?: (editedContent: string, originalMessage: ChatMessage) => void
@@ -481,7 +485,9 @@ export const MessageList = memo(function MessageList({
   loading,
   loadingMore = false,
   hasMore = false,
+  hasNewer = false,
   onLoadMore,
+  onReturnToLatest,
   error,
   onRewind,
   editingMessageId,
@@ -2024,6 +2030,18 @@ export const MessageList = memo(function MessageList({
           {footer}
         </div>
       </div>
+
+      {/* ── Return to latest live messages (when viewing a jumped historical window) ── */}
+      {hasNewer && onReturnToLatest && (
+        <button
+          type="button"
+          data-testid="return-to-latest-history"
+          onClick={onReturnToLatest}
+          className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 cursor-pointer rounded-lg border border-border-subtle bg-bg-elevated/95 px-3.5 py-1.5 text-[12px] font-medium text-text-primary shadow-[var(--shadow-elevated)] transition-colors hover:bg-bg-elevated"
+        >
+          回到最新消息 ↓
+        </button>
+      )}
 
       {/* ── Bottom new-content bubble ─────────────────────────────────────────── */}
       <AnimatePresence>

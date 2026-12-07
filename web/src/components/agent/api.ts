@@ -86,6 +86,7 @@ export interface HistoryResponse {
   chat_id?: string
   channel?: string
   has_more?: boolean
+  has_newer?: boolean
   oldest_id?: number
 }
 
@@ -156,11 +157,17 @@ export interface UploadResponse {
 /** Fetch conversation history through the Web-only snapshot API.
  *  limit: max user turns (default 30, server-side default).
  *  beforeId: pagination cursor — return messages older than this id. */
-export async function fetchHistory(_ws: WSConnection, session?: SessionSelector | null, opts?: { limit?: number; beforeId?: number }): Promise<HistoryResponse> {
+export async function fetchHistory(
+  _ws: WSConnection,
+  session?: SessionSelector | null,
+  opts?: { limit?: number; beforeId?: number; aroundId?: number; aroundTurnId?: number },
+): Promise<HistoryResponse> {
   return postAPI<HistoryResponse>('/api/history', {
     ...sessionBody(session),
     ...(opts?.limit ? { limit: opts.limit } : {}),
     ...(opts?.beforeId ? { before_id: opts.beforeId } : {}),
+    ...(opts?.aroundId ? { around_id: opts.aroundId } : {}),
+    ...(opts?.aroundTurnId ? { around_turn_id: opts.aroundTurnId } : {}),
   })
 }
 

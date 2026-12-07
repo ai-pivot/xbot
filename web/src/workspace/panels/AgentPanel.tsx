@@ -1032,10 +1032,21 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   )
   const handleJumpToTurn = useCallback(
     (target: { turnID: number; dbID?: number }) => {
-      setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() })
+      // Load ONLY a localized 40-message window around the distant turn (1 request,
+      // zero intermediate pages from the tail) and focus right on it.
+      resetAgentChatRef.current()
+      void chatRef.current.jumpToHistory(target).then((ok) => {
+        if (ok) {
+          setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() })
+        }
+      })
     },
     [],
   )
+  const handleReturnToLatest = useCallback(() => {
+    resetAgentChatRef.current()
+    void chatRef.current.reload()
+  }, [])
   const toolSessionValue = useMemo(
     () => ({ channel: progressChannel, chatID: progressChatID }),
     [progressChannel, progressChatID],
@@ -1127,7 +1138,9 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         loading={chat.loading}
         loadingMore={chat.loadingMore}
         hasMore={chat.hasMore}
+        hasNewer={chat.hasNewer}
         onLoadMore={chat.loadMore}
+        onReturnToLatest={handleReturnToLatest}
         error={chat.error}
         onRewind={isSubAgent ? undefined : rewindTo}
         editingMessageId={editingMessageId}

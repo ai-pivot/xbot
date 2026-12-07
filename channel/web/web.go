@@ -186,6 +186,9 @@ type WebCallbacks struct {
 	// limit = max user turns to return (0 = return all).
 	// beforeID = return messages with id < beforeID (0 = most recent).
 	HistorySnapshot func(senderID string, sel SessionSelector, limit int, beforeID int64) (HistorySnapshot, error)
+	// HistoryAround returns a localized history window centered around a distant
+	// target message/turn without loading intermediate pages from the tail.
+	HistoryAround func(senderID string, sel SessionSelector, limit int, aroundID int64, aroundTurnID uint64) (HistorySnapshot, error)
 	// HistoryRegions returns the next OLDER segment of a turn's display regions
 	// (POST /api/regions, docs/plan-history-fold-windowing.md §3.2).
 	// beforeIter = the caller's earliest loaded iteration (strictly older records
@@ -625,6 +628,7 @@ type HistorySnapshot struct {
 	ChatID         string                    `json:"chat_id,omitempty"`
 	Channel        string                    `json:"channel,omitempty"`
 	HasMore        bool                      `json:"has_more,omitempty"`
+	HasNewer       bool                      `json:"has_newer,omitempty"`
 	OldestID       int64                     `json:"oldest_id,omitempty"`
 }
 

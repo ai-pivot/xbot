@@ -1,6 +1,8 @@
 package sqlite
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -168,6 +170,56 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 	}
 
 	return out, total, hasMore, nil
+}
+
+// ResolveDisplayWindowBoundAfter finds the `beforeID` cursor that places
+// `(targetDBID / targetTurnID)` inside a localized display window by advancing
+// `afterCount` visible messages past the target. Returns `(0, false, nil)` when
+// the target is already within `afterCount` messages of the latest tail.
+func (s *SessionService) ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error) {
+	if afterCount <= 0 {
+		afterCount = 15
+	}
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	conn, err := s.conn()
+	if err != nil {
+		return 0, false, err
+	}
+
+	anchorID := targetDBID
+	if anchorID <= 0 && targetTurnID > 0 {
+		err := conn.QueryRow(`
+			SELECT COALESCE(MIN(id), 0) FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND turn_id = ?`,
+			tenantID, targetTurnID,
+		).Scan(&anchorID)
+		if err != nil {
+			return 0, false, fmt.Errorf("resolve anchor for turn %d: %w", targetTurnID, err)
+		}
+	}
+	if anchorID <= 0 {
+		return 0, false, nil
+	}
+
+	var boundID int64
+	err = conn.QueryRow(`
+		SELECT id FROM session_messages
+		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+		  AND id > ?
+		ORDER BY id ASC
+		LIMIT 1 OFFSET ?`,
+		tenantID, anchorID, afterCount,
+	).Scan(&boundID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("resolve window bound after %d: %w", anchorID, err)
+	}
+	return boundID, boundID > 0, nil
 }
 
 func normalizeOutlineTimestamp(raw string) string {

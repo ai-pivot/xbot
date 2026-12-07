@@ -222,10 +222,12 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Channel  string `json:"channel"`
-		ChatID   string `json:"chat_id"`
-		Limit    int    `json:"limit"`
-		BeforeID int64  `json:"before_id"`
+		Channel      string `json:"channel"`
+		ChatID       string `json:"chat_id"`
+		Limit        int    `json:"limit"`
+		BeforeID     int64  `json:"before_id"`
+		AroundID     int64  `json:"around_id"`
+		AroundTurnID uint64 `json:"around_turn_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
@@ -241,10 +243,16 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	lastSeq := wc.getEventStream(sessionRouteKey(sel.Channel, sel.ChatID)).lastSeq()
 	if wc.callbacks.HistorySnapshot == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}, "last_seq": lastSeq, "server_epoch": ServerEpoch(), "chat_id": sel.ChatID, "channel": sel.Channel, "has_more": false, "oldest_id": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}, "last_seq": lastSeq, "server_epoch": ServerEpoch(), "chat_id": sel.ChatID, "channel": sel.Channel, "has_more": false, "has_newer": false, "oldest_id": 0})
 		return
 	}
-	snapshot, err := wc.callbacks.HistorySnapshot(senderID, sel, limit, body.BeforeID)
+	var snapshot HistorySnapshot
+	var err error
+	if (body.AroundID > 0 || body.AroundTurnID > 0) && wc.callbacks.HistoryAround != nil {
+		snapshot, err = wc.callbacks.HistoryAround(senderID, sel, limit, body.AroundID, body.AroundTurnID)
+	} else {
+		snapshot, err = wc.callbacks.HistorySnapshot(senderID, sel, limit, body.BeforeID)
+	}
 	if err != nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
@@ -262,6 +270,7 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"chat_id":         snapshot.ChatID,
 		"channel":         snapshot.Channel,
 		"has_more":        snapshot.HasMore,
+		"has_newer":       snapshot.HasNewer,
 		"oldest_id":       snapshot.OldestID,
 	})
 }

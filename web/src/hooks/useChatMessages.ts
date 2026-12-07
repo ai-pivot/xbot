@@ -109,8 +109,12 @@ export interface UseChatMessagesResult {
   clearMessages: () => void
   /** Load older messages (scroll-up pagination). Returns false when no more. */
   loadMore: () => Promise<boolean>
+  /** Jump to a localized history window centered on a target turn (random-access). */
+  jumpToHistory: (target: { turnID: number; dbID?: number }) => Promise<boolean>
   /** True if there are older messages available to load. */
   hasMore: boolean
+  /** True when viewing a historical jump window with newer messages after it. */
+  hasNewer: boolean
   /** True while loadMore is fetching. */
   loadingMore: boolean
   /** Cancel a queued message by msg_id (REST RPC queue_cancel). */
@@ -376,6 +380,7 @@ export function useChatMessages({
   const [initialProgress, setInitialProgress] = useState<HistProgress | null>(null)
   const [resolvedChatID, setResolvedChatID] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
+  const [hasNewer, setHasNewer] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const oldestIdRef = useRef<number | null>(null)
 
@@ -570,6 +575,7 @@ export function useChatMessages({
       syncMessages()
       // Track pagination cursor.
       setHasMore(Boolean(data.has_more))
+      setHasNewer(false)
       oldestIdRef.current = data.oldest_id ?? null
       // Always restore active_progress — it contains the COMPLETE iterationHistory
       // from the server. Don't skip it when progressChanged (SSE delta arrived
@@ -659,6 +665,7 @@ export function useChatMessages({
       store.mergeHistory(noExactDups)
       syncMessages()
       setHasMore(Boolean(data.has_more))
+      setHasNewer(false)
       oldestIdRef.current = data.oldest_id ?? null
       return true
     } catch {
@@ -667,6 +674,38 @@ export function useChatMessages({
       setLoadingMore(false)
     }
   }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
+
+  // Direct localized window jump: fetch ONLY a 40-message window centered around
+  // a distant historical turn (1 HTTP request, zero intermediate pages loaded).
+  const jumpToHistory = useCallback(async (target: { turnID: number; dbID?: number }): Promise<boolean> => {
+    if (!chatID || (!agentChatID && subAgentRole && parentChatID)) return false
+    const w = wsRef.current
+    if (!w) return false
+    setLoadingMore(true)
+    try {
+      const data = await fetchHistory(w, { channel, chatID }, {
+        limit: 40,
+        aroundId: target.dbID && target.dbID > 0 ? target.dbID : undefined,
+        aroundTurnId: target.turnID > 0 ? target.turnID : undefined,
+      })
+      const rows = data.messages ?? []
+      if (rows.length === 0) return false
+      const parsed = parseHistoryMessages(rows, target.dbID ?? target.turnID)
+      messageMutationGenRef.current += 1
+      destructiveMutationGenRef.current += 1
+      store.clear()
+      store.mergeHistory(parsed)
+      syncMessages()
+      setHasMore(Boolean(data.has_more))
+      setHasNewer(Boolean(data.has_newer))
+      oldestIdRef.current = data.oldest_id ?? null
+      return true
+    } catch {
+      return false
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
 
   // Load history when the chatID changes, on first enable, **or when historyEpoch
   // 递增**（收件箱里处置过卡片 ⇒ 本会话的回答/决策行已落库，但前端还是旧快照）。
@@ -1003,7 +1042,9 @@ export function useChatMessages({
     upload,
     clearMessages,
     loadMore,
+    jumpToHistory,
     hasMore,
+    hasNewer,
     loadingMore,
     cancelQueued,
     interjectQueued,

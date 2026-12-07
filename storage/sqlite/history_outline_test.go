@@ -62,4 +62,21 @@ func TestGetTurnOutline_ChronologicalAndAssistantPreview(t *testing.T) {
 	if len(older) != 1 || older[0].Seq != 1 || older[0].TurnID != 101 || older[0].UserText != "first question" || older[0].AssistantText != "first reply" {
 		t.Fatalf("older = %+v, want seq=1 turn=101 first question/reply", older)
 	}
+
+	// Window bound jump: 2 messages after first question (msg #1) -> msg #4 (second reply), hasNewer=true.
+	boundID, hasNewer, err := svc.ResolveDisplayWindowBoundAfter(tenantID, older[0].DBID, 101, 2)
+	if err != nil {
+		t.Fatalf("ResolveDisplayWindowBoundAfter: %v", err)
+	}
+	if !hasNewer || boundID <= older[0].DBID {
+		t.Fatalf("boundID=%d hasNewer=%v, want hasNewer=true boundID > %d", boundID, hasNewer, older[0].DBID)
+	}
+	// When target is near the tail (afterCount=10), returns (0, false).
+	boundTail, hasNewerTail, err := svc.ResolveDisplayWindowBoundAfter(tenantID, entries[1].DBID, 103, 10)
+	if err != nil {
+		t.Fatalf("ResolveDisplayWindowBoundAfter(tail): %v", err)
+	}
+	if hasNewerTail || boundTail != 0 {
+		t.Fatalf("tail boundID=%d hasNewer=%v, want (0, false)", boundTail, hasNewerTail)
+	}
 }

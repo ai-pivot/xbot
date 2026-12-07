@@ -102,7 +102,7 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     expect(onNavigate).not.toHaveBeenCalled()
 
     // Clicking prev page at page 0 dynamically fetches older outline with beforeID=30
-    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('1/1+')
+    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('…1/1')
     fireEvent.click(screen.getByTestId('dot-rail-prev-page'))
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith({ channel: 'web', chatID: 'chat-1' }, { limit: 60, beforeID: 30 })
@@ -227,5 +227,34 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     )
     await new Promise((r) => setTimeout(r, 20))
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('never appends older loaded turns after the remote outline tail (seq <= total invariant)', async () => {
+    vi.spyOn(api, 'fetchHistoryOutline').mockResolvedValue({
+      total: 100,
+      hasMore: true,
+      turns: [
+        { seq: 99, turn_id: 99, db_id: 990, user_text: 'Turn 99', assistant_text: 'A99', timestamp: '2026-12-07T09:00:00Z' },
+        { seq: 100, turn_id: 100, db_id: 1000, user_text: 'Turn 100', assistant_text: 'A100', timestamp: '2026-12-07T10:00:00Z' },
+      ],
+    })
+    // Simulate viewing a jumped older historical window (turns 50, 51 — older than remoteOutline 99..100)
+    const olderRows: ChatMessage[] = [
+      { id: 'u50', role: 'user', content: 'Turn 50', iterations: [], timestamp: '2026-12-05T08:00:00Z', isPartial: false, turnID: 50, dbID: 500 },
+      { id: 'u51', role: 'user', content: 'Turn 51', iterations: [], timestamp: '2026-12-05T09:00:00Z', isPartial: false, turnID: 51, dbID: 510 },
+    ]
+    render(
+      <MessageUserNav
+        rows={olderRows}
+        userRowIndexes={[0, 1]}
+        visibleStart={0}
+        onNavigate={vi.fn()}
+        session={{ channel: 'web', chatID: 'chat-jumped' }}
+      />,
+    )
+    await waitFor(() => expect(document.querySelector('[data-dot-rail-turn="100"]')).toBeInTheDocument())
+    // Must NOT create fake seq=101/102 out of older turns 50/51
+    expect(document.querySelector('[data-dot-rail-turn="101"]')).toBeNull()
+    expect(document.querySelector('[data-dot-rail-turn="102"]')).toBeNull()
   })
 })

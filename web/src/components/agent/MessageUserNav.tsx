@@ -301,12 +301,20 @@ export const MessageUserNav = memo(function MessageUserNav({
     }
     const seenTurnIDs = new Set<number>()
     const seenDBIDs = new Set<number>()
+    let maxRemoteTurnID = 0
+    let maxRemoteDBID = 0
     const merged: ScrubberTurn[] = remoteOutline.turns.map((rt) => {
       const hit =
         (rt.turn_id > 0 ? loadedByTurnID.get(rt.turn_id) : undefined) ??
         (rt.db_id > 0 ? loadedByDBID.get(rt.db_id) : undefined)
-      if (rt.turn_id > 0) seenTurnIDs.add(rt.turn_id)
-      if (rt.db_id > 0) seenDBIDs.add(rt.db_id)
+      if (rt.turn_id > 0) {
+        seenTurnIDs.add(rt.turn_id)
+        if (rt.turn_id > maxRemoteTurnID) maxRemoteTurnID = rt.turn_id
+      }
+      if (rt.db_id > 0) {
+        seenDBIDs.add(rt.db_id)
+        if (rt.db_id > maxRemoteDBID) maxRemoteDBID = rt.db_id
+      }
       const ts = hit?.timestamp || rt.timestamp || ''
       return {
         seq: rt.seq,
@@ -319,11 +327,16 @@ export const MessageUserNav = memo(function MessageUserNav({
         dateKey: toLocalDateKey(ts),
       }
     })
+    // Only append genuinely NEWER live/optimistic turns beyond the remote outline tail;
+    // NEVER append older jumped/paginated loaded turns at the tail (which caused seq > total).
     let maxSeq = merged.length > 0 ? merged[merged.length - 1].seq : 0
     for (const lt of loadedTurns) {
       if (lt.turnID > 0 && seenTurnIDs.has(lt.turnID)) continue
       if (lt.dbID > 0 && seenDBIDs.has(lt.dbID)) continue
-      if (lt.turnID === 0 && merged.some((m) => m.userText === lt.userText && m.timestamp === lt.timestamp)) continue
+      const isNewerStructured = lt.turnID > 0 && maxRemoteTurnID > 0 && lt.turnID > maxRemoteTurnID
+      const isNewerByDB = lt.dbID > 0 && maxRemoteDBID > 0 && lt.dbID > maxRemoteDBID
+      const isOptimisticLive = lt.turnID === 0 && lt.dbID === 0 && !merged.some((m) => m.userText === lt.userText && m.timestamp === lt.timestamp)
+      if (!isNewerStructured && !isNewerByDB && !isOptimisticLive) continue
       maxSeq += 1
       merged.push({ ...lt, seq: maxSeq })
     }
@@ -331,11 +344,10 @@ export const MessageUserNav = memo(function MessageUserNav({
   }, [remoteOutline, sessionKey, loadedTurns])
 
   const totalCount = useMemo(() => {
-    if (remoteOutline && remoteOutline.sessionKey === sessionKey && remoteOutline.total > allTurns.length) {
-      return remoteOutline.total
-    }
-    return allTurns.length
-  }, [remoteOutline, sessionKey, allTurns.length])
+    const tailSeq = allTurns.length > 0 ? allTurns[allTurns.length - 1].seq : 0
+    const remoteTotal = remoteOutline && remoteOutline.sessionKey === sessionKey ? remoteOutline.total : 0
+    return Math.max(remoteTotal, tailSeq, allTurns.length)
+  }, [remoteOutline, sessionKey, allTurns])
 
   const activeSeq = useMemo(() => {
     let activeRowIdx = -1
@@ -703,7 +715,7 @@ export const MessageUserNav = memo(function MessageUserNav({
               data-testid="dot-rail-page-indicator"
               className="select-none font-mono text-[9px] tabular-nums text-text-muted/75"
             >
-              {currentPage + 1}/{totalPages}{hasMoreOutline ? '+' : ''}
+              {hasMoreOutline ? '…' : ''}{currentPage + 1}/{totalPages}
             </span>
           </>
         )}
