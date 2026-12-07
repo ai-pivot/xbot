@@ -587,6 +587,19 @@ export const MessageList = memo(function MessageList({
   // React state mirrors for re-rendering UI elements (bubble, nav buttons)
   const [hasNewContent, setHasNewContent] = useState(false)
   const [visibleRange, setVisibleRange] = useState({ start: 0, end: 0 })
+  // Viewport Runway Cushion: activated once a live reply starts in this chatKey
+  // so the latest assistant row reserves ~42vh of downward growth space (0px
+  // scrollTop jump while typing the first ~18 lines), and stays stable after
+  // completion until switching chats (zero collapse jump on finish).
+  const [runwayChatKey, setRunwayChatKey] = useState<string | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  useEffect(() => {
+    if (busy || liveProgress !== null) {
+      setRunwayChatKey(chatKey ?? '__default__')
+    }
+  }, [busy, liveProgress, chatKey])
+  const runwayActive = runwayChatKey !== null && runwayChatKey === (chatKey ?? '__default__')
 
   const { t } = useI18n()
 
@@ -1298,9 +1311,32 @@ export const MessageList = memo(function MessageList({
           // Increase from 15 to 30 attempts (~500ms at 60fps) — TanStack
           // Virtual's lazy measurement (measureElement via ResizeObserver) can
           // take >250ms for large lists with markdown/code highlighting.
-          if (!stickToBottomRef.current || gen !== followGenRef.current || ++attempts > 30) return
+          if (!stickToBottomRef.current || gen !== followGenRef.current || ++attempts > 45) return
           programmaticScrollRef.current = true
           const prev = el.scrollHeight
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+          const delta = maxScroll - el.scrollTop
+          // Incremental streaming growth beyond the runway cushion: smoothly
+          // damp scrollTop over ~120ms instead of teleporting 23px in 1 frame
+          // (eliminates line-wrap LCD ghosting / vertical snap).
+          if (
+            import.meta.env.MODE !== 'test' &&
+            busyRef.current &&
+            el.clientHeight > 0 &&
+            el.scrollTop > 0 &&
+            delta > 1 &&
+            delta <= 200
+          ) {
+            const step = Math.max(1.5, delta * 0.22)
+            el.scrollTop = Math.min(maxScroll, el.scrollTop + step)
+            queueMicrotask(() => { programmaticScrollRef.current = false })
+            requestAnimationFrame(() => {
+              if (!stickToBottomRef.current || gen !== followGenRef.current) return
+              const nextMax = Math.max(0, el.scrollHeight - el.clientHeight)
+              if (nextMax - el.scrollTop > 1 || el.scrollHeight > prev) tryScroll()
+            })
+            return
+          }
           el.scrollTop = el.scrollHeight
           queueMicrotask(() => { programmaticScrollRef.current = false })
           requestAnimationFrame(() => {
@@ -2223,6 +2259,10 @@ export const MessageList = memo(function MessageList({
                       left: 0,
                       width: '100%',
                       transform: `translateY(${item.start}px)`,
+                      minHeight:
+                        runwayActive && item.index === rows.length - 1 && row.role === 'assistant'
+                          ? '42vh'
+                          : undefined,
                     }}
                     className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}${highlightedTurnID !== null && row.turnID === highlightedTurnID ? ' rounded-xl bg-accent/8 ring-1 ring-accent/45 transition-colors duration-500' : ''}`}
                     data-turn-id={row.turnID || undefined}
