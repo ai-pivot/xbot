@@ -82,10 +82,10 @@ function defineXbotTheme(monaco: typeof import('monaco-editor'), theme: Theme): 
     colors: {
       'editor.background': bg,
       'editor.foreground': fg,
-      'editorLineNumber.foreground': isDark ? '4b5368' : '8c959f',
+      'editorLineNumber.foreground': isDark ? '#4b5368' : '#8c959f',
       // 行号 active 色写死（不用 accent token——Dracula 粉红 accent 会把当前行
       // 行号染成红色，视觉噪音；固定中性亮灰保证任何全局主题下都是 dim 调）。
-      'editorLineNumber.activeForeground': isDark ? 'e2e8f0' : '24292f',
+      'editorLineNumber.activeForeground': isDark ? '#e2e8f0' : '#24292f',
       'editorGutter.background': gutter,
       'editor.selectionBackground': selection,
       'editor.lineHighlightBackground': isDark ? '#121622' : '#f2f4f8',
