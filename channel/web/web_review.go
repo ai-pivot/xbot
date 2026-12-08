@@ -92,7 +92,7 @@ func (wc *WebChannel) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resolved := resolveReviewFallbackPath(baseWorkDir, filePath)
+	resolved := resolveReviewFallbackPath(baseWorkDir, filePath, persistedDiff != "")
 	if resolved == "" {
 		if persistedDiff != "" {
 			writeJSON(w, http.StatusOK, tools.TurnFileContextResult{
@@ -148,7 +148,7 @@ func (wc *WebChannel) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func resolveReviewFallbackPath(workDir, rawPath string) string {
+func resolveReviewFallbackPath(workDir, rawPath string, allowOutsideWorkDir bool) string {
 	cleaned := strings.TrimSpace(rawPath)
 	if cleaned == "" || strings.Contains(cleaned, "\x00") {
 		return ""
@@ -161,20 +161,31 @@ func resolveReviewFallbackPath(workDir, rawPath string) string {
 	} else {
 		return ""
 	}
-	// If workDir is configured, ensure relative paths don't escape workDir via ..
-	if !filepath.IsAbs(cleaned) && workDir != "" {
+	info, err := os.Stat(candidate)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	// Enforce workDir containment for both relative and absolute paths (including
+	// symlink targets) unless this exact file has a persisted edit diff for the turn.
+	if !allowOutsideWorkDir {
+		if workDir == "" {
+			return ""
+		}
 		absWork, err := filepath.Abs(workDir)
 		if err != nil {
 			return ""
 		}
-		rel, err := filepath.Rel(absWork, candidate)
-		if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		if realWork, err := filepath.EvalSymlinks(absWork); err == nil {
+			absWork = realWork
+		}
+		realCandidate := candidate
+		if rc, err := filepath.EvalSymlinks(candidate); err == nil {
+			realCandidate = rc
+		}
+		rel, err := filepath.Rel(absWork, realCandidate)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return ""
 		}
-	}
-	info, err := os.Stat(candidate)
-	if err != nil || info.IsDir() {
-		return ""
 	}
 	return candidate
 }

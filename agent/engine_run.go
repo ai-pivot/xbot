@@ -83,6 +83,7 @@ type runState struct {
 	persistenceErr     error
 	lastContent        string
 	compressRetryCount int
+	lengthRetryCount   int
 	compressAttempts   int
 	lastCompressIter   int
 	curIteration       int
@@ -1444,7 +1445,33 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 			return out, false
 		}
 
-		// length: output truncated due to max_tokens limit
+		// length: output truncated due to max_tokens limit.
+		// Auto-retry up to maxLengthRetries times (matching the doc contract above)
+		// so a single long reasoning turn hitting 64k max_output_tokens does not
+		// abort the entire task. Reset lengthRetryCount whenever tool calls succeed.
+		if response.FinishReason == llm.FinishReasonLength {
+			const maxLengthRetries = 2
+			if s.lengthRetryCount < maxLengthRetries {
+				s.lengthRetryCount++
+				log.Ctx(ctx).WithFields(log.Fields{
+					"finish_reason": response.FinishReason,
+					"content_len":   len(cleanContent),
+					"reasoning_len": len(response.ReasoningContent),
+					"max_output":    s.cfg.MaxOutputTokens,
+					"length_retry":  s.lengthRetryCount,
+				}).Warn("Output truncated at max_output_tokens, auto-retrying with continuation nudge")
+				partial := cleanContent
+				if partial == "" {
+					partial = "[Output truncated at max_output_tokens limit before emitting a response or tool call.]"
+				}
+				s.messages = append(s.messages,
+					llm.NewAssistantMessage(partial),
+					llm.NewUserMessage("Your previous response was truncated at the max_output_tokens limit before completing. Keep your reasoning concise and directly issue your next tool call or final answer."),
+				)
+				return nil, true
+			}
+		}
+
 		output := cleanContent
 		if response.FinishReason == llm.FinishReasonLength {
 			output += "\n\n⚠️ Output was truncated (reached max output token limit). Use /set-llm max_output_tokens=<n> to increase."
@@ -1529,6 +1556,7 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 		out.ReasoningItems = response.ReasoningItems
 		return out, false
 	}
+	s.lengthRetryCount = 0
 	return nil, false
 }
 
