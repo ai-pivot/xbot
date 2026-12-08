@@ -1672,6 +1672,10 @@ export const MessageList = memo(function MessageList({
       // （实测踩过：锚拍到 `h-full overflow-y-auto …` 的滚动容器 ⇒ δ 恒 0、什么都不补）；
       // ② 绝对定位、`translateY(item.start)` 的虚拟行本身（段在行**内部**插入时它的 start 不变）。
       if (!row || deep === row) continue
+      // ⛔ 若命中落在消息外层包装（如 v4-turn-timeline 的顶部间距/边线）而非具体迭代内，
+      // 段插入发生在包装**内部**时它的 top 同样不变（δ=0）；必须继续向下探测到
+      // 真正的迭代或叶子内容元素。
+      if (!deep.hasAttribute('data-iter-id') && deep.querySelector('[data-iter-id]')) continue
       anchorEl = deep
       anchorRow = row as HTMLElement
       break
@@ -1684,7 +1688,9 @@ export const MessageList = memo(function MessageList({
       for (const r of rowEls) {
         if (r.getBoundingClientRect().bottom > rect.top + 1) {
           anchorRow = r
-          anchorEl = (r.firstElementChild as HTMLElement | null) ?? r
+          const visibleIter = Array.from(r.querySelectorAll<HTMLElement>('[data-iter-id]'))
+            .find((it) => it.getBoundingClientRect().bottom > rect.top + 1)
+          anchorEl = visibleIter ?? (r.firstElementChild as HTMLElement | null) ?? r
           break
         }
       }
