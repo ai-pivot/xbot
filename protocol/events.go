@@ -280,6 +280,15 @@ type HistoryToolCall struct {
 }
 
 // HistoryMessage represents a message in session history.
+// ChangedFileStat is a compact per-file diff summary (path + line counts, zero
+// diff body) carried on folded HistoryMessage responses so turn Review cards
+// survive session switches and page reloads without bloating history payloads.
+type ChangedFileStat struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
 type HistoryMessage struct {
 	ID               int64              `json:"id,omitempty"`         // DB auto-increment id (stable history node)
 	HistoryID        int64              `json:"history_id,omitempty"` // alias of ID for append-only rewind (kept for client compat)
@@ -304,7 +313,11 @@ type HistoryMessage struct {
 	// 区域 = 前端渲染块（与 mergeToolRuns 同构判定；折叠的工具组算 1 个）。
 	// 这是「可取回窗口」的显式声明，绝不构成 gap：前端经 POST /api/regions
 	// 向更旧方向整段取回（段边界对齐区域，永不劈开工具组）。
-	RegionsBefore   int                 `json:"regions_before,omitempty"`
+	RegionsBefore int `json:"regions_before,omitempty"`
+	// ChangedFiles = 折叠历史视图的轻量文件改动汇总（仅 path + added/removed，零 diff 正文），
+	// 让切会话/刷新后每轮底部的 "N files changed +A -R > [Review]" 卡片始终可见；
+	// 点击 Review 时再经 GET /api/turn-diff 按需拉取完整 diff 与上下文。
+	ChangedFiles    []ChangedFileStat   `json:"changed_files,omitempty"`
 	RecordType      string              `json:"record_type,omitempty"`
 	TargetHistoryID int64               `json:"target_history_id,omitempty"`
 	CompactedBy     int64               `json:"compacted_by,omitempty"`

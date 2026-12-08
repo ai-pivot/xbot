@@ -374,10 +374,12 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 			//    skipping it would lose ALL iterations.
 			iters := pendingIters
 			regionsBefore := 0
+			var changedFiles []protocol.ChangedFileStat
 			if pendingTurnID > 0 {
 				if recs, ok := turnIterMap[pendingTurnID]; ok && len(recs) > 0 {
 					if foldView {
 						iters, regionsBefore = windowTurnIterations(recs)
+						changedFiles = ExtractTurnChangedFiles(recs)
 					} else {
 						iters = fullTurnIterations(recs, true)
 					}
@@ -398,6 +400,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 				TurnID:     pendingTurnID,
 				// 折叠视图：该 turn 更早未下发的展示区域数（0 = 已完整下发）。
 				RegionsBefore: regionsBefore,
+				ChangedFiles:  changedFiles,
 			})
 			pendingIters = nil
 		}
@@ -513,8 +516,10 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 					// 指标 —— 与 flushPending 路径的历史差异，见 fullTurnIterations）。
 					var iters []HistoryIteration
 					regionsBefore := 0
+					var changedFiles []protocol.ChangedFileStat
 					if foldView {
 						iters, regionsBefore = windowTurnIterations(recs)
+						changedFiles = ExtractTurnChangedFiles(recs)
 					} else {
 						iters = fullTurnIterations(recs, false)
 					}
@@ -544,6 +549,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 								Iterations: iters,
 								// 折叠视图：更早未下发的展示区域数（0 = 已完整下发）。
 								RegionsBefore: regionsBefore,
+								ChangedFiles:  changedFiles,
 							})
 						} else {
 							structuredRowIdx[m.TurnID] = len(history)
@@ -556,6 +562,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 								Iterations: iters,
 								// 折叠视图：更早未下发的展示区域数（0 = 已完整下发）。
 								RegionsBefore: regionsBefore,
+								ChangedFiles:  changedFiles,
 							})
 						}
 					} else if m.Content != "" && !m.Interrupted {

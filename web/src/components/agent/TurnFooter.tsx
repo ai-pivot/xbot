@@ -74,8 +74,8 @@ export const TurnFooter = memo(function TurnFooter({
   const wsActions = useWorkspaceActions()
 
   const diffSummary = useMemo(
-    () => aggregateTurnDiffs(message.iterations, cwd),
-    [message.iterations, cwd],
+    () => aggregateTurnDiffs(message.iterations, cwd, message.changedFiles),
+    [message.iterations, cwd, message.changedFiles],
   )
   const [filesExpanded, setFilesExpanded] = useState(false)
   const [copied, setCopied] = useState(false)

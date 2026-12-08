@@ -13,7 +13,7 @@
  * 断言（构造函数内部）——渲染层/reducer 一律禁止（ESLint no-as 规则管 辖）。
  */
 
-import type { GoalInfo, QueueItemPayload, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, GoalInfo, QueueItemPayload, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 
 // ─── Brand：ID 防混淆 ─────────────────────────────────────────
 
@@ -137,8 +137,8 @@ export type TurnPhase =
  * 不存在 { content:"", iterations:[] } 的组合 —— 构造函数签名不接受。
  */
 export type CommittedPayload =
-  | { readonly via: 'text'; readonly content: NonEmptyS; readonly iterations: readonly WebIteration[]; readonly iterationsTruncated?: number; readonly compactions?: readonly WebCompaction[]; readonly regionsBefore?: number }
-  | { readonly via: 'fold'; readonly iterations: NonEmpty<WebIteration>; readonly content: string; readonly iterationsTruncated?: number; readonly compactions?: readonly WebCompaction[]; readonly regionsBefore?: number }
+  | { readonly via: 'text'; readonly content: NonEmptyS; readonly iterations: readonly WebIteration[]; readonly iterationsTruncated?: number; readonly compactions?: readonly WebCompaction[]; readonly regionsBefore?: number; readonly changedFiles?: readonly ChangedFileStat[] }
+  | { readonly via: 'fold'; readonly iterations: NonEmpty<WebIteration>; readonly content: string; readonly iterationsTruncated?: number; readonly compactions?: readonly WebCompaction[]; readonly regionsBefore?: number; readonly changedFiles?: readonly ChangedFileStat[] }
 
 /** 唯一合法的 committed 构造入口（reducer 内使用）。 */
 export function commitViaText(
@@ -146,8 +146,9 @@ export function commitViaText(
   iterations: readonly WebIteration[],
   compactions?: readonly WebCompaction[],
   regionsBefore?: number,
+  changedFiles?: readonly ChangedFileStat[],
 ): CommittedPayload {
-  return { via: 'text', content, iterations, compactions, regionsBefore }
+  return { via: 'text', content, iterations, compactions, regionsBefore, changedFiles }
 }
 
 /** fold 构造：iterations 必须非空（类型强制）；content 可为空字符串。 */
@@ -157,8 +158,9 @@ export function commitViaFold(
   iterationsTruncated = 0,
   compactions?: readonly WebCompaction[],
   regionsBefore?: number,
+  changedFiles?: readonly ChangedFileStat[],
 ): CommittedPayload {
-  return { via: 'fold', iterations, content, iterationsTruncated, compactions, regionsBefore }
+  return { via: 'fold', iterations, content, iterationsTruncated, compactions, regionsBefore, changedFiles }
 }
 
 // ─── Turn / ChatState ─────────────────────────────────────────

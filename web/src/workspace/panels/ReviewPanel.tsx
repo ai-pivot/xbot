@@ -240,6 +240,13 @@ function ExpandableReviewDiff({
   }, [])
 
   // Fallback to standard DiffView when we don't have full file lines yet.
+  if (!effectiveDiff && !contextPayload) {
+    return (
+      <div className="px-3 py-4 text-center text-xs text-text-muted">
+        正在加载改动详情…
+      </div>
+    )
+  }
   if (!afterLines || hunks.length === 0) {
     return (
       <DiffView

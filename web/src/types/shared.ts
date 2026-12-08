@@ -648,6 +648,12 @@ export type ChatMessageRole = 'user' | 'assistant' | 'system'
  * `assistant` messages carry `iterations` (parsed from history `detail` JSON).
  * Live streaming messages use `isPartial: true` and `turnID: 0`.
  */
+export interface ChangedFileStat {
+  path: string
+  added: number
+  removed: number
+}
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -664,6 +670,8 @@ export interface ChatMessage {
    * 段取回后归零（分隔条消失）。
    */
   regionsBefore?: number
+  /** Compact per-file diff summary carried on folded history turns so TurnFooter Review cards survive session switches. */
+  changedFiles?: ChangedFileStat[]
   /** turn **内部**发生过的上下文压缩点（压缩在迭代边界触发 ⇒ 渲染在迭代之间、
    *  与迭代同级；Cursor 式 "context summarized"）。老数据无法定位迭代位置时，
    *  压缩以独立的 standalone 行渲染（`standalone` + `anchorTurnID`），不进此字段。 */

@@ -59,6 +59,7 @@ export interface HistMsg {
    * 显式声明，**不是洞**。omitempty ⇒ 缺省/0 = 该 turn 已完整下发。
    */
   regions_before?: number
+  changed_files?: { path: string; added: number; removed: number }[]
   /** SSE sequence number (present when the message was delivered via SSE
    *  before being persisted to DB). Used as a stable dedup key — no string
    *  matching needed. */
@@ -189,6 +190,7 @@ export async function fetchCwd(session?: SessionSelector | null): Promise<{ dir?
 interface RegionsData {
   iterations?: unknown[]
   regions_before?: number
+  changed_files?: { path: string; added: number; removed: number }[]
 }
 
 /** 向**更旧**方向取一个展示区域段（段边界对齐 `mergeToolRuns` 区域 ⇒ 永不劈开工具组）。

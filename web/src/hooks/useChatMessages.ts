@@ -256,6 +256,16 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
       // 后端不携带该键即 0）；>0 才透传（渲染层判 `>0`，不给 0 造键）。
       regionsBefore:
         typeof m.regions_before === 'number' && m.regions_before > 0 ? m.regions_before : undefined,
+      changedFiles:
+        Array.isArray(m.changed_files) && m.changed_files.length > 0
+          ? m.changed_files
+              .filter((f) => f && typeof f.path === 'string' && f.path !== '')
+              .map((f) => ({
+                path: f.path,
+                added: typeof f.added === 'number' ? f.added : 0,
+                removed: typeof f.removed === 'number' ? f.removed : 0,
+              }))
+          : undefined,
       // turn 内压缩点（迭代之间内联渲染）—— 后端转成 `compactions`。
       compactions: Array.isArray(m.compactions)
         ? m.compactions

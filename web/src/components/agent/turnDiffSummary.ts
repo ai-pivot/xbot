@@ -4,7 +4,7 @@
  * AGY-style "N files changed +A -R > [Review]" card and the side-by-side
  * Review Dockview panel.
  */
-import type { WebIteration, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, WebIteration, WebToolProgress } from '@/types/shared'
 import {
   codexPatchToUnifiedDiff,
   extractDiffSource,
@@ -107,36 +107,55 @@ function extractToolDiffFiles(tool: WebToolProgress): DiffFile[] {
 export function aggregateTurnDiffs(
   iterations: readonly WebIteration[] | undefined,
   cwd?: string | null,
+  fallbackChangedFiles?: readonly ChangedFileStat[] | undefined,
 ): TurnDiffSummary {
-  if (!iterations || iterations.length === 0) {
-    return { files: [], totalAdded: 0, totalRemoved: 0 }
-  }
-
   const byPath = new Map<string, { path: string; added: number; removed: number; chunks: string[] }>()
 
-  for (const iter of iterations) {
-    for (const tool of iter.tools ?? []) {
-      const parsedFiles = extractToolDiffFiles(tool)
-      for (const df of parsedFiles) {
-        const key = (df.path || '').trim()
-        if (!key) continue
-        if (df.adds === 0 && df.dels === 0 && df.lines.length === 0) continue
-        const chunk = rebuildFileDiffText(df)
-        const existing = byPath.get(key)
-        if (existing) {
-          existing.added += df.adds
-          existing.removed += df.dels
-          existing.chunks.push(chunk)
-        } else {
-          byPath.set(key, {
-            path: key,
-            added: df.adds,
-            removed: df.dels,
-            chunks: [chunk],
-          })
+  if (iterations && iterations.length > 0) {
+    for (const iter of iterations) {
+      for (const tool of iter.tools ?? []) {
+        const parsedFiles = extractToolDiffFiles(tool)
+        for (const df of parsedFiles) {
+          const key = (df.path || '').trim()
+          if (!key) continue
+          if (df.adds === 0 && df.dels === 0 && df.lines.length === 0) continue
+          const chunk = rebuildFileDiffText(df)
+          const existing = byPath.get(key)
+          if (existing) {
+            existing.added += df.adds
+            existing.removed += df.dels
+            existing.chunks.push(chunk)
+          } else {
+            byPath.set(key, {
+              path: key,
+              added: df.adds,
+              removed: df.dels,
+              chunks: [chunk],
+            })
+          }
         }
       }
     }
+  }
+
+  // Folded historical turns omit toolHints to keep history payloads small;
+  // fall back to the compact changed_files summary from the backend so the
+  // Review card stays visible across session switches & page reloads.
+  if (byPath.size === 0 && fallbackChangedFiles && fallbackChangedFiles.length > 0) {
+    for (const f of fallbackChangedFiles) {
+      const key = (f.path || '').trim()
+      if (!key) continue
+      byPath.set(key, {
+        path: key,
+        added: f.added,
+        removed: f.removed,
+        chunks: [],
+      })
+    }
+  }
+
+  if (byPath.size === 0) {
+    return { files: [], totalAdded: 0, totalRemoved: 0 }
   }
 
   const files: TurnChangedFile[] = []

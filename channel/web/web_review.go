@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"xbot/channel"
 	"xbot/config"
 	"xbot/internal/sessionaddr"
 	"xbot/tools"
@@ -71,23 +72,51 @@ func (wc *WebChannel) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Tier 2: fallback to current file on disk (for surrounding context on older turns).
+	// Tier 2: fallback to current file on disk + persisted iteration_history diff
+	// (so folded historical turns hydrate BOTH the exact unified diff and full
+	// surrounding context in a single /api/turn-diff request).
 	baseWorkDir := wc.workDir
+	var persistedDiff string
 	if wc.store != nil {
 		if tenantID, err := wc.store.Tenant().GetTenantIDByChannelChatID(channelName, chatID); err == nil && tenantID > 0 {
 			if cwd, cerr := wc.store.Tenant().GetTenantCWD(tenantID); cerr == nil && strings.TrimSpace(cwd) != "" {
 				baseWorkDir = strings.TrimSpace(cwd)
+			}
+			if turnID > 0 {
+				if sess, serr := wc.store.Session(tenantID); serr == nil && sess != nil {
+					if recs, rerr := sess.GetIterationHistoryByTurn(tenantID, uint64(turnID)); rerr == nil && len(recs) > 0 {
+						persistedDiff = channel.ExtractTurnFileDiff(recs, filePath)
+					}
+				}
 			}
 		}
 	}
 
 	resolved := resolveReviewFallbackPath(baseWorkDir, filePath)
 	if resolved == "" {
+		if persistedDiff != "" {
+			writeJSON(w, http.StatusOK, tools.TurnFileContextResult{
+				Available: true,
+				Source:    "workspace_disk",
+				Path:      filePath,
+				Diff:      persistedDiff,
+			})
+			return
+		}
 		writeJSON(w, http.StatusOK, tools.TurnFileContextResult{Available: false})
 		return
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
+		if persistedDiff != "" {
+			writeJSON(w, http.StatusOK, tools.TurnFileContextResult{
+				Available: true,
+				Source:    "workspace_disk",
+				Path:      filePath,
+				Diff:      persistedDiff,
+			})
+			return
+		}
 		writeJSON(w, http.StatusOK, tools.TurnFileContextResult{Available: false})
 		return
 	}
@@ -114,6 +143,7 @@ func (wc *WebChannel) handleTurnDiff(w http.ResponseWriter, r *http.Request) {
 		Source:    "workspace_disk",
 		Path:      filePath,
 		After:     string(data),
+		Diff:      persistedDiff,
 		Truncated: truncated,
 	})
 }
