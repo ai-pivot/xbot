@@ -159,6 +159,9 @@ type mockNonNoneSandbox struct {
 func (m *mockNonNoneSandbox) Name() string { return m.name }
 
 func TestTerminal_NonNoneSandboxReturnsClearHint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY not supported on Windows")
+	}
 	mgr := NewTerminalManager()
 	defer mgr.CloseAll()
 	tool := &TerminalTool{Manager: mgr}

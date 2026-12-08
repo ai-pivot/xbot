@@ -132,10 +132,12 @@ func TestLoadEnvFiles_BlocksUntrustedCWDAllowsHomeAndExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 	untrustedDir := t.TempDir()
 	xbotHome := t.TempDir()
+	// Register Chdir cleanup AFTER t.TempDir() so LIFO cleanup restores CWD
+	// before Windows attempts to RemoveAll untrustedDir.
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
 	t.Setenv("XBOT_HOME", xbotHome)
 	t.Setenv("XBOT_ENV_FILE", "")
 	t.Setenv("XBOT_LOAD_CWD_ENV", "")

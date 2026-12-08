@@ -83,6 +83,7 @@ func TestScriptPlugin_OutputsLRUCapAndEnvSanitization(t *testing.T) {
 
 func TestMarkPluginError_SyncsActiveEntryToStateError(t *testing.T) {
 	pm := NewPluginManager(t.TempDir())
+	defer pm.Close()
 	entry := &PluginEntry{
 		Manifest: &PluginManifest{ID: "demo.stdio"},
 		State:    StateActive,

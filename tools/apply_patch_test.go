@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -103,7 +104,7 @@ func TestApplyPatch_AddUpdateMoveDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat pkg/calc.go: %v", err)
 	}
-	if calcInfo.Mode().Perm() != 0755 {
+	if runtime.GOOS != "windows" && calcInfo.Mode().Perm() != 0755 {
 		t.Errorf("pkg/calc.go mode = %o, want 0755", calcInfo.Mode().Perm())
 	}
 	calcData, _ := os.ReadFile(existingPath)
@@ -121,7 +122,7 @@ func TestApplyPatch_AddUpdateMoveDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat moved file: %v", err)
 	}
-	if movedInfo.Mode().Perm() != 0750 {
+	if runtime.GOOS != "windows" && movedInfo.Mode().Perm() != 0750 {
 		t.Errorf("moved file mode = %o, want 0750", movedInfo.Mode().Perm())
 	}
 	movedData, _ := os.ReadFile(movedPath)

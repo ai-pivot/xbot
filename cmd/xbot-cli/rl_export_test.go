@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,15 +101,15 @@ func TestBuildRLExport_SkipsMalformedLines(t *testing.T) {
 
 func TestBuildRLExport_ColumnarTokenIDsAndMultiTraceMerge(t *testing.T) {
 	dir := t.TempDir()
-	base := dir + "/out.rl.json.dump"
+	base := filepath.Join(dir, "out.rl.json.dump")
 	// 3 int32 tokens = 12 bytes => base64 "AQAAAAIAAAADAAAA"
 	trace1 := `{"iteration":1,"trace":1,"token_ids_b64":"AQAAAAIAAAADAAAA"}` + "\n"
 	// 2 int32 tokens = 8 bytes => base64 "BAAAAAUAAAA="
 	trace2 := `{"iteration":2,"trace":2,"token_ids_b64":"BAAAAAUAAAA="}` + "\n"
-	if err := os.WriteFile(dir+"/out.rl.json-trace1.dump", []byte(trace1), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "out.rl.json-trace1.dump"), []byte(trace1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dir+"/out.rl.json-trace2.dump", []byte(trace2), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "out.rl.json-trace2.dump"), []byte(trace2), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

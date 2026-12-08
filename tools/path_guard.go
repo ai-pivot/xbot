@@ -89,6 +89,33 @@ func expandTilde(inputPath string) string {
 	return inputPath
 }
 
+// resolveUnrestrictedPath resolves paths in none/remote sandbox mode.
+// For remote sandboxes using POSIX paths (e.g. "/home/user/workspace"), it uses
+// POSIX path semantics so a Windows server does not prepend a drive letter or
+// convert slashes to backslashes.
+func resolveUnrestrictedPath(ctx *ToolContext, inputPath string) (string, error) {
+	if ctx != nil && ctx.Sandbox != nil && ctx.Sandbox.Name() == "remote" {
+		if strings.HasPrefix(inputPath, "/") {
+			return path.Clean(inputPath), nil
+		}
+		base := ctx.CurrentDir
+		if base == "" {
+			base = sandboxBaseDir(ctx)
+		}
+		if strings.HasPrefix(base, "/") {
+			return path.Clean(path.Join(base, filepath.ToSlash(inputPath))), nil
+		}
+	}
+	if filepath.IsAbs(inputPath) {
+		return cleanAbsPath(inputPath)
+	}
+	cwd, err := effectiveCWD(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to get working directory: %w", err)
+	}
+	return cleanAbsPath(filepath.Join(cwd, inputPath))
+}
+
 // ResolveWritePath 将 inputPath 解析为绝对路径，并校验其在 workspace 写入范围内。
 //
 // 相对路径解析优先级：CurrentDir（Cd 设置）> WorkspaceRoot/WorkingDir。
@@ -103,14 +130,7 @@ func ResolveWritePath(ctx *ToolContext, inputPath string) (string, error) {
 
 	// Unrestricted mode (none/remote sandbox): skip path checks.
 	if isUnrestricted(ctx) {
-		if filepath.IsAbs(inputPath) {
-			return cleanAbsPath(inputPath)
-		}
-		cwd, err := effectiveCWD(ctx)
-		if err != nil {
-			return "", fmt.Errorf("failed to get working directory: %w", err)
-		}
-		return cleanAbsPath(filepath.Join(cwd, inputPath))
+		return resolveUnrestrictedPath(ctx, inputPath)
 	}
 
 	if ctx == nil || (ctx.WorkspaceRoot == "" && ctx.WorkingDir == "" && len(ctx.ReadOnlyRoots) == 0 && !ctx.SandboxEnabled) {
@@ -174,14 +194,7 @@ func ResolveReadPath(ctx *ToolContext, inputPath string) (string, error) {
 
 	// Unrestricted mode (none/remote sandbox): skip path checks.
 	if isUnrestricted(ctx) {
-		if filepath.IsAbs(inputPath) {
-			return cleanAbsPath(inputPath)
-		}
-		cwd, err := effectiveCWD(ctx)
-		if err != nil {
-			return "", fmt.Errorf("failed to get working directory: %w", err)
-		}
-		return cleanAbsPath(filepath.Join(cwd, inputPath))
+		return resolveUnrestrictedPath(ctx, inputPath)
 	}
 
 	if ctx == nil || (ctx.WorkspaceRoot == "" && ctx.WorkingDir == "" && len(ctx.ReadOnlyRoots) == 0 && !ctx.SandboxEnabled) {

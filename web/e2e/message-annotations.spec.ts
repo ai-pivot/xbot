@@ -33,7 +33,7 @@ async function setup(page: Page, busy = false) {
   await page.route('**/api/**', (r) => r.fulfill({ status: 404, json: { ok: false, error: { code: 'unmocked', message: 'Not included in this fixture' } } }))
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: {} } }))
-  await page.route('**/api/session-tree', (r) => r.fulfill({ json: { ok: true, data: {
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({ json: { ok: true, data: {
     sessions: [{ chat_id: 'annotation-test', channel: 'web', label: '批注验收', is_current: true, running: busy, status: busy ? 'running' : 'idle' }], chats: [], orphan_subagents: [],
   } } }))
   await page.route('**/api/history', (r) => r.fulfill({ json: { ok: true, data: {
@@ -585,7 +585,7 @@ test('mobile: native text selection, keyboard inset and item menu', async ({ bro
 
 test('switching sessions keeps annotation drafts separate and restores them on return', async ({ page }) => {
   await setup(page)
-  await page.route('**/api/session-tree', (r) => r.fulfill({ json: { ok: true, data: {
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({ json: { ok: true, data: {
     sessions: ['annotation-test', 'another-session'].map((id) => ({ chat_id: id, channel: 'web', label: id === 'annotation-test' ? '批注验收' : '另一会话', running: false, status: 'idle' })),
     chats: [], orphan_subagents: [],
   } } }))

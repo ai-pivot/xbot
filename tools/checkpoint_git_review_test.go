@@ -21,6 +21,7 @@ func TestCheckpointGit_TurnFileContextReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCheckpointStore: %v", err)
 	}
+	defer func() { _ = store.Close() }()
 	if err := store.CaptureTurn(1, workDir); err != nil {
 		t.Fatalf("CaptureTurn(1): %v", err)
 	}

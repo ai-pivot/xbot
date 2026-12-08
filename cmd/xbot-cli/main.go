@@ -2890,6 +2890,7 @@ func buildRLExport(chatID string, dump []byte) ([]byte, error) {
 // per-trace `<stem>-traceN<ext>` files written by agent/engine_run_tools.go,
 // sorted by numeric trace index, plus legacy single-file basePath if present).
 func rlDumpFiles(basePath string) []string {
+	basePath = filepath.Clean(basePath)
 	ext := filepath.Ext(basePath)
 	stem := strings.TrimSuffix(basePath, ext)
 	prefix := stem + "-trace"
