@@ -390,6 +390,8 @@ function hasOutput(live: LiveSnapshot): boolean {
     live.content !== '' ||
     live.reasoning !== '' ||
     live.iterations.length > 0 ||
+    live.activeTools.length > 0 ||
+    live.streamingTools.length > 0 ||
     live.genui !== ''
   )
 }

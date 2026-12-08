@@ -123,7 +123,17 @@ export function MobileAppShell() {
   useEffect(() => {
     if (!drawerOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDrawerOpen(false)
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Don't close the mobile session drawer if a nested modal/menu (e.g. Rename
+      // dialog, Delete alertdialog, ContextMenu) is open on top of it.
+      if (
+        document.querySelector(
+          '[role="dialog"]:not([data-testid="mobile-session-drawer"]):not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])',
+        )
+      ) {
+        return
+      }
+      setDrawerOpen(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

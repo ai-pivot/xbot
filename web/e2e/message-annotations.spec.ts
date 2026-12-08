@@ -413,9 +413,24 @@ for (const { selectionTarget, mobile } of [
           await expect(body).toHaveCSS('user-select', 'text')
           await body.click()
           await body.evaluate((el) => {
+            const pointAt = (offset: number): [Text, number] => {
+              const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+              let rem = offset
+              let last: Text | null = null
+              while (walker.nextNode()) {
+                const t = walker.currentNode as Text
+                if (t.length === 0) continue
+                last = t
+                if (rem <= t.length) return [t, rem]
+                rem -= t.length
+              }
+              return [last!, last!.length]
+            }
+            const [startNode, startOffset] = pointAt(0)
+            const [endNode, endOffset] = pointAt(4)
             const range = document.createRange()
-            range.setStart(el.firstChild!, 0)
-            range.setEnd(el.firstChild!, 4)
+            range.setStart(startNode, startOffset)
+            range.setEnd(endNode, endOffset)
             const selection = document.getSelection()!
             selection.removeAllRanges()
             selection.addRange(range)
@@ -424,8 +439,18 @@ for (const { selectionTarget, mobile } of [
         } else {
           const points = await body.evaluate((el) => {
             const pointAt = (offset: number) => {
+              const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+              let rem = offset
+              let target: Text | null = null
+              while (walker.nextNode()) {
+                const t = walker.currentNode as Text
+                if (t.length === 0) continue
+                target = t
+                if (rem <= t.length) break
+                rem -= t.length
+              }
               const range = document.createRange()
-              range.setStart(el.firstChild!, offset)
+              range.setStart(target!, Math.min(rem, target!.length))
               range.collapse(true)
               const rect = range.getBoundingClientRect()
               return { x: rect.x, y: rect.y + rect.height / 2 }
@@ -485,18 +510,27 @@ test.describe('long live reply', () => {
     }
     await advance(153)
     const points = await body.evaluate((el) => {
-      const startNode = el.querySelectorAll('p')[5].firstChild!
-      const endNode = el.querySelectorAll('p')[6].firstChild!
-      const startOffset = startNode.textContent!.indexOf('109')
-      const endOffset = endNode.textContent!.indexOf('124') + 3
-      const pointAt = (node: Node, offset: number) => {
+      const p5 = el.querySelectorAll('p')[5]
+      const p6 = el.querySelectorAll('p')[6]
+      const startOffset = p5.textContent!.indexOf('109')
+      const endOffset = p6.textContent!.indexOf('124') + 3
+      const pointAt = (container: Element, offset: number) => {
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+        let rem = offset
+        let target: Text | null = null
+        while (walker.nextNode()) {
+          const t = walker.currentNode as Text
+          target = t
+          if (rem <= t.length) break
+          rem -= t.length
+        }
         const range = document.createRange()
-        range.setStart(node, offset)
+        range.setStart(target!, Math.min(rem, target!.length))
         range.collapse(true)
         const rect = range.getBoundingClientRect()
         return { x: rect.x, y: rect.y + rect.height / 2 }
       }
-      return { start: pointAt(startNode, startOffset), end: pointAt(endNode, endOffset) }
+      return { start: pointAt(p5, startOffset), end: pointAt(p6, endOffset) }
     })
     await page.mouse.move(points.start.x, points.start.y)
     await page.mouse.down()

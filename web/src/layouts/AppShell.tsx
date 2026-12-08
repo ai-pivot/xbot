@@ -245,6 +245,8 @@ export function AppShell() {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
       const key = e.key.toLowerCase()
       if (key === 'k') {
+        const inRichEditor = Boolean(document.activeElement?.closest('.ProseMirror'))
+        if (inRichEditor) return
         e.preventDefault()
         setPaletteMode('all')
         setPaletteOpen((prev) => !prev)

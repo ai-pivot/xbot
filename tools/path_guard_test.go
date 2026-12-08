@@ -137,11 +137,15 @@ func TestResolveReadPath_SandboxPathConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected sandbox path to be accepted, got err: %v", err)
 	}
-	realSandboxDir := sandboxDir
-	if r, err := filepath.EvalSymlinks(sandboxDir); err == nil {
-		realSandboxDir = r
+	realGot, err := resolveRealPath(got)
+	if err != nil {
+		t.Fatalf("resolveRealPath(got): %v", err)
 	}
-	if !isWithinRoot(got, realSandboxDir) {
+	realSandboxDir, err := resolveRealPath(sandboxDir)
+	if err != nil {
+		t.Fatalf("resolveRealPath(sandboxDir): %v", err)
+	}
+	if !isWithinRoot(realGot, realSandboxDir) {
 		t.Fatalf("expected resolved path under sandbox dir, got: %s", got)
 	}
 
@@ -169,11 +173,15 @@ func TestResolveWritePath_SandboxPathConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected sandbox path to be accepted, got err: %v", err)
 	}
-	realSandboxDir := sandboxDir
-	if r, err := filepath.EvalSymlinks(sandboxDir); err == nil {
-		realSandboxDir = r
+	realGot, err := resolveRealPath(got)
+	if err != nil {
+		t.Fatalf("resolveRealPath(got): %v", err)
 	}
-	if !isWithinRoot(got, realSandboxDir) {
+	realSandboxDir, err := resolveRealPath(sandboxDir)
+	if err != nil {
+		t.Fatalf("resolveRealPath(sandboxDir): %v", err)
+	}
+	if !isWithinRoot(realGot, realSandboxDir) {
 		t.Fatalf("expected resolved path under sandbox dir, got: %s", got)
 	}
 }

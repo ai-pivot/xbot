@@ -635,18 +635,58 @@ function getCombinedText(text: Text, spans: HTMLSpanElement[] | undefined): stri
   return out;
 }
 
-function flushFadeSpans(text: Text, fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
-  const spans = fadeSpansByText.get(text);
-  if (!spans || spans.length === 0) return;
+function foldFadeSpansIntoText(text: Text, spansToFold: HTMLSpanElement[]): void {
+  if (spansToFold.length === 0) return;
+  const baseLen = text.data.length;
+  const sel = typeof document !== "undefined" ? document.getSelection() : null;
+  let savedAnchor: [Node, number] | null = null;
+  let savedFocus: [Node, number] | null = null;
+
+  if (sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.anchorNode && sel.focusNode) {
+    const mapEndpoint = (node: Node, offset: number): [Node, number] | null => {
+      let cursor = baseLen;
+      for (const span of spansToFold) {
+        const chunk = span.textContent ?? "";
+        if (node === span) {
+          return [text, cursor + (offset > 0 ? chunk.length : 0)];
+        }
+        if (span.contains(node)) {
+          return [text, cursor + Math.min(offset, chunk.length)];
+        }
+        cursor += chunk.length;
+      }
+      return null;
+    };
+    const mappedAnchor = mapEndpoint(sel.anchorNode, sel.anchorOffset);
+    const mappedFocus = mapEndpoint(sel.focusNode, sel.focusOffset);
+    if (mappedAnchor || mappedFocus) {
+      savedAnchor = mappedAnchor ?? [sel.anchorNode, sel.anchorOffset];
+      savedFocus = mappedFocus ?? [sel.focusNode, sel.focusOffset];
+    }
+  }
+
   let merged = "";
-  for (const span of spans) {
+  for (const span of spansToFold) {
     merged += span.textContent ?? "";
     span.remove();
   }
-  fadeSpansByText.delete(text);
   if (merged) {
     text.appendData(merged);
   }
+  if (sel && savedAnchor && savedFocus) {
+    try {
+      sel.setBaseAndExtent(savedAnchor[0], savedAnchor[1], savedFocus[0], savedFocus[1]);
+    } catch {
+      // Ignore if an external endpoint was concurrently detached
+    }
+  }
+}
+
+function flushFadeSpans(text: Text, fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
+  const spans = fadeSpansByText.get(text);
+  if (!spans || spans.length === 0) return;
+  fadeSpansByText.delete(text);
+  foldFadeSpansIntoText(text, spans);
 }
 
 function flushAllFadeSpans(fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
@@ -677,11 +717,9 @@ function appendFadeChunk(
     fadeSpansByText.set(text, spans);
   }
   // Fold oldest spans into the committed text node when cap is exceeded
-  while (spans.length >= MAX_FADE_SPANS_PER_NODE) {
-    const oldest = spans.shift()!;
-    const chunk = oldest.textContent ?? "";
-    oldest.remove();
-    if (chunk) text.appendData(chunk);
+  if (spans.length >= MAX_FADE_SPANS_PER_NODE) {
+    const overflow = spans.splice(0, spans.length - MAX_FADE_SPANS_PER_NODE + 1);
+    foldFadeSpansIntoText(text, overflow);
   }
   const span = document.createElement("span");
   span.className = "v4-tw-reveal";
@@ -702,12 +740,11 @@ function appendFadeChunk(
       const idx = list.indexOf(span);
       if (idx === -1) return;
       span.dataset.twDone = "1";
+      const doneSpans: HTMLSpanElement[] = [];
       while (list.length > 0 && list[0].dataset.twDone === "1") {
-        const doneSpan = list.shift()!;
-        const chunk = doneSpan.textContent ?? "";
-        doneSpan.remove();
-        if (chunk) text.appendData(chunk);
+        doneSpans.push(list.shift()!);
       }
+      foldFadeSpansIntoText(text, doneSpans);
       if (list.length === 0) {
         fadeSpansByText.delete(text);
       }

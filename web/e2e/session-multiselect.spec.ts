@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test'
 
 async function mockSessions(page: Page) {
-  let rows = ['Alpha', 'Beta', 'Gamma'].map((label, i) => ({ chat_id: `selection-${i}`, channel: 'web', label, preview: '', last_active: new Date().toISOString(), created_at: `2026-10-01T00:00:0${i}Z`, status: 'idle' }))
+  const baseMs = Date.now()
+  let rows = ['Alpha', 'Beta', 'Gamma'].map((label, i) => ({ chat_id: `selection-${i}`, channel: 'web', label, preview: '', last_active: new Date(baseMs - i * 1000).toISOString(), created_at: `2026-10-01T00:00:0${i}Z`, status: 'idle' }))
   const deletes: string[] = [], switches: string[] = []
   await page.addInitScript(() => { localStorage.setItem('xbot-locale', 'zh-CN') })
   await page.route('**/api/**', async route => {
@@ -9,7 +10,7 @@ async function mockSessions(page: Page) {
     const body = route.request().postDataJSON() ?? {}
     if (path.startsWith('/api/sse')) return route.fulfill({ contentType: 'text/event-stream', body: ': connected\n\n' })
     let data: unknown = {}
-    if (path === '/api/session-tree') data = { sessions: rows, orphan_subagents: [], has_more: false }
+    if (path === '/api/session-tree' || path === '/api/sessions/list') data = { sessions: rows, orphan_subagents: [], has_more: false }
     else if (path === '/api/history') data = { messages: [], last_seq: 0, active_progress: null }
     else if (path === '/api/session/status') data = { cwd: '/tmp' }
     else if (path === '/api/queue/list') data = { queued: [] }

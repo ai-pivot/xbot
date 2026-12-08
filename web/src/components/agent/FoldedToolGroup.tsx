@@ -272,9 +272,11 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
       : `color-mix(in srgb, ${hue} 14%, transparent)`
   const border = failed
     ? `1px solid color-mix(in srgb, ${errColor} 30%, transparent)`
-    : killed
-      ? '1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent)'
-      : '1px solid var(--border-subtle)'
+    : isSyn
+      ? `1px dashed color-mix(in srgb, ${hue} 38%, transparent)`
+      : killed
+        ? '1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent)'
+        : '1px solid var(--border-subtle)'
   const bg = failed
     ? `color-mix(in srgb, ${errColor} 5%, var(--bg-elevated))`
     : 'var(--bg-elevated)'
