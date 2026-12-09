@@ -35,15 +35,20 @@ const GoalStatusCleared = "cleared"
 
 // ToolProgress represents a single tool's execution progress.
 type ToolProgress struct {
-	Name      string    `json:"name,omitempty"`
-	Label     string    `json:"label,omitempty"`
-	Status    string    `json:"status,omitempty"`
-	Elapsed   int64     `json:"elapsed_ms,omitempty"`
-	Iteration int       `json:"iteration,omitempty"`
-	Summary   string    `json:"summary,omitempty"`
-	Detail    string    `json:"detail,omitempty"`
-	Args      string    `json:"args,omitempty"`
-	ToolHints string    `json:"tool_hints,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Elapsed   int64  `json:"elapsed_ms,omitempty"`
+	Iteration int    `json:"iteration,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	Args      string `json:"args,omitempty"`
+	ToolHints string `json:"tool_hints,omitempty"`
+	// DiffAdds / DiffDels carry compact +A -R line counts for edit/patch tools so
+	// collapsed pills (including folded history turns where Detail/Args are stripped)
+	// can show inline +N -M badges before expanding.
+	DiffAdds  int       `json:"diff_adds,omitempty"`
+	DiffDels  int       `json:"diff_dels,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
 	// UIMode is the tool's UI capability mode (from UIDecl, e.g. "genui").
 	// Populated by the engine from the tool's metadata so the frontend renders

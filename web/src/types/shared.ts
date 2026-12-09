@@ -359,6 +359,8 @@ export interface ProgressEvent {
   streaming_tools?: unknown[]
   /** Tool hints from plugins (PostToolUse hook). */
   tool_hints?: string
+  diff_adds?: number
+  diff_dels?: number
   /** TODO list from TodoWrite tool (mirrors Go protocol.ProgressEvent.Todos). */
   todos?: TodoItem[]
   /** Active goal (mirrors Go protocol.ProgressEvent.Goal). */
@@ -465,6 +467,9 @@ export interface WebToolProgress {
   detail: string
   args: string
   toolHints: string
+  /** Precomputed +A/-R line counts from backend (preserved even on folded history). */
+  diffAdds?: number
+  diffDels?: number
   /** Iteration number this tool belongs to (from server). Used to filter
    * cross-iteration tool pollution — completedTools should only contain
    * tools from the CURRENT iteration, not all iterations. */

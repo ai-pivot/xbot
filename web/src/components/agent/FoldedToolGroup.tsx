@@ -23,6 +23,7 @@ import { ArgsView } from './ToolCallBlock'
 import { SweepText } from './SweepText'
 import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
 import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
+import { extractToolFilePath, FileLangLogo, getFileLangMeta } from './FileLangLogo'
 import { getToolIcon } from './toolIcons'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { isToolInProgress } from './statusVisual'
@@ -79,6 +80,9 @@ const DIFF_STAT_TOOLS = new Set(['ApplyPatch', 'Edit', 'FileReplace', 'FileCreat
  */
 export function extractToolDiffStats(tool: WebToolProgress): { adds: number; dels: number } | null {
   if (!DIFF_STAT_TOOLS.has(tool.name)) return null
+  if ((tool.diffAdds ?? 0) > 0 || (tool.diffDels ?? 0) > 0) {
+    return { adds: tool.diffAdds ?? 0, dels: tool.diffDels ?? 0 }
+  }
   const sources: string[] = []
   if (tool.toolHints) {
     const src = extractDiffSource(tool.toolHints)
@@ -101,6 +105,21 @@ export function extractToolDiffStats(tool: WebToolProgress): { adds: number; del
       if (rawPatch.includes('*** Begin Patch')) {
         const unified = codexPatchToUnifiedDiff(rawPatch)
         if (unified) sources.push(unified)
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(tool.args) as Record<string, unknown>
+        const countLines = (s: string): number => (s ? s.replace(/\n$/, '').split('\n').length : 0)
+        if (tool.name === 'FileCreate' && typeof parsed.content === 'string' && parsed.content.length > 0) {
+          return { adds: countLines(parsed.content), dels: 0 }
+        }
+        if (typeof parsed.old_string === 'string' || typeof parsed.new_string === 'string') {
+          const a = typeof parsed.new_string === 'string' ? countLines(parsed.new_string) : 0
+          const d = typeof parsed.old_string === 'string' ? countLines(parsed.old_string) : 0
+          if (a > 0 || d > 0) return { adds: a, dels: d }
+        }
+      } catch {
+        // non-JSON args
       }
     }
   }
@@ -290,6 +309,11 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
     : 'var(--text-primary)'
   const doneOk = !failed && !killed && !pending && !executing && !generating
   const diffStats = isSyn ? null : extractToolDiffStats(tool)
+  const filePath = isSyn ? '' : extractToolFilePath(tool)
+  const fileMeta = filePath ? getFileLangMeta(filePath) : null
+  const effectiveIconWellBg = !failed && !killed && !pending && !executing && !generating && fileMeta
+    ? fileMeta.bg
+    : iconWellBg
   return (
     <span
       data-tool-name={tool.name}
@@ -297,12 +321,13 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
       className="tool-pill inline-flex h-[28px] min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[8px] px-1.5 pr-2 text-[11.5px] leading-[28px] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,background-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-[var(--shadow-sm)]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
-      {/* 精致图标微容器（Editorial V3）：按工具分类/状态柔染底色，让成功态与失败态都具备清晰层次与高级质感。 */}
+      {/* 精致图标微容器（Editorial V3 + Antigravity 语言徽标）：文件类工具优先展示对应语言 Logo（Python/Rust/Go/TS 等）。 */}
       <span
         aria-hidden
         data-testid="tool-pill-icon"
+        data-file-lang={fileMeta?.id}
         className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px]"
-        style={{ background: iconWellBg }}
+        style={{ background: effectiveIconWellBg }}
       >
         {failed ? (
           <X className="size-3" strokeWidth={2.5} style={{ color: errColor }} />
@@ -314,6 +339,8 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           <span className="size-1.5 rounded-full border border-text-muted" />
         ) : isSyn ? (
           <span className="size-1.5 rounded-full bg-accent/70" />
+        ) : fileMeta ? (
+          <FileLangLogo meta={fileMeta} />
         ) : (() => {
           const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
           return <Icon className="size-3" style={{ color: hue }} />

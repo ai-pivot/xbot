@@ -546,6 +546,16 @@ func foldProgressIteration(el protocol.ProgressEvent, rec common.IterationRecord
 		if out.CompletedTools[i].UIMode != "" {
 			continue // GenUI 工具豁免（ui_mode 非空 ⇒ 顶层卡片默认渲染可能消费详情）
 		}
+		if out.CompletedTools[i].DiffAdds == 0 && out.CompletedTools[i].DiffDels == 0 {
+			a, d := protocol.ComputeToolDiffStats(
+				out.CompletedTools[i].Name,
+				out.CompletedTools[i].ToolHints,
+				out.CompletedTools[i].Detail,
+				out.CompletedTools[i].Args,
+			)
+			out.CompletedTools[i].DiffAdds = a
+			out.CompletedTools[i].DiffDels = d
+		}
 		out.CompletedTools[i].Summary = ""
 		out.CompletedTools[i].Args = ""
 		out.CompletedTools[i].Detail = ""
