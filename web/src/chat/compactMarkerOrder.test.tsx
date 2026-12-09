@@ -463,6 +463,66 @@ describe('压缩紧跟 user msg 之后（afterIteration=0）', () => {
     expect(committedAsst?.compactions?.[0].content).toContain('Live summary body')
   })
 
+  it('live compaction 帧 (.000Z) 与后续 progress_structured.compactions (RFC3339 Z / +08:00) 不重复渲染两个标记', () => {
+    let s = initialChatState('chat-comp-dedup')
+    for (const ev of normalizeEvent({
+      type: 'progress_structured',
+      chat_id: 'chat-comp-dedup',
+      progress: {
+        phase: 'turn_started',
+        turn_id: 22,
+        turn_start: { trigger: 'user', content: 'start', request_id: 'req-22' },
+      },
+    }, 'chat-comp-dedup') ?? []) {
+      s = reduce(s, ev)
+    }
+
+    // 1. WS compaction 帧：Unix 秒经 normalizeCompaction → "2026-12-09T00:32:45.000Z"
+    const unixSec = Math.floor(Date.parse('2026-12-09T00:32:45Z') / 1000)
+    for (const ev of normalizeEvent({
+      type: 'compaction',
+      chat_id: 'chat-comp-dedup',
+      turn_id: 22,
+      compaction: {
+        turn_id: 22,
+        after_iteration: 22,
+        content: '[Compacted context]\n\nsummary 6.2k',
+        timestamp: unixSec,
+      },
+    }, 'chat-comp-dedup') ?? []) {
+      s = reduce(s, ev)
+    }
+
+    // 2. 紧接着后续 progress_structured：Go time.Time 序列化为无毫秒 RFC3339（UTC Z 与本地 +08:00）
+    const formats = ['2026-12-09T00:32:45Z', '2026-12-09T08:32:45+08:00']
+    for (let i = 0; i < formats.length; i++) {
+      for (const ev of normalizeEvent({
+        type: 'progress_structured',
+        chat_id: 'chat-comp-dedup',
+        progress: {
+          phase: 'thinking',
+          iteration: 23,
+          turn_id: 22,
+          seq: i + 2,
+          compactions: [
+            {
+              after_iteration: 22,
+              content: '[Compacted context]\n\nsummary 6.2k',
+              timestamp: formats[i],
+            },
+          ],
+        },
+      }, 'chat-comp-dedup') ?? []) {
+        s = reduce(s, ev)
+      }
+    }
+
+    const liveRows = rowsToChatMessages(deriveRows(s))
+    const liveAsst = liveRows.find((r) => r.role === 'assistant' && r.turnID === 22)
+    expect(liveAsst?.compactions, '同一压缩点不得因时间戳格式差异重复渲染').toHaveLength(1)
+    expect(liveAsst?.compactions?.[0].afterIteration).toBe(22)
+  })
+
   it('CompactionDivider 支持悬停 X-Ray 首行透视预览与点击展开 Markdown 抽屉', () => {
     const { container } = renderWithProviders(
       <CompactionDivider

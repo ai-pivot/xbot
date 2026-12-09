@@ -2137,21 +2137,42 @@ function mergeTurnData(cur: Turn, h: Turn): Turn {
   return { id: h.id, user: cur.user ?? h.user, phase, requestID: cur.requestID ?? h.requestID }
 }
 
+function compactionTimestampSec(ts: string | undefined): number | null {
+  if (!ts) return null
+  const ms = Date.parse(ts)
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
+}
+
+function sameCompaction(a: WebCompaction, b: WebCompaction): boolean {
+  if (a.afterIteration !== b.afterIteration) return false
+  if ((a.content ?? '') !== (b.content ?? '')) return false
+  if ((a.timestamp ?? '') === (b.timestamp ?? '')) return true
+  // 同一压缩点的两种来源（WS `compaction` 帧经 `.toISOString()` 带 `.000Z`，
+  // `progress_structured.compactions` / DB Go `time.Time` 序列化为无毫秒 RFC3339
+  // `Z` 或 `+08:00`）指向同一瞬间，落库时间也可能差 1~2 秒；语义等价即去重。
+  const secA = compactionTimestampSec(a.timestamp)
+  const secB = compactionTimestampSec(b.timestamp)
+  if (secA !== null && secB !== null) return Math.abs(secA - secB) <= 2
+  return !a.timestamp || !b.timestamp
+}
+
 function mergeCompactions(
   base: readonly WebCompaction[] | undefined,
   incoming: readonly WebCompaction[] | undefined,
 ): readonly WebCompaction[] | undefined {
   if (!incoming || incoming.length === 0) return base
-  if (!base || base.length === 0) return incoming
+  if (!base || base.length === 0) {
+    if (incoming.length <= 1) return incoming
+    const deduped: WebCompaction[] = []
+    for (const inc of incoming) {
+      if (!deduped.some((c) => sameCompaction(c, inc))) deduped.push(inc)
+    }
+    return deduped.length === incoming.length ? incoming : deduped
+  }
   let changed = false
   const out = [...base]
   for (const inc of incoming) {
-    const exists = out.some(
-      (c) =>
-        c.afterIteration === inc.afterIteration &&
-        (c.content ?? '') === (inc.content ?? '') &&
-        (c.timestamp ?? '') === (inc.timestamp ?? ''),
-    )
+    const exists = out.some((c) => sameCompaction(c, inc))
     if (!exists) {
       out.push(inc)
       changed = true
