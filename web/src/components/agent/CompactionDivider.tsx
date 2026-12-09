@@ -2,7 +2,6 @@
  * CompactionDivider — turn 内部的「因果冷冻折叠」胶囊分隔器。
  *
  * 将上下文压缩点视觉化为带有因果坐标、正文规模与 24h 时间戳的精密遥测胶囊：
- * - Hover / Focus 时触发零点击 X-Ray 首行透视预览；
  * - Click 展开 Memory Crystal 抽屉，以完整 Markdown + 一键复制呈现摘要全文。
  */
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -35,14 +34,6 @@ function formatCompactTime(ts?: string): string {
   })
 }
 
-function firstMeaningfulLine(body: string): string {
-  for (const rawLine of body.split('\n')) {
-    const cleaned = rawLine.trim().replace(/^[#>*\-\s`]+/, '').trim()
-    if (cleaned.length > 0) return cleaned
-  }
-  return ''
-}
-
 function formatDensity(chars: number): string {
   if (chars <= 0) return ''
   if (chars >= 1000) return `Σ ${(chars / 1000).toFixed(1)}k`
@@ -52,7 +43,6 @@ function formatDensity(chars: number): string {
 export function CompactionDivider({ compaction }: { compaction: WebCompaction }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
-  const [peeking, setPeeking] = useState(false)
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
   const { body } = splitMarker(compaction.content)
@@ -61,7 +51,6 @@ export function CompactionDivider({ compaction }: { compaction: WebCompaction })
     compaction.afterIteration > 0 ? `ITER #${compaction.afterIteration}` : 'TURN HEAD'
   const densityBadge = useMemo(() => formatDensity(body.length), [body.length])
   const timeBadge = useMemo(() => formatCompactTime(compaction.timestamp), [compaction.timestamp])
-  const xrayLine = useMemo(() => (body ? firstMeaningfulLine(body) : ''), [body])
 
   useEffect(() => {
     return () => {
@@ -89,10 +78,6 @@ export function CompactionDivider({ compaction }: { compaction: WebCompaction })
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          onMouseEnter={() => setPeeking(true)}
-          onMouseLeave={() => setPeeking(false)}
-          onFocus={() => setPeeking(true)}
-          onBlur={() => setPeeking(false)}
           aria-expanded={open}
           className={cn(
             'group flex shrink-0 items-center gap-1.5 rounded-full border border-dashed px-2.5 py-0.5 text-[11px] backdrop-blur-md transition-all',
@@ -122,19 +107,6 @@ export function CompactionDivider({ compaction }: { compaction: WebCompaction })
         </button>
         <span className="h-px flex-1 bg-gradient-to-l from-transparent via-border to-accent/35" />
       </div>
-
-      {!open && peeking && xrayLine && (
-        <div
-          data-testid="compaction-xray-preview"
-          className="mx-auto flex max-w-[92%] items-center gap-2 rounded-lg border border-accent/25 bg-bg-elevated/95 px-2.5 py-1 text-[11px] text-text-secondary shadow-sm backdrop-blur-md"
-        >
-          <span className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/12 px-1.5 py-px font-mono text-[9px] font-semibold tracking-wider text-accent">
-            <Sparkles className="size-2.5" />
-            X-RAY
-          </span>
-          <span className="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px]">{xrayLine}</span>
-        </div>
-      )}
 
       {open && body && (
         <div className="overflow-hidden rounded-xl border border-accent/30 bg-bg-secondary/90 shadow-sm backdrop-blur-md">

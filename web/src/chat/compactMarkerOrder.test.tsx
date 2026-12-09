@@ -523,7 +523,7 @@ describe('压缩紧跟 user msg 之后（afterIteration=0）', () => {
     expect(liveAsst?.compactions?.[0].afterIteration).toBe(22)
   })
 
-  it('CompactionDivider 支持悬停 X-Ray 首行透视预览与点击展开 Markdown 抽屉', () => {
+  it('CompactionDivider 点击展开 Markdown 抽屉（无悬停 X-Ray 预览）', () => {
     const { container } = renderWithProviders(
       <CompactionDivider
         compaction={{
@@ -534,16 +534,11 @@ describe('压缩紧跟 user msg 之后（afterIteration=0）', () => {
       />,
     )
     const btn = screen.getByRole('button')
-    expect(screen.queryByTestId('compaction-xray-preview')).toBeNull()
-
     fireEvent.mouseEnter(btn)
-    const xray = screen.getByTestId('compaction-xray-preview')
-    expect(xray).toHaveTextContent('X-RAY')
-    expect(xray).toHaveTextContent('Milestone')
+    expect(screen.queryByTestId('compaction-xray-preview')).toBeNull()
 
     fireEvent.click(btn)
     expect(btn).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.queryByTestId('compaction-xray-preview')).toBeNull()
     expect(container.textContent).toContain('CAUSAL ANCHOR · AFTER ITER #3')
     expect(container.textContent).toContain('Preserved 42 files and AST checks')
   })
