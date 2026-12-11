@@ -319,7 +319,7 @@ func TestLoadLLMFromDBSubscriptionPrefersDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{
@@ -370,7 +370,7 @@ func TestSeedLocalDBSubscriptionsOnlyWhenDBEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	backend := newTestClient(&fakeTransport{subSvc: svc, defaultModel: ""})
@@ -385,7 +385,9 @@ func TestSeedLocalDBSubscriptionsOnlyWhenDBEmpty(t *testing.T) {
 		Active:   true,
 	}}}
 
-	seedLocalDBSubscriptions(backend, cfg)
+	if err := seedLocalDBSubscriptions(backend, cfg); err != nil {
+		t.Fatalf("seedLocalDBSubscriptions: %v", err)
+	}
 	subs, err := backend.ListSubscriptions(cliSenderID)
 	if err != nil {
 		t.Fatalf("list subscriptions after seed: %v", err)
@@ -403,7 +405,9 @@ func TestSeedLocalDBSubscriptionsOnlyWhenDBEmpty(t *testing.T) {
 		Model:    "config-model-2",
 		Active:   true,
 	}}
-	seedLocalDBSubscriptions(backend, cfg)
+	if err := seedLocalDBSubscriptions(backend, cfg); err != nil {
+		t.Fatalf("seedLocalDBSubscriptions (second): %v", err)
+	}
 	subs, err = backend.ListSubscriptions(cliSenderID)
 	if err != nil {
 		t.Fatalf("list subscriptions after second seed: %v", err)
@@ -883,7 +887,7 @@ func TestRefreshValuesCache_MaxContextFromPerModelConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{
@@ -925,7 +929,7 @@ func TestRefreshValuesCache_MaxContextFromSubMaxContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{
@@ -969,7 +973,7 @@ func TestRefreshValuesCache_MaxContextFallbackToAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{
@@ -1013,7 +1017,7 @@ func TestRefreshValuesCache_MaxContextNotOverwrittenByDBValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{
@@ -1061,7 +1065,7 @@ func TestRefreshValuesCache_DefaultFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := sqlite.NewLLMSubscriptionService(db)
 	if err := svc.Add(&sqlite.LLMSubscription{

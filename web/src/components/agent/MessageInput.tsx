@@ -12,7 +12,7 @@
  * The editor outputs markdown (via tiptap-markdown), so onSend still receives
  * a plain string — zero interface change for downstream consumers.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useEditor, EditorContent, ReactNodeViewRenderer, NodeViewWrapper, type NodeViewProps, type Editor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
@@ -22,7 +22,7 @@ import { previewEnabled } from '@/lib/previewConnection'
 import { usePreviewResource } from '@/hooks/usePreviewResource'
 import { Placeholder } from '@tiptap/extension-placeholder'
 import { Markdown } from 'tiptap-markdown'
-import { Loader2, Mail, Paperclip, Send, Square, Target, X, Zap, Clock, Terminal } from 'lucide-react'
+import { ArrowUp, Loader2, Mail, Paperclip, Square, Target, X, Zap, Clock, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -64,6 +64,12 @@ function ComposerImageNodeView({ node }: NodeViewProps) {
   )
 }
 
+// Server-side size cap (web_file.go maxFileSize = 10 << 20). Client-side
+// pre-check gives instant feedback — no upload round-trip just to be
+// rejected with 413 (CR note: handleDrop/handlePaste previously uploaded
+// oversized files blindly). Size-only: uploads stay type-unrestricted.
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
 interface MessageInputProps {
   /** True while the agent is producing output; shows the cancel button. */
   busy: boolean
@@ -71,7 +77,7 @@ interface MessageInputProps {
   cancelling?: boolean
   /** Send a message, optionally with uploaded attachments.
    *  interrupt=true: ⚡ interject — deliver into the active turn (no new turn). */
-  onSend: (content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => void | Promise<boolean>
+  onSend: ((content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => void) | ((content: string, attachments?: Attachments, interrupt?: boolean, requestID?: string) => Promise<boolean>)
   /** Cancel the running agent. */
   onCancel: () => void
   /** Rewind to the latest user message, matching TUI /rewind intent in Web. */
@@ -113,6 +119,8 @@ interface MessageInputProps {
    * false = attachments with images get the "vision not enabled" advisory
    * bar; true = image attachments send a confirmation toast. */
   modelVision?: boolean
+  /** Centered Spotlight Stage mode on empty conversations (glides to bottom dock once messages exist). */
+  spotlight?: boolean
 }
 
 interface PendingAttachment {
@@ -198,14 +206,14 @@ function selectWordAtCursor(editor: Editor): boolean {
   return editor.commands.setTextSelection({ from: base + start, to: base + end })
 }
 
-export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision }: MessageInputProps) {
+export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false }: MessageInputProps) {
   const { t } = useI18n()
   const ws = useWSConnection()
   const { cwd } = useCwd()
   const { mode: sendKeyMode } = useSendKeyMode()
   const annotationActions = useAnnotationActions()
   const annotationDraft = useAnnotationDraft()
-  const annotations = annotationDraft?.items ?? []
+  const annotations = useMemo(() => annotationDraft?.items ?? [], [annotationDraft?.items])
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const contentRevisionRef = useRef(0)
@@ -261,8 +269,6 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
     return ''
   })
 
-  // Draft save debounce timer
-  const saveDraftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // Latest content ref — updated on every onUpdate, used for unmount flush
   const latestContentRef = useRef('')
   // Latest onDraftConsumed —— **只经 ref 现读**（绝不进 effect deps；原因见下方
@@ -637,10 +643,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
     if (!busy && interruptMode) onInterruptModeChange?.(false)
   }, [busy, interruptMode, onInterruptModeChange])
 
-  // --- Cleanup draft timer on unmount + flush draft synchronously ---
+  // --- Flush draft synchronously on unmount / key change ---
   useEffect(() => {
     return () => {
-      if (saveDraftTimerRef.current) clearTimeout(saveDraftTimerRef.current)
       if (!draftStorageKey) return
       // Priority 1: latestContentRef (updated on every onUpdate, always current)
       if (latestContentRef.current) {
@@ -661,14 +666,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         }
       } catch { /* ignore */ }
     }
-  }, [])
+  }, [draftStorageKey])
 
   // --- File upload ---
-  // Server-side size cap (web_file.go maxFileSize = 10 << 20). Client-side
-  // pre-check gives instant feedback — no upload round-trip just to be
-  // rejected with 413 (CR note: handleDrop/handlePaste previously uploaded
-  // oversized files blindly). Size-only: uploads stay type-unrestricted.
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
   /** 上传成功后向编辑器插入媒体引用（用户需求：粘贴的文件/图片在 tiptap 里可见）：
    *  - 图片（image/* 或图片扩展名）→ markdown 图片 ![name](view-url)，
@@ -772,11 +772,22 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   // Keep the ref current — editorProps closures capture it once (paste/drop).
   onPickFilesRef.current = onPickFiles
 
+  const goalAuraActive = goalMode || Boolean(goal?.objective)
+
   return (
-    <div className="border-t border-border bg-bg-primary px-3 py-2.5">
+    <div
+      data-testid="message-input-shell"
+      data-spotlight={spotlight ? 'true' : undefined}
+      className={cn(
+        'w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        spotlight
+          ? 'mx-auto max-w-2xl bg-transparent px-3 py-1 sm:px-6'
+          : 'mx-auto max-w-[828px] bg-transparent px-3 pb-3.5 pt-1.5 sm:px-6 sm:pb-4',
+      )}
+    >
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
       {addingGoal && (
-        <div className="mx-2 mb-1.5 flex items-center gap-2 rounded-md border border-accent/30 bg-accent/5 px-2.5 py-1.5">
+        <div className="mx-1 mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5">
           <Target className="size-3.5 shrink-0 text-accent" />
           <input
             autoFocus
@@ -801,7 +812,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               setGoalDraft('')
               setAddingGoal(false)
             }}
-            className="min-w-0 flex-1 bg-transparent px-1 text-xs text-text-primary outline-none ring-1 ring-accent/40 rounded"
+            className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-xs text-text-primary outline-none ring-1 ring-accent/40"
             placeholder={t('agent.goal.inputPlaceholder')}
           />
           <span className="shrink-0 text-[10px] text-text-muted">{t('agent.goal.enterSaveHint')}</span>
@@ -824,23 +835,38 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         />
       ) : null}
 
-      {/* Input container — single rounded box with chips, editor, and inline buttons */}
+      {/* V4 Precision Seamless Floating Composer — single-surface 24px porcelain/obsidian deck (no heavy divider bar) */}
       <div
+        data-testid="floating-composer-card"
+        data-goal-aura={goalAuraActive ? 'true' : undefined}
         className={cn(
-          'relative rounded-xl border bg-bg-secondary px-3 py-2 transition-[border-color,box-shadow]',
-          goalMode
-            ? 'border-accent/50 ring-1 ring-accent/20'
+          'v4-command-dock relative rounded-[24px] border bg-bg-elevated px-3.5 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-200',
+          goalAuraActive
+            ? 'border-amber-400/70 shadow-[var(--shadow-composer),0_0_32px_-6px_var(--goal-aura),0_0_0_2px_rgba(245,158,11,0.2)]'
             : interruptMode
-              ? 'border-violet-400/60 ring-1 ring-violet-500/30 shadow-[0_0_12px_rgba(139,92,246,0.15)]'
+              ? 'border-violet-400/65 shadow-[var(--shadow-composer),0_0_0_3px_rgba(139,92,246,0.2)]'
               : focused
-                ? 'border-accent ring-1 ring-accent/30'
-                : 'border-border',
-          dragOverFiles && 'border-accent/70 ring-2 ring-accent/25',
+                ? 'border-border-strong shadow-[0_12px_36px_-12px_rgba(15,23,42,0.14),0_2px_8px_-2px_rgba(15,23,42,0.05)] dark:border-white/20 dark:shadow-[0_18px_44px_-12px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.12)]'
+                : spotlight
+                  ? 'border-border/90 shadow-[0_14px_40px_-14px_rgba(15,23,42,0.12),0_2px_6px_-1px_rgba(15,23,42,0.04)] hover:border-border-strong dark:border-white/12 dark:shadow-[0_20px_50px_-14px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.10)]'
+                  : 'border-border/85 shadow-[0_8px_28px_-10px_rgba(15,23,42,0.09),0_1px_4px_rgba(15,23,42,0.04)] hover:border-border-strong/80 dark:border-white/10 dark:shadow-[0_14px_38px_-10px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.09)]',
+          dragOverFiles && 'border-accent/75 shadow-[var(--shadow-composer),var(--ring-accent-soft)]',
         )}
       >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-8 top-0 h-px transition-opacity duration-200"
+          style={{
+            background: goalAuraActive
+              ? 'linear-gradient(90deg, transparent 0%, rgba(251, 191, 36, 0.9) 50%, transparent 100%)'
+              : focused || busy
+                ? 'linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 65%, transparent) 50%, transparent 100%)'
+                : 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.12) 50%, transparent 100%)',
+          }}
+        />
         {/* File drag-over hint — files dropped on the editor auto-upload as attachments */}
         {dragOverFiles && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-bg-primary/75 backdrop-blur-[2px]">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-bg-primary/80 backdrop-blur-xs">
             <span className="flex items-center gap-2 text-sm font-medium text-accent">
               <Paperclip className="size-4" />
               {t('agent.dropToUpload')}
@@ -851,7 +877,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             in the sandbox (skips the LLM). Non-blocking — the text still sends
             verbatim; this only makes the `!` contract discoverable. */}
         {bangMode && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-app-accent/30 bg-app-accent/10 px-2.5 py-1.5" data-testid="bang-command-hint">
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-app-accent/30 bg-app-accent/10 px-2.5 py-1.5" data-testid="bang-command-hint">
             <Terminal className="size-3.5 shrink-0 text-app-accent" aria-hidden />
             <span className="min-w-0 flex-1 text-[11px] leading-snug text-text-secondary">
               {t('agent.bangCommandHint')}
@@ -863,7 +889,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             the model will tell the user it can't see them). modelVision ===
             undefined = unknown state → no hint. */}
         {modelVision === false && pending.some(isImageAttachment) && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5" data-testid="vision-off-hint">
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5" data-testid="vision-off-hint">
             <span className="shrink-0 text-[13px]" aria-hidden>👁</span>
             <span className="min-w-0 flex-1 text-[11px] leading-snug text-amber-600 dark:text-amber-400">
               {t('agent.visionOffHint')}
@@ -872,11 +898,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         )}
         {/* Attachment chips (inside container, above editor) */}
         {(pending.length > 0 || annotations.length > 0) && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
+          <div className="mb-2 flex flex-wrap gap-1.5 px-1">
             <AnnotationChip />
             {pending.map((p, i) => (              <span
                 key={`${p.uploadKey}-${i}`}
-                className="inline-flex items-center gap-1 rounded-md bg-bg-tertiary px-2 py-1 text-xs text-text-secondary"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary/75 px-2.5 py-1 text-xs text-text-secondary"
               >
                 {p.uploading
                   ? <Loader2 className="size-3 animate-spin shrink-0" />
@@ -914,7 +940,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         )}
 
         {/* tiptap WYSIWYG editor */}
-        <div className="relative">
+        {/* Top editorial writing canvas */}
+        <div className="relative px-1.5 pb-1">
           <CompletionPopup
             candidates={completion.candidates}
             selectedIndex={completion.selectedIndex}
@@ -928,9 +955,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           <SelectionToolbar editor={editor} hidden={completion.visible} linkEditSignal={linkEditSignal} />
         </div>
 
-        {/* Bottom row: attach button (left) + goal toggle + send/cancel button (right) */}
-        <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
+        {/* Seamless bottom action bar (transparent border-t keeps legacy DOM contract without visible divider) */}
+        <div className="mt-1 flex min-w-0 items-center justify-between gap-2 border-t border-transparent px-0.5">
+          <div className="flex items-center gap-0.5">
             <input
               ref={fileRef}
               type="file"
@@ -948,11 +975,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.attach')}
               disabled={uploading || submitting}
               onClick={() => fileRef.current?.click()}
-              className={cn('size-11 rounded-md', uploading && 'opacity-40')}
+              className={cn('size-8 rounded-lg text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary', uploading && 'opacity-40')}
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </Button>
-            {/* Goal toggle button — when active, message is sent as /goal */}
+            {/* Goal toggle button — when active, message is sent as /goal with warm amber-gold aura */}
             <Button
               type="button"
               variant="ghost"
@@ -962,15 +989,24 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={t('agent.goalModeAria')}
               onClick={() => setGoalMode((v) => !v)}
               className={cn(
-                'size-11 rounded-md transition-all',
+                'size-8 rounded-lg transition-all',
                 goalMode
-                  ? 'bg-accent/15 text-accent ring-1 ring-accent/40 shadow-[0_0_8px_rgba(var(--accent-rgb),0.3)]'
-                  : 'text-text-muted hover:text-text-primary',
+                  ? 'bg-amber-500/18 text-amber-600 ring-1 ring-amber-500/45 shadow-[0_0_12px_rgba(245,158,11,0.28)] dark:text-amber-400'
+                  : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
               )}
               title={goalMode ? t('agent.goalModeOn') : t('agent.goalModeOff')}
             >
               <Target className={cn('size-4', goalMode && 'animate-pulse [animation-duration:2s]')} />
             </Button>
+            {goalMode && (
+              <span
+                data-testid="goal-aura-badge"
+                className="hidden items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-600 sm:inline-flex dark:text-amber-400"
+              >
+                <span className="size-1.5 rounded-full bg-amber-500" />
+                {t('session.goalAuraActive')}
+              </span>
+            )}
             {/* ⚡ Interject / 💬 Queue mode toggle — icon-only on narrow screens
                 (text overflows on mobile). Title attr carries the full label. */}
             {busy && onInterruptModeChange && (
@@ -980,11 +1016,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 aria-label={interruptMode ? t('agent.switchToQueueMode') : t('agent.switchToInterjectMode')}
                 onClick={() => onInterruptModeChange(!interruptMode)}
                 className={cn(
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-all',
+                  'flex size-8 shrink-0 items-center justify-center rounded-lg transition-all',
                   interruptMode
-                    ? 'bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/40 shadow-[0_0_8px_rgba(139,92,246,0.3)] dark:text-violet-400'
+                    ? 'bg-violet-500/15 text-violet-600 ring-1 ring-violet-500/40 shadow-[0_0_10px_rgba(139,92,246,0.28)] dark:text-violet-400'
                     : 'bg-indigo-500/10 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400',
-                  'hover:opacity-80',
+                  'hover:opacity-85',
                 )}
                 title={interruptMode ? t('agent.interjectModeHint') : t('agent.queueModeHint')}
               >
@@ -996,7 +1032,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
           {/* Send / Cancel button: empty input + busy → Cancel (stop agent);
               has input → Send (queue/interject depending on mode). Single slot,
               no overflow — icon only. */}
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1.5">
             {trailingControls}
             {/* ⛔ 运行中必须有独立、永远可点的「停止」（P0，2026-10-12 用户报告
                 「cancel 之后会话还显示 busy」）。主按钮的 `canSend || !busy` 语义会在
@@ -1014,11 +1050,12 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 disabled={cancelling}
                 onClick={onCancel}
                 className={cn(
-                  'size-11 shrink-0 rounded-md bg-destructive text-destructive-foreground transition-all duration-150 hover:bg-destructive/90 active:scale-95',
+                  'size-8 shrink-0 rounded-xl bg-destructive text-destructive-foreground shadow-[var(--shadow-sm)] transition-all duration-150 hover:bg-destructive/90 active:scale-95',
+                  !cancelling && 'composer-stop-pulse',
                   cancelling && 'opacity-40',
                 )}
               >
-                {cancelling ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-4" />}
+                {cancelling ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-3.5 fill-current" />}
               </Button>
             )}
             <Button
@@ -1027,26 +1064,41 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               aria-label={canSend && busy ? (interruptMode ? t('agent.interjectSend') : t('agent.queuedSend')) : busy ? t('common.cancel') : goalMode ? t('agent.setAsGoal') : t('agent.send')}
               disabled={sendDisabled}
               onClick={canSend || !busy ? submit : onCancel}
+              style={
+                !busy && !interruptMode && !sendDisabled
+                  ? goalMode
+                    ? {
+                        background:
+                          'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)',
+                        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 14px rgba(245, 158, 11, 0.38)',
+                      }
+                    : {
+                        background:
+                          'linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white) 0%, var(--accent) 100%)',
+                        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--shadow-sm)',
+                      }
+                  : undefined
+              }
               className={cn(
-                'size-11 shrink-0 rounded-md transition-all duration-150 active:scale-95',
+                'size-8 shrink-0 rounded-full shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
                 canSend || !busy
                   ? goalMode
-                    ? 'bg-accent text-accent-foreground shadow-[0_0_12px_rgba(var(--accent-rgb),0.4)]'
+                    ? 'bg-amber-500 text-slate-950'
                     : interruptMode
                       ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.4)] dark:bg-violet-500'
                       : busy
-                        ? 'bg-indigo-500/80 text-white shadow-[0_0_8px_rgba(99,102,241,0.3)] dark:bg-indigo-500'
+                        ? 'bg-indigo-500/90 text-white shadow-[0_0_10px_rgba(99,102,241,0.32)] dark:bg-indigo-500'
                         : 'bg-accent text-accent-foreground'
-                  : 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-                sendDisabled && 'opacity-40',
+                  : cn('bg-destructive text-destructive-foreground hover:bg-destructive/90', !cancelling && 'composer-stop-pulse'),
+                sendDisabled && 'opacity-40 shadow-none hover:brightness-100',
               )}
             >
               {(submitting || (cancelling && !canSend && busy)) ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : canSend || !busy ? (
-                goalMode ? <Target className="size-4" /> : interruptMode ? <Zap className="size-4" /> : busy ? <Mail className="size-4" /> : <Send className="size-4" />
+                goalMode ? <Target className="size-4" /> : interruptMode ? <Zap className="size-4" /> : busy ? <Mail className="size-4" /> : <ArrowUp className="size-4 stroke-[2.4]" />
               ) : (
-                <Square className="size-4" />
+                <Square className="size-3.5 fill-current" />
               )}
             </Button>
           </div>

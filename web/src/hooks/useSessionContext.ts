@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getContextUsage } from '@/components/agent/api'
 import { useWSConnection } from '@/hooks/useWSConnection'
+import type { ContextBreakdown } from '@/types/shared'
 
 export interface SessionContextInfo {
   available: boolean
@@ -16,6 +17,8 @@ export interface SessionContextInfo {
   model: string
   subscriptionID: string
   subscriptionName: string
+  breakdown: ContextBreakdown | null
+  updatedAt: number | null
   loading: boolean
   error: string | null
   refresh: () => Promise<void>
@@ -34,6 +37,8 @@ function emptyInfo(key: string, loading = false): SessionContextState {
     model: '',
     subscriptionID: '',
     subscriptionName: '',
+    breakdown: null,
+    updatedAt: null,
     loading,
     error: null,
   }
@@ -95,6 +100,8 @@ export function useSessionContext(channel: string, chatID: string | null): Sessi
         model: snapshot.model ?? '',
         subscriptionID: snapshot.subscription_id ?? '',
         subscriptionName: snapshot.subscription_name ?? '',
+        breakdown: snapshot.breakdown ?? null,
+        updatedAt: typeof snapshot.updated_at === 'number' && snapshot.updated_at > 0 ? snapshot.updated_at : Date.now(),
         loading: false,
         error: null,
       })

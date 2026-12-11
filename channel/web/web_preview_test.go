@@ -244,11 +244,15 @@ func TestPreviewWebSocketClosesOnRevoke(t *testing.T) {
 	if err != nil {
 		if resp != nil {
 			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
 			t.Fatalf("dial: %v %s", err, b)
 		}
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	defer func() { _ = conn.Close() }()
 	wc.revokePreviewParent("parent")
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	for {
@@ -371,11 +375,14 @@ func TestPreviewWebSocketRPCBlocksCredentialMint(t *testing.T) {
 			}
 			srv := httptest.NewServer(wc.newServeMux())
 			defer srv.Close()
-			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws?preview_token="+token, http.Header{"Origin": []string{testPreviewOrigin}})
+			conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws?preview_token="+token, http.Header{"Origin": []string{testPreviewOrigin}})
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			if err = conn.WriteJSON(map[string]any{"type": "rpc", "id": "escalate", "method": method, "params": map[string]any{"method": "web_plugin_rpc", "params": map[string]any{"method": "export_subscriptions"}}}); err != nil {
 				t.Fatal(err)
 			}

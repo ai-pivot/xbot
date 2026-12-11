@@ -10,7 +10,8 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { renderWithProviders } from '@/test-utils'
-import { ToolRender, parseShell, parseRead, parseGrepResult, parseGlobResult, langFromPath, parseSyntheticHints, parseShareFile } from '@/components/agent/ToolRender'
+import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool, parseShell, parseRead, parseGrepResult, parseGlobResult, langFromPath, parseSyntheticHints, parseShareFile } from '@/components/agent/ToolRender'
+import { WorkspaceActionsContext, type WorkspaceActions } from '@/workspace/workspaceActions'
 import { SyntheticToolCard, syntheticShortName, syntheticSubject } from '@/components/agent/SyntheticToolCard'
 import { DiffView, extractDiffSource, parseUnifiedDiff } from '@/components/agent/DiffView'
 import type { WebToolProgress } from '@/types/shared'
@@ -188,6 +189,16 @@ describe('extractDiffSource', () => {
   })
   it('treats non-fenced input as raw diff', () => {
     expect(extractDiffSource('@@ -1 +1 @@')).toBe('@@ -1 +1 @@')
+  })
+  it('does NOT truncate markdown diffs that contain inner triple-backtick code fences', () => {
+    const body = '--- a/home/smith/docs/README.md\n+++ b/home/smith/docs/README.md\n@@ -63,2 +63,5 @@\n grep -a foo\n ```\n+new line 1\n+new line 2\n'
+    const hints = '```diff\n' + body + '```'
+    const extracted = extractDiffSource(hints)
+    expect(extracted).toBe(body)
+    const files = parseUnifiedDiff(extracted)
+    expect(files).toHaveLength(1)
+    expect(files[0].path).toBe('/home/smith/docs/README.md')
+    expect(files[0].adds).toBe(2)
   })
 })
 
@@ -842,6 +853,126 @@ describe('SyntheticToolCard · copy reset timer cleanup (2026-10-30 regression)'
   })
 })
 
+describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
+  function makeMockWorkspace() {
+    const openFile = vi.fn(() => true)
+    const openDiff = vi.fn(() => true)
+    const openBackgroundTask = vi.fn(() => true)
+    const actions: WorkspaceActions = {
+      hasOpener: true,
+      openFile,
+      openDiff,
+      openReview: vi.fn(() => true),
+      openBackgroundTask,
+    }
+    return { actions, openFile, openDiff, openBackgroundTask }
+  }
+
+  it('DiffView: clicking file path, Split button, Diff line gutter, and Diff button opens FilePanel/DiffPanel', () => {
+    const { actions, openFile, openDiff } = makeMockWorkspace()
+    const diff = '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -10,3 +10,4 @@ function run() {\n const a = 1\n-oldLine()\n+newLine()\n+extraLine()'
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <DiffView diff={diff} />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByTestId('diff-open-file'))
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 11, endLine: 12, split: false })
+
+    fireEvent.click(screen.getByTestId('diff-action-split'))
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 11, endLine: 12, split: true })
+
+    const jumps = screen.getAllByTestId('diff-line-jump')
+    fireEvent.click(jumps[jumps.length - 1])
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 12, split: false })
+
+    fireEvent.click(screen.getByTestId('diff-action-monaco-diff'))
+    expect(openDiff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'src/app.ts',
+        original: 'const a = 1\noldLine()',
+        modified: 'const a = 1\nnewLine()\nextraLine()',
+      }),
+    )
+  })
+
+  it('ApplyPatch renders streaming args patch + instant syntax check diagnostic', () => {
+    const { actions, openFile } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <ToolRender
+          tool={makeTool({
+            name: 'ApplyPatch',
+            status: 'done',
+            summary: 'Successfully applied patch (1 operation(s)):\nM pkg/foo.go\n\n⚠️ Instant syntax check:\npkg/foo.go:9:2: expected statement',
+            args: JSON.stringify({
+              patch: '*** Begin Patch\n*** Update File: pkg/foo.go\n@@ -8,2 +8,3 @@ func main() {\n return\n+bad_token\n*** End Patch',
+            }),
+          })}
+        />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    expect(screen.getByText('pkg/foo.go')).toBeInTheDocument()
+    expect(screen.getByTestId('apply-patch-syntax-diag')).toHaveTextContent('expected statement')
+    fireEvent.click(screen.getByTestId('diff-open-file'))
+    expect(openFile).toHaveBeenCalledWith('pkg/foo.go', { line: 9, endLine: undefined, split: false })
+  })
+
+  it('Grep, Glob, Read, and Shell bgTask jump straight to FilePanel / BackgroundPanel', () => {
+    const { actions, openFile, openBackgroundTask } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <div>
+          <ToolRender
+            tool={makeTool({
+              name: 'Grep',
+              label: 'Grep: "timeline" in storage',
+              summary: '## storage/timeline.go\n42: queryTimeline()\n\n(Found 1 match(es))',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Glob',
+              label: 'Glob: **/*.tsx',
+              summary: 'Found 1 matching file(s):\nweb/src/App.tsx',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Read',
+              label: 'Read: web/src/main.tsx',
+              summary: '20\tconst root = 1',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Shell',
+              label: 'Shell: npm run dev',
+              summary: 'Background task started [task_id: "bg-77a"]',
+            })}
+          />
+        </div>
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByTestId('grep-match-row'))
+    expect(openFile).toHaveBeenCalledWith('storage/timeline.go', { line: 42, split: false })
+
+    fireEvent.click(screen.getByTestId('glob-file-row'))
+    expect(openFile).toHaveBeenCalledWith('web/src/App.tsx', { split: false })
+
+    fireEvent.click(screen.getByTestId('codeview-line-num'))
+    expect(openFile).toHaveBeenCalledWith('web/src/main.tsx', { line: 20, split: false })
+
+    fireEvent.click(screen.getByTestId('shell-open-bgtask'))
+    expect(openBackgroundTask).toHaveBeenCalledWith(
+      expect.objectContaining({ taskID: 'bg-77a', command: 'npm run dev' }),
+    )
+  })
+})
+
 describe('ToolRender · share_file copy reset timer cleanup (2026-10-30 regression)', () => {
   const RESET_MS = 1500
 
@@ -895,5 +1026,180 @@ describe('ToolRender · share_file copy reset timer cleanup (2026-10-30 regressi
 
     expect(timers.scheduled).toBe(0) // 卸载后不再起定时器
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('Workspace deep-link interactions & ApplyPatch renderer', () => {
+  function makeMockWorkspace() {
+    const openFile = vi.fn(() => true)
+    const openDiff = vi.fn(() => true)
+    const openBackgroundTask = vi.fn(() => true)
+    const actions: WorkspaceActions = {
+      hasOpener: true,
+      openFile,
+      openDiff,
+      openReview: vi.fn(() => true),
+      openBackgroundTask,
+    }
+    return { actions, openFile, openDiff, openBackgroundTask }
+  }
+
+  it('DiffView: clicking file path, Split button, Diff line gutter, and Diff button opens FilePanel/DiffPanel', () => {
+    const { actions, openFile, openDiff } = makeMockWorkspace()
+    const diff = '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -10,3 +10,4 @@ function run() {\n const a = 1\n-oldLine()\n+newLine()\n+extraLine()'
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <DiffView diff={diff} />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByTestId('diff-open-file'))
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 11, endLine: 12, split: false })
+
+    fireEvent.click(screen.getByTestId('diff-action-split'))
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 11, endLine: 12, split: true })
+
+    const jumps = screen.getAllByTestId('diff-line-jump')
+    fireEvent.click(jumps[jumps.length - 1])
+    expect(openFile).toHaveBeenCalledWith('src/app.ts', { line: 12, split: false })
+
+    fireEvent.click(screen.getByTestId('diff-action-monaco-diff'))
+    expect(openDiff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'src/app.ts',
+        original: 'const a = 1\noldLine()',
+        modified: 'const a = 1\nnewLine()\nextraLine()',
+      }),
+    )
+  })
+
+  it('ApplyPatch renders streaming args patch + instant syntax check diagnostic', () => {
+    const { actions, openFile } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <ToolRender
+          tool={makeTool({
+            name: 'ApplyPatch',
+            status: 'done',
+            summary: 'Successfully applied patch (1 operation(s)):\nM pkg/foo.go\n\n⚠️ Instant syntax check:\npkg/foo.go:9:2: expected statement',
+            args: JSON.stringify({
+              patch: '*** Begin Patch\n*** Update File: pkg/foo.go\n@@ -8,2 +8,3 @@ func main() {\n return\n+bad_token\n*** End Patch',
+            }),
+          })}
+        />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    expect(screen.getByText('pkg/foo.go')).toBeInTheDocument()
+    expect(screen.getByTestId('apply-patch-syntax-diag')).toHaveTextContent('expected statement')
+    fireEvent.click(screen.getByTestId('diff-open-file'))
+    expect(openFile).toHaveBeenCalledWith('pkg/foo.go', { line: 9, endLine: undefined, split: false })
+  })
+
+  it('Grep, Glob, Read, and Shell bgTask jump straight to FilePanel / BackgroundPanel', () => {
+    const { actions, openFile, openBackgroundTask } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <div>
+          <ToolRender
+            tool={makeTool({
+              name: 'Grep',
+              label: 'Grep: "timeline" in storage',
+              summary: '## storage/timeline.go\n42: queryTimeline()\n\n(Found 1 match(es))',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Glob',
+              label: 'Glob: **/*.tsx',
+              summary: 'Found 1 matching file(s):\nweb/src/App.tsx',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Read',
+              label: 'Read: web/src/main.tsx',
+              summary: '20\tconst root = 1',
+            })}
+          />
+          <ToolRender
+            tool={makeTool({
+              name: 'Shell',
+              label: 'Shell: npm run dev',
+              summary: 'Background task started [task_id: "bg-77a"]',
+            })}
+          />
+        </div>
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByTestId('grep-match-row'))
+    expect(openFile).toHaveBeenCalledWith('storage/timeline.go', { line: 42, split: false })
+
+    fireEvent.click(screen.getByTestId('glob-file-row'))
+    expect(openFile).toHaveBeenCalledWith('web/src/App.tsx', { split: false })
+
+    fireEvent.click(screen.getByTestId('codeview-line-num'))
+    expect(openFile).toHaveBeenCalledWith('web/src/main.tsx', { line: 20, split: false })
+
+    fireEvent.click(screen.getByTestId('shell-open-bgtask'))
+    expect(openBackgroundTask).toHaveBeenCalledWith(
+      expect.objectContaining({ taskID: 'bg-77a', command: 'npm run dev' }),
+    )
+  })
+
+  it('ApplyPatch restores leading / for both primaryFilePathOfTool and DiffView openFile', () => {
+    const absPath = '/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md'
+    const hints = [
+      '```diff',
+      '--- a/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md',
+      '+++ b/home/smith/mc-sky/docs/ONCALL-CHEATSHEET.md',
+      '@@ -63,2 +63,3 @@',
+      ' ```',
+      '+### Check',
+      '```',
+    ].join('\n')
+    const toolWithArgs = makeTool({
+      name: 'ApplyPatch',
+      args: JSON.stringify({ patch: `*** Begin Patch\n*** Update File: ${absPath}\n@@\n+\n*** End Patch` }),
+      toolHints: hints,
+    })
+    // Both args + toolHints: must deduplicate to the single absolute path with leading /
+    expect(extractApplyPatchPaths(toolWithArgs)).toEqual([absPath])
+    expect(primaryFilePathOfTool(toolWithArgs)).toBe(absPath)
+
+    // History-persisted (no args, toolHints only): must still restore leading /
+    const toolHintsOnly = makeTool({ name: 'ApplyPatch', toolHints: hints })
+    expect(extractApplyPatchPaths(toolHintsOnly)).toEqual([absPath])
+    expect(primaryFilePathOfTool(toolHintsOnly)).toBe(absPath)
+
+    const { actions, openFile } = makeMockWorkspace()
+    renderWithProviders(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <ToolRender tool={toolWithArgs} />
+      </WorkspaceActionsContext.Provider>,
+    )
+    const openBtn = screen.getByTestId('diff-open-file')
+    expect(openBtn).toHaveTextContent(absPath)
+    fireEvent.click(openBtn)
+    expect(openFile).toHaveBeenCalledWith(absPath, { line: 64, endLine: undefined, split: false })
+  })
+
+  it('parses structured JSON diff hints (kind=diff) preserving canonical paths and inner backticks', () => {
+    const absPath = '/opt/custom-root/docs/GUIDE.md'
+    const rawDiff = [
+      '--- a/opt/custom-root/docs/GUIDE.md',
+      '+++ b/opt/custom-root/docs/GUIDE.md',
+      '@@ -1,2 +1,4 @@',
+      ' ```bash',
+      '+echo hello',
+      '+echo world',
+      ' ```',
+    ].join('\n')
+    const structuredHints = JSON.stringify({ kind: 'diff', diff: rawDiff, files: [absPath] })
+    const tool = makeTool({ name: 'ApplyPatch', toolHints: structuredHints })
+    expect(extractDiffSource(structuredHints)).toBe(rawDiff)
+    expect(extractApplyPatchPaths(tool)).toEqual([absPath])
+    expect(primaryFilePathOfTool(tool)).toBe(absPath)
   })
 })

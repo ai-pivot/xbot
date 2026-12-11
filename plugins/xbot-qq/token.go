@@ -62,12 +62,6 @@ const (
 	// 而不是 sgroup。两个域名都指向同一套 OpenAPI，但 bot.qq.com 是新域名。
 	apiBaseProd = "https://api.bot.qq.com"
 
-	// apiBaseProdLegacy 是旧域名，保留作回退（部分老应用只认它）。
-	apiBaseProdLegacy = "https://api.sgroup.qq.com"
-
-	// defaultAPIBase 是默认基地址 = 沙箱（见 channels.qq.sandbox，默认 true）。
-	defaultAPIBase = apiBaseSandbox
-
 	// tokenRefreshSkew 是提前续期的安全窗：token 剩余寿命小于它就换新。
 	// 出处：api-use.html §其他说明（"接近过期时间 60 秒内"）。
 	tokenRefreshSkew = 60 * time.Second
@@ -254,7 +248,7 @@ func (c *TokenClient) fetchFrom(ctx context.Context, url string) (token string, 
 		// 连接失败（DNS / TCP / TLS）：可能只是这个域名不通，换下一个。
 		return "", 0, true, fmt.Errorf("getAppAccessToken(%s): %w", url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

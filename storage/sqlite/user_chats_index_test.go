@@ -73,7 +73,7 @@ func TestUserChatsChannelChatIndexRepairedOnReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third Open (idempotent): %v", err)
 	}
-	defer db3.Close()
+	defer func() { _ = db3.Close() }()
 	if !hasUserChatsChannelChatIndex(t, db3.Conn()) {
 		t.Fatalf("%s disappeared on third Open", userChatsChannelChatIndex)
 	}
@@ -115,7 +115,7 @@ func TestUserChatsChannelChatIndexReadOnlyDBStillOpens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open on a read-only database must not fail — index creation is an optimization, not an availability precondition: %v", err)
 	}
-	defer roDB.Close()
+	defer func() { _ = roDB.Close() }()
 
 	// 句柄可用：能真正读到表数据。
 	var tables int
@@ -133,7 +133,7 @@ func TestUserChatsChannelChatIndexReadOnlyDBStillOpens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PRAGMA index_list on read-only handle: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	cols, err := rows.Columns()
 	if err != nil {
 		t.Fatalf("index_list columns: %v", err)

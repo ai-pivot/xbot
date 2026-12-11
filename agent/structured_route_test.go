@@ -2,8 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"xbot/internal/sessionaddr"
+	"xbot/storage/common"
 )
 
 // structured_route_test.go — 回归 2026-10-22 的「批复打进空壳会话」事故（D-09）
@@ -326,5 +330,81 @@ func TestBuildToolContextCarriesCallerSessionKey(t *testing.T) {
 	main := buildToolContext(context.Background(), &RunConfig{AgentID: "main", Channel: "web", ChatID: "web-4", SessionKey: "web:web-4"})
 	if main.CallerSessionKey != "" {
 		t.Fatalf("main session CallerSessionKey = %q, want empty", main.CallerSessionKey)
+	}
+}
+
+func TestResolveStructuredTarget_MultiLevelAndFindByRoleInstance(t *testing.T) {
+	mt, _ := newAgentHistorySession(t)
+	ag := &Agent{multiSession: mt}
+	svc := ag.interactiveAgentSvc()
+	if svc == nil {
+		t.Fatal("interactiveAgentSvc must not be nil with sqlite MultiTenantSession")
+	}
+
+	leadKey := interactiveKey("web", "web-4", "lead", "main")
+	coderKey := interactiveKey("agent", leadKey, "coder", "1")
+	otherTreeKey := interactiveKey("web", "web-5", "coder", "1")
+	unloadedKey := interactiveKey("web", "web-4", "old", "1")
+
+	records := []common.InteractiveAgentRecord{
+		{
+			AgentKey:      sessionaddr.Agent(leadKey),
+			ParentChannel: "web",
+			ParentChatID:  "web-4",
+			RoleName:      "lead",
+			Instance:      "main",
+			Status:        common.InteractiveAgentIdle,
+		},
+		{
+			AgentKey:      sessionaddr.Agent(coderKey),
+			ParentChannel: "agent",
+			ParentChatID:  leadKey,
+			RoleName:      "coder",
+			Instance:      "1",
+			Status:        common.InteractiveAgentIdle,
+		},
+		{
+			AgentKey:      sessionaddr.Agent(otherTreeKey),
+			ParentChannel: "web",
+			ParentChatID:  "web-5",
+			RoleName:      "coder",
+			Instance:      "1",
+			Status:        common.InteractiveAgentIdle,
+		},
+		{
+			AgentKey:      sessionaddr.Agent(unloadedKey),
+			ParentChannel: "web",
+			ParentChatID:  "web-4",
+			RoleName:      "old",
+			Instance:      "1",
+			Status:        common.InteractiveAgentUnloaded,
+		},
+	}
+	for _, rec := range records {
+		if err := svc.Upsert(rec); err != nil {
+			t.Fatalf("upsert %s: %v", rec.AgentKey, err)
+		}
+	}
+
+	// Depth-2 caller resolves sibling/parent in same root tree even with empty in-memory map.
+	gotLead, err := ag.ResolveStructuredTarget("agent", coderKey, "agent", "lead/main")
+	if err != nil || gotLead != leadKey {
+		t.Fatalf("depth-2 caller -> lead/main = (%q, %v), want %q", gotLead, err, leadKey)
+	}
+
+	// FindByRoleInstance picks web-4's coder/1 despite web-5 also having coder/1.
+	gotCoder, err := ag.ResolveStructuredTarget("web", "web-4", "agent", "coder/1")
+	if err != nil || gotCoder != coderKey {
+		t.Fatalf("web-4 -> coder/1 = (%q, %v), want %q", gotCoder, err, coderKey)
+	}
+
+	// Cross-root caller (web-6) must still be rejected as other parent session.
+	if got, err := ag.ResolveStructuredTarget("web", "web-6", "agent", "coder/1"); !errors.Is(err, ErrCrossRootAgentAddress) || got != "" {
+		t.Fatalf("cross-root web-6 -> coder/1 = (%q, %v), want ErrCrossRootAgentAddress", got, err)
+	}
+
+	// Unloaded row must be skipped.
+	if got, err := ag.ResolveStructuredTarget("web", "web-4", "agent", "old/1"); !errors.Is(err, ErrSubAgentNotRegistered) || got != "" {
+		t.Fatalf("unloaded old/1 = (%q, %v), want ErrSubAgentNotRegistered", got, err)
 	}
 }

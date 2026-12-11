@@ -14,6 +14,16 @@ import (
 	"xbot/llm"
 )
 
+func mustWriteTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", path, err)
+	}
+}
+
 func TestNewOffloadStore_Defaults(t *testing.T) {
 	store := NewOffloadStore(OffloadConfig{})
 	if store.config.MaxResultTokens != 2000 {
@@ -197,11 +207,13 @@ func TestCleanStale(t *testing.T) {
 
 	// Create a stale session
 	sessionDir := store.getSessionDir("stale:session")
-	os.MkdirAll(sessionDir, 0o755)
-	os.WriteFile(filepath.Join(sessionDir, "dummy.json"), []byte("{}"), 0o644)
+	mustWriteTestFile(t, filepath.Join(sessionDir, "dummy.json"), "{}")
 
 	// Set modification time to 2 days ago
-	os.Chtimes(sessionDir, time.Now().AddDate(0, 0, -2), time.Now().AddDate(0, 0, -2))
+	past := time.Now().AddDate(0, 0, -2)
+	if err := os.Chtimes(sessionDir, past, past); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
 
 	store.CleanStale()
 
@@ -517,7 +529,7 @@ func TestInvalidateStaleReads_NoChange(t *testing.T) {
 	// Create a file and offload its content
 	filePath := filepath.Join(dir, "testfile.go")
 	content := strings.Repeat("line of content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	args := pathArgs(filePath)
 	offloaded, ok := store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, "", "", "")
@@ -544,7 +556,7 @@ func TestInvalidateStaleReads_FileModified(t *testing.T) {
 
 	filePath := filepath.Join(dir, "testfile.go")
 	content := strings.Repeat("original content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	args := pathArgs(filePath)
 	offloaded, ok := store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, "", "", "")
@@ -554,7 +566,7 @@ func TestInvalidateStaleReads_FileModified(t *testing.T) {
 
 	// Modify the file
 	newContent := strings.Repeat("modified content\n", 500)
-	os.WriteFile(filePath, []byte(newContent), 0o644)
+	mustWriteTestFile(t, filePath, newContent)
 
 	staleIDs := store.InvalidateStaleReads(ctx, "stale:test", dir, "", "")
 	if len(staleIDs) != 1 {
@@ -571,7 +583,7 @@ func TestInvalidateStaleReads_FileDeleted(t *testing.T) {
 
 	filePath := filepath.Join(dir, "tempfile.go")
 	content := strings.Repeat("temp content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	args := pathArgs(filePath)
 	offloaded, ok := store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, "", "", "")
@@ -580,7 +592,9 @@ func TestInvalidateStaleReads_FileDeleted(t *testing.T) {
 	}
 
 	// Delete the file
-	os.Remove(filePath)
+	if err := os.Remove(filePath); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
 
 	staleIDs := store.InvalidateStaleReads(ctx, "stale:test", dir, "", "")
 	if len(staleIDs) != 1 {
@@ -621,13 +635,13 @@ func TestPurgeStaleMessages(t *testing.T) {
 	// Create a file and offload it
 	filePath := filepath.Join(dir, "purgetest.go")
 	content := strings.Repeat("purge content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	args := pathArgs(filePath)
 	offloaded, _ := store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, "", "", "")
 
 	// Modify file to make it stale
-	os.WriteFile(filePath, []byte("modified\n"), 0o644)
+	mustWriteTestFile(t, filePath, "modified\n")
 	store.InvalidateStaleReads(ctx, "stale:test", dir, "", "")
 
 	// Build messages with a tool message containing the offload marker
@@ -689,13 +703,13 @@ func TestInvalidateStaleReads_AlreadyStale(t *testing.T) {
 
 	filePath := filepath.Join(dir, "already_stale.go")
 	content := strings.Repeat("already stale content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	args := pathArgs(filePath)
 	_, _ = store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, "", "", "")
 
 	// Modify file and invalidate → first time should return the ID
-	os.WriteFile(filePath, []byte("changed\n"), 0o644)
+	mustWriteTestFile(t, filePath, "changed\n")
 	staleIDs := store.InvalidateStaleReads(ctx, "stale:test", dir, "", "")
 	if len(staleIDs) != 1 {
 		t.Fatalf("expected 1 stale ID on first call, got %v", staleIDs)
@@ -715,7 +729,7 @@ func TestInvalidateStaleReads_RelativePath(t *testing.T) {
 	// Use a relative path
 	filePath := filepath.Join(dir, "relfile.go")
 	content := strings.Repeat("relative path content\n", 500)
-	os.WriteFile(filePath, []byte(content), 0o644)
+	mustWriteTestFile(t, filePath, content)
 
 	// Use relative path in args
 	relPath := "relfile.go"
@@ -723,7 +737,7 @@ func TestInvalidateStaleReads_RelativePath(t *testing.T) {
 	offloaded, _ := store.MaybeOffload(ctx, "stale:test", "stale:test", "Read", args, content, dir, "", "")
 
 	// Modify the file
-	os.WriteFile(filePath, []byte("modified relative\n"), 0o644)
+	mustWriteTestFile(t, filePath, "modified relative\n")
 
 	// Invalidate with workspaceRoot = dir should resolve the relative path
 	staleIDs := store.InvalidateStaleReads(ctx, "stale:test", dir, "", "")
@@ -753,7 +767,7 @@ func TestInvalidateStaleReads_SandboxPathConversion(t *testing.T) {
 	hostDir := t.TempDir()
 	hostFile := filepath.Join(hostDir, "main.go")
 	content := strings.Repeat("package main\n", 500)
-	os.WriteFile(hostFile, []byte(content), 0o644)
+	mustWriteTestFile(t, hostFile, content)
 
 	// 用沙箱路径做 ReadPath（模拟 LLM 传入的路径）
 	sandboxPath := "/workspace/main.go"
@@ -773,7 +787,7 @@ func TestInvalidateStaleReads_SandboxPathConversion(t *testing.T) {
 	}
 
 	// 修改文件 → 应检测到 stale
-	os.WriteFile(hostFile, []byte("modified\n"), 0o644)
+	mustWriteTestFile(t, hostFile, "modified\n")
 	staleIDs = store.InvalidateStaleReads(ctx, "stale:sandbox", hostDir, "/workspace", "")
 	if len(staleIDs) != 1 {
 		t.Fatalf("expected 1 stale after modification, got %v", staleIDs)
@@ -790,7 +804,7 @@ func TestInvalidateStaleReads_SandboxPathDeleted(t *testing.T) {
 	hostDir := t.TempDir()
 	hostFile := filepath.Join(hostDir, "temp.go")
 	content := strings.Repeat("temp content\n", 500)
-	os.WriteFile(hostFile, []byte(content), 0o644)
+	mustWriteTestFile(t, hostFile, content)
 
 	sandboxPath := "/workspace/temp.go"
 	args := pathArgs(sandboxPath)
@@ -799,7 +813,9 @@ func TestInvalidateStaleReads_SandboxPathDeleted(t *testing.T) {
 		t.Fatal("expected offload to succeed")
 	}
 
-	os.Remove(hostFile)
+	if err := os.Remove(hostFile); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
 
 	staleIDs := store.InvalidateStaleReads(ctx, "stale:sandbox-del", hostDir, "/workspace", "")
 	if len(staleIDs) != 1 {
@@ -816,10 +832,9 @@ func TestInvalidateStaleReads_SandboxNestedPath(t *testing.T) {
 
 	hostDir := t.TempDir()
 	subDir := filepath.Join(hostDir, "agent")
-	os.MkdirAll(subDir, 0o755)
 	hostFile := filepath.Join(subDir, "engine.go")
 	content := strings.Repeat("func Run() {}\n", 500)
-	os.WriteFile(hostFile, []byte(content), 0o644)
+	mustWriteTestFile(t, hostFile, content)
 
 	// LLM 传入 /workspace/agent/engine.go
 	sandboxPath := "/workspace/agent/engine.go"
@@ -836,7 +851,7 @@ func TestInvalidateStaleReads_SandboxNestedPath(t *testing.T) {
 	}
 
 	// 修改 → stale
-	os.WriteFile(hostFile, []byte("changed\n"), 0o644)
+	mustWriteTestFile(t, hostFile, "changed\n")
 	staleIDs = store.InvalidateStaleReads(ctx, "stale:nested", hostDir, "/workspace", "")
 	if len(staleIDs) != 1 {
 		t.Errorf("expected 1 stale for nested path, got %v", staleIDs)

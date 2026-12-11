@@ -14,12 +14,16 @@ func (s stubWidget) Render(_ int) []WidgetSpan { return s.spans }
 
 func TestRenderSessionWebWidgets_Structured(t *testing.T) {
 	wr := NewWidgetRegistry()
-	wr.Register("plugA", "w1", "statusBarLeft", stubWidget{
+	if err := wr.Register("plugA", "w1", "statusBarLeft", stubWidget{
 		spans: []WidgetSpan{{Text: "git:main", Style: StyleAccent}, {Text: " ⬆3", Style: StyleSuccess}},
-	}, 10)
-	wr.Register("plugA", "w2", "infoBar", stubWidget{
+	}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
+	if err := wr.Register("plugA", "w2", "infoBar", stubWidget{
 		spans: []WidgetSpan{{Text: "CI ok", Style: StyleSuccess}},
-	}, 5)
+	}, 5); err != nil {
+		t.Fatalf("Register w2 failed: %v", err)
+	}
 
 	zones := RenderSessionWebWidgets(wr, nil, "/home/test")
 
@@ -50,9 +54,11 @@ func TestRenderSessionWebWidgets_Structured(t *testing.T) {
 func TestRenderSessionWebWidgets_RawSkipped(t *testing.T) {
 	wr := NewWidgetRegistry()
 	// StyleRaw is a terminal-escape pass-through — must be skipped for web.
-	wr.Register("plugA", "w1", "footer", stubWidget{
+	if err := wr.Register("plugA", "w1", "footer", stubWidget{
 		spans: []WidgetSpan{{Text: "\x1b[31mred\x1b[0m", Style: StyleRaw}},
-	}, 10)
+	}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 
 	zones := RenderSessionWebWidgets(wr, nil, "/home/test")
 	if len(zones["footer"]) != 0 {
@@ -63,12 +69,14 @@ func TestRenderSessionWebWidgets_RawSkipped(t *testing.T) {
 func TestRenderSessionWebWidgets_GetCWDPassed(t *testing.T) {
 	wr := NewWidgetRegistry()
 	var gotCWD string
-	wr.Register("plugA", "w1", "toolHint", workDirStubWidget{
+	if err := wr.Register("plugA", "w1", "toolHint", workDirStubWidget{
 		fn: func(width int, workDir string) []WidgetSpan {
 			gotCWD = workDir
 			return []WidgetSpan{{Text: "cwd:" + workDir}}
 		},
-	}, 10)
+	}, 10); err != nil {
+		t.Fatalf("Register w1 failed: %v", err)
+	}
 
 	zones := RenderSessionWebWidgets(wr, func(_ string) string { return "/custom/cwd" }, "/home/test")
 	_ = zones

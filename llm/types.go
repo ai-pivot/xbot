@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -34,8 +35,14 @@ type ChatMessage struct {
 	ToolName       string          `json:"tool_name,omitempty"`      // 如果是 tool 消息，记录工具名称
 	ToolArguments  string          `json:"tool_arguments,omitempty"` // 如果是 tool 消息，记录工具调用参数
 	ToolCalls      []ToolCall      `json:"tool_calls,omitempty"`     // 如果是 assistant 消息且有工具调用
-	Detail         string          `json:"-"`                        // 工具结果详情（如 diff），不参与 LLM 上下文，仅持久化和前端展示
-	Timestamp      time.Time       `json:"-"`                        // 消息时间戳，不参与 LLM 上下文
+	// Detail 是工具结果详情（如 diff），不参与 LLM 上下文，仅持久化和前端展示
+	Detail string `json:"-"`
+	// TokenLogprobs 是本条 assistant 消息**生成时**逐 token 的对数概率快照
+	// （2026-12-02 新增，为 GRPO/RL 训练提供 old_logprobs）。
+	// 只在 llm.logprobs=true 时填充；默认关闭 → 空切片，序列化时省略，
+	// 因此对现有评测/前端零影响。
+	TokenLogprobs []TokenLogprob `json:"token_logprobs,omitempty"`
+	Timestamp     time.Time      `json:"-"` // 消息时间戳，不参与 LLM 上下文
 	// Iteration 是【合成/注入工具对】的**归属迭代号**（引擎在注入时刻写入 ——
 	// injectSyntheticToolPair 的 iteration 入参，与 live 渲染、Fix A 落库同一来源）。
 	// 它是「注入时刻 → 迭代号」映射的**权威记录**：读取路径直接用它定位，不再用
@@ -377,6 +384,57 @@ type LLMResponse struct {
 	FinishReason   FinishReason    `json:"finish_reason"`          // 结束原因
 	Usage          TokenUsage      `json:"usage"`                  // token 使用统计
 	StreamStats    *StreamStats    `json:"stream_stats,omitempty"` // 流式时间统计
+	// TokenLogprobs 是本次生成**逐 token** 的对数概率（2026-12-02 新增，GRPO/RL 用）。
+	// 仅在开启 llm.logprobs 时非空。
+	TokenLogprobs []TokenLogprob `json:"token_logprobs,omitempty"`
+	// RoutedExperts 是 **Rollout Routing Replay（R3）** 所需的路由快照
+	// （2026-12-02 新增）。
+	//
+	// MoE 模型在 rollout 时每个 token 选择 top-k experts；训练时参数更新会让
+	// 同一 token 路由到不同 experts，导致 old_logprob 与当前策略不一致、
+	// 重要性比值失真。R3 的做法是把 rollout 期的路由决策记录下来，
+	// 训练时 replay 同一组 experts。
+	//
+	// 格式：SGLang 返回 **base64 编码的 int32 数组**
+	// （解码：np.frombuffer(pybase64.b64decode(s), dtype=np.int32)），
+	// 形状为 [num_tokens, num_layers, topk]（按层优先展平）。
+	// 需要服务端 `--enable-return-routed-experts` 且请求带
+	// `return_routed_experts: true`；未开启时为空串。
+	RoutedExperts string `json:"routed_experts,omitempty"`
+	// PromptTokenIDs 是本次请求 prompt 的真实 token id（引擎直发）。
+	PromptTokenIDs []int64 `json:"prompt_token_ids,omitempty"`
+}
+
+// TokenCand 是某位置上的候选 token 及其对数概率（
+// 对应 OpenAI `top_logprobs` 的单项）。
+type TokenCand struct {
+	Token string `json:"token"`
+	// TokenID 是**引擎直发**的真实 vocab id（SGLang 扩展字段）。
+	// 不从 token 文本/bytes 反推：同一显示文本对应多个 id（实测 '½' → 23951 与 124），
+	// 反推不双射，会给 RL/GRPO 训练注入错误的 token 序列。
+	TokenID int64   `json:"token_id,omitempty"`
+	Logprob float64 `json:"logprob"`
+}
+
+// TokenLogprob 描述一个**生成** token 的对数概率。
+//
+// 2026-12-02 为 GRPO/RL 训练新增：策略梯度需要"模型采样时"的 old_logprobs
+// 来计算重要性比值，而 xbot 原先完全不采集 logprob（全树零命中）。
+//
+// 字段口径：
+//   - Token：可见 token 文本（可能含前导空格，OpenAI 语义）
+//   - Bytes：UTF-8 字节序列；SGLang **不返回 token_id**，用 bytes 可精确重建
+//   - Logprob：该 token 的对数概率（自然对数）
+//   - TopLogprobs：top-K 候选（用于 KL 估计 / 熵估计）
+type TokenLogprob struct {
+	Token string `json:"token"`
+	// TokenID 是**引擎直发**的真实 vocab id（SGLang 扩展字段 `token_id`）。
+	// OpenAI 标准 schema 没有它，但反推不成立（同一文本对应多个 id），
+	// 而 RL/GRPO 训练需要精确 token 序列 ⇒ 必须原样保留服务端给的值。
+	TokenID     int64       `json:"token_id,omitempty"`
+	Bytes       []int64     `json:"bytes,omitempty"`
+	Logprob     float64     `json:"logprob"`
+	TopLogprobs []TokenCand `json:"top_logprobs,omitempty"`
 }
 
 // HasToolCalls 检查是否有工具调用。
@@ -396,10 +454,20 @@ const (
 	// EventReasoningItem：Responses API 的 reasoning item 完成（携带 id/encrypted_content/
 	// summary/content。不是增量，一次性给出；上层需原样回传）。
 	EventReasoningItem StreamEventType = "reasoning_item"
-	EventToolCall      StreamEventType = "tool_call" // 工具调用增量
-	EventUsage         StreamEventType = "usage"     // Token 统计
-	EventDone          StreamEventType = "done"      // 完成
-	EventError         StreamEventType = "error"     // 错误
+	// EventPromptTokenIDs 携带 prompt 的**真实 token id**（引擎侧 tokenize 结果）。
+	// 2026-12-04：RL/GRPO 训练拼 prompt 必须用它，不能拿 messages 重新 tokenize。
+	EventPromptTokenIDs StreamEventType = "prompt_token_ids"
+	EventToolCall       StreamEventType = "tool_call" // 工具调用增量
+	EventUsage          StreamEventType = "usage"     // Token 统计
+	// EventTokenLogprob：单个生成 token 的对数概率（2026-12-02，GRPO/RL 用）。
+	// 只在 llm.logprobs=true 时产生；每个 token 一条，按生成顺序到达。
+	EventTokenLogprob StreamEventType = "token_logprob"
+	// EventRoutedExperts：服务端回传的 expert 路由快照（2026-12-02，R3 用）。
+	// 内容为 base64(int32) —— SGLang 在每个 chunk 里可能重复给出累计值，
+	// 消费方取**最后一个非空**即可。
+	EventRoutedExperts StreamEventType = "routed_experts"
+	EventDone          StreamEventType = "done"  // 完成
+	EventError         StreamEventType = "error" // 错误
 )
 
 // ToolCallDelta 工具调用增量
@@ -421,10 +489,16 @@ type StreamEvent struct {
 	// ReasoningItem 在 Responses API 的 reasoning item 完成时一次性给出（不是增量）：
 	// 携带 id / encrypted_content / summary / content，必须原样回传。
 	ReasoningItem *ReasoningItem `json:"reasoning_item,omitempty"`
-	ToolCall      *ToolCallDelta `json:"tool_call,omitempty"`     // 工具调用增量
-	Usage         *TokenUsage    `json:"usage,omitempty"`         // Token 统计
-	FinishReason  FinishReason   `json:"finish_reason,omitempty"` // 结束原因
-	Error         string         `json:"error,omitempty"`         // 错误信息
+	ToolCall      *ToolCallDelta `json:"tool_call,omitempty"` // 工具调用增量
+	Usage         *TokenUsage    `json:"usage,omitempty"`     // Token 统计
+	// TokenLogprob 单个生成 token 的对数概率（EventTokenLogprob 时填充）
+	TokenLogprob *TokenLogprob `json:"token_logprob,omitempty"`
+	// RoutedExperts 是 expert 路由快照（EventRoutedExperts 时填充，base64 int32）
+	RoutedExperts string `json:"routed_experts,omitempty"`
+	// PromptTokenIDs 是 prompt 的真实 token id（EventPromptTokenIDs 时填充，引擎直发）
+	PromptTokenIDs []int64      `json:"prompt_token_ids,omitempty"`
+	FinishReason   FinishReason `json:"finish_reason,omitempty"` // 结束原因
+	Error          string       `json:"error,omitempty"`         // 错误信息
 }
 
 // ToolParam 工具参数定义
@@ -497,4 +571,22 @@ func StripThinkBlocks(content string) string {
 	// Remove <thinking>...</thinking> blocks
 	content = thinkingBlockRegex.ReplaceAllString(content, "")
 	return strings.TrimSpace(content)
+}
+
+type toolChoiceNoneKey struct{}
+
+// WithToolChoiceNone instructs LLM providers to include the passed tools in the
+// prompt prefix (preserving KV/radix cache alignment) while disallowing tool
+// invocations via provider-native tool_choice="none".
+func WithToolChoiceNone(ctx context.Context) context.Context {
+	return context.WithValue(ctx, toolChoiceNoneKey{}, true)
+}
+
+// IsToolChoiceNone reports whether ctx requests tool_choice="none".
+func IsToolChoiceNone(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(toolChoiceNoneKey{}).(bool)
+	return v
 }

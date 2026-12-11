@@ -653,6 +653,12 @@ func compactMessages(
 
 	tail := messages[tailStart:]
 
+	// Validate system message invariant BEFORE making any expensive LLM call.
+	if len(systemMsgs) > 1 {
+		log.Ctx(ctx).WithField("system_count", len(systemMsgs)).Error("assert: at most one system message in compact input")
+		return nil, fmt.Errorf("compact: expected at most one system message, got %d", len(systemMsgs))
+	}
+
 	if len(toCompress) == 0 {
 		// Nothing to compress — all non-system messages are in tail.
 		// Return as-is (the caller's InputTooLong handler will retry if needed).
@@ -769,7 +775,13 @@ func compactMessages(
 		fitCount := 0
 		var usedChars int64
 		for i := len(toCompress) - 1; i >= 0; i-- {
+			// formatCompactLine caps each message content at ~2000 runes; count
+			// against the post-truncation length so one huge tool output doesn't
+			// prematurely break the loop and discard all earlier history.
 			msgChars := int64(len([]rune(toCompress[i].Content)))
+			if msgChars > 2100 {
+				msgChars = 2100
+			}
 			if usedChars+msgChars > flattenBudget {
 				break
 			}
@@ -813,6 +825,20 @@ Output the structured working state directly.`
 	}
 
 	compressCfg := compressRunConfig(client, model, compactionMsgs, maxOutputTokens)
+	runCtx := ctx
+	if verbatimFits {
+		if ct, ok := compactionCacheToolsFrom(ctx); ok {
+			// Preserve the exact tool schema prefix of the live conversation so
+			// OpenAI / Anthropic / SGLang / vLLM radix caches hit on compaction,
+			// while disabling tool calls natively via tool_choice="none".
+			compressCfg.Tools = ct.Tools
+			compressCfg.SessionKey = ct.SessionKey
+			compressCfg.TenantID = ct.TenantID
+			compressCfg.PermUsers = ct.PermUsers
+			compressCfg.Channel = ct.Channel
+			runCtx = llm.WithToolChoiceNone(ctx)
+		}
+	}
 
 	log.Ctx(ctx).WithFields(log.Fields{
 		"original_tokens":  originalTokens,
@@ -820,9 +846,10 @@ Output the structured working state directly.`
 		"to_compress":      len(toCompress),
 		"tail_messages":    len(tail),
 		"available_budget": availableBudget,
+		"cache_tools":      verbatimFits && llm.IsToolChoiceNone(runCtx),
 	}).Info("Context compaction: calling engine.Run() for LLM compression")
 
-	output := Run(ctx, compressCfg)
+	output := Run(runCtx, compressCfg)
 	if output.Error != nil {
 		return nil, fmt.Errorf("compaction engine.Run failed: %w", output.Error)
 	}
@@ -833,11 +860,6 @@ Output the structured working state directly.`
 	}
 
 	// Step 7: build compacted message structure
-	if len(systemMsgs) > 1 {
-		log.Ctx(ctx).WithField("system_count", len(systemMsgs)).Error("assert: at most one system message in compact input")
-		return nil, fmt.Errorf("compact: expected at most one system message, got %d", len(systemMsgs))
-	}
-
 	needInjectUserMsg := originalUserMsg != nil && tailStart > originalTailStart
 	if needInjectUserMsg {
 		log.Ctx(ctx).WithFields(log.Fields{

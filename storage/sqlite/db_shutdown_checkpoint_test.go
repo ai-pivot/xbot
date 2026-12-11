@@ -19,7 +19,7 @@ func TestCheckpointForShutdown_MakesCommittedDataSurviveWithoutWAL(t *testing.T)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	for _, ch := range []string{"chat_A", "chat_B"} {
 		if err := db.AddPendingResume("web", ch, "web-4"); err != nil {
@@ -64,7 +64,7 @@ func countPendingResumesInMainFileOnly(t *testing.T, dbPath string) int {
 	if err != nil {
 		t.Fatalf("open main-only copy: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	var n int
 	if err := conn.QueryRow("SELECT COUNT(*) FROM pending_resumes").Scan(&n); err != nil {
 		if strings.Contains(err.Error(), "no such table") {

@@ -286,7 +286,108 @@ func (h *RPCContext) contextUsage(ctx context.Context, senderID, channelName, ch
 		percent := float64(usage.PromptTokens) / float64(usage.MaxContextTokens) * 100
 		usage.UsagePercent = &percent
 	}
+	if hist, histErr := sessionSvc.GetHistory(tenantID, 500); histErr == nil {
+		usage.Breakdown = computeContextBreakdown(hist, usage.PromptTokens)
+	}
+	usage.UpdatedAt = time.Now().UnixMilli()
 	return usage, nil
+}
+
+// estimateTextTokens approximates LLM token count for a string (CJK ~1.5 tok/rune,
+// ASCII/Latin ~0.28 tok/rune). Used only for relative composition ratios, then
+// normalized to the authoritative API prompt_tokens total.
+func estimateTextTokens(s string) int64 {
+	if s == "" {
+		return 0
+	}
+	var cjk, other int64
+	for _, r := range s {
+		if (r >= 0x2E80 && r <= 0x9FFF) || (r >= 0xAC00 && r <= 0xD7AF) || (r >= 0xF900 && r <= 0xFAFF) {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	est := (cjk*3+1)/2 + (other*28+99)/100
+	if est == 0 {
+		return 1
+	}
+	return est
+}
+
+// computeContextBreakdown categorizes session history into System, User, Assistant,
+// Thinking, and Tools buckets and reconciles their sum with authoritativePromptTokens.
+func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptTokens int64) *protocol.ContextBreakdown {
+	var rawSys, rawUser, rawAsst, rawThink, rawTools int64
+	for _, m := range msgs {
+		const msgOverhead int64 = 4
+		switch m.Role {
+		case "system":
+			rawSys += estimateTextTokens(m.Content) + msgOverhead
+		case "user":
+			rawUser += estimateTextTokens(m.Content) + msgOverhead
+		case "tool":
+			rawTools += estimateTextTokens(m.Content) + estimateTextTokens(m.ToolName) + msgOverhead
+		case "assistant":
+			if m.Content != "" {
+				rawAsst += estimateTextTokens(m.Content) + msgOverhead
+			}
+			if m.ReasoningContent != "" {
+				rawThink += estimateTextTokens(m.ReasoningContent)
+			}
+			for _, tc := range m.ToolCalls {
+				rawTools += estimateTextTokens(tc.Name) + estimateTextTokens(tc.Arguments) + 8
+			}
+			if m.ToolArguments != "" {
+				rawTools += estimateTextTokens(m.ToolArguments)
+			}
+		}
+	}
+
+	b := &protocol.ContextBreakdown{
+		System:       rawSys,
+		User:         rawUser,
+		Assistant:    rawAsst,
+		Thinking:     rawThink,
+		Tools:        rawTools,
+		MessageCount: len(msgs),
+	}
+
+	rawSum := rawSys + rawUser + rawAsst + rawThink + rawTools
+	if authoritativePromptTokens <= 0 {
+		return b
+	}
+	if rawSum <= authoritativePromptTokens {
+		// Unaccounted tokens in the authoritative prompt total correspond to the
+		// live system prompt, tool schemas, and protocol framing overhead.
+		b.System += authoritativePromptTokens - rawSum
+		return b
+	}
+
+	// Scale proportionally so the breakdown sums cleanly to authoritativePromptTokens.
+	scale := float64(authoritativePromptTokens) / float64(rawSum)
+	b.System = int64(float64(rawSys) * scale)
+	b.User = int64(float64(rawUser) * scale)
+	b.Assistant = int64(float64(rawAsst) * scale)
+	b.Thinking = int64(float64(rawThink) * scale)
+	b.Tools = int64(float64(rawTools) * scale)
+	diff := authoritativePromptTokens - (b.System + b.User + b.Assistant + b.Thinking + b.Tools)
+	if diff != 0 {
+		// Absorb integer rounding remainder into the largest bucket.
+		switch {
+		case b.Tools >= b.Assistant && b.Tools >= b.User && b.Tools >= b.System && b.Tools >= b.Thinking:
+			b.Tools += diff
+		case b.Assistant >= b.User && b.Assistant >= b.System && b.Assistant >= b.Thinking:
+			b.Assistant += diff
+		case b.User >= b.System && b.User >= b.Thinking:
+			b.User += diff
+		case b.Thinking >= b.System:
+			b.Thinking += diff
+		default:
+			b.System += diff
+		}
+	}
+	return b
 }
 
 // BuildRPCTable constructs the complete RPC dispatch table.
@@ -889,7 +990,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 		if len(p.Sub.PerModelConfigs) > 0 {
 			dbSub.PerModelConfigs = make(map[string]common.PerModelConfig, len(p.Sub.PerModelConfigs))
 			for model, cfg := range p.Sub.PerModelConfigs {
-				dbSub.PerModelConfigs[model] = common.PerModelConfig(cfg)
+				dbSub.PerModelConfigs[model] = cfg
 			}
 		}
 		// Single operator (multi-user removal): every subscription belongs to
@@ -926,7 +1027,9 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 			return err
 		}
 		// Also write to subscription_models table (authoritative source for v35+)
-		svc.UpsertModel(existing.ID, p.Model, p.Config.MaxContext, p.Config.MaxOutputTokens, "", p.Config.APIType)
+		if err := svc.UpsertModel(existing.ID, p.Model, p.Config.MaxContext, p.Config.MaxOutputTokens, "", p.Config.APIType); err != nil {
+			return fmt.Errorf("upsert subscription model: %w", err)
+		}
 		// Vision is a manual per-model switch (no whitelist) — write it through
 		// the dedicated single-column path so token-config upserts never clobber it.
 		if err := svc.SetModelVisionConfig(existing.ID, p.Model, p.Config.Vision, p.Config.VisionDetail); err != nil {
@@ -1032,7 +1135,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 		for _, s := range subs {
 			pmc := make(map[string]protocol.PerModelConfig, len(s.PerModelConfigs))
 			for model, cfg := range s.PerModelConfigs {
-				pmc[model] = protocol.PerModelConfig(cfg)
+				pmc[model] = cfg
 			}
 			result = append(result, exportSub{
 				ID:              s.ID,
@@ -1109,7 +1212,7 @@ func registerSubscriptionHandlers(t RPCTable, h *RPCContext) {
 			if len(imp.PerModelConfigs) > 0 {
 				dbSub.PerModelConfigs = make(map[string]common.PerModelConfig, len(imp.PerModelConfigs))
 				for model, cfg := range imp.PerModelConfigs {
-					dbSub.PerModelConfigs[model] = common.PerModelConfig(cfg)
+					dbSub.PerModelConfigs[model] = cfg
 				}
 			}
 			if err := svc.Add(dbSub); err != nil {
@@ -2369,7 +2472,7 @@ func registerPluginHandlers(t RPCTable, h *RPCContext) {
 		if callErr != nil {
 			return nil, callErr
 		}
-		return json.RawMessage(result), nil
+		return result, nil
 	})
 
 	// plugin_config: 返回插件配置的声明 schema + 当前值（默认值合并用户配置）。
@@ -2696,7 +2799,9 @@ func (h *RPCContext) updateSubscription(ctx context.Context, p struct {
 	// If this subscription is the user's default (per user_default_model), re-switch
 	// the user-level entry so defaultLLM picks up the updated fields immediately.
 	if udm, _ := svc.GetUserDefaultModel(existing.SenderID); udm != nil && udm.SubscriptionID == existing.ID {
-		h.Ag.LLMFactory().SwitchSubscription(bizID, dbSub, "")
+		if err := h.Ag.LLMFactory().SwitchSubscription(bizID, dbSub, ""); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -163,7 +163,7 @@ END;
 CREATE TABLE schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT INTO schema_version (version) VALUES (80);
+INSERT INTO schema_version (version) VALUES (82);
 
 -- Token usage statistics (v19 cumulative + v25 daily). Fresh databases skip
 -- historical migrations, so both tables must be part of this schema snapshot.
@@ -430,6 +430,42 @@ CREATE TABLE IF NOT EXISTS interactive_agents (
 CREATE INDEX IF NOT EXISTS ix_ia_parent ON interactive_agents(parent_channel, parent_chat_id);
 CREATE INDEX IF NOT EXISTS ix_ia_status ON interactive_agents(status);
 CREATE INDEX IF NOT EXISTS ix_ia_updated ON interactive_agents(updated_at DESC);
+CREATE INDEX IF NOT EXISTS ix_ia_role_instance ON interactive_agents(role_name, instance);
+-- v81: agent_mailbox — 持久化代理间与结构化回执信箱（崩溃重启零丢失，消除 busy/idle TOCTOU）。
+CREATE TABLE IF NOT EXISTS agent_mailbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel         TEXT    NOT NULL,
+    chat_id         TEXT    NOT NULL,
+    sender_id       TEXT    NOT NULL DEFAULT '',
+    sender_name     TEXT    NOT NULL DEFAULT '',
+    kind            TEXT    NOT NULL DEFAULT '',
+    correlation_id  TEXT    NOT NULL DEFAULT '',
+    idempotency_key TEXT    NOT NULL DEFAULT '',
+    priority        INTEGER NOT NULL DEFAULT 0,
+    content         TEXT    NOT NULL,
+    metadata_json   TEXT    NOT NULL DEFAULT '{}',
+    status          TEXT    NOT NULL DEFAULT 'pending',
+    deliver_after   INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_target_status ON agent_mailbox(channel, chat_id, status, deliver_after, priority DESC, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mailbox_target_idem ON agent_mailbox(channel, chat_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+-- v81: session_timeline — 统一的单维序号时间线账本（分页 + SSE 增量游标合一）。
+CREATE TABLE IF NOT EXISTS session_timeline (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id    INTEGER NOT NULL,
+    turn_id      INTEGER NOT NULL DEFAULT 0,
+    iteration    INTEGER NOT NULL DEFAULT 0,
+    block_kind   TEXT    NOT NULL,
+    history_id   INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT    NOT NULL DEFAULT '{}',
+    detail_json  TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_tenant_seq ON session_timeline(tenant_id, seq);
+CREATE INDEX IF NOT EXISTS idx_timeline_tenant_turn_iter ON session_timeline(tenant_id, turn_id, iteration);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_timeline_iter ON session_timeline(tenant_id, turn_id, iteration) WHERE block_kind = 'assistant_iter' AND turn_id > 0;
 -- v77: 跨会话「活动流」索引（通信视图性能重构）。
 --
 -- 铁律：结构化消息本体只落会话分库（one session one DB）。跨会话看消息若逐库
@@ -465,6 +501,9 @@ CREATE INDEX IF NOT EXISTS idx_activity_kind   ON activity_index(kind, created_a
 	// 否则 OAuth 登录路径会撞 no such table。既有库缺表由 ensureStartupSchema 补。
 	if _, err := db.Conn().Exec(oauthTokensSchema); err != nil {
 		return fmt.Errorf("create oauth schema: %w", err)
+	}
+	if _, err := db.Conn().Exec(sessionCatalogTableDDL + sessionCatalogIndexesDDL); err != nil {
+		return fmt.Errorf("create session_catalog schema: %w", err)
 	}
 	log.WithField("version", schemaVersion).Info("Database schema initialized")
 	return nil
@@ -554,5 +593,8 @@ func ensureStartupSchema(ctx context.Context, db *DB) {
 	    ON session_messages(tenant_id, turn_id, id) WHERE record_type = 'message';
 	`); err != nil {
 		log.WithError(err).Warn("Ensure idx_sm_tenant_turn failed; /api/iteration_detail may stay slow")
+	}
+	if _, err := db.Conn().ExecContext(ctx, messageFeedbackTableDDL); err != nil {
+		log.WithError(err).Warn("Ensure message_feedback schema failed; continuing without it")
 	}
 }

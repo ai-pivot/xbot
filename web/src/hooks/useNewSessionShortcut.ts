@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef } from 'react'
 import { dispatchSessionShortcut } from '@/components/session/session-shortcuts'
 import { useSessionShortcuts } from './useSessionShortcuts'
 
-export function useNewSessionShortcut(createSession: () => void | Promise<unknown>, enabled = true) {
+export function useNewSessionShortcut(createSession: (() => void) | (() => Promise<unknown>), enabled = true) {
   const { bindings } = useSessionShortcuts()
   const pending = useRef(false)
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {

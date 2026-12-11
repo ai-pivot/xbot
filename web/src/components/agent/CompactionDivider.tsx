@@ -1,17 +1,13 @@
 /**
- * CompactionDivider — turn **内部**的上下文压缩点，渲染在迭代之间、与迭代**同级**
- * （Cursor 式 "context summarized"）。
+ * CompactionDivider — turn 内部的「因果冷冻折叠」胶囊分隔器。
  *
- * 压缩由后端在 LLM 请求前触发（agent.maybeCompress）⇒ 恒在迭代边界 ⇒ 它属于
- * 「它所在的那个 turn」并落在某两个迭代之间（`afterIteration` = 压缩前最后一个
- * 已完成的迭代号；0 = 第一个迭代之前）。
- *
- * 低调内联：一条虚线横线 + 可点击的胶囊（展开看摘要正文）；绝不占用 turn 的
- * user 槽位、也绝不把用户消息顶掉（P0 2026-09-26 的根治）。
+ * 将上下文压缩点视觉化为带有因果坐标、正文规模与 24h 时间戳的精密遥测胶囊：
+ * - Click 展开 Memory Crystal 抽屉，以完整 Markdown + 一键复制呈现摘要全文。
  */
-import { memo, useState } from 'react'
-import { Archive, ChevronDown } from 'lucide-react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Archive, Check, ChevronDown, Copy, Sparkles } from 'lucide-react'
 
+import { MarkdownRenderer } from '@/components/agent/MarkdownRenderer'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/providers/i18n'
 import type { WebCompaction } from '@/types/shared'
@@ -26,37 +22,114 @@ function splitMarker(content: string | undefined): { title: string; body: string
   return { title: title || '[Compacted context]', body }
 }
 
-/** 单行（横向分隔线）样式 —— 供「迭代之间」与「turn 边界」两处复用。 */
+function formatCompactTime(ts?: string): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('zh-CN', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
+
+function formatDensity(chars: number): string {
+  if (chars <= 0) return ''
+  if (chars >= 1000) return `Σ ${(chars / 1000).toFixed(1)}k`
+  return `Σ ${chars}c`
+}
+
 export function CompactionDivider({ compaction }: { compaction: WebCompaction }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
   const { body } = splitMarker(compaction.content)
 
+  const coordBadge =
+    compaction.afterIteration > 0 ? `ITER #${compaction.afterIteration}` : 'TURN HEAD'
+  const densityBadge = useMemo(() => formatDensity(body.length), [body.length])
+  const timeBadge = useMemo(() => formatCompactTime(compaction.timestamp), [compaction.timestamp])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (!body || typeof navigator === 'undefined' || !navigator.clipboard) return
+    void navigator.clipboard.writeText(body)
+    setCopied(true)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
+      setCopied(false)
+    }, 1500)
+  }
+
   return (
-    <div className="flex flex-col gap-1.5 py-1" data-testid="compaction-divider">
+    <div className="flex flex-col gap-1.5 py-1.5" data-testid="compaction-divider">
       <div className="flex items-center gap-2">
-        <span className="h-px flex-1 bg-border/70" />
+        <span className="h-px flex-1 bg-gradient-to-r from-transparent via-border to-accent/35" />
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           className={cn(
-            'flex shrink-0 items-center gap-1.5 rounded-full border border-dashed border-border',
-            'bg-bg-secondary px-2.5 py-0.5 text-[11px] text-text-muted transition-colors',
-            'hover:border-border hover:text-text-secondary',
+            'group flex shrink-0 items-center gap-1.5 rounded-full border border-dashed px-2.5 py-0.5 text-[11px] backdrop-blur-md transition-all',
+            open
+              ? 'border-accent/60 bg-accent/10 text-text-primary shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_22%,transparent)]'
+              : 'border-border/80 bg-bg-secondary/85 text-text-muted hover:border-accent/45 hover:bg-bg-elevated/90 hover:text-text-secondary hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--accent)_14%,transparent)]',
           )}
         >
-          <Archive className="size-3" />
-          {t('agent.compacted')}
+          <Archive className="size-3 text-accent/80" />
+          <span className="font-medium">{t('agent.compacted')}</span>
+          <span className="rounded bg-bg-tertiary/90 px-1.5 py-px font-mono text-[9.5px] tracking-tight text-accent">
+            {coordBadge}
+          </span>
+          {densityBadge && (
+            <span className="hidden font-mono text-[9.5px] text-text-muted sm:inline">
+              {densityBadge}
+            </span>
+          )}
+          {timeBadge && (
+            <span className="hidden font-mono text-[9.5px] tabular-nums text-text-muted md:inline">
+              {timeBadge}
+            </span>
+          )}
           {body && (
             <ChevronDown className={cn('size-3 transition-transform', open && 'rotate-180')} />
           )}
         </button>
-        <span className="h-px flex-1 bg-border/70" />
+        <span className="h-px flex-1 bg-gradient-to-l from-transparent via-border to-accent/35" />
       </div>
+
       {open && body && (
-        <div className="max-h-[40vh] overflow-y-auto overscroll-contain rounded-lg border border-border bg-bg-secondary p-3 text-xs whitespace-pre-wrap text-text-secondary">
-          {body}
+        <div className="overflow-hidden rounded-xl border border-accent/30 bg-bg-secondary/90 shadow-sm backdrop-blur-md">
+          <div className="flex items-center justify-between border-b border-border/70 bg-bg-tertiary/45 px-3 py-1.5 text-[10px]">
+            <span className="flex items-center gap-1.5 font-mono uppercase tracking-wider text-accent">
+              <Sparkles className="size-3" />
+              CAUSAL ANCHOR ·{' '}
+              {compaction.afterIteration > 0
+                ? `AFTER ITER #${compaction.afterIteration}`
+                : 'TURN HEAD'}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-text-muted transition-colors hover:bg-bg-secondary hover:text-text-primary"
+            >
+              {copied ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+          <div className="max-h-[40vh] overflow-y-auto overscroll-contain p-3 text-xs text-text-secondary">
+            <MarkdownRenderer content={body} noDebounce />
+          </div>
         </div>
       )}
     </div>

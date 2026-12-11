@@ -29,7 +29,9 @@ func TestV35Migration_SubscriptionModelsTable(t *testing.T) {
 
 	// Verify schema version is current
 	var version int
-	conn.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
+	if err := conn.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
 	if version != schemaVersion {
 		t.Errorf("schema version = %d, want %d", version, schemaVersion)
 	}
@@ -86,7 +88,9 @@ func TestSubscriptionModelCRUD(t *testing.T) {
 	oldID := m.ID
 
 	// UpsertModel: update
-	svc.UpsertModel("crud-sub", "gpt-4", 500000, 16384, "", "")
+	if err := svc.UpsertModel("crud-sub", "gpt-4", 500000, 16384, "", ""); err != nil {
+		t.Fatalf("UpsertModel update: %v", err)
+	}
 	m, _ = svc.GetModel("crud-sub", "gpt-4")
 	if m == nil || m.MaxContext != 500000 || m.MaxOutputTokens != 16384 {
 		t.Errorf("after update: MaxContext=%d MaxOutput=%d", m.MaxContext, m.MaxOutputTokens)
@@ -96,14 +100,18 @@ func TestSubscriptionModelCRUD(t *testing.T) {
 	}
 
 	// Add second model + verify count
-	svc.UpsertModel("crud-sub", "gpt-3.5", 16000, 4096, "", "")
+	if err := svc.UpsertModel("crud-sub", "gpt-3.5", 16000, 4096, "", ""); err != nil {
+		t.Fatalf("UpsertModel second: %v", err)
+	}
 	models, _ = svc.GetModels("crud-sub")
 	if len(models) != 2 {
 		t.Errorf("expected 2 models, got %d", len(models))
 	}
 
 	// Verify unique constraint: re-upsert same model is update, not insert
-	svc.UpsertModel("crud-sub", "gpt-4", 999, 999, "", "")
+	if err := svc.UpsertModel("crud-sub", "gpt-4", 999, 999, "", ""); err != nil {
+		t.Fatalf("UpsertModel re-upsert: %v", err)
+	}
 	models, _ = svc.GetModels("crud-sub")
 	if len(models) != 2 {
 		t.Errorf("expected still 2 models after re-upsert, got %d", len(models))

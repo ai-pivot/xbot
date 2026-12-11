@@ -1,6 +1,7 @@
 package clipanic
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,7 +137,8 @@ func TestEnableFileLogging_CapturesNonMainGoroutinePanic(t *testing.T) {
 	if err == nil {
 		t.Fatalf("child process did not crash (want panic exit); output:\n%s", out)
 	}
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 2 {
 		t.Fatalf("child exit = %v, want exit code 2 (Go panic); output:\n%s", err, out)
 	}
 

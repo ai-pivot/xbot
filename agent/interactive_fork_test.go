@@ -37,21 +37,27 @@ func TestCopyForkMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	src, _ := mt.GetOrCreateSession("web", "chat_src")
 	dst, _ := mt.GetOrCreateSession("web", "chat_dst")
 
 	// Seed source: user + assistant + a dangling tool_call (no tool result).
-	src.AppendMessage(llm.NewUserMessage("hello"))
-	src.AppendMessage(llm.NewAssistantMessage("hi"))
+	if _, err := src.AppendMessage(llm.NewUserMessage("hello")); err != nil {
+		t.Fatalf("AppendMessage hello: %v", err)
+	}
+	if _, err := src.AppendMessage(llm.NewAssistantMessage("hi")); err != nil {
+		t.Fatalf("AppendMessage hi: %v", err)
+	}
 	// Dangling: assistant with tool_calls but no matching tool result.
 	// SanitizeMessages must strip this (trailing unpaired tool_calls).
-	src.AppendMessage(llm.ChatMessage{
+	if _, err := src.AppendMessage(llm.ChatMessage{
 		Role:      "assistant",
 		Content:   "",
 		ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "Shell", Arguments: "{}"}},
-	})
+	}); err != nil {
+		t.Fatalf("AppendMessage dangling: %v", err)
+	}
 
 	copied, err := copyForkMessages(src, dst)
 	if err != nil {
@@ -104,13 +110,20 @@ func TestForkSessionMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 
-	src, _ := mt.GetOrCreateSession("web", "chat_src")
-	src.AppendMessage(llm.NewUserMessage("original question"))
-	src.AppendMessage(llm.NewAssistantMessage("original answer"))
+	src, err := mt.GetOrCreateSession("web", "chat_src")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession src: %v", err)
+	}
+	if _, err := src.AppendMessage(llm.NewUserMessage("original question")); err != nil {
+		t.Fatalf("AppendMessage question: %v", err)
+	}
+	if _, err := src.AppendMessage(llm.NewAssistantMessage("original answer")); err != nil {
+		t.Fatalf("AppendMessage answer: %v", err)
+	}
 
 	err = a.ForkSessionMessages("web", "chat_src", "web", "chat_dst")
 	if err != nil {
@@ -135,11 +148,13 @@ func TestResolveForkSourceSession_Me_MainAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	// Main agent session in cache.
-	mt.GetOrCreateSession("cli", "/path/to/repo")
+	if _, err := mt.GetOrCreateSession("cli", "/path/to/repo"); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	// "me" with no bgParentKey → main agent session (originChannel, originChatID).
 	ctx := context.Background()
@@ -160,10 +175,12 @@ func TestResolveForkSourceSession_ChannelChatID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
-	mt.GetOrCreateSession("web", "chat_abc")
+	if _, err := mt.GetOrCreateSession("web", "chat_abc"); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	ctx := context.Background()
 	sess, label, err := a.resolveForkSourceSession(ctx, "web", "chat_default", "web:chat_abc")
@@ -183,7 +200,7 @@ func TestResolveForkSourceSession_NotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	ctx := context.Background()
@@ -200,12 +217,14 @@ func TestResolveForkSourceSession_AgentPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	// Interactive subagent session: stored under channel "agent" with interactiveKey as chatID.
 	interactiveKey := "cli:/path/explore:mem-1"
-	mt.GetOrCreateSession("agent", interactiveKey)
+	if _, err := mt.GetOrCreateSession("agent", interactiveKey); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	ctx := context.Background()
 
@@ -230,11 +249,13 @@ func TestResolveForkSourceSession_RoleInstanceSlashForm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	interactiveKey := "cli:/path/explore:mem-1"
-	mt.GetOrCreateSession("agent", interactiveKey)
+	if _, err := mt.GetOrCreateSession("agent", interactiveKey); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	ctx := context.Background()
 	// "role/instance" slash form — should resolve to the same session as "role:instance".
@@ -249,10 +270,12 @@ func TestResolveForkSourceSession_ChannelChatIDWithPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
-	mt.GetOrCreateSession("cli", "/home/user/project")
+	if _, err := mt.GetOrCreateSession("cli", "/home/user/project"); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	ctx := context.Background()
 	// "cli:/home/user/project" — contains "/" so rule 3 tries interactive key first
@@ -274,12 +297,14 @@ func TestResolveForkSourceSession_Me_SubAgentCaller(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	// Subagent's own interactive session in cache.
 	subKey := "cli:/path/explore:mem-1"
-	mt.GetOrCreateSession("agent", subKey)
+	if _, err := mt.GetOrCreateSession("agent", subKey); err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
 
 	// "me" with bgParentKey on context → subagent caller → its own interactive session.
 	ctx := context.WithValue(context.Background(), bgParentKey{}, subKey)
@@ -300,14 +325,18 @@ func TestLookupSubAgentForkSource_Ambiguous(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	// Two subagent sessions with the same role:instance under different parents.
 	key1 := "cli:/path1/explore:mem-1"
 	key2 := "web:chat_abc/explore:mem-1"
-	mt.GetOrCreateSession("agent", key1)
-	mt.GetOrCreateSession("agent", key2)
+	if _, err := mt.GetOrCreateSession("agent", key1); err != nil {
+		t.Fatalf("GetOrCreateSession key1: %v", err)
+	}
+	if _, err := mt.GetOrCreateSession("agent", key2); err != nil {
+		t.Fatalf("GetOrCreateSession key2: %v", err)
+	}
 	// Register in interactiveSubAgents so the suffix match finds both.
 	a.interactiveSubAgents.Store(key1, &interactiveAgent{roleName: "explore", instance: "mem-1"})
 	a.interactiveSubAgents.Store(key2, &interactiveAgent{roleName: "explore", instance: "mem-1"})
@@ -329,7 +358,7 @@ func TestForkSessionMessages_SourceNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{multiSession: mt}
 	// Source session NOT in cache → must error (not silently create empty tenant).

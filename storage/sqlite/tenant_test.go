@@ -11,7 +11,7 @@ func TestTenantService_GetOrCreateTenantID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -63,7 +63,7 @@ func TestTenantService_GetOrCreateDoesNotTouchLastActive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -110,7 +110,7 @@ func TestTenantService_GetTenantInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -146,7 +146,7 @@ func TestTenantService_DeleteTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -181,7 +181,7 @@ func TestTenantService_ListTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -226,7 +226,7 @@ func TestTenantService_SetAndGetSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -271,7 +271,7 @@ func TestTenantService_GetSubscription_NotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
@@ -291,13 +291,17 @@ func TestTenantService_GetOrCreate_DoesNotOverwriteSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
 
 	// Create tenant and set subscription
-	_, _ = svc.GetOrCreateTenantID("cli", "/test")
-	svc.SetTenantSubscription("cli", "/test", "sub-abc", "deepseek")
+	if _, err := svc.GetOrCreateTenantID("cli", "/test"); err != nil {
+		t.Fatalf("GetOrCreateTenantID: %v", err)
+	}
+	if err := svc.SetTenantSubscription("cli", "/test", "sub-abc", "deepseek"); err != nil {
+		t.Fatalf("SetTenantSubscription: %v", err)
+	}
 
 	// GetOrCreateTenantID again — should NOT overwrite subscription
 	_, err = svc.GetOrCreateTenantID("cli", "/test")
@@ -316,13 +320,21 @@ func TestTenantService_ListTenants_IncludesSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	svc := NewTenantService(db)
-	_, _ = svc.GetOrCreateTenantID("cli", "/chat-a")
-	_, _ = svc.GetOrCreateTenantID("cli", "/chat-b")
-	svc.SetTenantSubscription("cli", "/chat-a", "sub-1", "gpt-4o")
-	svc.SetTenantSubscription("cli", "/chat-b", "sub-2", "claude-3")
+	if _, err := svc.GetOrCreateTenantID("cli", "/chat-a"); err != nil {
+		t.Fatalf("GetOrCreateTenantID chat-a: %v", err)
+	}
+	if _, err := svc.GetOrCreateTenantID("cli", "/chat-b"); err != nil {
+		t.Fatalf("GetOrCreateTenantID chat-b: %v", err)
+	}
+	if err := svc.SetTenantSubscription("cli", "/chat-a", "sub-1", "gpt-4o"); err != nil {
+		t.Fatalf("SetTenantSubscription chat-a: %v", err)
+	}
+	if err := svc.SetTenantSubscription("cli", "/chat-b", "sub-2", "claude-3"); err != nil {
+		t.Fatalf("SetTenantSubscription chat-b: %v", err)
+	}
 
 	tenants, err := svc.ListTenants()
 	if err != nil {
@@ -353,7 +365,7 @@ func TestTenantService_SetTenantSubscription_ClearsTokenStateOnlyOnChange(t *tes
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	if err := tenantSvc.SetTenantSubscription("web", "chat-1", "sub-1", "model-1"); err != nil {

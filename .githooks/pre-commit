@@ -9,8 +9,8 @@
 #   E2E         Playwright（需真实 backend + 慢，单独跑）
 #   Windows     仅 Windows runner（本地 Linux 无法执行）
 #
-# 本 hook 覆盖本地可执行的等价检查。race 检测较慢，用 SKIP_RACE=1 可跳过
-# （CI 仍会跑 race）；E2E 用 RUN_E2E=1 可选跑（默认跳过 — 见下方说明）。
+# 本 hook 覆盖本地可执行的等价检查（零跳过：始终跑严格 lint + -race 测试；
+# E2E 用 RUN_E2E=1 可选跑）。
 
 set -e
 ROOT="$(git rev-parse --show-toplevel)"
@@ -20,52 +20,67 @@ ok()   { echo "   ✓ $1"; }
 
 echo "═══ 预提交检查（对齐 CI）═══"
 
-# ── 1. Go 格式 / lint ──
-echo "── [1/6] golangci-lint（含 gofmt/imports 等）"
-if command -v golangci-lint >/dev/null 2>&1; then
-  (cd "$ROOT" && golangci-lint run --timeout 5m ./...) || fail "golangci-lint 失败"
-  ok "golangci-lint"
+# 按 staged 改动范围增量分流（FULL_CHECK=1 强制跑全量 6 步；CI 始终全量）。
+STAGED="$(git diff --cached --name-only || true)"
+RUN_GO=0
+RUN_WEB=0
+if [ "${FULL_CHECK:-0}" = "1" ] || [ -z "$STAGED" ]; then
+  RUN_GO=1
+  RUN_WEB=1
 else
-  # 降级：未安装 golangci-lint 时，至少做 gofmt + go vet 静态检查
-  echo "   （golangci-lint 未安装，降级为 gofmt + go vet）"
-  unformatted="$(cd "$ROOT" && gofmt -l .)"
-  if [ -n "$unformatted" ]; then
-    echo "未格式化文件："; echo "$unformatted"
-    fail "gofmt 检查失败（请运行 gofmt -w）"
-  fi
-  (cd "$ROOT" && go vet ./...) || fail "go vet 失败"
-  ok "gofmt + go vet"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      web/*) RUN_WEB=1 ;;
+      docs/*|*.md|scripts/*.sh|.githooks/*) ;;
+      *) RUN_GO=1 ;;
+    esac
+  done <<< "$STAGED"
 fi
 
-# ---- 2. Go 构建 ----
-echo "── [2/6] go build ./..."
-(cd "$ROOT" && go build ./...) || fail "go build 失败"
-ok "go build"
+if [ "$RUN_GO" -eq 1 ]; then
+  # ── 1. Go 格式 / lint ──
+  echo "── [1/6] golangci-lint（root + Windows + plugin submodules）"
+  command -v golangci-lint >/dev/null 2>&1 || fail "golangci-lint 未安装，无法执行严格检查"
+  (cd "$ROOT" && golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint (root) 失败"
+  (cd "$ROOT" && GOOS=windows golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint (Windows) 失败"
+  for mod in "$ROOT/plugin/protocol" "$ROOT"/plugins/*/; do
+    [ -f "$mod/go.mod" ] || continue
+    (cd "$mod" && golangci-lint run --config "$ROOT/.golangci.yml" --timeout 5m ./...) || fail "golangci-lint ($mod) 失败"
+  done
+  ok "golangci-lint (root + Windows + plugin submodules)"
 
-# ---- 3. Go 测试（race 可选） ----
-echo "── [3/6] go test ./..."
-if [ "${SKIP_RACE:-0}" = "1" ]; then
-  (cd "$ROOT" && go test ./...) || fail "go test 失败"
-  ok "go test（跳过 race）"
-else
+  # ---- 2. Go 构建 ----
+  echo "── [2/6] go build ./..."
+  (cd "$ROOT" && go build ./...) || fail "go build 失败"
+  ok "go build"
+
+  # ---- 3. Go 测试（强制 -race，不允许跳过） ----
+  echo "── [3/6] go test -race ./..."
   (cd "$ROOT" && go test -race ./...) || fail "go test -race 失败"
   ok "go test -race"
+else
+  echo "── [1-3/6] Go 检查已按 staged 范围跳过（纯前端/脚本改动；设 FULL_CHECK=1 可强制全量）"
 fi
 
-# ---- 4. 前端 lint ----
-echo "── [4/6] 前端 eslint"
-(cd "$ROOT/web" && npm run lint) || fail "前端 lint 失败"
-ok "前端 lint"
+if [ "$RUN_WEB" -eq 1 ]; then
+  # ---- 4. 前端 lint ----
+  echo "── [4/6] 前端 eslint"
+  (cd "$ROOT/web" && npm run lint) || fail "前端 lint 失败"
+  ok "前端 lint"
 
-# ---- 5. 前端 vitest ----
-echo "── [5/6] 前端 vitest"
-(cd "$ROOT/web" && npm run test) || fail "前端 test 失败"
-ok "前端 vitest"
+  # ---- 5. 前端 vitest ----
+  echo "── [5/6] 前端 vitest"
+  (cd "$ROOT/web" && npm run test) || fail "前端 test 失败"
+  ok "前端 vitest"
 
-# ---- 6. 前端 build（tsc -b + vite） ----
-echo "── [6/6] 前端 build"
-(cd "$ROOT/web" && npm run build) || fail "前端 build 失败"
-ok "前端 build"
+  # ---- 6. 前端 build（tsc -b + vite） ----
+  echo "── [6/6] 前端 build"
+  (cd "$ROOT/web" && npm run build) || fail "前端 build 失败"
+  ok "前端 build"
+else
+  echo "── [4-6/6] 前端检查已按 staged 范围跳过（纯后端/脚本改动；设 FULL_CHECK=1 可强制全量）"
+fi
 
 # ---- 7. E2E（可选，默认跳过 —— 全量 Playwright 需数分钟 + 真实 backend） ----
 if [ "${RUN_E2E:-0}" = "1" ]; then

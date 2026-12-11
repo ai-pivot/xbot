@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -128,7 +129,7 @@ func (s *LLMSubscriptionService) loadPerModelConfigsBatch(subs []*LLMSubscriptio
 		log.WithError(err).Warn("failed to load subscription_models batch")
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	modelsBySub := make(map[string][]*SubscriptionModel, len(subs))
 	for rows.Next() {
 		m := &SubscriptionModel{}
@@ -172,7 +173,7 @@ func (s *LLMSubscriptionService) ListAll() ([]*LLMSubscription, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list all subscriptions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var subs []*LLMSubscription
 	for rows.Next() {
@@ -187,7 +188,9 @@ func (s *LLMSubscriptionService) ListAll() ([]*LLMSubscription, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close all subscriptions rows: %w", err)
+	}
 	// Populate PerModelConfigs AFTER closing the rows cursor — the SQLite pool is
 	// single-connection, so a nested query inside the rows loop would deadlock.
 	// Batched: one subscription_models IN(...) query for the whole list.
@@ -214,7 +217,7 @@ func (s *LLMSubscriptionService) List(senderID string) ([]*LLMSubscription, erro
 	if err != nil {
 		return nil, fmt.Errorf("list subscriptions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var subs []*LLMSubscription
 	for rows.Next() {
@@ -229,7 +232,9 @@ func (s *LLMSubscriptionService) List(senderID string) ([]*LLMSubscription, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close subscriptions rows: %w", err)
+	}
 	s.loadPerModelConfigsBatch(subs)
 	return subs, nil
 }
@@ -267,7 +272,7 @@ func (s *LLMSubscriptionService) Get(id string) (*LLMSubscription, error) {
 
 	sub := &LLMSubscription{}
 	encryptedAPIKey, err := scanSubscription(row, sub)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -298,11 +303,15 @@ func (s *LLMSubscriptionService) Add(sub *LLMSubscription) error {
 	sub.CreatedAt = now
 	sub.UpdatedAt = now
 
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec(`
 		INSERT INTO user_llm_subscriptions (id, sender_id, name, provider, base_url, api_key, model, enabled, max_context, max_output_tokens, thinking_mode, api_type, created_at, updated_at)
@@ -337,6 +346,9 @@ func (s *LLMSubscriptionService) UpdateCachedModels(subID string, models []strin
 	if err != nil {
 		return fmt.Errorf("marshal cached models: %w", err)
 	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	_, err = s.db.Conn().Exec("UPDATE user_llm_subscriptions SET cached_models = ?, updated_at = datetime('now') WHERE id = ?",
 		string(data), subID)
 	return err
@@ -368,11 +380,15 @@ func (s *LLMSubscriptionService) Update(sub *LLMSubscription) error {
 		encryptedAPIKey = encrypted
 	}
 
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now()
 	_, err = tx.Exec(`
@@ -394,12 +410,16 @@ func (s *LLMSubscriptionService) Update(sub *LLMSubscription) error {
 
 // Remove deletes a subscription by ID.
 func (s *LLMSubscriptionService) Remove(id string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	conn := s.db.Conn()
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.Exec("DELETE FROM user_llm_subscriptions WHERE id = ?", id); err != nil {
 		return fmt.Errorf("delete subscription: %w", err)
@@ -432,6 +452,9 @@ func (s *LLMSubscriptionService) SetDefault(id string) error {
 		return fmt.Errorf("find subscription: %w", err)
 	}
 
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	_, err = conn.Exec(`
 		INSERT INTO user_default_model (sender_id, subscription_id, model, updated_at)
 		VALUES (?, ?, ?, datetime('now'))
@@ -445,6 +468,9 @@ func (s *LLMSubscriptionService) SetDefault(id string) error {
 
 // SetModel updates the model for a subscription.
 func (s *LLMSubscriptionService) SetModel(id, model string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec("UPDATE user_llm_subscriptions SET model = ?, updated_at = datetime('now') WHERE id = ?", model, id)
 	if err != nil {
@@ -454,6 +480,9 @@ func (s *LLMSubscriptionService) SetModel(id, model string) error {
 }
 
 func (s *LLMSubscriptionService) Rename(id, name string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec("UPDATE user_llm_subscriptions SET name = ?, updated_at = datetime('now') WHERE id = ?", name, id)
 	if err != nil {
@@ -466,12 +495,16 @@ func (s *LLMSubscriptionService) Rename(id, name string) error {
 // Since v42 the subscription_models table is the sole source; this deletes existing
 // rows and re-inserts the provided map. configs replaces existing rows entirely.
 func (s *LLMSubscriptionService) UpdatePerModelConfigs(id string, configs map[string]PerModelConfig) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+
 	conn := s.db.Conn()
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec("DELETE FROM subscription_models WHERE subscription_id = ?", id); err != nil {
 		return fmt.Errorf("clear subscription_models: %w", err)
 	}
@@ -516,7 +549,7 @@ func (s *LLMSubscriptionService) GetModels(subID string) ([]*SubscriptionModel, 
 	if err != nil {
 		return nil, fmt.Errorf("get models: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var models []*SubscriptionModel
 	for rows.Next() {
 		m := &SubscriptionModel{}
@@ -539,7 +572,7 @@ func (s *LLMSubscriptionService) GetModel(subID, model string) (*SubscriptionMod
 		`, subID, model),
 		m,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

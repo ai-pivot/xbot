@@ -5,9 +5,11 @@
  * TabManager, SessionStore) are defined in Spec 2; keep them out of here.
  */
 
+import type { StructuredMessage } from '@/structured/types'
+
 export type Theme = 'dark' | 'light'
 export type Locale = 'zh-CN' | 'en' | 'ja'
-export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel'
+export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel' | 'review'
 export type SessionStatus = 'running' | 'waiting_input' | 'pending' | 'idle' | 'unread' | 'error'
 export type SessionCategory = 'time' | 'status' | 'path'
 
@@ -67,6 +69,8 @@ export interface TabData {
   fileLanguage?: string
   /** 覆盖初始视图（openFileTab opts.viewMode）。 */
   fileViewMode?: 'editor' | 'preview'
+  /** 单调递增值：重复打开同一文件新行号时强制 FilePanel 重新定位并触发高亮动画。 */
+  revealNonce?: number
   /** 原生 diff tab 去重逻辑键（ctx.ui.openDiffTab 传入）。 */
   diffKey?: string
   /** diff 旧内容（左/上侧）。 */
@@ -77,19 +81,42 @@ export interface TabData {
   diffPath?: string
   /** diff 范围标注（如 "commit abc1234" / "工作区"）。 */
   diffScope?: string
+  /** Turn Review 面板数据（右侧并排审查本轮所有改动文件）。 */
+  reviewTurnLabel?: string
+  reviewChannel?: string
+  reviewChatID?: string
+  reviewTurnID?: number
+  reviewFiles?: unknown[]
+  reviewTotalAdded?: number
+  reviewTotalRemoved?: number
+  reviewFocusPath?: string
 }
 
 export interface SessionInfo {
   chatID: string
   channel: string
   label: string
+  /** First user prompt excerpt stored in session_catalog. */
+  firstPrompt?: string
   /** Current persisted working directory returned by the session API. */
   workDir?: string
+  /** Bound LLM model name if known. */
+  model?: string
   lastActive: string
+  /** Monotonic nanosecond epoch for drift-free Keyset sorting & pagination. */
+  lastActiveNs?: number
   /** RFC3339 creation timestamp from the backend. */
   createdAt?: string
+  /** Monotonic nanosecond creation timestamp. */
+  createdAtNs?: number
   /** User-defined sort order (0 = unset, higher = later). Highest sort priority. */
   sortOrder?: number
+  /** Server-persisted pin state from session_catalog. */
+  pinned?: boolean
+  /** Non-zero Unix nanoseconds when archived; 0/undefined when active. */
+  archivedAt?: number
+  /** Persisted message count from session_catalog. */
+  messageCount?: number
   preview: string
   status: SessionStatus
   isCurrent: boolean
@@ -125,6 +152,15 @@ export interface SessionSelector {
 }
 
 /** Authoritative context-usage snapshot returned by get_context_usage. */
+export interface ContextBreakdown {
+  system: number
+  user: number
+  assistant: number
+  thinking: number
+  tools: number
+  message_count: number
+}
+
 export interface ContextUsage {
   available: boolean
   prompt_tokens: number
@@ -134,6 +170,8 @@ export interface ContextUsage {
   model: string
   subscription_id: string
   subscription_name: string
+  breakdown?: ContextBreakdown | null
+  updated_at?: number
 }
 
 /* ---------------------------------------------------------------------------
@@ -166,6 +204,8 @@ export type WSMessageType =
   | 'genui'
   | 'replay_gap'
   | 'resync_required'
+  | 'compaction'
+  | 'structured_deleted'
   | '__pong__'
 
 /** Client operations mapped to REST endpoints by the connection adapter. */
@@ -190,6 +230,8 @@ export interface WSMessage {
   type: WSMessageType | string
   id?: string
   seq?: number
+  /** Server process epoch stamped on SSE frames to detect server restarts cleanly. */
+  epoch?: string
   content?: string
   original_content?: string
   ts?: number
@@ -230,6 +272,14 @@ export interface WSMessage {
   /** Session queue snapshot (Staging Tray data source). Full-snapshot semantics —
    *  frontends replace, never merge. */
   queue_state?: QueueStatePayload | null
+  structured?: StructuredMessage | null
+  structured_deleted_ids?: number[]
+  compaction?: {
+    turn_id?: number
+    after_iteration: number
+    content?: string
+    timestamp?: number
+  } | null
 }
 
 /** Pending queue item (mirrors protocol.QueueItemPayload). */
@@ -300,6 +350,7 @@ export interface ProgressEvent {
   active_tools?: unknown[]
   completed_tools?: unknown[]
   iteration_history?: unknown[]
+  compactions?: { after_iteration: number; content?: string; timestamp?: string }[]
   reasoning_stream_content?: string
   questions?: unknown[]
   request_id?: string
@@ -308,6 +359,8 @@ export interface ProgressEvent {
   streaming_tools?: unknown[]
   /** Tool hints from plugins (PostToolUse hook). */
   tool_hints?: string
+  diff_adds?: number
+  diff_dels?: number
   /** TODO list from TodoWrite tool (mirrors Go protocol.ProgressEvent.Todos). */
   todos?: TodoItem[]
   /** Active goal (mirrors Go protocol.ProgressEvent.Goal). */
@@ -414,6 +467,9 @@ export interface WebToolProgress {
   detail: string
   args: string
   toolHints: string
+  /** Precomputed +A/-R line counts from backend (preserved even on folded history). */
+  diffAdds?: number
+  diffDels?: number
   /** Iteration number this tool belongs to (from server). Used to filter
    * cross-iteration tool pollution — completedTools should only contain
    * tools from the CURRENT iteration, not all iterations. */
@@ -521,6 +577,7 @@ export interface ProgressSnapshot {
   activeTools: WebToolProgress[]
   completedTools: WebToolProgress[]
   iterationHistory: WebIteration[]
+  compactions?: WebCompaction[]
   streamingTools: WebToolProgress[]
   /** 折叠视图窗口声明（后端 iteration_regions_before）：该 live turn 更早未下发的
    * 展示区域数。0/缺省 = 快照完整（增量路径不折叠，恒缺省）。busy 恢复的 live 行
@@ -575,6 +632,7 @@ export const EMPTY_PROGRESS_SNAPSHOT: ProgressSnapshot = {
   activeTools: [],
   completedTools: [],
   iterationHistory: [],
+  compactions: [],
   streamingTools: [],
   genuiContent: '',
   lastIter: 0,
@@ -595,6 +653,12 @@ export type ChatMessageRole = 'user' | 'assistant' | 'system'
  * `assistant` messages carry `iterations` (parsed from history `detail` JSON).
  * Live streaming messages use `isPartial: true` and `turnID: 0`.
  */
+export interface ChangedFileStat {
+  path: string
+  added: number
+  removed: number
+}
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -611,6 +675,8 @@ export interface ChatMessage {
    * 段取回后归零（分隔条消失）。
    */
   regionsBefore?: number
+  /** Compact per-file diff summary carried on folded history turns so TurnFooter Review cards survive session switches. */
+  changedFiles?: ChangedFileStat[]
   /** turn **内部**发生过的上下文压缩点（压缩在迭代边界触发 ⇒ 渲染在迭代之间、
    *  与迭代同级；Cursor 式 "context summarized"）。老数据无法定位迭代位置时，
    *  压缩以独立的 standalone 行渲染（`standalone` + `anchorTurnID`），不进此字段。 */

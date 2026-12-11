@@ -62,20 +62,23 @@ func orderedToolCalls(toolCalls map[int]*ToolCallDelta) []ToolCall {
 	return result
 }
 
+// runSafe invokes fn with a panic recovery guard and context cancellation check.
+func runSafe(ctx context.Context, fn func()) {
+	defer func() { _ = recover() }()
+	select {
+	case <-ctx.Done():
+		return
+	default:
+	}
+	fn()
+}
+
 // safeCallback invokes f with a panic recovery guard and context cancellation check.
 func safeCallback(ctx context.Context, f func(string), s string) {
 	if f == nil {
 		return
 	}
-	func() {
-		defer func() { recover() }()
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		f(s)
-	}()
+	runSafe(ctx, func() { f(s) })
 }
 
 // CollectStream collects all events from a stream channel and assembles them into a single LLMResponse.
@@ -123,8 +126,19 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 	var firstChunkAt time.Time
 	var lastChunkAt time.Time
 	var chunkCount int64 // all chunk types: content + reasoning + tool_call
+	// 2026-12-02：逐 token logprob 累积（GRPO/RL 用；默认不产生事件 ⇒ 保持 nil）
+	var tokenLogprobs []TokenLogprob
+	// 2026-12-02：R3 路由快照（base64）；流式下取最后一个非空值
+	var routedExperts string
+	var promptTokenIDs []int64
 
 	finalizeStats := func() {
+		// 2026-12-02：把累积的 token logprob 挂到响应上（GRPO/RL 用）。
+		// 无论是否收到 chunk 都赋值（nil 时等于不改动）。
+		resp.TokenLogprobs = tokenLogprobs
+		resp.RoutedExperts = routedExperts
+		// 2026-12-04：prompt 的真实 token id（引擎直发，RL/GRPO 拼 prompt 必需）
+		resp.PromptTokenIDs = promptTokenIDs
 		if firstChunkAt.IsZero() {
 			return // no chunks received
 		}
@@ -255,6 +269,22 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 			case EventContent:
 				content.WriteString(ev.Content)
 				safeCallback(ctx, onContent, content.String())
+			case EventRoutedExperts:
+				// 2026-12-02：R3——取最后一个非空的路由快照
+				if ev.RoutedExperts != "" {
+					routedExperts = ev.RoutedExperts
+				}
+			case EventPromptTokenIDs:
+				// 2026-12-04：prompt 的真实 token id（引擎直发）。同一次请求只发一次，
+				// 但重试/多 choice 时可能重复 —— 取最后一个非空。
+				if len(ev.PromptTokenIDs) > 0 {
+					promptTokenIDs = ev.PromptTokenIDs
+				}
+			case EventTokenLogprob:
+				// 2026-12-02：逐 token logprob（GRPO/RL 训练用）。
+				if ev.TokenLogprob != nil {
+					tokenLogprobs = append(tokenLogprobs, *ev.TokenLogprob)
+				}
 			case EventReasoningContent:
 				reasoningContent.WriteString(ev.ReasoningContent)
 				safeCallback(ctx, onReasoning, reasoningContent.String())
@@ -313,29 +343,13 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 				// The TUI's ~100ms tick rate naturally coalesces high-frequency
 				// deltas — no explicit throttle needed here.
 				if onToolCall != nil {
-					func() {
-						defer func() { recover() }()
-						select {
-						case <-ctx.Done():
-							return
-						default:
-						}
-						onToolCall(snapshotToolCalls(toolCalls))
-					}()
+					runSafe(ctx, func() { onToolCall(snapshotToolCalls(toolCalls)) })
 				}
 			case EventUsage:
 				if ev.Usage != nil {
 					resp.Usage = *ev.Usage
 					if onUsage != nil {
-						func() {
-							defer func() { recover() }()
-							select {
-							case <-ctx.Done():
-								return
-							default:
-							}
-							onUsage(ev.Usage)
-						}()
+						runSafe(ctx, func() { onUsage(ev.Usage) })
 					}
 				}
 			case EventDone:
@@ -356,5 +370,25 @@ func CollectStreamWithCallbackFrom(ctx context.Context, eventCh <-chan StreamEve
 				}
 			}
 		}
+	}
+}
+
+// sendStreamEvent sends ev to ch unless ctx is cancelled, preventing stream
+// pump goroutines from blocking forever when CollectStream returns early.
+func sendStreamEvent(ctx context.Context, ch chan<- StreamEvent, ev StreamEvent) bool {
+	select {
+	case ch <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// trySendStreamEvent attempts a non-blocking send on ch (used on cancellation
+// paths where the consumer may have already stopped reading).
+func trySendStreamEvent(ch chan<- StreamEvent, ev StreamEvent) {
+	select {
+	case ch <- ev:
+	default:
 	}
 }

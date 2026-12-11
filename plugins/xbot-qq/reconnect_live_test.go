@@ -73,9 +73,8 @@ func wsUpgrade(conn net.Conn) (*wsServerConn, error) {
 
 // wsAcceptServer 与客户端 wsAccept 同算法（复用 wsAcceptGUID）。
 func wsAcceptServer(key string) string {
-	h := sha1.New()
-	io.WriteString(h, key+wsAcceptGUID)
-	return base64.StdEncoding.EncodeToString(h.Sum(nil))
+	sum := sha1.Sum([]byte(key + wsAcceptGUID))
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 // readFrame 读一帧（客户端帧必须带 mask，这里负责解掩码）。
@@ -206,7 +205,7 @@ func TestReconnectLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	addr := ln.Addr().String()
 	log.add("fake official gateway listening on %s (real net.Listen)", addr)
 
@@ -288,7 +287,7 @@ func TestReconnectLive(t *testing.T) {
 	srvDone := make(chan struct{})
 	go func() {
 		defer close(srvDone)
-		defer ln.Close() // 剧本跑完就关监听，避免 Accept 永久阻塞
+		defer func() { _ = ln.Close() }() // 剧本跑完就关监听，避免 Accept 永久阻塞
 		for i := 0; i < len(scenarios); i++ {
 			conn, err := ln.Accept()
 			if err != nil {

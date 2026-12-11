@@ -781,11 +781,10 @@ describe('MessageList user nav (hover/click turn list)', () => {
       />,
     )
     fireEvent.click(container.querySelector('[data-testid="message-user-nav"]')!)
-    // jsdom 无布局：visibleRange 初始 {start:0}。orderMessageRows 按 (turnID=0,
-    // roleRank) 排序 → user 全排前 → userRowIndexes=[0..9]，容差 2 内
-    // idx 0,1,2 → activeSeq=3（第 3 个条目 data-active）。
+    // jsdom 无布局：visibleRange 初始 {start:0}。visibleStart 现在由视口真实像素锚点
+    // 精确计算（不含 overscan 偏移），idx=0 精准对应第 1 个条目 data-active。
     const active = container.querySelector('[data-user-nav-item][data-active]')
-    expect(active?.getAttribute('data-user-nav-item')).toBe('3')
+    expect(active?.getAttribute('data-user-nav-item')).toBe('1')
   })
 })
 

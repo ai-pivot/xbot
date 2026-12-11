@@ -27,12 +27,13 @@ import {
   useState,
   type ComponentPropsWithoutRef,
 } from "react";
-import Markdown from "react-markdown";
+import Markdown, { defaultUrlTransform } from "react-markdown";
 import { usePreviewResource, usePreviewResourceLink } from "@/hooks/usePreviewResource";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import type { PluggableList } from "unified";
+import i18n from "@/i18n";
 import { Check, Copy } from "lucide-react";
 
 import { highlightSync, normalizeLanguage, ensureHljsLoaded, useHljsReady } from './highlight'
@@ -40,9 +41,11 @@ import { MermaidDiagram, MermaidSourceBlock } from './MermaidDiagram'
 import { openLightbox } from './Lightbox'
 import { useCodeWordWrap } from '@/hooks/useCodeWordWrap'
 import { useIsTouch } from '@/hooks/useIsMobile'
+import { commands } from '@/lib/commandRouter'
 import { cn } from '@/lib/utils'
 import { stripFrontmatter } from '@/lib/markdown'
 import { codeFenceAfterLine, protectBareURLs } from '@/lib/markdownSource'
+import { detectInlineFileLink, parseFileDeepLink, useWorkspaceActions } from '@/workspace/workspaceActions'
 import { MarkdownSelectionBoundary } from './MarkdownSelectionBoundary'
 
 
@@ -65,12 +68,21 @@ interface MarkdownRendererProps {
  */
 function useDebouncedValue<T>(value: T, delay: number, enabled: boolean): T {
   const [debounced, setDebounced] = useState(value);
+  const prevEnabledRef = useRef(enabled);
   useEffect(() => {
-    if (!enabled) return; // bypass: use raw value
+    if (!enabled) {
+      setDebounced(value);
+      return;
+    }
     const timer = setTimeout(() => setDebounced(value), delay);
     return () => clearTimeout(timer);
   }, [value, delay, enabled]);
-  return enabled ? debounced : value;
+  // If transitioning from disabled (streaming) → enabled (finished), never flash
+  // a stale pre-stream debounced value for `delay` ms.
+  const justEnabled = enabled && !prevEnabledRef.current;
+  prevEnabledRef.current = enabled;
+  if (!enabled || justEnabled) return value;
+  return debounced;
 }
 
 /**
@@ -78,7 +90,7 @@ function useDebouncedValue<T>(value: T, delay: number, enabled: boolean): T {
  * Clipboard API with a transient "copied" state. Self-contained so the memoized
  * parent never re-renders on click.
  */
-function CopyButton({ getText }: { getText: () => string }) {
+function CopyButton({ getText, lang }: { getText: () => string; lang?: string }) {
   const [copied, setCopied] = useState(false);
   const isTouch = useIsTouch();
   // "已复制"复位定时器必须由组件自己持有、卸载时清掉（与 UserMessage 同一模式）。
@@ -118,22 +130,35 @@ function CopyButton({ getText }: { getText: () => string }) {
     }
   }, [getText]);
 
+  const copyLabel = copied
+    ? (i18n.t("common.copied", { defaultValue: "Copied" }) as string)
+    : (i18n.t("agent.tool.copy", { defaultValue: "Copy" }) as string);
+
   return (
     <button
       type="button"
+      data-testid="code-copy-pill"
       aria-label="Copy code"
+      title={copied ? "Copied" : "Copy code"}
       onClick={onClick}
       className={cn(
-        "absolute right-2 top-2 flex size-7 items-center justify-center rounded-md transition-opacity hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-none",
-        isTouch ? "opacity-60" : "opacity-0 group-hover/code:opacity-100",
+        "absolute right-2.5 top-2 z-10 inline-flex h-6 cursor-pointer select-none items-center gap-1.5 rounded-full border px-2.5 text-[10.5px] font-medium backdrop-blur-md transition-all duration-150 active:scale-95 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+        copied
+          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 opacity-100 dark:text-emerald-400"
+          : cn(
+              "border-border-subtle/90 bg-bg-elevated/85 text-text-secondary shadow-[var(--shadow-sm)] hover:border-border-strong hover:bg-bg-elevated hover:text-text-primary",
+              lang || isTouch ? "opacity-85 group-hover/code:opacity-100" : "opacity-0 group-hover/code:opacity-100",
+            ),
       )}
-      style={{
-        backgroundColor:
-          "color-mix(in srgb, var(--md-code-bg) 80%, var(--md-code-border))",
-        color: "var(--md-code-lang-text)",
-      }}
     >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      {lang && (
+        <>
+          <span className="font-mono text-[10px] opacity-80">{lang}</span>
+          <span aria-hidden className="opacity-35">·</span>
+        </>
+      )}
+      {copied ? <Check className="size-3 shrink-0" strokeWidth={2.4} /> : <Copy className="size-3 shrink-0" />}
+      <span>{copyLabel}</span>
     </button>
   );
 }
@@ -180,6 +205,7 @@ const CodeBlock = memo(function CodeBlock({
   // so they are shown as plain source until streaming ends — only then does
   // MermaidDiagram mount and render the complete diagram exactly once.
   const streaming = useContext(StreamingContext);
+  const workspace = useWorkspaceActions();
 
   // Synchronous highlighting: compute the highlighted HTML during render
   // (via useMemo), not in a post-render useEffect. This shares the streaming
@@ -192,7 +218,7 @@ const CodeBlock = memo(function CodeBlock({
   // highlightSync() returns immediately (synchronous, no async gap).
   const hljsReady = useHljsReady();
   const html = useMemo(
-    () => (isInline ? null : highlightSync(text, lang)),
+    () => (!isInline && hljsReady ? highlightSync(text, lang) : null),
     // Re-compute when text/lang changes, or when hljs finishes loading
     // (transitions from plain-text → highlighted on the first code block).
     [text, lang, isInline, hljsReady],
@@ -201,7 +227,7 @@ const CodeBlock = memo(function CodeBlock({
   // Kick off hljs load on first block render (no-op if already loaded/loading).
   useEffect(() => {
     if (!isInline) ensureHljsLoaded();
-  }, []);
+  }, [isInline]);
 
   // Mermaid diagrams: render to SVG instead of syntax-highlighted source.
   // All hooks above must run unconditionally before any early return.
@@ -216,9 +242,40 @@ const CodeBlock = memo(function CodeBlock({
 
   // Inline code: short, no newline, no language fence.
   if (isInline) {
+    const fileLink = detectInlineFileLink(text);
+    if (fileLink) {
+      return (
+        <code
+          role="button"
+          tabIndex={0}
+          data-file-chip={fileLink.filePath}
+          title={fileLink.line ? `${fileLink.filePath}:${fileLink.line}` : fileLink.filePath}
+          onClick={(e) => {
+            if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+            if (workspace.openFile(text, { split: e.metaKey || e.ctrlKey })) {
+              e.stopPropagation();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              workspace.openFile(text, { split: e.metaKey || e.ctrlKey });
+            }
+          }}
+          className="cursor-pointer rounded-md border border-border-subtle px-1.5 py-0.5 font-mono text-[0.84em] underline decoration-dotted decoration-accent/40 underline-offset-2 transition-colors hover:border-accent/60 hover:text-accent"
+          style={{
+            backgroundColor: "var(--md-inline-code-bg)",
+            color: "var(--md-inline-code-text)",
+          }}
+          {...props}
+        >
+          {children}
+        </code>
+      );
+    }
     return (
       <code
-        className="rounded px-1.5 py-0.5 font-mono text-[0.85em]"
+        className="rounded-md border border-border-subtle px-1.5 py-0.5 font-mono text-[0.84em]"
         style={{
           backgroundColor: "var(--md-inline-code-bg)",
           color: "var(--md-inline-code-text)",
@@ -231,25 +288,11 @@ const CodeBlock = memo(function CodeBlock({
   }
 
   return (
-    <div
-      className="group/code relative my-2 overflow-hidden rounded-md"
-      style={{
-        border: "1px solid var(--md-code-border)",
-        backgroundColor: "var(--md-code-bg)",
-      }}
-    >
-      {lang && (
-        <span
-          className="absolute left-3 top-2 z-10 select-none font-mono text-[11px] uppercase"
-          style={{ color: "var(--md-code-lang-text)" }}
-        >
-          {lang}
-        </span>
-      )}
-      <CopyButton getText={() => text} />
+    <div className="md-code-block group/code relative my-2.5 overflow-hidden rounded-xl">
+      <CopyButton getText={() => text} lang={lang} />
       <pre
         className={cn(
-          "p-3 pt-7 text-[13px] leading-relaxed",
+          "px-3.5 pb-3.5 pt-9 text-[13px] leading-[1.65]",
           wordWrap
             ? "whitespace-pre-wrap break-words"
             : "overflow-x-auto whitespace-pre",
@@ -338,9 +381,52 @@ function MarkdownImage({ node: _node, alt, ...props }: ComponentPropsWithoutRef<
   )
 }
 
-/** Protected links require an explicit bounded fetch; never navigate to an unauthenticated API URL. */
+/** Protected links require an explicit bounded fetch; local workspace links & xbot:// URIs route into panels. */
 function MarkdownResourceLink({ node: _node, children, ...props }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  const resource = usePreviewResourceLink(props.href || '')
+  const rawHref = props.href || ''
+  const workspace = useWorkspaceActions()
+  const isCmdLink = rawHref !== '' && commands.parseUri(rawHref) !== null
+  const localFileTarget =
+    !isCmdLink &&
+    rawHref !== '' &&
+    !/^(?:https?:|mailto:|tel:|#|\/api\/|\/s\/)/i.test(rawHref) &&
+    (rawHref.startsWith('file://') ? parseFileDeepLink(rawHref) : detectInlineFileLink(rawHref))
+  const resource = usePreviewResourceLink(rawHref)
+  if (isCmdLink) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        className="underline decoration-accent/60 underline-offset-2 transition-colors hover:text-accent"
+        style={{ color: 'var(--md-link)' }}
+        onClick={(event) => {
+          event.preventDefault()
+          void commands.navigate(rawHref)
+          props.onClick?.(event)
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
+  if (!resource.protectedResource && localFileTarget) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        data-testid="md-file-link"
+        className="cursor-pointer underline decoration-dotted decoration-accent/60 underline-offset-2 transition-colors hover:text-accent"
+        style={{ color: 'var(--md-link)' }}
+        onClick={(event) => {
+          event.preventDefault()
+          workspace.openFile(rawHref, { split: event.metaKey || event.ctrlKey })
+          props.onClick?.(event)
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
   return <>
     <a target="_blank" rel="noopener noreferrer" className="underline" style={{ color: 'var(--md-link)' }}
       {...props} href={resource.src || (resource.protectedResource ? '#' : undefined)} download={resource.protectedResource && resource.src ? (props.download || true) : props.download}
@@ -513,22 +599,327 @@ function updateTextNode(text: Text, value: string): void {
   text.replaceData(prefixLength, previous.length - prefixLength, value.slice(prefixLength));
 }
 
-function clipTextNodes(root: HTMLElement, visibleChars: number, sourceCache: ReadonlyMap<Text, string>): void {
+const MAX_FADE_SPANS_PER_NODE = 12;
+
+function isInsideFadeSpan(node: Node): boolean {
+  const parent = node.parentElement;
+  return Boolean(parent && parent.getAttribute("data-tw-fade") === "1");
+}
+
+const NON_FADE_DIRECT_PARENTS = new Set([
+  "UL",
+  "OL",
+  "TABLE",
+  "THEAD",
+  "TBODY",
+  "TFOOT",
+  "TR",
+  "BLOCKQUOTE",
+]);
+
+function canFadeTextNode(text: Text): boolean {
+  const parent = text.parentElement;
+  if (!parent) return false;
+  if (parent.classList.contains("markdown-body")) return false;
+  if (NON_FADE_DIRECT_PARENTS.has(parent.tagName)) return false;
+  if (parent.closest("code, pre, svg, .katex, script, style, textarea")) return false;
+  return true;
+}
+
+function getCombinedText(text: Text, spans: HTMLSpanElement[] | undefined): string {
+  if (!spans || spans.length === 0) return text.data;
+  let out = text.data;
+  for (const span of spans) {
+    out += span.textContent ?? "";
+  }
+  return out;
+}
+
+function foldFadeSpansIntoText(text: Text, spansToFold: HTMLSpanElement[]): void {
+  if (spansToFold.length === 0) return;
+  const baseLen = text.data.length;
+  const sel = typeof document !== "undefined" ? document.getSelection() : null;
+  let savedAnchor: [Node, number] | null = null;
+  let savedFocus: [Node, number] | null = null;
+
+  if (sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.anchorNode && sel.focusNode) {
+    const mapEndpoint = (node: Node, offset: number): [Node, number] | null => {
+      let cursor = baseLen;
+      for (const span of spansToFold) {
+        const chunk = span.textContent ?? "";
+        if (node === span) {
+          return [text, cursor + (offset > 0 ? chunk.length : 0)];
+        }
+        if (span.contains(node)) {
+          return [text, cursor + Math.min(offset, chunk.length)];
+        }
+        cursor += chunk.length;
+      }
+      return null;
+    };
+    const mappedAnchor = mapEndpoint(sel.anchorNode, sel.anchorOffset);
+    const mappedFocus = mapEndpoint(sel.focusNode, sel.focusOffset);
+    if (mappedAnchor || mappedFocus) {
+      savedAnchor = mappedAnchor ?? [sel.anchorNode, sel.anchorOffset];
+      savedFocus = mappedFocus ?? [sel.focusNode, sel.focusOffset];
+    }
+  }
+
+  let merged = "";
+  for (const span of spansToFold) {
+    merged += span.textContent ?? "";
+    span.remove();
+  }
+  if (merged) {
+    text.appendData(merged);
+  }
+  if (sel && savedAnchor && savedFocus) {
+    try {
+      sel.setBaseAndExtent(savedAnchor[0], savedAnchor[1], savedFocus[0], savedFocus[1]);
+    } catch {
+      // Ignore if an external endpoint was concurrently detached
+    }
+  }
+}
+
+function flushFadeSpans(text: Text, fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
+  const spans = fadeSpansByText.get(text);
+  if (!spans || spans.length === 0) return;
+  fadeSpansByText.delete(text);
+  foldFadeSpansIntoText(text, spans);
+}
+
+function flushAllFadeSpans(fadeSpansByText: Map<Text, HTMLSpanElement[]>): void {
+  for (const text of Array.from(fadeSpansByText.keys())) {
+    flushFadeSpans(text, fadeSpansByText);
+  }
+}
+
+function appendFadeChunk(
+  text: Text,
+  delta: string,
+  fadeSpansByText: Map<Text, HTMLSpanElement[]>,
+  initialDelayMs = 0,
+): void {
+  if (!delta) return;
+  if (delta.trim().length === 0) {
+    text.appendData(delta);
+    return;
+  }
+  const parent = text.parentNode;
+  if (!parent) {
+    text.appendData(delta);
+    return;
+  }
+  let spans = fadeSpansByText.get(text);
+  if (!spans) {
+    spans = [];
+    fadeSpansByText.set(text, spans);
+  }
+  // Fold oldest spans into the committed text node when cap is exceeded
+  if (spans.length >= MAX_FADE_SPANS_PER_NODE) {
+    const overflow = spans.splice(0, spans.length - MAX_FADE_SPANS_PER_NODE + 1);
+    foldFadeSpansIntoText(text, overflow);
+  }
+  const span = document.createElement("span");
+  span.className = "v4-tw-reveal";
+  span.dataset.twFade = "1";
+  if (initialDelayMs !== 0) {
+    span.style.animationDelay = `${initialDelayMs}ms`;
+  }
+  span.textContent = delta;
+  const anchor = spans.length > 0 ? spans[spans.length - 1] : text;
+  parent.insertBefore(span, anchor.nextSibling);
+  spans.push(span);
+  span.addEventListener(
+    "animationend",
+    () => {
+      const list = fadeSpansByText.get(text);
+      if (!list) return;
+      // Only fold contiguous finished spans from the head to preserve exact order
+      const idx = list.indexOf(span);
+      if (idx === -1) return;
+      span.dataset.twDone = "1";
+      const doneSpans: HTMLSpanElement[] = [];
+      while (list.length > 0 && list[0].dataset.twDone === "1") {
+        doneSpans.push(list.shift()!);
+      }
+      foldFadeSpansIntoText(text, doneSpans);
+      if (list.length === 0) {
+        fadeSpansByText.delete(text);
+      }
+    },
+    { once: true },
+  );
+}
+
+const UNREACHED_BLOCK_SELECTOR =
+  "p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, tr, hr, .md-code-block, .katex-display";
+
+function clearHiddenBlocks(hiddenEls: Set<HTMLElement>, root?: HTMLElement | null): void {
+  if (hiddenEls.size > 0) {
+    for (const el of hiddenEls) {
+      el.removeAttribute("data-tw-hidden");
+    }
+    hiddenEls.clear();
+  }
+  if (root) {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-tw-first], [data-tw-last]")) {
+      el.removeAttribute("data-tw-first");
+      el.removeAttribute("data-tw-last");
+    }
+  }
+}
+
+/**
+ * Hide block shells that have not yet been reached by `visibleChars` during
+ * streaming. Without this, empty `<pre>` code blocks (with copy buttons),
+ * empty `<li>` bullets, empty `<p>`/`<blockquote>`/`<tr>` margins, and `<hr>`
+ * pop in ahead of the typewriter frontier on every re-parse and make the
+ * message height jump up and down.
+ */
+function syncUnreachedBlocks(
+  root: HTMLElement,
+  hiddenEls: Set<HTMLElement>,
+  hasUnreachedTail: boolean,
+): void {
+  clearHiddenBlocks(hiddenEls, root);
+  if (!hasUnreachedTail) return;
+
+  const hide = (el: HTMLElement) => {
+    el.setAttribute("data-tw-hidden", "1");
+    hiddenEls.add(el);
+  };
+
+  const candidates = root.querySelectorAll<HTMLElement>(UNREACHED_BLOCK_SELECTOR);
+  for (const el of candidates) {
+    if (el.classList.contains("md-code-block")) {
+      const codeEl = el.querySelector("code");
+      if (!codeEl || (codeEl.textContent ?? "").length === 0) {
+        hide(el);
+      }
+      continue;
+    }
+    if (el.tagName === "HR") {
+      // Hide trailing <hr> while there is still unreached content after or at it
+      let next = el.nextElementSibling as HTMLElement | null;
+      let anyVisibleAfter = false;
+      while (next) {
+        if ((next.textContent ?? "").trim().length > 0) {
+          anyVisibleAfter = true;
+          break;
+        }
+        next = next.nextElementSibling as HTMLElement | null;
+      }
+      if (!anyVisibleAfter) hide(el);
+      continue;
+    }
+    if (el.classList.contains("katex-display")) {
+      if ((el.textContent ?? "").trim().length === 0) hide(el);
+      continue;
+    }
+    if (el.querySelector("img, video, audio, canvas")) continue;
+    if ((el.textContent ?? "").length === 0) {
+      hide(el);
+    }
+  }
+
+  // Hide parent containers (ul, ol, table) whose item/row children are all hidden
+  const containers = root.querySelectorAll<HTMLElement>("ul, ol, table");
+  for (const container of containers) {
+    const children =
+      container.tagName === "TABLE"
+        ? container.querySelectorAll<HTMLElement>("tr")
+        : container.querySelectorAll<HTMLElement>(":scope > li");
+    if (children.length > 0 && Array.from(children).every((c) => c.getAttribute("data-tw-hidden") === "1")) {
+      hide(container);
+    }
+  }
+
+  // Mark the true first & last VISIBLE direct children so margin-top/bottom
+  // never bounce when hidden future siblings appear or disappear on re-parse.
+  let firstVisible: HTMLElement | null = null;
+  let lastVisible: HTMLElement | null = null;
+  for (let i = 0; i < root.children.length; i++) {
+    const child = root.children[i] as HTMLElement;
+    if (child.getAttribute("data-tw-hidden") === "1") continue;
+    if (!firstVisible) firstVisible = child;
+    lastVisible = child;
+  }
+  if (firstVisible) firstVisible.setAttribute("data-tw-first", "1");
+  if (lastVisible) lastVisible.setAttribute("data-tw-last", "1");
+}
+
+function clipTextNodes(
+  root: HTMLElement,
+  visibleChars: number,
+  sourceCache: ReadonlyMap<Text, string>,
+  fadeSpansByText: Map<Text, HTMLSpanElement[]>,
+  prevVisibleOnRemount?: number,
+): boolean {
   let remaining = Math.max(0, visibleChars);
+  let hasUnreached = false;
+  let committedRemaining =
+    prevVisibleOnRemount !== undefined ? Math.max(0, prevVisibleOnRemount) : undefined;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
+    if (isInsideFadeSpan(node)) continue;
     const text = node as Text;
+    const source = sourceCache.get(text);
+    if (source === undefined) continue;
     if (remaining === 0) {
+      if (source.length > 0) hasUnreached = true;
+      flushFadeSpans(text, fadeSpansByText);
       updateTextNode(text, "");
+      if (committedRemaining !== undefined) committedRemaining = 0;
       continue;
     }
-    const source = sourceCache.get(text)!;
     const runes = Array.from(source);
-    const visible = remaining >= runes.length ? source : runes.slice(0, remaining).join("");
-    updateTextNode(text, visible);
+    const visCount = Math.min(remaining, runes.length);
+    if (visCount < runes.length) hasUnreached = true;
+    const visible = visCount >= runes.length ? source : runes.slice(0, visCount).join("");
+    if (committedRemaining !== undefined) {
+      const commCount = Math.min(committedRemaining, visCount);
+      flushFadeSpans(text, fadeSpansByText);
+      if (canFadeTextNode(text) && visCount > commCount) {
+        // Carry over a soft ~6-char mid-fade tail across remounts so the fade
+        // frontier continues smoothly instead of snapping to 100% solid.
+        const carryStart = Math.max(0, commCount - 6);
+        const committed = carryStart > 0 ? runes.slice(0, carryStart).join("") : "";
+        const carryTail = commCount > carryStart ? runes.slice(carryStart, commCount).join("") : "";
+        const fresh = runes.slice(commCount, visCount).join("");
+        updateTextNode(text, committed);
+        if (carryTail) appendFadeChunk(text, carryTail, fadeSpansByText, -180);
+        if (fresh) appendFadeChunk(text, fresh, fadeSpansByText);
+      } else {
+        updateTextNode(text, visible);
+      }
+      committedRemaining = Math.max(0, committedRemaining - runes.length);
+    } else {
+      const currentSpans = fadeSpansByText.get(text);
+      const current = getCombinedText(text, currentSpans);
+      if (visible !== current) {
+        if (
+          canFadeTextNode(text) &&
+          visible.length > current.length &&
+          visible.startsWith(current)
+        ) {
+          appendFadeChunk(text, visible.slice(current.length), fadeSpansByText);
+        } else {
+          flushFadeSpans(text, fadeSpansByText);
+          updateTextNode(text, visible);
+        }
+      }
+    }
     remaining = Math.max(0, remaining - runes.length);
   }
+  return hasUnreached;
+}
+
+function safeMarkdownUrlTransform(url: string): string {
+  if (/^(?:file|xbot):/i.test(url)) return url
+  return defaultUrlTransform(url)
 }
 
 const ParsedMarkdown = memo(function ParsedMarkdown({
@@ -555,6 +946,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
         components={COMPONENTS}
+        urlTransform={safeMarkdownUrlTransform}
       >
         {src}
       </Markdown>
@@ -626,19 +1018,24 @@ export const MarkdownRenderer = memo(
     // source on typewriter ticks without restoring/replacing selected text.
     const sourceRef = useRef(new Map<Text, string>());
     const sourceContentRef = useRef<string | null>(null);
+    const fadeSpansRef = useRef(new Map<Text, HTMLSpanElement[]>());
+    const hiddenElsRef = useRef(new Set<HTMLElement>());
+    const prevVisibleCharsRef = useRef<number>(0);
 
     useLayoutEffect(() => {
       const root = rootRef.current;
       if (!root) return;
       if (visibleChars === undefined) {
-        // Streaming stopped (cancel/freeze/done): restore any clipped text
-        // nodes from sourceRef. clipTextNodes mutates text.data behind React's
-        // back — React's reconciler won't restore it because the virtual DOM
-        // text value is unchanged, leaving the content stuck at the last
-        // typewriter position (e.g. "I am thinking about thi" after cancel).
+        // Streaming stopped (cancel/freeze/done): reveal any hidden blocks,
+        // fold transient ink-fade spans back into owning Text nodes, and
+        // restore clipped text nodes from sourceRef.
+        prevVisibleCharsRef.current = 0;
+        clearHiddenBlocks(hiddenElsRef.current, root);
+        flushAllFadeSpans(fadeSpansRef.current);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let node: Node | null;
         while ((node = walker.nextNode())) {
+          if (isInsideFadeSpan(node)) continue;
           const text = node as Text;
           const saved = sourceRef.current.get(text);
           if (saved !== undefined) {
@@ -649,12 +1046,15 @@ export const MarkdownRenderer = memo(
       }
 
       const contentChanged = sourceContentRef.current !== debouncedContent;
+      const hadPriorContent = sourceContentRef.current !== null;
 
       if (contentChanged) {
         // New content → React rendered fresh DOM. Capture full text from DOM
         // (React just set it, so text.data is the full value). No restore needed.
         sourceContentRef.current = debouncedContent;
         sourceRef.current = new Map();
+        fadeSpansRef.current = new Map();
+        hiddenElsRef.current = new Set();
       }
 
       // Capture fresh nodes once. Existing nodes retain their visible prefix;
@@ -665,6 +1065,7 @@ export const MarkdownRenderer = memo(
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node: Node | null;
       while ((node = walker.nextNode())) {
+        if (isInsideFadeSpan(node)) continue;
         const text = node as Text;
         if (!sourceCache.has(text)) {
           // Capture: full text from fresh DOM (React just set it).
@@ -672,7 +1073,18 @@ export const MarkdownRenderer = memo(
         }
       }
 
-      clipTextNodes(root, visibleChars, sourceCache);
+      const prevVis = prevVisibleCharsRef.current;
+      const remountFadeFrom =
+        contentChanged && hadPriorContent && visibleChars > prevVis ? prevVis : undefined;
+      const hasUnreached = clipTextNodes(
+        root,
+        visibleChars,
+        sourceCache,
+        fadeSpansRef.current,
+        remountFadeFrom,
+      );
+      syncUnreachedBlocks(root, hiddenElsRef.current, hasUnreached);
+      prevVisibleCharsRef.current = visibleChars;
     }, [visibleChars, debouncedContent]);
 
     return (

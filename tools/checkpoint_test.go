@@ -13,7 +13,7 @@ func TestCheckpointStore_WriteAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCheckpointStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Write two snapshots
 	snap1 := FileSnapshot{
@@ -59,7 +59,7 @@ func TestCheckpointStore_Rewind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCheckpointStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Create test files
 	testDir := t.TempDir()
@@ -75,24 +75,36 @@ func TestCheckpointStore_Rewind(t *testing.T) {
 	}
 
 	// Turn 1: modify foo.go
-	store.Write(FileSnapshot{
+	if err := store.Write(FileSnapshot{
 		TurnIdx: 1, ToolName: "FileReplace", FilePath: fooPath,
 		Existed: true, ContentB64: encodeB64("original foo"),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// Turn 2: modify bar.go, create new.go
-	store.Write(FileSnapshot{
+	if err := store.Write(FileSnapshot{
 		TurnIdx: 2, ToolName: "FileReplace", FilePath: barPath,
 		Existed: true, ContentB64: encodeB64("original bar"),
-	})
-	store.Write(FileSnapshot{
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(FileSnapshot{
 		TurnIdx: 2, ToolName: "FileCreate", FilePath: newPath,
 		Existed: false,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Simulate agent edits: modify files
-	os.WriteFile(fooPath, []byte("modified foo turn 1"), 0644)
-	os.WriteFile(barPath, []byte("modified bar turn 2"), 0644)
-	os.WriteFile(newPath, []byte("new file content"), 0644)
+	if err := os.WriteFile(fooPath, []byte("modified foo turn 1"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(barPath, []byte("modified bar turn 2"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("new file content"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Rewind to before turn 2
 	result, _ := store.Rewind(2)
@@ -137,19 +149,25 @@ func TestCheckpointStore_RewindAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCheckpointStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	testDir := t.TempDir()
 	fooPath := filepath.Join(testDir, "foo.go")
-	os.WriteFile(fooPath, []byte("original"), 0644)
+	if err := os.WriteFile(fooPath, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Turn 1: modify foo.go
-	store.Write(FileSnapshot{
+	if err := store.Write(FileSnapshot{
 		TurnIdx: 1, ToolName: "FileReplace", FilePath: fooPath,
 		Existed: true, ContentB64: encodeB64("original"),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	os.WriteFile(fooPath, []byte("modified"), 0644)
+	if err := os.WriteFile(fooPath, []byte("modified"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Rewind everything
 	result, _ := store.Rewind(1)
@@ -170,8 +188,12 @@ func TestCheckpointStore_Cleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store.Write(FileSnapshot{TurnIdx: 1, FilePath: "/a.go"})
-	store.Close()
+	if err := store.Write(FileSnapshot{TurnIdx: 1, FilePath: "/a.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	store2, err := NewCheckpointStore(dir)
 	if err != nil {
@@ -181,7 +203,9 @@ func TestCheckpointStore_Cleanup(t *testing.T) {
 	if len(snaps) != 1 {
 		t.Errorf("expected 1 snapshot after reopen, got %d", len(snaps))
 	}
-	store2.Cleanup()
+	if err := store2.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("cleanup should remove directory")
@@ -205,36 +229,56 @@ func TestCheckpointStore_RewindMultiCycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	testDir := t.TempDir()
 	fooPath := filepath.Join(testDir, "foo.go")
 	barPath := filepath.Join(testDir, "bar.go")
 	bazPath := filepath.Join(testDir, "baz.go")
 
-	os.WriteFile(fooPath, []byte("original foo"), 0644)
-	os.WriteFile(barPath, []byte("original bar"), 0644)
-	os.WriteFile(bazPath, []byte("original baz"), 0644)
+	for p, data := range map[string]string{
+		fooPath: "original foo",
+		barPath: "original bar",
+		bazPath: "original baz",
+	} {
+		if err := os.WriteFile(p, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Turn 1: modify foo.go
-	store.Write(FileSnapshot{TurnIdx: 1, ToolName: "FileReplace", FilePath: fooPath,
-		Existed: true, ContentB64: encodeB64("original foo")})
-	os.WriteFile(fooPath, []byte("modified foo"), 0644)
+	if err := store.Write(FileSnapshot{TurnIdx: 1, ToolName: "FileReplace", FilePath: fooPath,
+		Existed: true, ContentB64: encodeB64("original foo")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fooPath, []byte("modified foo"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Turn 2: modify bar.go
-	store.Write(FileSnapshot{TurnIdx: 2, ToolName: "FileReplace", FilePath: barPath,
-		Existed: true, ContentB64: encodeB64("original bar")})
-	os.WriteFile(barPath, []byte("modified bar"), 0644)
+	if err := store.Write(FileSnapshot{TurnIdx: 2, ToolName: "FileReplace", FilePath: barPath,
+		Existed: true, ContentB64: encodeB64("original bar")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(barPath, []byte("modified bar"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Turn 3: modify baz.go
-	store.Write(FileSnapshot{TurnIdx: 3, ToolName: "FileReplace", FilePath: bazPath,
-		Existed: true, ContentB64: encodeB64("original baz")})
-	os.WriteFile(bazPath, []byte("modified baz"), 0644)
+	if err := store.Write(FileSnapshot{TurnIdx: 3, ToolName: "FileReplace", FilePath: bazPath,
+		Existed: true, ContentB64: encodeB64("original baz")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bazPath, []byte("modified baz"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// --- Cycle 1: Rewind to turn 2 (simulate user selecting 2nd message) ---
 	// agentTurnID=3, rewindItems=[U1,U2,U3], selecting U2 (index 1)
 	// Correct absTurnIdx = 3 - (3-1-1) = 2
-	store.Rewind(2)
+	if _, err := store.Rewind(2); err != nil {
+		t.Fatal(err)
+	}
 
 	// Verify: baz.go restored (turn 3 snapshot), bar.go restored (turn 2 snapshot)
 	content, _ := os.ReadFile(bazPath)
@@ -263,13 +307,19 @@ func TestCheckpointStore_RewindMultiCycle(t *testing.T) {
 	}
 
 	// --- Cycle 2: User re-sends (turn 4), modifies bar.go, then cancels ---
-	store.Write(FileSnapshot{TurnIdx: 4, ToolName: "FileReplace", FilePath: barPath,
-		Existed: true, ContentB64: encodeB64("original bar")})
-	os.WriteFile(barPath, []byte("modified bar v2"), 0644)
+	if err := store.Write(FileSnapshot{TurnIdx: 4, ToolName: "FileReplace", FilePath: barPath,
+		Existed: true, ContentB64: encodeB64("original bar")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(barPath, []byte("modified bar v2"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Now agentTurnID=4, rewindItems=[U1,U2_new]
 	// Simulate rewind to U2_new: absTurnIdx = 4 - (2-1-1) = 4
-	store.Rewind(4)
+	if _, err := store.Rewind(4); err != nil {
+		t.Fatal(err)
+	}
 
 	// bar.go should be restored to "original bar"
 	content, _ = os.ReadFile(barPath)
@@ -292,13 +342,19 @@ func TestCheckpointStore_RewindMultiCycle(t *testing.T) {
 	}
 
 	// --- Cycle 3: Another re-send (turn 5), modifies foo.go, then cancels ---
-	store.Write(FileSnapshot{TurnIdx: 5, ToolName: "FileReplace", FilePath: fooPath,
-		Existed: true, ContentB64: encodeB64("original foo")})
-	os.WriteFile(fooPath, []byte("modified foo v2"), 0644)
+	if err := store.Write(FileSnapshot{TurnIdx: 5, ToolName: "FileReplace", FilePath: fooPath,
+		Existed: true, ContentB64: encodeB64("original foo")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fooPath, []byte("modified foo v2"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// agentTurnID=5, rewindItems=[U1,U2_new2]
 	// Simulate rewind to U1: absTurnIdx = 5 - (2-1-0) = 4
-	store.Rewind(4)
+	if _, err := store.Rewind(4); err != nil {
+		t.Fatal(err)
+	}
 
 	// foo.go was modified in cycle 3 at turn 5, Rewind(4) removes TurnIdx >= 4
 	// Turn 5 snapshot is removed → foo.go restored (it was turn 1 that modified it,
@@ -327,21 +383,25 @@ func TestCheckpointStore_RewindPreservesEarlierSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	// Write snapshots across 5 turns
 	for i := 1; i <= 5; i++ {
-		store.Write(FileSnapshot{
+		if err := store.Write(FileSnapshot{
 			TurnIdx:    i,
 			ToolName:   "FileReplace",
 			FilePath:   filepath.Join(t.TempDir(), "f.go"),
 			Existed:    true,
 			ContentB64: encodeB64("content"),
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Rewind to turn 3
-	store.Rewind(3)
+	if _, err := store.Rewind(3); err != nil {
+		t.Fatal(err)
+	}
 
 	snaps, _ := store.ReadAll()
 	for _, s := range snaps {

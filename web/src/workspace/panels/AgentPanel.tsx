@@ -13,7 +13,6 @@
  *   - SubAgent tabs are fixed to their parent chat + role/instance params.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useChatMessages, type Attachments } from '@/hooks/useChatMessages'
@@ -32,6 +31,7 @@ import { sendStartsTurn } from '@/lib/sendTurn'
 import type { QueueItemPayload } from '@/types/shared'
 
 import { ContextRing } from '@/components/agent/ContextRing'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { ToolSessionContext } from '@/components/agent/ToolSessionContext'
 import { RegionActionsContext, type IterationsLoadedEvent, type RegionActions } from '@/components/agent/RegionActionsContext'
 import { MessageInput } from '@/components/agent/MessageInput'
@@ -40,8 +40,10 @@ import { RetryLastTurnContext } from '@/components/agent/retryContext'
 import { MessageAnnotationsProvider } from '@/components/agent/MessageAnnotations'
 import { AuthContext } from '@/providers/AuthProvider'
 import { MessageList } from '@/components/agent/MessageList'
+import { WelcomePromptDeck } from '@/components/agent/WelcomePromptDeck'
 import { latestCompactBoundaryIndex } from '@/components/agent/MessageList'
 import { ModelSelector } from '@/components/agent/ModelSelector'
+import { consumePendingFocusTurn, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { useDockviewContext } from '@/workspace/types'
@@ -130,17 +132,19 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       onRemove.dispose()
     }
   }, [containerApi, isPlaceholderMainAgent])
-  const sessionOwnedByPeerPanel = useMemo(() => {
-    if (!isPlaceholderMainAgent || !activeSession?.chatID) return false
-    return (containerApi?.panels ?? []).some((p) => {
-      if (p.id === api?.id) return false
-      const pp = p.params as PanelParams | undefined
-      return (
-        !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID
-      )
-    })
-    // panelSetVersion: 面板增删后重新判定（session tab 关闭 ⇒ 占位回到引导态）。
-  }, [containerApi, api, isPlaceholderMainAgent, activeSession?.chatID, panelSetVersion])
+  // panelSetVersion 递增触发重渲染，以便在 dockview 增删面板后重新读取 containerApi.panels。
+  const sessionOwnedByPeerPanel = Boolean(
+    isPlaceholderMainAgent &&
+      activeSession?.chatID &&
+      (containerApi?.panels ?? []).some((p) => {
+        if (p.id === api?.id) return false
+        const pp = p.params as PanelParams | undefined
+        return (
+          !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID
+        )
+      }),
+  )
+  void panelSetVersion
   const chatID = params.agentChatID
     ? (params.agentChatID ?? null)
     : isSubAgent
@@ -442,23 +446,29 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   //   判据收在纯函数 `gateGapReload`（含判别力单测）：同形状跨 reset 只重载一次；
   //   形状变化（洞下界前移）才是新缺口；token 变小 = 被 reset 复位，不是新 gap。
   const gapReloadSeenRef = useRef<GapReloadSeen>({ key: '', sig: '', token: 0 })
+  const { gapReloadToken, gapReloadSig, reset: resetAgentChat } = agentChat
+  const { markHistoryStale } = chat
   useEffect(() => {
+    // Do not auto-reload back to the live tail while the user is browsing a
+    // jumped historical window (`chat.hasNewer === true`).
+    if (chat.hasNewer) return
     const key = `${messageChannel}:${chatID ?? ''}:${params.agentChatID ?? ''}`
-    const token = agentChat.gapReloadToken ?? 0
-    const sig = agentChat.gapReloadSig ?? ''
+    const token = gapReloadToken ?? 0
+    const sig = gapReloadSig ?? ''
     const decision = gateGapReload(gapReloadSeenRef.current, { key, token, sig })
     gapReloadSeenRef.current = decision.next
     if (!decision.reload) return
     console.warn('[SESSION_RELOAD] 出现无法追赶的 gap ⇒ 重新加载会话', { chatID, token, sig })
-    chat.markHistoryStale() // ⇒ historyReady=false：本地视图不可信，只渲染 loading 屏
-    agentChat.reset()       // 丢弃带洞的本地窗口（等价于页面刷新时的状态复位）
+    markHistoryStale() // ⇒ historyReady=false：本地视图不可信，只渲染 loading 屏
+    resetAgentChat()   // 丢弃带洞的本地窗口（等价于页面刷新时的状态复位）
     setResumeLoading(true)
     void reloadChat()
   }, [
-    agentChat.gapReloadToken,
-    agentChat.gapReloadSig,
-    agentChat.reset,
-    chat.markHistoryStale,
+    chat.hasNewer,
+    gapReloadToken,
+    gapReloadSig,
+    resetAgentChat,
+    markHistoryStale,
     reloadChat,
     messageChannel,
     chatID,
@@ -772,6 +782,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     promptTokens: null,
   })
 
+  const { refresh: refreshSessionContext } = sessionContext
   useEffect(() => {
     if (isSubAgent) return
     const key = chatID ? `${messageChannel}:${chatID}` : ''
@@ -784,8 +795,38 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     }
     if (exactPromptTokens === null || exactPromptTokens === progressTokenRef.current.promptTokens) return
     progressTokenRef.current.promptTokens = exactPromptTokens
-    void sessionContext.refresh()
-  }, [chatID, isSubAgent, messageChannel, progressPromptTokens, sessionContext.refresh])
+    void refreshSessionContext()
+  }, [chatID, isSubAgent, messageChannel, progressPromptTokens, refreshSessionContext])
+
+  // Refresh authoritative breakdown whenever a turn finishes (busy: true → false)
+  // or committed message count changes (rewind / compaction / new reply).
+  const prevContextTriggerRef = useRef<{ key: string; busy: boolean; msgCount: number }>({
+    key: '',
+    busy: false,
+    msgCount: 0,
+  })
+  useEffect(() => {
+    if (isSubAgent || !chatID) return
+    const key = `${messageChannel}:${chatID}`
+    const msgCount = chat.messages.length
+    const prev = prevContextTriggerRef.current
+    prevContextTriggerRef.current = { key, busy, msgCount }
+    if (prev.key !== key) return
+    if ((prev.busy && !busy) || prev.msgCount !== msgCount) {
+      void refreshSessionContext()
+    }
+  }, [busy, chat.messages.length, chatID, isSubAgent, messageChannel, refreshSessionContext])
+
+  const livePromptTokens =
+    busy && typeof progressPromptTokens === 'number' && progressPromptTokens > 0
+      ? progressPromptTokens
+      : sessionContext.promptTokens
+  const liveUsagePercent =
+    sessionContext.maxContext > 0 && livePromptTokens > 0
+      ? (livePromptTokens / sessionContext.maxContext) * 100
+      : sessionContext.usagePercent
+  const liveContextAvailable =
+    sessionContext.available || (livePromptTokens > 0 && sessionContext.maxContext > 0)
 
   // Keep sendMessageRef before rewindTo so rewindTo can call sendMessage
   // (which increments followResetToken for scroll-follow behavior)
@@ -1000,6 +1041,51 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     setEditingMessageId(null)
   }, [])
 
+  // 会话时光机跳轮次定位：严格校验 (channel, chatID) 身份，消费挂载前排队的 pending 请求与实时事件。
+  const [focusTurnRequest, setFocusTurnRequest] = useState<{ turnID: number; dbID?: number; token: number } | null>(null)
+  useEffect(() => {
+    if (!chatID || isSubAgent) {
+      setFocusTurnRequest(null)
+      return
+    }
+    const pending = consumePendingFocusTurn(messageChannel, chatID)
+    if (pending && pending.turnID > 0) {
+      setFocusTurnRequest({ turnID: pending.turnID, token: Date.now() })
+    }
+    return subscribeFocusSessionTurn((detail) => {
+      if (sameSession(detail, { channel: messageChannel, chatID })) {
+        consumePendingFocusTurn(messageChannel, chatID)
+        setFocusTurnRequest({ turnID: detail.turnID, token: Date.now() + Math.random() })
+      }
+    })
+  }, [chatID, messageChannel, isSubAgent])
+
+  const navSession = useMemo(
+    () => (!isSubAgent && chatID ? { channel: messageChannel, chatID } : null),
+    [isSubAgent, chatID, messageChannel],
+  )
+  const handleJumpToTurn = useCallback(
+    (target: { turnID: number; dbID?: number }) => {
+      // Load ONLY a localized 40-message window around the distant turn (1 request,
+      // zero intermediate pages from the tail) and focus right on it.
+      resetAgentChatRef.current()
+      void chatRef.current.jumpToHistory(target).then((ok) => {
+        if (ok) {
+          setFocusTurnRequest({ turnID: target.turnID, dbID: target.dbID, token: Date.now() })
+        }
+      })
+    },
+    [],
+  )
+  const handleReturnToLatest = useCallback(() => {
+    resetAgentChatRef.current()
+    void chatRef.current.reload()
+  }, [])
+  const toolSessionValue = useMemo(
+    () => ({ channel: progressChannel, chatID: progressChatID }),
+    [progressChannel, progressChatID],
+  )
+
   // ⛔ 幽灵面板（2026-09-18 用户截图「切换会话闪烁一瞬间错误布局」根因之一）：
   // 占位 tab（无 sessionId）在**已有别的 agent 面板承载 activeSession** 时 chatID=null
   // （不镜像，避免同一会话两个面板渲染两份）。但它此前**仍然渲染整块面板 UI**（欢迎
@@ -1011,10 +1097,20 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   // 只有它真的在镜像一个会话（引导态 / 独占）时才渲染，否则一律 null。
   if (isPlaceholderMainAgent && sessionOwnedByPeerPanel) return null
 
+  const isSpotlightStage =
+    !isSubAgent &&
+    isVisible &&
+    !(showLoadingScreen || switchSplash) &&
+    agentChat.messages.length === 0 &&
+    !busy &&
+    !chat.loading &&
+    !chat.error &&
+    (agentChat.queue?.length ?? 0) === 0
+
   return (
     <RegionActionsContext.Provider value={regionActions}>
     <ToolSessionContext.Provider
-      value={{ channel: progressChannel, chatID: progressChatID }}
+      value={toolSessionValue}
     >
     <div
       ref={agentPanelRootRef}
@@ -1075,13 +1171,21 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         busy={busy}
         loading={chat.loading}
         loadingMore={chat.loadingMore}
+        loadingNewer={chat.loadingNewer}
         hasMore={chat.hasMore}
+        hasNewer={chat.hasNewer}
         onLoadMore={chat.loadMore}
+        onLoadNewer={chat.loadNewer}
+        onReturnToLatest={handleReturnToLatest}
         error={chat.error}
         onRewind={isSubAgent ? undefined : rewindTo}
         editingMessageId={editingMessageId}
         onStartEdit={handleStartEdit}
         onEndEdit={handleEndEdit}
+        focusTurnRequest={focusTurnRequest}
+        session={navSession}
+        onJumpToTurn={isSubAgent ? undefined : handleJumpToTurn}
+        spotlightComposer={isSpotlightStage}
       />
       </RetryLastTurnContext.Provider>
       ) : null}
@@ -1129,10 +1233,17 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
             chatID ? (
               <>
                 <ContextRing
-                  available={sessionContext.available}
-                  promptTokens={sessionContext.promptTokens}
+                  available={liveContextAvailable}
+                  promptTokens={livePromptTokens}
                   maxContext={sessionContext.maxContext}
-                  usagePercent={sessionContext.usagePercent}
+                  usagePercent={liveUsagePercent}
+                  breakdown={sessionContext.breakdown}
+                  updatedAt={sessionContext.updatedAt}
+                  onRefresh={() => {
+                    void refreshSessionContext()
+                  }}
+                  channel={messageChannel}
+                  chatID={chatID}
                 />
                 <ModelSelector
                   channel={messageChannel}
@@ -1153,7 +1264,16 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           draft={draft}
           onDraftConsumed={consumeDraft}
           sessionKey={`${messageChannel}:${chatID ?? ''}`}
+          spotlight={isSpotlightStage}
         />
+      )}
+      {isSpotlightStage && (
+        <div
+          data-testid="spotlight-prompt-stage"
+          className="flex min-h-0 flex-[1.18] flex-col items-center overflow-y-auto px-4 pt-3 pb-8 sm:px-6"
+        >
+          <WelcomePromptDeck compact />
+        </div>
       )}
       {/* ⛔ loading = **覆盖整块面板的不透明覆盖层**（不是替换消息区）。
           用户的「切换会话一闪而过」实测为：面板在切换那一帧被 dockview 以**未兑现的尺寸**
@@ -1165,10 +1285,10 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       {(showLoadingScreen || switchSplash) && (
         <div
           data-testid="session-loading-screen"
-          className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-bg-primary text-text-muted"
+          className="xbot-dot-grid absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-bg-primary text-text-muted"
         >
-          <Loader2 className="size-5 animate-spin" />
-          <span className="text-xs">正在加载…</span>
+          <AntigravityGlyph size="md" animated />
+          <span className="font-mono text-[11px] tracking-wider text-text-muted">正在加载…</span>
         </div>
       )}
     </MessageAnnotationsProvider>

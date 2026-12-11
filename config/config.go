@@ -2,10 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,8 +20,33 @@ import (
 )
 
 func init() {
-	if err := godotenv.Load(".env"); err != nil {
-		slog.Debug("failed to load .env file, using environment variables only", "error", err)
+	loadEnvFiles()
+}
+
+// loadEnvFiles loads environment variables from trusted .env locations only:
+//  1. Explicit XBOT_ENV_FILE if set.
+//  2. $XBOT_HOME/.env (e.g. ~/.xbot/.env).
+//  3. CWD .env ONLY when XBOT_LOAD_CWD_ENV=1|true is explicitly opted in.
+//
+// Loading .env unconditionally from CWD would let an untrusted git repository
+// hijack SANDBOX_MODE, ADMIN_TOKEN, PROMPT_FILE, LLM_BASE_URL, etc. whenever
+// a user runs xbot inside that directory.
+func loadEnvFiles() {
+	if explicit := strings.TrimSpace(os.Getenv("XBOT_ENV_FILE")); explicit != "" {
+		if err := godotenv.Load(explicit); err != nil {
+			slog.Debug("failed to load explicit XBOT_ENV_FILE", "path", explicit, "error", err)
+		}
+	}
+	if home := XbotHome(); home != "" {
+		homeEnv := filepath.Join(home, ".env")
+		if err := godotenv.Load(homeEnv); err != nil && !os.IsNotExist(err) {
+			slog.Debug("failed to load xbot home .env", "path", homeEnv, "error", err)
+		}
+	}
+	if optIn := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LOAD_CWD_ENV"))); optIn == "1" || optIn == "true" {
+		if err := godotenv.Load(".env"); err != nil && !os.IsNotExist(err) {
+			slog.Debug("failed to load cwd .env", "error", err)
+		}
 	}
 }
 
@@ -89,6 +116,17 @@ type SandboxConfig struct {
 	WSPort      int      `json:"ws_port"`
 	AuthToken   string   `json:"auth_token"`
 	PublicURL   string   `json:"public_url"`
+}
+
+// VisionConfig 是**全局视觉开关**（多模态图片输入）。
+//
+// 优先级：DB 的 per-model vision 仍然有效；两者任一为真即启用。
+type VisionConfig struct {
+	Enabled bool `json:"enabled"`
+	// Detail 是 OpenAI image_url.detail 提示："low" | "high" | ""（自动）。
+	Detail string `json:"detail,omitempty"`
+	// MaxImages 是单次请求的图片预算（0 = 默认 8，最近的优先）。
+	MaxImages int `json:"max_images,omitempty"`
 }
 
 // EmbeddingConfig Embedding 配置
@@ -256,6 +294,7 @@ type Config struct {
 	Agent         AgentConfig         `json:"agent"`
 	OAuth         OAuthConfig         `json:"oauth"`
 	Sandbox       SandboxConfig       `json:"sandbox"`
+	Vision        VisionConfig        `json:"vision,omitempty"`
 	StartupNotify StartupNotifyConfig `json:"startup_notify"`
 	Admin         AdminConfig         `json:"admin"`
 	Web           WebConfig           `json:"web"`
@@ -702,7 +741,11 @@ func normalizeConfigTypes(data []byte) []byte {
 			fixed := make([]json.RawMessage, len(subs))
 			subChanged := false
 			for i, sub := range subs {
-				fixed[i], subChanged = normalizeObjectFields(sub, subscriptionTypeSchema)
+				var itemChanged bool
+				fixed[i], itemChanged = normalizeObjectFields(sub, subscriptionTypeSchema)
+				if itemChanged {
+					subChanged = true
+				}
 				// Also fix nested per_model_configs
 				var subObj map[string]json.RawMessage
 				if json.Unmarshal(fixed[i], &subObj) == nil {
@@ -820,6 +863,13 @@ func SaveToFile(path string, cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
+	// Preserve explicitly cleared slices (non-nil, len==0) that Go's
+	// encoding/json omits under ",omitempty", so clearing arrays such as
+	// DisabledTools / DisabledSkills / PreviewOrigins / Subscriptions overwrites
+	// stale disk entries instead of bouncing back via deepMergeJSON.
+	if patched, patchErr := injectExplicitEmptySlices(structData, cfg); patchErr == nil {
+		structData = patched
+	}
 
 	// 尝试读取磁盘上已有的文件，做 JSON 级合并以保留未知字段
 	finalData := structData
@@ -873,16 +923,16 @@ func SaveToFile(path string, cfg *Config) error {
 	}
 	tmp := f.Name()
 	if _, err := f.Write(finalData); err != nil {
-		f.Close()
-		os.Remove(tmp) // best-effort cleanup
+		_ = f.Close()
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("write temp config: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("close temp config: %w", err)
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
-		os.Remove(tmp)
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("chmod temp config: %w", err)
 	}
 	// Windows: concurrent renames onto the same target can transiently fail
@@ -918,10 +968,16 @@ func SaveToFile(path string, cfg *Config) error {
 		}
 	}
 	if renameErr != nil {
-		os.Remove(tmp) // best-effort cleanup
+		removeTempConfigFile(tmp)
 		return fmt.Errorf("rename config: %w", renameErr)
 	}
 	return nil
+}
+
+func removeTempConfigFile(tmp string) {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to remove temp config file", "path", tmp, "error", err)
+	}
 }
 
 // configBackupKeep 是每个配置文件保留的时间戳备份数量上限。备份机制（2026-09-16）
@@ -1022,6 +1078,108 @@ func deepMergeJSON(existing, structVal json.RawMessage) (json.RawMessage, error)
 	return structVal, nil
 }
 
+// injectExplicitEmptySlices walks cfg and ensures any slice field that was
+// explicitly initialized to a non-nil empty slice ([]T{}) is present as `[]`
+// in the marshaled JSON object, even if its struct tag has `omitempty`.
+// Nil slices (unset zero values, e.g. on `&Config{}`) are left omitted so
+// partial saves continue to preserve existing disk values.
+func injectExplicitEmptySlices(structData []byte, cfg *Config) ([]byte, error) {
+	if cfg == nil {
+		return structData, nil
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(structData, &root); err != nil {
+		return structData, err
+	}
+	if !injectEmptySlicesIntoMap(root, reflect.ValueOf(cfg).Elem()) {
+		return structData, nil
+	}
+	return json.MarshalIndent(root, "", "  ")
+}
+
+func injectEmptySlicesIntoMap(obj map[string]json.RawMessage, v reflect.Value) bool {
+	if v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return false
+	}
+	t := v.Type()
+	changed := false
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+		key := jsonFieldKey(sf)
+		if key == "" || key == "-" {
+			continue
+		}
+		fv := v.Field(i)
+		switch fv.Kind() {
+		case reflect.Slice:
+			if !fv.IsNil() && fv.Len() == 0 {
+				if _, exists := obj[key]; !exists {
+					obj[key] = json.RawMessage("[]")
+					changed = true
+				}
+			}
+		case reflect.Struct:
+			if rawChild, ok := obj[key]; ok {
+				var childMap map[string]json.RawMessage
+				if json.Unmarshal(rawChild, &childMap) == nil {
+					if injectEmptySlicesIntoMap(childMap, fv) {
+						if encoded, err := json.Marshal(childMap); err == nil {
+							obj[key] = encoded
+							changed = true
+						}
+					}
+				}
+			} else {
+				childMap := make(map[string]json.RawMessage)
+				if injectEmptySlicesIntoMap(childMap, fv) {
+					if encoded, err := json.Marshal(childMap); err == nil {
+						obj[key] = encoded
+						changed = true
+					}
+				}
+			}
+		case reflect.Ptr:
+			if !fv.IsNil() && fv.Elem().Kind() == reflect.Struct {
+				if rawChild, ok := obj[key]; ok {
+					var childMap map[string]json.RawMessage
+					if json.Unmarshal(rawChild, &childMap) == nil {
+						if injectEmptySlicesIntoMap(childMap, fv.Elem()) {
+							if encoded, err := json.Marshal(childMap); err == nil {
+								obj[key] = encoded
+								changed = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func jsonFieldKey(sf reflect.StructField) string {
+	tag := sf.Tag.Get("json")
+	if tag == "-" {
+		return "-"
+	}
+	if idx := strings.IndexByte(tag, ','); idx >= 0 {
+		tag = tag[:idx]
+	}
+	if tag == "" {
+		return sf.Name
+	}
+	return tag
+}
+
 func splitCommaTrim(s string) []string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -1120,6 +1278,11 @@ func applyEnvOverrides(cfg *Config) {
 	setIntEnv("SANDBOX_WS_PORT", &cfg.Sandbox.WSPort)
 	setStringEnv("SANDBOX_AUTH_TOKEN", &cfg.Sandbox.AuthToken)
 	setStringEnv("SANDBOX_PUBLIC_URL", &cfg.Sandbox.PublicURL)
+
+	// Vision（全局视觉开关；benchmark / 纯 CLI 没有 DB 订阅模型行时用它）
+	setBoolEnv("XBOT_VISION", &cfg.Vision.Enabled)
+	setStringEnv("XBOT_VISION_DETAIL", &cfg.Vision.Detail)
+	setIntEnv("XBOT_VISION_MAX_IMAGES", &cfg.Vision.MaxImages)
 
 	// Feishu
 	setBoolEnv("FEISHU_ENABLED", &cfg.Feishu.Enabled)
@@ -1305,6 +1468,9 @@ func loadEffectiveConfig(cfg *Config) *Config {
 	}
 	if cfg.Agent.LLMRetryAttempts == 0 {
 		cfg.Agent.LLMRetryAttempts = 5
+	}
+	if cfg.Vision.Enabled && cfg.Vision.MaxImages <= 0 {
+		cfg.Vision.MaxImages = 8
 	}
 	if cfg.Agent.LLMRetryDelay == 0 {
 		cfg.Agent.LLMRetryDelay = 1 * Second

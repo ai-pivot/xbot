@@ -53,7 +53,7 @@ func TestLLMSemAcquireForUser_ReadsMaxConcurrencyFromDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	settingsSvc := NewSettingsService(store)
@@ -100,7 +100,7 @@ func TestSubAgentSemAcquireForUser_ReadsMaxConcurrencyFromDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	settingsSvc := NewSettingsService(store)
@@ -163,7 +163,7 @@ func TestLLMSemAcquireForUser_IgnoresCallerChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	settingsSvc := NewSettingsService(storage.NewSQLiteConfigStore(db))
 	// Written by the Web/CLI panel — the canonical location.
@@ -207,7 +207,7 @@ func TestSetSetting_CanonicalizesMaxConcurrencyChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	store := storage.NewSQLiteConfigStore(db)
 	settingsSvc := NewSettingsService(store)
@@ -306,7 +306,7 @@ func TestHasCustomLLMChecksSubscriptionSvc(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)
@@ -417,7 +417,7 @@ func newSettingsTestFactory(t *testing.T) (*LLMFactory, *SettingsService, storag
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	store := storage.NewSQLiteConfigStore(db)
 	svc := NewSettingsService(store)
 	f := NewLLMFactory(&llm.MockLLM{}, "default-model")

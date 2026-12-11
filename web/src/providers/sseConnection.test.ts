@@ -3,10 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { postAPI } from '@/lib/api'
 import {
   clearWebCaches,
+  getLastSeq,
   getProgressGeneration,
+  getServerEpoch,
   lastSeqCache,
   progressSnapshotCache,
   sessionCacheKey,
+  setLastSeq,
+  setServerEpoch,
 } from '@/lib/webCache'
 import { SSEConnectionImpl, SSE_EVENT_TYPES, MultiSSEManager } from './sseConnection'
 import type { WSMessage } from '@/types/shared'
@@ -1081,6 +1085,28 @@ describe('SSEConnectionImpl', () => {
     connection.dispose()
   })
 
+  it('registers and dispatches bg_task_output, genui, done, final, and group.message events', () => {
+    const required = ['bg_task_output', 'genui', 'done', 'final', 'group.message'] as const
+    for (const ev of required) {
+      expect(SSE_EVENT_TYPES).toContain(ev)
+    }
+
+    const connection = new SSEConnectionImpl()
+    const received: WSMessage[] = []
+    connection.onMessage((message) => received.push(message))
+    connection.subscribe('chat-a')
+    const source = MockEventSource.instances[0]
+    source.open()
+
+    let seq = 1
+    for (const ev of required) {
+      source.emit(ev, { type: ev, seq: seq++ } as unknown as WSMessage)
+    }
+
+    expect(received.map((m) => m.type)).toEqual([...required])
+    connection.dispose()
+  })
+
   it('resync_required dispatches sessions-resync (sidebar state reconciliation)', () => {
     // Regression: resync_required means events were permanently lost (ring
     // eviction beyond the replay window). useChatMessages reloads THIS
@@ -1535,5 +1561,46 @@ describe('MultiSSEManager primary 引用计数（split view）', () => {
     mgr.removeSubscription(p)
     expect(MockEventSource.instances[0].closed).toBe(true)
     mgr.dispose()
+  })
+})
+
+describe('SSE server_epoch continuity & resync', () => {
+  it('omits epoch on cold startup and sends epoch on reconnect when both lastSeq and epoch are cached', () => {
+    const conn = new SSEConnectionImpl()
+    conn.subscribe('chat-epoch', 'web')
+    const first = MockEventSource.instances[0]
+    expect(first.url).toBe('/api/sse?chat_id=chat-epoch&channel=web')
+    conn.dispose()
+
+    const key = sessionCacheKey('web', 'chat-epoch')
+    setLastSeq(key, 7)
+    setServerEpoch(key, 'epoch-alpha')
+    const conn2 = new SSEConnectionImpl()
+    conn2.subscribe('chat-epoch', 'web')
+    const second = MockEventSource.instances[1]
+    const url = new URL(second.url, 'http://localhost')
+    expect(url.searchParams.get('last_event_id')).toBe('7')
+    expect(url.searchParams.get('epoch')).toBe('epoch-alpha')
+    conn2.dispose()
+  })
+
+  it('updates serverEpochCache and resets stale higher lastSeq to baseline_seq on epoch-change resync_required', () => {
+    const conn = new SSEConnectionImpl()
+    const key = sessionCacheKey('web', 'chat-epoch-2')
+    setLastSeq(key, 50)
+    setServerEpoch(key, 'epoch-old')
+
+    conn.subscribe('chat-epoch-2', 'web')
+    const source = MockEventSource.instances[0]
+    source.open()
+    source.emit('resync_required', {
+      type: 'resync_required',
+      epoch: 'epoch-new',
+      metadata: { baseline_seq: '3' },
+    })
+
+    expect(getServerEpoch(key)).toBe('epoch-new')
+    expect(getLastSeq(key)).toBe(3)
+    conn.dispose()
   })
 })

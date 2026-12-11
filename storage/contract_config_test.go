@@ -26,7 +26,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("Subscriptions_CRUD", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -107,7 +107,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 		// one failed to encode at all. `cached_models` is API-discovered state,
 		// not a user-editable field: Update must neither write it nor require it.
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -134,7 +134,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("UpsertModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -170,7 +170,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetModels", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -191,7 +191,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("EnsureModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -209,7 +209,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SetModelEnabled", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -233,7 +233,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetUserDefaultModel_SetUserDefaultModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 		sub := addTestSubscription(t, cs, sender)
@@ -258,7 +258,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("ListAllSubscriptions", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 
 		addTestSubscription(t, cs, configTestID(t))
@@ -275,7 +275,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("RenameSubscription", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -298,7 +298,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("UserSettings_GetSetDelete", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		channel := "web"
 		sender := configTestID(t)
@@ -328,7 +328,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("UserProfile_GetSave", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -349,7 +349,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("TokenUsage_RecordGet", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -370,7 +370,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetDailyUsage", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -388,7 +388,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetDailyUsageSummary", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -406,7 +406,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetAllUsage", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -424,7 +424,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("WebAuth_CreateGetListDeleteCount", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		username := configTestID(t)
 
@@ -488,7 +488,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("CronJobs_AddGetRemoveList", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 		chatID := configTestID(t)
@@ -570,7 +570,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("Triggers_AddGetRemoveList", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 		triggerID := configTestID(t)
@@ -659,7 +659,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SharedArtifacts_CreateGetRevokeList", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		creator := time.Now().UnixNano()
 		token := configTestID(t)
@@ -711,7 +711,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("ClearUserDefaultModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 		sub := addTestSubscription(t, cs, sender)
@@ -733,7 +733,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SetModelVisionConfig", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -773,7 +773,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("Subscriptions_ConfigStoreStyle_CRUD", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -875,7 +875,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("UpdateSubscription", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -942,7 +942,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SetDefaultSubscription_RemoveSubscription", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sender := configTestID(t)
 
@@ -1013,7 +1013,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("ListAll", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 
 		a := &sqlite.LLMSubscription{
@@ -1061,7 +1061,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("Rename_SetModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -1105,7 +1105,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("SetModelMaxContext_SetModelMaxOutput", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -1151,7 +1151,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("RemoveModel", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 
@@ -1194,7 +1194,7 @@ func testConfigStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("UpdatePerModelConfigs", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		cs := s.Config()
 		sub := addTestSubscription(t, cs, configTestID(t))
 

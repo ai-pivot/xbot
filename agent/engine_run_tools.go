@@ -2,8 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -277,11 +282,15 @@ func (s *runState) updateToolResultProgress(ctx context.Context, entry toolCallE
 		}
 	}
 
-	// Built-in diff: if no plugin hints, generate diff from tool result metadata.
-	// This makes diff work without the external file-diff.sh plugin.
+	// Built-in diff: if no plugin hints, emit structured JSON diff hints from
+	// tool result metadata (raw unified diff + canonical file paths).
 	if s.structuredProgress.ActiveTools[entry.index].ToolHints == "" && result != nil && result.Metadata != nil {
 		if diff, ok := result.Metadata["diff"]; ok && diff != "" {
-			s.structuredProgress.ActiveTools[entry.index].ToolHints = "```diff\n" + diff + "\n```"
+			var files []string
+			if rawFiles := result.Metadata["diff_files"]; rawFiles != "" {
+				_ = json.Unmarshal([]byte(rawFiles), &files)
+			}
+			s.structuredProgress.ActiveTools[entry.index].ToolHints = tools.EncodeDiffToolHints(diff, files)
 		}
 	}
 }
@@ -483,6 +492,246 @@ func (s *runState) executeSubAgentOps(ctx context.Context, ops []toolCallEntry, 
 // (engine_run.go) also writes the final (content-only) iteration via
 // writeIterationHistory. No other code path writes iteration_history — not
 // handleRunOutput, not handleCancelledRun. Detail JSON is no longer written.
+// rlDumpRecord 是 `XBOT_RL_DUMP` 的**列式紧凑**记录（2026-12-04）。
+//
+// 为什么不用 `json.Marshal(IterationSnapshot)`：TokenLogprobs 是每 token 一个
+// 结构体，序列化后 token/bytes/logprob/top_logprobs 四个 key 名逐 token 重复，
+// 且 top32 的每个候选都带 token 文本 —— 实测 8 个迭代 23.7 MB。列式后：
+//   - token_ids / logprobs 各是长度 = tokens 的数组；
+//   - top_token_ids / top_logprobs 是 tokens × K 的二维数组；
+//   - token 文本默认不写（训练只用 id + logprob），`XBOT_RL_DUMP_TEXT=1` 才写。
+//
+// 数据来源约束：token_id 必须是**引擎直发**的真实 vocab id。从 token 文本或
+// bytes 反推不成立（同一文本对应多个 vocab id，实测 '½' → 23951 与 124）。
+type rlDumpRecord struct {
+	Iteration int `json:"iteration"`
+	// Trace 是上下文压缩分段的序号（1 起）。一个 trace 一个文件：
+	// 每发生一次 compaction，dump 目标切到 <stem>-trace<N>.jsonl。
+	Trace int `json:"trace,omitempty"`
+	// PromptMessages 只在**该 trace 的第一行**写：本轮实际发给 LLM 的完整消息快照。
+	// 后续行只写 NewMessages（相对上一行的增量）—— 每行都带完整 prompt 时体积是
+	// O(n²)（实测 18 行 451 MB，prompt 50 MB/行）。按行累积即可重建完整对话，
+	// 所以「一个 trace 一个文件」仍然自包含。
+	PromptMessages []llm.ChatMessage `json:"prompt_messages,omitempty"`
+	// NewMessages 是相对上一条 dump 行**新增**的消息（assistant + tool 结果）。
+	// 消费方：首行 msgs = rec.prompt_messages；后续 msgs += rec.new_messages。
+	NewMessages   []llm.ChatMessage       `json:"new_messages,omitempty"`
+	Reasoning     string                  `json:"reasoning,omitempty"`
+	Content       string                  `json:"content,omitempty"`
+	Tools         []IterationToolSnapshot `json:"tools,omitempty"`
+	Tokens        int64                   `json:"tokens,omitempty"`
+	TTFTMs        int64                   `json:"ttft_ms,omitempty"`
+	TokensPerSec  int64                   `json:"tokens_per_sec,omitempty"`
+	TotalMs       int64                   `json:"total_ms,omitempty"`
+	TPOTMs        int64                   `json:"tpot_ms,omitempty"`
+	InputTokens   int64                   `json:"input_tokens,omitempty"`
+	CachedTokens  int64                   `json:"cached_tokens,omitempty"`
+	Model         string                  `json:"model,omitempty"`
+	RoutedExperts string                  `json:"routed_experts,omitempty"`
+	// FinishReason 本轮 LLM 调用的结束原因（stop/length/tool_calls/abort）。
+	// GRPO 需要它判断样本是否被 max_tokens 截断（截断样本的 advantage 不可信）。
+	FinishReason string `json:"finish_reason,omitempty"`
+	// MaxTokens 是请求时下发的输出上限，训练侧复现采样需要。
+	MaxTokens int64 `json:"max_tokens,omitempty"`
+	// HasTransientReminder 标记本轮 prompt 是否携带仅活一轮的瞬态 <system-reminder>。
+	// 为 true 时，下一轮 prompt_token_ids 会移除该 reminder 导致前缀缩短，
+	// 多轮整轨拼接训练器可据此准确识别不可直接前缀合并的轮次（单轮独立样本不受影响）。
+	HasTransientReminder bool `json:"has_transient_reminder,omitempty"`
+
+	// 列式 + 二进制：数值一律 base64(little-endian) blob，不用 JSON 文本数字。
+	//   token_ids_b64        int32 × Tokens
+	//   logprobs_b64         float32 × Tokens
+	//   top_token_ids_b64    int32 × (Tokens × TopK)
+	//   top_logprobs_b64     float32 × (Tokens × TopK)
+	// 训练侧：np.frombuffer(base64.b64decode(s), dtype="<i4"/"<f4")
+	// PromptTokenIDsB64 是**本轮 prompt 的真实 token id**（int32 LE，引擎直发）。
+	// 训练侧直接 np.frombuffer 即可，不需要用 messages 重新 tokenize
+	// （模板/特殊 token 不一致会让整条样本错位）。
+	PromptTokenIDsB64 string `json:"prompt_token_ids_b64,omitempty"`
+	TokenIDsB64       string `json:"token_ids_b64,omitempty"`
+	LogprobsB64       string `json:"logprobs_b64,omitempty"`
+	TopK              int    `json:"top_k,omitempty"`
+	TopTokenIDsB64    string `json:"top_token_ids_b64,omitempty"`
+	TopLogprobsB64    string `json:"top_logprobs_b64,omitempty"`
+	// 可选：逐 token 文本（仅 XBOT_RL_DUMP_TEXT=1 时写，供人工核对）。
+	TokenTexts []string `json:"token_texts,omitempty"`
+}
+
+// encodeInt32B64 把 int64 数组压成 base64(little-endian int32) blob。
+// token id 上界是 vocab size（129280 < 2^31），int64→int32 无损。
+func encodeInt32B64(vals []int64) string {
+	buf := make([]byte, len(vals)*4)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*4:], uint32(int32(v)))
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// encodeFloat32B64 把 float64 数组压成 base64(little-endian float32) blob。
+// 引擎侧 logprob 本身就是 float32 精度传播，float64→float32 不引入额外损失。
+func encodeFloat32B64(vals []float64) string {
+	buf := make([]byte, len(vals)*4)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(float32(v)))
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// rlDumpFileMu serializes process-wide appends to XBOT_RL_DUMP files so
+// concurrent writes cannot interleave partial JSON lines (>PIPE_BUF).
+var rlDumpFileMu sync.Mutex
+
+// hasTransientReminder reports whether promptMessages differs from the
+// persisted s.messages slice because llmMessages attached a one-turn
+// <system-reminder> (either appended as a synthetic user message or merged
+// into the last user message).
+func hasTransientReminder(promptMessages, baseMessages []llm.ChatMessage) bool {
+	if len(promptMessages) != len(baseMessages) {
+		return true
+	}
+	if n := len(promptMessages); n > 0 && promptMessages[n-1].Content != baseMessages[n-1].Content {
+		return true
+	}
+	return false
+}
+
+// advanceRLTrace increments the RL trace index after compaction/truncation so
+// post-compaction iterations land in a fresh `-traceN` file with a full prompt
+// snapshot on its first line.
+func (s *runState) advanceRLTrace(ctx context.Context) {
+	if os.Getenv("XBOT_RL_DUMP") == "" {
+		return
+	}
+	if s.rlTraceIdx <= 0 {
+		s.rlTraceIdx = 1
+	}
+	s.rlTraceIdx++
+	s.rlDumpedMsgs = 0
+	s.rlPrevHadReminder = false
+	log.Ctx(ctx).WithField("trace", s.rlTraceIdx).Info("[RL] dump 切换到新 trace 文件")
+}
+
+// isMainRLDumpEligible reports whether this run should append to the
+// process-level XBOT_RL_DUMP file. SubAgents, internal compaction runs, and
+// synthetic LLM-error (reqerr) snapshots are excluded so main traces stay
+// strictly single-trajectory and uncorrupted.
+func (s *runState) isMainRLDumpEligible() bool {
+	if s.iterLLMFailed {
+		return false
+	}
+	if s.cfg.DisableSystemReminder {
+		return false
+	}
+	if s.cfg.RootSessionKey != "" {
+		return false
+	}
+	if s.cfg.AgentID != "" && s.cfg.AgentID != "main" {
+		return false
+	}
+	return true
+}
+
+// rlTracePath 由 XBOT_RL_DUMP 的基础路径派生出「一个 trace 一个文件」的路径：
+//
+//	/path/rl.jsonl + trace=1  →  /path/rl-trace1.jsonl
+//	/path/rl.jsonl + trace=2  →  /path/rl-trace2.jsonl
+//
+// 每次上下文压缩（compaction）后 trace 号 +1，后续迭代写进新文件 ——
+// 压缩前后的 token 序列属于不同 trace，混在一个文件里训练侧无法区分。
+func rlTracePath(base string, trace int) string {
+	if trace <= 0 {
+		trace = 1
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	return fmt.Sprintf("%s-trace%d%s", stem, trace, ext)
+}
+
+// buildRLDumpRecord 把一轮快照压成列式记录（纯函数，便于单测）。
+// prevDumped 是该 trace 内**已经 dump 过的消息条数**（0 = 本 trace 还没输出过行）。
+// 只有 prevDumped==0（首行）才写完整快照，否则写增量 —— 每行都带完整 prompt 时
+// 体积是 O(n²)（实测 18 行 451 MB / prompt 50 MB 每行）。
+func buildRLDumpRecord(snap IterationSnapshot, trace int, prompt []llm.ChatMessage, promptIDs []int64, prevDumped int, finishReason string, maxTokens int64, withText bool) rlDumpRecord {
+	if trace <= 0 {
+		trace = 1 // 首个 trace（尚未发生 compaction）
+	}
+	rec := rlDumpRecord{
+		Iteration:     snap.Iteration,
+		Trace:         trace,
+		Reasoning:     snap.Reasoning,
+		Content:       snap.Content,
+		Tools:         snap.Tools,
+		Tokens:        snap.Tokens,
+		TTFTMs:        snap.TTFTMs,
+		TokensPerSec:  snap.TokensPerSec,
+		TotalMs:       snap.TotalMs,
+		TPOTMs:        snap.TPOTMs,
+		InputTokens:   snap.InputTokens,
+		CachedTokens:  snap.CachedTokens,
+		Model:         snap.Model,
+		RoutedExperts: snap.RoutedExperts,
+	}
+	// 首行写完整快照；后续行只写新增消息（messages 在同一 trace 内只追加）。
+	if prevDumped <= 0 || prevDumped > len(prompt) {
+		rec.PromptMessages = prompt
+	} else {
+		rec.NewMessages = prompt[prevDumped:]
+	}
+	if len(promptIDs) > 0 {
+		rec.PromptTokenIDsB64 = encodeInt32B64(promptIDs)
+	}
+	rec.FinishReason = finishReason
+	rec.MaxTokens = maxTokens
+	return fillRLTokenArrays(rec, snap, withText)
+}
+
+// fillRLTokenArrays 把逐 token logprob 压成列式二进制数组。
+func fillRLTokenArrays(rec rlDumpRecord, snap IterationSnapshot, withText bool) rlDumpRecord {
+	n := len(snap.TokenLogprobs)
+	if n == 0 {
+		return rec
+	}
+	ids := make([]int64, n)
+	lps := make([]float64, n)
+	k := 0
+	for _, t := range snap.TokenLogprobs {
+		if len(t.TopLogprobs) > k {
+			k = len(t.TopLogprobs)
+		}
+	}
+	topIDs := make([]int64, n*k)
+	topLps := make([]float64, n*k)
+	// 用哨兵值 (-1, -Inf) 预填：若某 token 返回的候选数不足 k，避免默认零值
+	// 伪装成 token_id=0 且 logprob=0.0（概率 100%！）污染熵/KL 计算。
+	for i := range topIDs {
+		topIDs[i] = -1
+		topLps[i] = math.Inf(-1)
+	}
+	if withText {
+		rec.TokenTexts = make([]string, n)
+	}
+	for i, t := range snap.TokenLogprobs {
+		ids[i] = t.TokenID
+		lps[i] = t.Logprob
+		if withText {
+			rec.TokenTexts[i] = t.Token
+		}
+		for j, c := range t.TopLogprobs {
+			topIDs[i*k+j] = c.TokenID
+			topLps[i*k+j] = c.Logprob
+		}
+	}
+	rec.TokenIDsB64 = encodeInt32B64(ids)
+	rec.LogprobsB64 = encodeFloat32B64(lps)
+	if k > 0 {
+		rec.TopK = k
+		rec.TopTokenIDsB64 = encodeInt32B64(topIDs)
+		rec.TopLogprobsB64 = encodeFloat32B64(topLps)
+	}
+	return rec
+}
+
+// snapshotCompletedIteration 在完成一轮后冻结该轮快照。
 func (s *runState) snapshotCompletedIteration(iteration int) {
 	// M2 锁覆盖：写段（Active→Completed 合并）与 snap 构造读段（Content/
 	// ReasoningContent/CompletedTools/StreamStats/subAgentNodes）都与后台
@@ -517,6 +766,15 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// iteration_history rows had tokens=0 since v58). Same semantics as
 		// iterInputTokens below.
 		snap.Tokens = s.iterOutputTokens
+		// 2026-12-04：logprob 采集开启时，以 token_logprobs 的**实际长度**为权威
+		// token 数。原因：SGLang 的 usage.completion_tokens 与实际返回的
+		// token_logprobs 条数会差 1（实测轮次 43=43 但另一轮 17 vs 16，
+		// 差的那条并不缺失 logprob —— 末 token `<｜end▁of▁sentence｜>` 的
+		// logprob 与 top-K 都完整）。训练侧要的是「有多少条逐 token 概率」，
+		// 因此开启采集时用 len(TokenLogprobs) 覆盖，保证导出自洽。
+		if n := len(s.iterTokenLogprobs); n > 0 {
+			snap.Tokens = int64(n)
+		}
 		// Per-iteration LLM usage (v59): prompt + cache-hit tokens of this
 		// iteration's LLM call(s), accumulated in callLLM and reset at
 		// beginIteration. Persisted to iteration_history for usage aggregation.
@@ -527,6 +785,15 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 		// per-iteration records carry the owning subscription for (sub, model)
 		// usage aggregation.
 		snap.SubscriptionID = s.cfg.SubID
+		// 2026-12-02：把本轮累积的逐 token logprob 写进快照（GRPO/RL 用）。
+		// 空切片保持 nil，omitempty 保证默认导出格式不变。
+		if len(s.iterTokenLogprobs) > 0 {
+			snap.TokenLogprobs = s.iterTokenLogprobs
+		}
+		// 2026-12-02：R3——写入本轮 expert 路由快照
+		if s.iterRoutedExperts != "" {
+			snap.RoutedExperts = s.iterRoutedExperts
+		}
 		// Per-iteration stream timing: the most recent LLM call's StreamStats.
 		// snapshotCompletedIteration runs right after callLLM → StreamStats
 		// belongs to the iteration being snapshotted.
@@ -536,6 +803,12 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			snap.TotalMs = s.structuredProgress.StreamStats.TotalMs
 			snap.TPOTMs = s.structuredProgress.StreamStats.TPOTMs
 		}
+		// 2026-12-02：RL/GRPO 数据落盘。
+		//
+		// 为什么在这里而不是导出阶段：iteration snapshot 是**唯一**持有逐 token
+		// logprob 的地方；DB 的 iteration_history 表没有该列，session 导出会丢。
+		// 设置 XBOT_RL_DUMP=<file> 后，每完成一轮就把该轮快照 append 成一行 JSON。
+		// 关闭时（默认）此分支不走，行为与改动前完全一致。
 		// Freeze this iteration's SubAgent tree into the snapshot. Background
 		// subagents stop reporting into the LIVE progress once the run moves
 		// past this iteration (callback drop in execOneTool) — this frozen tree
@@ -544,6 +817,14 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 			snap.SubAgents = convertCLISubAgentTree(s.subAgentNodes)
 		}
 		for j, t := range s.structuredProgress.CompletedTools {
+			// 2026-12-04 诊断：CompletedTools 里出现零值 ToolProgress（name/args 空）
+			// 会让 RL dump 的 tools 字段变成空壳 —— 这是「错误字段」，必须找到源头。
+			if t.Name == "" || t.Args == "" {
+				log.WithFields(log.Fields{
+					"idx": j, "name": t.Name, "args_len": len(t.Args),
+					"status": string(t.Status), "detail_len": len(t.Detail),
+				}).Warn("[TOOLPROBE] CompletedTools 零值条目（name/args 空）")
+			}
 			snap.Tools[j] = IterationToolSnapshot{
 				Name:           t.Name,
 				Label:          t.Label,
@@ -560,6 +841,59 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 				ProviderCallID: t.ProviderCallID,
 			}
 		}
+		// 2026-12-04 OOM 修复：逐 token logprob 已经写进 XBOT_RL_DUMP（上面那段），
+		// `iteration_history` 表也**没有这一列**，UI 不需要它 —— 但 iterationSnapshots
+		// 会把这个 snap 永久保存到 Run 结束。实测：max_tokens=131072 的长轮次单轮
+		// 数万 token × top32，每个 TokenCand 的 string 独立分配 ⇒ 单轮 300~600 MB，
+		// 80+ 轮累积到 **50 GB** 触发容器 cgroup OOM（dmesg: `anon-rss:50,133,192kB`
+		// 杀 xbot-cli，容器内存上限 48 GB）。这里落盘后立刻释放。
+		// 2026-12-04 修复：dump 必须在 snap.Tools 填充完成之后执行。
+		// 原顺序是 dump → 填充 Tools ⇒ RL dump 里的 tools 永远是零值（name/args 空），
+		// 这是「错误字段」，不是消费方该补的东西。
+		if rlPath := os.Getenv("XBOT_RL_DUMP"); rlPath != "" && s.isMainRLDumpEligible() {
+			// 2026-12-04：**列式紧凑存储**。原实现直接 marshal 整个 IterationSnapshot，
+			// TokenLogprobs 是每 token 一个 dict（token/bytes/logprob/top_logprobs 四个
+			// key 重复），top32 还把每个候选的 token 文本一起写进去 —— 实测 8 个迭代
+			// 就 23.7 MB。训练只需要 token_id + logprob：id 由引擎直发（不可反推），
+			// 文本是给人看的。
+			traceIdx := s.rlTraceIdx
+			if traceIdx <= 0 {
+				traceIdx = 1
+			}
+			prevDumped := 0
+			// 只有同一 trace 且上一轮不含瞬态 <system-reminder> 时才输出增量；
+			// 若上一轮含瞬态 reminder，本轮写一次完整 prompt_messages，防止
+			// 切片错位吞掉 assistant 消息或把瞬态 reminder 永久残留在重建上下文中。
+			if s.rlDumpedTrace == traceIdx && !s.rlPrevHadReminder {
+				prevDumped = s.rlDumpedMsgs
+			}
+			rec := buildRLDumpRecord(
+				snap, traceIdx, s.iterPromptMessages, s.iterPromptTokenIDs,
+				prevDumped, s.iterFinishReason, int64(s.cfg.MaxOutputTokens),
+				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
+			)
+			rec.HasTransientReminder = s.iterHadReminder
+			if data, mErr := json.Marshal(rec); mErr == nil {
+				outPath := rlTracePath(rlPath, traceIdx)
+				rlDumpFileMu.Lock()
+				f, fErr := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+				if fErr == nil {
+					_, wErr := f.Write(append(data, '\n'))
+					cErr := f.Close()
+					if wErr == nil && cErr == nil {
+						s.rlDumpedMsgs = len(s.iterPromptMessages)
+						s.rlDumpedTrace = traceIdx
+						s.rlPrevHadReminder = s.iterHadReminder
+					} else {
+						log.WithError(wErr).WithField("path", outPath).Warn("[RL] write dump file failed")
+					}
+				} else {
+					log.WithError(fErr).WithField("path", outPath).Warn("[RL] open dump file failed")
+				}
+				rlDumpFileMu.Unlock()
+			}
+		}
+		snap.TokenLogprobs = nil
 		s.iterationSnapshots = append(s.iterationSnapshots, snap)
 		s.progressMu.Unlock()
 		if s.cfg.OnIterationSnapshot != nil {

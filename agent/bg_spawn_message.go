@@ -16,7 +16,7 @@ import "fmt"
 // Guarded by TestBgSpawnMessage_NotifyNotWait.
 func bgSpawnMessage(taskID string) string {
 	return fmt.Sprintf(
-		"\n\nBackground task ID: %s. Its result is delivered to you automatically as a notification when it finishes — keep working; check progress with task_status (task_id=[%q]); avoid task_wait (it blocks a whole turn doing nothing).",
-		taskID, taskID,
+		"\n\nBackground task ID: %s. Its result is delivered to you automatically as a notification when it finishes — keep working on independent tasks; check progress with task_status (task_id=[%q]), or call task_wait (task_id=[%q]) when your next step depends on this result.",
+		taskID, taskID, taskID,
 	)
 }

@@ -44,7 +44,12 @@ const (
 	// MsgTypeStructuredMessage carries a structured message (ask_user/answer/
 	// report/decision/...) to the session. Clients dedupe by Structured.MessageID.
 	MsgTypeStructuredMessage = "structured_message"
-	MsgTypePong              = "__pong__"
+	// MsgTypeStructuredDeleted notifies clients that structured messages were
+	// deleted (e.g. from /api/inbox/delete) so local stores remove them live.
+	MsgTypeStructuredDeleted = "structured_deleted"
+	// MsgTypeCompaction notifies clients of a mid-turn inline context compaction.
+	MsgTypeCompaction = "compaction"
+	MsgTypePong       = "__pong__"
 
 	// Channel Plugin → xbot: tool declaration
 	MsgTypeChannelTools = "channel_tools"
@@ -154,6 +159,18 @@ type WSMessage struct {
 	// Structured carries a structured-message event (kind=ask_user/answer/...)
 	// when Type == MsgTypeStructuredMessage. Clients dedupe by MessageID.
 	Structured *StructuredMessage `json:"structured,omitempty"`
+	// StructuredDeletedIDs carries deleted message IDs when Type == MsgTypeStructuredDeleted.
+	StructuredDeletedIDs []int64 `json:"structured_deleted_ids,omitempty"`
+	// Compaction carries an inline mid-turn compaction event when Type == MsgTypeCompaction.
+	Compaction *CompactionEvent `json:"compaction,omitempty"`
+}
+
+// CompactionEvent notifies clients of an inline mid-turn context compaction.
+type CompactionEvent struct {
+	TurnID         uint64 `json:"turn_id,omitempty"`
+	AfterIteration int    `json:"after_iteration"`
+	Content        string `json:"content,omitempty"`
+	Timestamp      int64  `json:"timestamp,omitempty"`
 }
 
 // QueueItemPayload describes a single queued message in the session queue

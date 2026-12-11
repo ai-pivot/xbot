@@ -357,7 +357,7 @@ func (c *APIClient) doOnce(ctx context.Context, op, method, path string, payload
 	if err != nil {
 		return fmt.Errorf("qq openapi %s: %w", op, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -541,7 +541,7 @@ func fetchImageBytes(ctx context.Context, src string, limit int) ([]byte, string
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
 		return nil, "", fmt.Errorf("GET %s: HTTP %d", src, resp.StatusCode)
 	}

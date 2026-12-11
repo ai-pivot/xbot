@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	log "xbot/logger"
 )
 
 // GroupMembership defines a virtual group chat — it's just a set of agent members.
@@ -209,9 +211,15 @@ func savePeerGroups() {
 	path := peerGroupFilePath()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		log.WithError(err).Warn("peer_groups: write temp file failed")
 		return
 	}
-	os.Rename(tmp, path) // atomic
+	if err := os.Rename(tmp, path); err != nil {
+		log.WithError(err).Warn("peer_groups: rename temp file failed")
+		if rmErr := os.Remove(tmp); rmErr != nil {
+			log.WithError(rmErr).Debug("peer_groups: remove temp file failed")
+		}
+	}
 }
 
 // ValidatePeerGroupID checks whether an ID is valid for a peer group.

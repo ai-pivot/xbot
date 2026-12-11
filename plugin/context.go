@@ -838,7 +838,9 @@ func (l *pluginLogger) writeToFile(level, msg string, fields []Field) {
 		line += fmt.Sprintf(" %s=%v", f.Key, f.Value)
 	}
 	line += " " + msg + "\n"
-	l.fileOut.Write([]byte(line)) // ignore error — logging must not block
+	if _, err := l.fileOut.Write([]byte(line)); err != nil {
+		log.WithField("plugin", l.id).WithField("error", err).Debug("Failed to write plugin log")
+	}
 }
 
 // emit writes to the per-plugin file. If no file writer is available it falls

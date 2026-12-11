@@ -12,7 +12,7 @@ func TestMultiTenantSession_NoneMemoryProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create multi-tenant session: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	sess, err := mt.GetOrCreateSession("test", "chat_none")
 	if err != nil {
@@ -28,7 +28,7 @@ func TestMultiTenantSession_NoneMemoryProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create flat multi-tenant session: %v", err)
 	}
-	defer mtFlat.Close()
+	defer func() { _ = mtFlat.Close() }()
 	flatSess, err := mtFlat.GetOrCreateSession("test", "chat_flat")
 	if err != nil {
 		t.Fatalf("Failed to create flat session: %v", err)

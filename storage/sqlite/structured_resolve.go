@@ -88,11 +88,12 @@ func (s *SessionService) ResolveNotice(tenantID int64, chatID string, targetID i
 
 		// 2) 目标必须存在、是本会话的看板项、且仍然开着。
 		var answered, cancelled int
-		var targetKind, targetChat string
+		var targetKind, targetChat, targetRecordType, targetCorrID string
 		qerr := store.QueryRow(`
-			SELECT COALESCE(answered, 0), COALESCE(cancelled, 0), COALESCE(kind, ''), COALESCE(chat_id, '')
+			SELECT COALESCE(answered, 0), COALESCE(cancelled, 0), COALESCE(kind, ''), COALESCE(chat_id, ''),
+			       COALESCE(record_type, 'message'), COALESCE(correlation_id, '')
 			  FROM session_messages WHERE tenant_id = ? AND id = ?`,
-			tenantID, targetID).Scan(&answered, &cancelled, &targetKind, &targetChat)
+			tenantID, targetID).Scan(&answered, &cancelled, &targetKind, &targetChat, &targetRecordType, &targetCorrID)
 		if errors.Is(qerr, sql.ErrNoRows) {
 			return ErrStructuredNotFound
 		}
@@ -134,16 +135,23 @@ func (s *SessionService) ResolveNotice(tenantID int64, chatID string, targetID i
 			return ErrAskUserAnswered
 		}
 
+		resDisplayOnly := 0
+		resRecordType := string(HistoryRecordMessage)
+		if targetRecordType == string(HistoryRecordNotice) {
+			resDisplayOnly = 1
+			resRecordType = string(HistoryRecordNotice)
+		}
+
 		// 4) 写处理记录行（reply_to 指回卡片，线程可回溯）。
 		ires, ierr := store.Exec(`
 			INSERT INTO session_messages
 			(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 			 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 			 direction, answered, cancelled, sender_type, sender_id, sender_name)
-			VALUES (?, 'user', ?, 0, 'message', ?, 0,
-			        ?, ?, '', ?, ?, ?, 'in', 0, ?, 'user', ?, ?)`,
-			tenantID, content, canonicalTimestamp(time.Now()),
-			chatID, kind, strconv.FormatInt(targetID, 10), idempotencyKey, resolutionJSON,
+			VALUES (?, 'user', ?, ?, ?, ?, 0,
+			        ?, ?, ?, ?, ?, ?, 'in', 0, ?, 'user', ?, ?)`,
+			tenantID, content, resDisplayOnly, resRecordType, canonicalTimestamp(time.Now()),
+			chatID, kind, targetCorrID, strconv.FormatInt(targetID, 10), idempotencyKey, resolutionJSON,
 			boolInt(action == NoticeActionDismiss), senderID, senderName)
 		if ierr != nil {
 			// UNIQUE(chat_id, idempotency_key) 并发冲突：回读已有行，保持幂等。

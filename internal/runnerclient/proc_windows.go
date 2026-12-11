@@ -18,7 +18,7 @@ func setProcessAttrs(cmd *exec.Cmd) {
 
 // killProcessTree kills a process and all its children (Windows).
 func killProcessTree(pid int) {
-	exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
+	_ = exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
 }
 
 // signalProcess sends a signal to a process (Windows).
@@ -26,6 +26,6 @@ func killProcessTree(pid int) {
 func signalProcess(pid int, sig syscall.Signal) {
 	proc, _ := os.FindProcess(pid)
 	if proc != nil {
-		proc.Kill() //nolint:errcheck
+		_ = proc.Kill()
 	}
 }

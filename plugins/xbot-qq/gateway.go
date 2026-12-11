@@ -279,7 +279,7 @@ func (g *Gateway) session(ctx context.Context) (ready bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("dial gateway: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// ctx 取消时关闭连接，把阻塞中的 ReadMessage 叫醒。
 	done := make(chan struct{})

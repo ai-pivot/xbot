@@ -88,7 +88,7 @@ func (m *cliModel) Update(msg tea.Msg) (model tea.Model, retCmd tea.Cmd) {
 	select {
 	case err := <-modelsLoadErrorCh:
 		m.showTempStatus(fmt.Sprintf("Model list load failed: %v", err))
-		_ = m.clearTempStatusCmd()
+		cmds = append(cmds, m.clearTempStatusCmd())
 	default:
 	}
 
@@ -121,9 +121,19 @@ func (m *cliModel) Update(msg tea.Msg) (model tea.Model, retCmd tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	// Remote disconnect: only Ctrl+Z passes — all other keys (including Ctrl+C) swallowed.
+	// Remote disconnect: allow Ctrl+C (and Ctrl+Z above) to quit normally;
+	// swallow other user input while disconnected, while letting lifecycle
+	// messages (cliConnStateMsg, cliTickMsg, WindowSizeMsg) flow through.
 	if m.remoteMode && m.connState != "connected" && m.connState != "" {
-		return m, nil
+		switch msg := msg.(type) {
+		case tea.KeyPressMsg:
+			if msg.String() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			return m, nil
+		case tea.PasteMsg, tea.MouseMsg:
+			return m, nil
+		}
 	}
 
 	// Rewind mutates persisted history behind this composer. Freeze input until
@@ -207,6 +217,11 @@ func (m *cliModel) Update(msg tea.Msg) (model tea.Model, retCmd tea.Cmd) {
 		case "wizard":
 			if m.panelState.settings.wizardStep == wizardAPIKey {
 				m.panelState.settings.wizardKeyTI, cmd = m.panelState.settings.wizardKeyTI.Update(paste)
+			}
+		case "approval":
+			if m.panelState.misc.approvalDenyMode {
+				m.panelState.misc.approvalDenyTA, cmd = m.panelState.misc.approvalDenyTA.Update(paste)
+				m.rc.valid = false
 			}
 		}
 		return m, cmd
@@ -481,6 +496,9 @@ func (m *cliModel) Update(msg tea.Msg) (model tea.Model, retCmd tea.Cmd) {
 
 	case approvalRequestMsg:
 		return m.handleApprovalRequest(msg)
+	case approvalCancelMsg:
+		m.handleApprovalCancel(msg)
+		return m, nil
 	}
 
 	// Idle→typing transition guard: if typing just started (e.g. from
@@ -526,15 +544,11 @@ func (m *cliModel) Update(msg tea.Msg) (model tea.Model, retCmd tea.Cmd) {
 		m.completions = nil
 		m.compIdx = 0
 		m.fileCompActive = false
-		// 用户手动输入：根据当前 @ prefix 重新 glob
-		// 但如果 fileCompActive（Tab 循环中），不重新 glob
-		if !m.fileCompActive {
-			if ok, prefix := detectAtPrefix(newVal); ok {
-				m.populateFileCompletions(prefix)
-			} else {
-				m.fileCompletions = nil
-				m.fileCompIdx = 0
-			}
+		if ok, prefix := detectAtPrefix(newVal); ok {
+			m.populateFileCompletions(prefix)
+		} else {
+			m.fileCompletions = nil
+			m.fileCompIdx = 0
 		}
 	}
 

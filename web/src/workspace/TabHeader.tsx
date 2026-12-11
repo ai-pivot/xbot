@@ -8,7 +8,7 @@
  *     on hover only (always visible on touch devices — no hover there).
  */
 import type { ComponentType, SVGProps } from 'react'
-import { X, Bot, FileText, SquareTerminal, ListVideo, Box, FileDiff, Folder } from 'lucide-react'
+import { X, Bot, FileText, SquareTerminal, ListVideo, Box, FileDiff, Folder, Columns2 } from 'lucide-react'
 import type { DockviewPanelApi } from 'dockview'
 import type { PanelParams } from '@/types/tab'
 import { cn } from '@/lib/utils'
@@ -39,6 +39,7 @@ const TYPE_ICONS: Record<PanelParams['type'], IconComponent> = {
   background: ListVideo,
   plugin: Box,
   diff: FileDiff,
+  review: FileDiff,
   panel: Folder,
 }
 
@@ -70,12 +71,13 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
     <ContextMenu>
       <TouchContextMenuTrigger asChild>
         <div
+          data-tab-type={params.type}
           className={cn(
-            'group flex h-[35px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
-            'rounded-lg border px-2.5 py-1 text-[13px] transition-colors duration-100',
+            'group relative flex h-[28px] w-full min-w-0 cursor-pointer select-none items-center gap-1.5',
+            'rounded-lg px-2.5 text-[12px] transition-all duration-150',
             isActive
-              ? 'border-border bg-bg-primary text-text-primary'
-              : 'border-transparent bg-transparent text-text-muted',
+              ? 'bg-bg-elevated font-medium text-text-primary shadow-[var(--shadow-sm)]'
+              : 'bg-transparent text-text-muted hover:bg-bg-tertiary/55 hover:text-text-secondary',
           )}
           title={fullTitle}
           role="tab"
@@ -102,17 +104,47 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
             }
           }}
         >
-          <Icon aria-hidden className={cn('size-3.5 shrink-0', isActive ? 'text-accent' : 'text-text-muted')} />
+          {isActive && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-x-3 -bottom-px h-[2px] rounded-full transition-opacity duration-200"
+              style={{
+                background: 'color-mix(in srgb, var(--accent) 90%, transparent)',
+                boxShadow: '0 0 10px color-mix(in srgb, var(--accent) 55%, transparent)',
+              }}
+            />
+          )}
+          <Icon aria-hidden className={cn('size-3.5 shrink-0 transition-colors', isActive ? 'text-accent' : 'text-text-muted group-hover:text-text-secondary')} />
           <span className="min-w-0 flex-1 truncate leading-none">{params.title}</span>
+          {params.closable && tabManager && (
+            <button
+              type="button"
+              data-testid="tab-split-right"
+              aria-label={t('tabs.splitRight')}
+              title={t('tabs.splitRight')}
+              className={cn(
+                'flex size-[18px] shrink-0 items-center justify-center rounded-md text-text-muted',
+                'transition-[color,background-color,opacity] duration-150 hover:bg-bg-tertiary hover:text-accent',
+                'focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+                isActive ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
+              )}
+              onClick={(e) => {
+                e.stopPropagation()
+                tabManager.splitRight(params.tabId)
+              }}
+            >
+              <Columns2 aria-hidden className="size-3" />
+            </button>
+          )}
           {params.closable && (
             <button
               type="button"
               aria-label={t('common.close')}
               className={cn(
-                'ml-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-sm text-text-secondary',
-                'transition-[color,background-color,opacity] duration-100 hover:bg-bg-tertiary hover:text-text-primary',
+                'ml-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-md text-text-muted',
+                'transition-[color,background-color,opacity] duration-150 hover:bg-bg-tertiary hover:text-text-primary',
                 'focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent',
-                isActive || isTouch ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+                isActive || isTouch ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100',
               )}
               onClick={(e) => {
                 e.stopPropagation()
@@ -125,6 +157,12 @@ export function TabHeader({ params, api, isActive, onActivate }: TabHeaderProps)
         </div>
       </TouchContextMenuTrigger>
       <ContextMenuContent>
+        <ContextMenuItem
+          disabled={!tabManager}
+          onSelect={() => tabManager?.splitRight(params.tabId)}
+        >
+          {t('tabs.splitRight')}
+        </ContextMenuItem>
         <ContextMenuItem
           disabled={!params.closable}
           onSelect={() => tabManager?.closeTab(params.tabId)}

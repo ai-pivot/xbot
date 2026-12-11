@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"xbot/llm"
+	"xbot/redact"
 )
 
 // ManageTools allows the bot to add/update/remove MCP servers dynamically
@@ -238,7 +239,7 @@ func (t *ManageTools) listMCP(ctx *ToolContext) (*ToolResult, error) {
 
 		var headers any
 		if len(cfg.Headers) > 0 {
-			headers = cfg.Headers
+			headers = redactMCPHeaders(cfg.Headers)
 		}
 
 		servers = append(servers, mcpServerInfo{
@@ -259,6 +260,36 @@ func (t *ManageTools) listMCP(ctx *ToolContext) (*ToolResult, error) {
 	}
 
 	return &ToolResult{Summary: string(data)}, nil
+}
+
+// redactMCPHeaders masks sensitive HTTP header values before returning MCP
+// server configs to the LLM / non-admin callers.
+func redactMCPHeaders(headers map[string]string) map[string]string {
+	out := make(map[string]string, len(headers))
+	for k, v := range headers {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if isSensitiveHeaderName(lower) {
+			if lower == "authorization" || lower == "proxy-authorization" {
+				if parts := strings.SplitN(strings.TrimSpace(v), " ", 2); len(parts) == 2 && parts[0] != "" {
+					out[k] = parts[0] + " [REDACTED]"
+					continue
+				}
+			}
+			out[k] = "[REDACTED]"
+			continue
+		}
+		out[k] = redact.Secrets(v)
+	}
+	return out
+}
+
+func isSensitiveHeaderName(lower string) bool {
+	for _, kw := range []string{"authorization", "api-key", "apikey", "token", "secret", "cookie", "password", "passwd", "credential", "x-auth"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *ManageTools) reload(ctx *ToolContext) (*ToolResult, error) {
@@ -359,26 +390,33 @@ func (t *ManageTools) saveMCPConfig(configPath string, config *MCPConfig) error 
 		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
+	closed := false
+	committed := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	if _, err := tmpFile.Write(data); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
 		return fmt.Errorf("write temp file: %w", err)
 	}
 	if err := tmpFile.Sync(); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
 		return fmt.Errorf("sync temp file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
+		closed = true
 		return fmt.Errorf("close temp file: %w", err)
 	}
+	closed = true
 
 	if err := os.Rename(tmpPath, configPath); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("rename temp file: %w", err)
 	}
+	committed = true
 
 	return nil
 }

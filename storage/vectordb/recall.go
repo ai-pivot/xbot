@@ -51,7 +51,7 @@ func NewSQLiteRecallTimeRangeFunc(db *sql.DB) RecallTimeRangeFunc {
 			if err != nil {
 				return nil, fmt.Errorf("recall time range: %w", err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			return scanRecallEntries(rows)
 		}
 
@@ -65,7 +65,7 @@ func NewSQLiteRecallTimeRangeFunc(db *sql.DB) RecallTimeRangeFunc {
 		if err != nil {
 			return nil, fmt.Errorf("recall recent: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		return scanRecallEntries(rows)
 	}
 }

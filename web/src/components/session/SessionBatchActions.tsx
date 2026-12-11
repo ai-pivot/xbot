@@ -27,7 +27,7 @@ export function SessionBatchActions({ selection, store }: { selection: SessionSe
   useEffect(() => {
     if (!pending.current && (!selection.mode || dialog?.scope !== selection.scope)) setDialog(null)
     if (!selection.mode || result?.scope !== selection.scope) setResult(null)
-  }, [selection.mode, selection.scope])
+  }, [selection.mode, selection.scope, dialog?.scope, result?.scope])
   const run = async () => {
     if (!dialog || pending.current || dialog.scope !== selection.scope) return
     pending.current = true

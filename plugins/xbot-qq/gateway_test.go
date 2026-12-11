@@ -193,9 +193,7 @@ func TestGatewayLifecycle(t *testing.T) {
 		Sleep:     func(context.Context, time.Duration) bool { return false },
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go gw.Run(ctx)
+	startGateway(t, gw)
 
 	conn.inject(t, helloFrame(200))
 
@@ -298,9 +296,7 @@ func TestGatewayOp9RefetchesTokenBeforeReconnect(t *testing.T) {
 		Reconnect: ReconnectPolicy{Min: time.Millisecond, Max: time.Millisecond, MaxAttempts: 0},
 		Sleep:     func(context.Context, time.Duration) bool { return true },
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go gw.Run(ctx)
+	startGateway(t, gw)
 
 	// 第一次连接：Hello → Identify → READY，然后收到 op=9（会话失效）。
 	// 放在 READY 之后，专门覆盖主读循环里的 op=9 分支（连上之后才失效）。
@@ -343,9 +339,7 @@ func TestGatewayReconnectsWhenHeartbeatUnacked(t *testing.T) {
 		Reconnect: ReconnectPolicy{Min: time.Millisecond, Max: time.Millisecond, MaxAttempts: 0},
 		Sleep:     func(context.Context, time.Duration) bool { return true },
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go gw.Run(ctx)
+	startGateway(t, gw)
 
 	conn1.inject(t, helloFrame(10)) // 10ms 心跳，故意不回 ACK
 	_ = conn1.next(t)               // identify
@@ -370,9 +364,7 @@ func TestGatewaySkipsUnknownOps(t *testing.T) {
 	gw := NewGateway(tokens, func(context.Context) (string, error) { return "wss://x/ws", nil },
 		dialer, func(_ context.Context, ev GatewayEvent) { events <- ev }, t.Logf)
 	gw.cfg = GatewayConfig{Sleep: func(context.Context, time.Duration) bool { return false }}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go gw.Run(ctx)
+	startGateway(t, gw)
 
 	conn.inject(t, helloFrame(1000))
 	_ = conn.next(t)
@@ -385,6 +377,22 @@ func TestGatewaySkipsUnknownOps(t *testing.T) {
 	if ev.Type != EventGroupAtMessageCreate {
 		t.Fatalf("event = %+v", ev)
 	}
+}
+
+// startGateway launches gw.Run in the background and tears it down via t.Cleanup.
+func startGateway(t *testing.T, gw *Gateway) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- gw.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("gw.Run: %v", err)
+		}
+	})
 }
 
 // waitFor 轮询直到 cond 为真（测试专用小工具）。

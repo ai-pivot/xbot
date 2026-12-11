@@ -23,7 +23,7 @@ AGENTS.md (auto-injected into prompt — the single source of truth)
   → Knowledge Files index: tells you WHERE to look for details
   → should make you want to Read specific files, not answer questions directly
 
-docs/agent/ (the actual knowledge, on disk — use Read/FileReplace/FileCreate)
+docs/agent/ (the actual knowledge, on disk — use Read/ApplyPatch)
   → agent reads them with Read tool when needed
   → each file is self-contained on one topic
   → AGENTS.md references them; agent uses them

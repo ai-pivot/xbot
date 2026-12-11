@@ -145,7 +145,7 @@ func (s *MemoryService) GetHistoryEntries(ctx context.Context, tenantID int64, l
 	if err != nil {
 		return nil, fmt.Errorf("query event history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var entries []string
 	for rows.Next() {
@@ -181,7 +181,7 @@ func (s *MemoryService) GetHistoryEntriesInRange(ctx context.Context, tenantID i
 	if err != nil {
 		return nil, fmt.Errorf("recall time range: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var entries []HistoryEntry
 	for rows.Next() {

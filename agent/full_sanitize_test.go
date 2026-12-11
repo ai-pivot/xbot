@@ -42,7 +42,9 @@ func TestSanitizeFullMessages926(t *testing.T) {
 	// 尾部二分定位（raw 层切片，保留 db_id）
 	if tailN := os.Getenv("XBOT_TAIL_N"); tailN != "" {
 		var n int
-		fmt.Sscanf(tailN, "%d", &n)
+		if _, err := fmt.Sscanf(tailN, "%d", &n); err != nil {
+			t.Fatalf("parse XBOT_TAIL_N %q: %v", tailN, err)
+		}
 		if n > 0 && n < len(raw) {
 			raw = raw[len(raw)-n:]
 			t.Logf("tail mode: last %d msgs (db_id %d..%d)", n, raw[0].DBID, raw[len(raw)-1].DBID)

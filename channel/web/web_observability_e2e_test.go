@@ -47,12 +47,16 @@ func TestObservabilityIsolatedInstance(t *testing.T) {
 	mux.HandleFunc("/api/rpc-stats", wc.authMiddleware(wc.handleRPCStats))
 	// 快接口：立即返回，用于「10 个快请求不得误触发 100ms 档」。
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "pong")
+		if _, err := fmt.Fprint(w, "pong"); err != nil {
+			t.Errorf("write pong: %v", err)
+		}
 	})
 	// 慢接口：固定 130ms，落在 100–200ms 档内。
 	mux.HandleFunc("/api/slow-130ms", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(130 * time.Millisecond)
-		fmt.Fprint(w, "slow")
+		if _, err := fmt.Fprint(w, "slow"); err != nil {
+			t.Errorf("write slow: %v", err)
+		}
 	})
 
 	// 真实中间件链（与 Start() 里的一致）。
@@ -77,7 +81,7 @@ func TestObservabilityIsolatedInstance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d body=%s", path, resp.StatusCode, b)

@@ -3,10 +3,13 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
 	"syscall"
+
+	log "xbot/logger"
 )
 
 // defaultWindowsShell is the shell used on Windows (none sandbox).
@@ -42,8 +45,12 @@ func killProcessTree(proc *os.Process) {
 	if proc == nil || proc.Pid == 0 {
 		return
 	}
-	// Best-effort: ignore errors (process may have already exited).
-	exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid)).Run()
+	// Best-effort: fall back to proc.Kill if taskkill fails (process may have already exited).
+	if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid)).Run(); err != nil {
+		if killErr := proc.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+			log.WithError(killErr).WithField("pid", proc.Pid).Debug("windows process kill fallback failed")
+		}
+	}
 }
 
 // isProcessAlive checks whether a process with the given PID is still running.
@@ -57,7 +64,7 @@ func isProcessAlive(pid int) bool {
 	if err != nil {
 		return false
 	}
-	defer syscall.CloseHandle(handle)
+	defer func() { _ = syscall.CloseHandle(handle) }()
 	var exitCode uint32
 	err = syscall.GetExitCodeProcess(handle, &exitCode)
 	return err == nil && exitCode == _STILL_ACTIVE

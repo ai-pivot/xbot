@@ -3,6 +3,7 @@ package runnerclient
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 )
 
@@ -18,12 +19,13 @@ func extractExitInfo(err error, ctxErr error) (exitCode int, timedOut bool, rawE
 	// both err (*exec.ExitError) and ctxErr (DeadlineExceeded) are non-nil.
 	// The actual exit code from ExitError is more informative than a blanket -1.
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			return exitErr.ExitCode(), false, nil
 		}
 		return 0, false, err
 	}
-	if ctxErr == context.DeadlineExceeded {
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
 		return -1, true, nil
 	}
 	return 0, false, nil

@@ -53,6 +53,7 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
               initialHighlight: params.initialHighlight,
               fileLanguage: params.fileLanguage,
               fileViewMode: params.fileViewMode,
+              revealNonce: params.revealNonce,
             }
         : params.type === 'agent'
           ? {
@@ -91,6 +92,18 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
                 }
               : params.type === 'panel'
             ? { panelId: params.panelId }
+              : params.type === 'review'
+                ? {
+                    reviewTurnLabel: params.reviewTurnLabel,
+                    reviewChannel: params.reviewChannel,
+                    reviewChatID: params.reviewChatID,
+                    reviewTurnID: params.reviewTurnID,
+                    reviewFiles: params.reviewFiles,
+                    reviewTotalAdded: params.reviewTotalAdded,
+                    reviewTotalRemoved: params.reviewTotalRemoved,
+                    reviewFocusPath: params.reviewFocusPath,
+                    revealNonce: params.revealNonce,
+                  }
               : undefined,
   }
 }
@@ -195,33 +208,83 @@ function useTabManagerImpl(): TabManager {
         const panel = api.getPanel(panelId)
         const params = panel?.params as PanelParams | undefined
         if (params && tabLogicalKeyFromParams(params) === key) {
+          if (
+            input.type === 'file' &&
+            input.data &&
+            (input.data.initialLine !== undefined ||
+              input.data.initialHighlight !== undefined ||
+              input.data.fileViewMode !== undefined ||
+              input.data.editorId !== undefined ||
+              input.data.revealNonce !== undefined)
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                editorId: input.data.editorId ?? params.editorId,
+                initialLine: input.data.initialLine,
+                initialHighlight: input.data.initialHighlight,
+                fileViewMode: input.data.fileViewMode ?? params.fileViewMode,
+                revealNonce: input.data.revealNonce ?? params.revealNonce,
+              },
+            })
+            resync()
+          } else if (
+            input.type === 'diff' &&
+            input.data &&
+            (input.data.original !== undefined || input.data.modified !== undefined)
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                original: input.data.original ?? params.original,
+                modified: input.data.modified ?? params.modified,
+                diffScope: input.data.diffScope ?? params.diffScope,
+                editorId: input.data.editorId ?? params.editorId,
+              },
+            })
+            resync()
+          } else if (
+            input.type === 'review' &&
+            input.data
+          ) {
+            panel?.update({
+              params: {
+                ...params,
+                reviewTurnLabel: input.data.reviewTurnLabel,
+                reviewChannel: input.data.reviewChannel,
+                reviewChatID: input.data.reviewChatID,
+                reviewTurnID: input.data.reviewTurnID,
+                reviewFiles: input.data.reviewFiles ?? params.reviewFiles,
+                reviewTotalAdded: input.data.reviewTotalAdded ?? params.reviewTotalAdded,
+                reviewTotalRemoved: input.data.reviewTotalRemoved ?? params.reviewTotalRemoved,
+                reviewFocusPath: input.data.reviewFocusPath,
+                revealNonce: input.data.revealNonce ?? Date.now() + Math.random(),
+              },
+            })
+            resync()
+          }
           panel?.api.setActive()
           return tabId
         }
       }
     }
-    // 认领「未绑定会话的引导占位 agent tab」：seed 在"还没有任何已知会话"时建的
-    // agent tab 不带 sessionId（AgentPanel 用 `params.sessionId ?? activeSession`
-    // 解析会话）。若再为同一个 activeSession 新开一个 session tab，**两个面板会同时
-    // 挂载同一会话**（agent tab 是 renderer='always'，常驻 DOM）⇒ 整棵消息列表渲染
-    // 两份（同一 user/assistant 行在 DOM 出现两次）、`/api/history` 拉两次、SSE 双订阅
-    // （2026-09-16「切会话后同一 user 行重复渲染」的根因）。
-    // 占位 tab 的语义就是"首个会话的槽位" ⇒ 直接把会话绑到它身上（与"每个 tab 承载
-    // 自己的会话"模型一致），绝不新建第二个面板。
+    // V3 单主对话舞台：主会话（非 SubAgent）永远复用唯一的主 agent 面板，原地切换
+    // sessionId 与标题，彻底消除顶部堆叠 6 个重复 🤖 会话标签条的噪音。
     if (input.type === 'agent' && input.data?.filePath && !input.data?.subAgentRole && !input.data?.agentChatID) {
-      const placeholder = api.panels.find((p) => {
+      const existingMain = api.panels.find((p) => {
         const pp = p.params as PanelParams | undefined
-        return !!pp && pp.type === 'agent' && !pp.sessionId && !pp.subAgentRole && !pp.agentChatID
+        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
       })
-      if (placeholder) {
-        const base = placeholder.params as PanelParams
+      if (existingMain) {
+        const base = existingMain.params as PanelParams
         const title = input.title
-        placeholder.update({
+        existingMain.update({
           params: { ...base, title, sessionId: input.data.filePath, channel: input.data.channel ?? 'web' },
         })
-        placeholder.api.setTitle(title)
-        panelIdByTab.current.set(base.tabId, placeholder.id)
-        placeholder.api.setActive()
+        existingMain.api.setTitle(title)
+        panelIdByTab.current.set(base.tabId, existingMain.id)
+        existingMain.api.setActive()
+        resync()
         return base.tabId
       }
     }
@@ -260,7 +323,16 @@ function useTabManagerImpl(): TabManager {
       initialHighlight: input.type === 'file' ? input.data?.initialHighlight : undefined,
       fileLanguage: input.type === 'file' ? input.data?.fileLanguage : undefined,
       fileViewMode: input.type === 'file' ? input.data?.fileViewMode : undefined,
+      revealNonce: (input.type === 'file' || input.type === 'review') ? input.data?.revealNonce : undefined,
       panelId: input.type === 'panel' ? input.data?.panelId : undefined,
+      reviewTurnLabel: input.type === 'review' ? input.data?.reviewTurnLabel : undefined,
+      reviewChannel: input.type === 'review' ? input.data?.reviewChannel : undefined,
+      reviewChatID: input.type === 'review' ? input.data?.reviewChatID : undefined,
+      reviewTurnID: input.type === 'review' ? input.data?.reviewTurnID : undefined,
+      reviewFiles: input.type === 'review' ? input.data?.reviewFiles : undefined,
+      reviewTotalAdded: input.type === 'review' ? input.data?.reviewTotalAdded : undefined,
+      reviewTotalRemoved: input.type === 'review' ? input.data?.reviewTotalRemoved : undefined,
+      reviewFocusPath: input.type === 'review' ? input.data?.reviewFocusPath : undefined,
     }
     // File/work tabs open in the same group as Agent, as a sibling tab
     // (not a separate right-side column). Agent panels use renderer 'always'
@@ -280,24 +352,50 @@ function useTabManagerImpl(): TabManager {
     // 就被挤到面板上半部分 —— 用户看到的「切换会话一闪而过、消息区上方浮着一排
     // 输入框控件（回形针/Clock/Stop）」正是这一帧（帧级 E2E 曾抓到 groups 短暂 >1）。
     // 契约：**开 tab 永不改变布局**（所有 tab 都是同组兄弟）。
-    const referencePanel = api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+    // V3 按需右侧工作分屏：文件 / Diff / 终端 / 后台任务 / 插件打开在右侧复用工作分屏；
+    // 若右侧工作分屏尚未打开，则从主对话面板右侧优雅分出；SubAgent 仍可在同组或右侧打开。
+    const isWorkTab = input.type !== 'agent'
+    let position: { referencePanel: string; direction: 'within' | 'right' } | undefined
+    if (isWorkTab) {
+      const existingRight = rightGroupPanelIdRef.current
+        ? api.getPanel(rightGroupPanelIdRef.current)
+        : undefined
+      if (existingRight) {
+        position = { referencePanel: existingRight.id, direction: 'within' }
+      } else {
+        const mainAgent = api.panels.find((p) => {
+          const pp = p.params as PanelParams | undefined
+          return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
+        })
+        const fallbackRef = mainAgent ?? api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+        if (fallbackRef) {
+          position = { referencePanel: fallbackRef.id, direction: 'right' }
+        }
+      }
+    } else {
+      const referencePanel = api.activePanel ?? api.panels[api.panels.length - 1] ?? null
+      if (referencePanel) {
+        position = { referencePanel: referencePanel.id, direction: 'within' }
+      }
+    }
     api.addPanel({
       id: panelId,
       title: input.title,
       component: input.type === 'plugin' ? (input.data?.viewId ?? 'plugin') : input.type,
       params,
       renderer: input.type === 'agent' ? 'always' : 'onlyWhenVisible',
-      ...(referencePanel
-        ? { position: { referencePanel: referencePanel.id, direction: 'within' as const } }
-        : {}),
+      ...(position ? { position } : {}),
     })
     panelIdByTab.current.set(tabId, panelId)
+    if (isWorkTab && !rightGroupPanelIdRef.current) {
+      rightGroupPanelIdRef.current = panelId
+    }
     const panel = api.getPanel(panelId)
     if (panel) {
       panel.api.setActive()
     }
     return tabId
-  }, [])
+  }, [resync])
 
   // Keep the ref in sync so bindApi can flush queued tabs through openTab.
   openTabInternalRef.current = openTab
@@ -355,9 +453,41 @@ function useTabManagerImpl(): TabManager {
     const panelId = panelIdByTab.current.get(id)
     const panel = panelId ? api?.getPanel(panelId) : undefined
     if (!api || !panel) return
+
+    // Reuse an existing right-hand work group so repeated Split-Right clicks
+    // keep a clean 2-column (Agent || Workspace) layout instead of creating N columns.
+    const existingRightPanel = rightGroupPanelIdRef.current
+      ? api.getPanel(rightGroupPanelIdRef.current)
+      : undefined
+    const groups = Array.isArray(api.groups) ? api.groups : []
+    const fallbackRightGroup = groups.length > 1
+      ? groups.find((g) => g !== panel.group)
+      : undefined
+    const targetRightGroup =
+      existingRightPanel && existingRightPanel.group && existingRightPanel.group !== panel.group
+        ? existingRightPanel.group
+        : fallbackRightGroup
+
+    if (targetRightGroup) {
+      panel.api.moveTo({ group: targetRightGroup, position: 'center' })
+      rightGroupPanelIdRef.current = panel.id
+      panel.api.setActive()
+      return
+    }
+    if (existingRightPanel && existingRightPanel.group === panel.group && groups.length > 1) {
+      panel.api.setActive()
+      return
+    }
+    // Single panel in the sole group cannot split right against nothing.
+    if (groups.length <= 1 && (panel.group?.panels?.length ?? 0) <= 1) {
+      panel.api.setActive()
+      return
+    }
+
     // Move the panel into a brand-new group to the right of its current group.
     panel.api.moveTo({ group: panel.group, position: 'right' })
-    rightGroupPanelIdRef.current = panelId ?? null
+    rightGroupPanelIdRef.current = panel.id
+    panel.api.setActive()
   }, [])
 
   const resetWorkGroup = useCallback(() => {
@@ -425,6 +555,8 @@ export function tabLogicalKey(input: Pick<Tab, 'type' | 'data'>): string {
   if (input.type === 'plugin' && input.data?.viewId) return `plugin:${input.data.viewId}`
   // 原生 diff tab：按 diffKey 去重（同一文件/commit 的 diff 只开一个 tab）。
   if (input.type === 'diff' && input.data?.diffKey) return `diff:${input.data.diffKey}`
+  // Turn Review 面板：全局复用单个右侧 Review tab，切换轮次或文件原地更新。
+  if (input.type === 'review') return 'review:singleton'
   return ''
 }
 
@@ -441,6 +573,7 @@ export function tabLogicalKeyFromParams(p: PanelParams): string {
   if (p.type === 'plugin' && p.viewKey) return `plugin-view:${p.viewKey}`
   if (p.type === 'plugin') return p.viewId ? `plugin:${p.viewId}` : ''
   if (p.type === 'diff') return p.diffKey ? `diff:${p.diffKey}` : ''
+  if (p.type === 'review') return 'review:singleton'
   return ''
 }
 

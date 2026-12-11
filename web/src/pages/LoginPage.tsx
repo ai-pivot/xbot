@@ -8,6 +8,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Loader2 } from 'lucide-react'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -54,11 +55,32 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex h-dvh w-full items-center justify-center bg-bg-primary">
-      <div className="w-full max-w-sm rounded-lg border border-border bg-bg-secondary p-8 shadow-xl">
+    <div className="relative flex h-dvh w-full items-center justify-center overflow-hidden bg-bg-primary px-4">
+      <div aria-hidden="true" className="xbot-dot-grid pointer-events-none absolute inset-0" />
+      <div
+        aria-hidden
+        className="welcome-ambient-glow pointer-events-none absolute -top-28 left-1/2 h-[380px] w-[680px] max-w-[95vw] -translate-x-1/2 rounded-full blur-3xl"
+      />
+      <div className="relative z-10 w-full max-w-sm rounded-2xl border border-border-strong/75 bg-bg-elevated/92 p-8 shadow-[var(--shadow-elevated)] backdrop-blur-2xl">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-10 top-0 h-px"
+          style={{
+            background:
+              'linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 55%, transparent) 50%, transparent 100%)',
+          }}
+        />
         {/* Header */}
         <div className="mb-6 text-center">
-          <h1 className="text-2xl font-semibold text-text-primary">{t('auth.loginTitle')}</h1>
+          <div
+            className="mx-auto mb-3.5 flex size-13 items-center justify-center rounded-2xl border border-border-strong/70 bg-bg-secondary/90 shadow-[var(--shadow-md)]"
+            style={{
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-md)',
+            }}
+          >
+            <AntigravityGlyph size="md" animated />
+          </div>
+          <h1 className="text-2xl font-semibold tracking-[-0.025em] text-text-primary">{t('auth.loginTitle')}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t('auth.loginSubtitle')}</p>
         </div>
 

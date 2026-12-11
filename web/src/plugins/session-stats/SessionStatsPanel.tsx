@@ -370,7 +370,10 @@ export function SessionStatsPanel({
   const cacheRate = stats ? fmtPct(stats.cached_tokens, stats.input_tokens) : '—'
 
   // 明细行（时间从旧到新）：趋势图用全量样本，表格只显示最新的一段。
-  const allIterations: readonly UsageIterationRow[] = stats?.recent_iterations ?? []
+  const allIterations = useMemo<readonly UsageIterationRow[]>(
+    () => stats?.recent_iterations ?? [],
+    [stats?.recent_iterations],
+  )
   const recentRows = useMemo(
     () => allIterations.slice(Math.max(0, allIterations.length - RECENT_ITERATION_ROWS)),
     [allIterations],

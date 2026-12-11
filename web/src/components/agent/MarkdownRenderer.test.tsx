@@ -11,6 +11,7 @@ import { createRef } from 'react'
 import '@testing-library/jest-dom'
 
 import { MarkdownRenderer } from '@/components/agent/MarkdownRenderer'
+import { WorkspaceActionsContext, type WorkspaceActions } from '@/workspace/workspaceActions'
 import { MarkdownSelectionBoundary } from './MarkdownSelectionBoundary'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -611,5 +612,102 @@ describe('MarkdownRenderer — copy-confirmation reset timer cleanup (2026-10-30
 
     expect(resetScheduled).toBe(0) // 卸载后不再起定时器
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('makes workspace inline file chips and file:// links clickable deep-links', () => {
+    const openFile = vi.fn(() => true)
+    const actions: WorkspaceActions = {
+      hasOpener: true,
+      openFile,
+      openDiff: vi.fn(() => false),
+      openReview: vi.fn(() => false),
+      openBackgroundTask: vi.fn(() => false),
+    }
+    const { container } = render(
+      <WorkspaceActionsContext.Provider value={actions}>
+        <MarkdownRenderer
+          content={
+            'Inspect `web/src/App.tsx:42` and `localhost:3000`, or jump to [patch](file:///repo/tools/apply_patch.go#L18).'
+          }
+        />
+      </WorkspaceActionsContext.Provider>,
+    )
+
+    const chip = container.querySelector('[data-file-chip="web/src/App.tsx"]')!
+    expect(chip).not.toBeNull()
+    fireEvent.click(chip)
+    expect(openFile).toHaveBeenCalledWith('web/src/App.tsx:42', { split: false })
+
+    // Non-file host:port code span must NOT become an interactive file chip
+    const codes = Array.from(container.querySelectorAll('code'))
+    const localhostChip = codes.find((el) => el.textContent === 'localhost:3000')!
+    expect(localhostChip.getAttribute('data-file-chip')).toBeNull()
+
+    const link = container.querySelector('[data-testid="md-file-link"]')!
+    fireEvent.click(link, { ctrlKey: true })
+    expect(openFile).toHaveBeenCalledWith('file:///repo/tools/apply_patch.go#L18', { split: true })
+  })
+
+  it('fades newly revealed prose chunks in transient v4-tw-reveal spans and folds them on finish', () => {
+    const content = 'Hello streaming ink world'
+    const { container, rerender } = render(
+      <MarkdownRenderer content={content} streaming visibleChars={5} />,
+    )
+    expect(container.textContent).toBe('Hello')
+
+    rerender(<MarkdownRenderer content={content} streaming visibleChars={15} />)
+    expect(container.textContent).toBe('Hello streaming')
+    const fadeSpans = container.querySelectorAll('span.v4-tw-reveal[data-tw-fade="1"]')
+    expect(fadeSpans.length).toBeGreaterThan(0)
+    expect(fadeSpans[fadeSpans.length - 1].textContent).toBe(' streaming')
+
+    rerender(<MarkdownRenderer content={content} streaming={false} visibleChars={undefined} />)
+    expect(container.textContent).toBe(content)
+    expect(container.querySelectorAll('span[data-tw-fade="1"]').length).toBe(0)
+  })
+
+  it('hides unreached future paragraphs, list items, and code blocks during streaming to prevent height jumping', () => {
+    const content = [
+      'First paragraph text.',
+      '',
+      '- Bullet one',
+      '- Bullet two',
+      '',
+      '```bash',
+      'echo hello',
+      '```',
+    ].join('\n')
+
+    const { container, rerender } = render(
+      <MarkdownRenderer content={content} streaming visibleChars={10} />,
+    )
+    // Only inside first paragraph: future list and code block must be hidden (0px height)
+    const ul = container.querySelector('ul')!
+    const codeBlock = container.querySelector('.md-code-block')!
+    expect(ul.getAttribute('data-tw-hidden')).toBe('1')
+    expect(codeBlock.getAttribute('data-tw-hidden')).toBe('1')
+
+    // Once streaming finishes, everything is revealed with zero data-tw-hidden left
+    rerender(<MarkdownRenderer content={content} streaming={false} visibleChars={undefined} />)
+    expect(container.querySelectorAll('[data-tw-hidden="1"]').length).toBe(0)
+  })
+
+  it('never wraps structural whitespace under .markdown-body in fade spans and never flashes stale content when streaming ends', () => {
+    const initial = '首段'
+    const full = '首先我们需要排查。\n\n1. 第一项\n2. 第二项\n\n结尾段落。'
+    const { container, rerender } = render(
+      <MarkdownRenderer content={initial} streaming visibleChars={2} />,
+    )
+    rerender(<MarkdownRenderer content={full} streaming visibleChars={16} />)
+    // Direct children of .markdown-body must NEVER be transient v4-tw-reveal spans
+    const mdBody = container.querySelector('.markdown-body')!
+    const directFadeSpans = Array.from(mdBody.children).filter(
+      (el) => el.getAttribute('data-tw-fade') === '1',
+    )
+    expect(directFadeSpans.length).toBe(0)
+
+    // When streaming flips true → false, content must NEVER flash back to `initial`
+    rerender(<MarkdownRenderer content={full} streaming={false} visibleChars={undefined} />)
+    expect(container.textContent).toContain('结尾段落')
   })
 })

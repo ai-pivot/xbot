@@ -72,7 +72,7 @@ func httpGetRelease(client *http.Client, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return io.ReadAll(io.LimitReader(resp.Body, 512<<20))
@@ -93,9 +93,8 @@ func ghMirrorURL(mirror, rawURL string) string {
 }
 
 // VerifyChecksum downloads checksums.txt from the same release and compares
-// the artifact's sha256. Missing checksums.txt (404 on both repos) is a
-// warning (soft-fail, mirrors install.sh); a mismatch is a hard error.
-// The returned warning is non-empty when verification was skipped.
+// the artifact's sha256. Missing checksums.txt or missing artifact entry is a
+// hard error (fail-closed) to prevent unverified updates.
 func VerifyChecksum(tag, artifact string, data []byte, mirror string) (string, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	var sums []byte
@@ -111,11 +110,11 @@ func VerifyChecksum(tag, artifact string, data []byte, mirror string) (string, e
 		}
 	}
 	if sums == nil {
-		return "checksums.txt not found in release, skipped verification", nil
+		return "", fmt.Errorf("checksums.txt not found in release %s (refusing unverified artifact)", tag)
 	}
 	expected, ok := parseChecksums(string(sums))[artifact]
 	if !ok {
-		return artifact + " not listed in checksums.txt, skipped verification", nil
+		return "", fmt.Errorf("artifact %q not listed in checksums.txt (refusing unverified artifact)", artifact)
 	}
 	sum := sha256.Sum256(data)
 	actual := hex.EncodeToString(sum[:])
@@ -243,7 +242,7 @@ func InstallTarGz(dest string, data []byte, stampPath, ver string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(staging)
+	defer func() { _ = os.RemoveAll(staging) }()
 	if err := extractTarGz(data, staging); err != nil {
 		return fmt.Errorf("extract tarball: %w", err)
 	}
@@ -274,15 +273,21 @@ func InstallTarGz(dest string, data []byte, stampPath, ver string) error {
 	return os.WriteFile(stampPath, []byte(ver), 0o644)
 }
 
+const (
+	maxTarFileBytes  int64 = 256 * 1024 * 1024 // 256MB per extracted file
+	maxTarTotalBytes int64 = 512 * 1024 * 1024 // 512MB total extracted tarball
+)
+
 // extractTarGz extracts tar.gz bytes into dest, refusing entries that escape
-// the target dir (absolute paths or .. traversal).
+// the target dir (absolute paths or .. traversal) or exceed extraction size limits.
 func extractTarGz(data []byte, dest string) error {
 	gzr, err := gzip.NewReader(newByteReader(data))
 	if err != nil {
 		return err
 	}
-	defer gzr.Close()
+	defer func() { _ = gzr.Close() }()
 	tr := tar.NewReader(gzr)
+	var totalWritten int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -315,9 +320,19 @@ func extractTarGz(data []byte, dest string) error {
 				return err
 			}
 			mode := hdr.FileInfo().Mode().Perm()
-			if err := writeFileMode(target, tr, mode); err != nil {
+			remaining := maxTarTotalBytes - totalWritten
+			if remaining <= 0 {
+				return fmt.Errorf("tarball exceeds maximum total extraction size (%d bytes)", maxTarTotalBytes)
+			}
+			fileLimit := maxTarFileBytes
+			if remaining < fileLimit {
+				fileLimit = remaining
+			}
+			written, err := writeFileMode(target, tr, mode, fileLimit)
+			if err != nil {
 				return err
 			}
+			totalWritten += written
 		default:
 			// Skip symlinks, hardlinks, devices — release tarballs never
 			// contain them; refusing keeps extraction side-effect free.
@@ -341,16 +356,23 @@ func (r *byteReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func writeFileMode(path string, r io.Reader, mode os.FileMode) error {
+func writeFileMode(path string, r io.Reader, mode os.FileMode, maxBytes int64) (int64, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer f.Close()
-	if _, err := io.Copy(f, r); err != nil {
-		return err
+	n, err := io.Copy(f, io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		_ = f.Close()
+		return n, err
 	}
-	return nil
+	if err := f.Close(); err != nil {
+		return n, err
+	}
+	if n > maxBytes {
+		return n, fmt.Errorf("extracted file %s exceeds size limit (%d bytes)", path, maxBytes)
+	}
+	return n, nil
 }
 
 // BinaryAssetName returns the release asset name for the current platform

@@ -18,7 +18,7 @@ func TestEnsureStartupSchema_CreatesTurnIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var n int
 	err = db.Conn().QueryRow(
@@ -41,7 +41,7 @@ func TestEnsureStartupSchema_CreatesTurnIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var plan strings.Builder
 	for rows.Next() {

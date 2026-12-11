@@ -38,11 +38,15 @@ vi.mock('@/hooks/useSessionStore', () => ({
     activeSession: null,
     activeChannel: null,
     sessions: [],
+    projects: [],
+    archivedCount: 0,
     subAgents: [],
     createSession: sessionMocks.createSession,
     switchSession: vi.fn(),
     deleteSession: vi.fn(),
     renameSession: vi.fn(),
+    archiveSession: vi.fn(),
+    forkSession: vi.fn(),
     refresh: vi.fn(),
   }),
 }))
@@ -163,12 +167,10 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(sessionMocks.createSession).not.toHaveBeenCalled()
   })
 
-  it('bottom bar stacks below the dockview (flex column), never side by side', () => {
+  it('renders Floating Studio Island with sleek top bar above dockview (flex column, never side by side)', () => {
     renderWithProviders(
       <PluginWidgetsContext.Provider
         value={{
-          // 用非 git widget 内容验证布局——git span 现在由 fancy GitStatusPanel
-          // 渲染（InfoBar 的 WidgetZone 用 excludePrefixes 排除了 git:）。
           zones: { infoBar: [{ text: 'status: ready', style: 'info' }] },
           components: [],
           revision: 1,
@@ -178,48 +180,59 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
       </PluginWidgetsContext.Provider>,
     )
 
-    // InfoBar removed from bottom bar (user decision) — no 'status: ready'
+    const main = screen.getByTestId('studio-main-island')
+    expect(main).toBeInTheDocument()
+    expect(main.className).toContain('flex-col')
+    expect(main.className).toContain('bg-bg-primary')
 
-    const main = document.querySelector('main')
-    expect(main).not.toBeNull()
+    // Order inside Main Stage: children[0] = studio-top-bar (h-11 shrink-0),
+    // children[1] = DockviewContainer host (flex-1 min-h-0 w-full, never h-full).
+    expect(main.children.length).toBe(2)
+    const topBar = main.children[0] as HTMLElement
+    const dockview = main.children[1] as HTMLElement
 
-    // Fix 1: main is a flex COLUMN — InfoBar spans the full row width and the
-    // dockview sits above it. Without flex-col the nowrap InfoBar and the
-    // w-full dockview would share a row and overflow the screen.
-    expect(main!.className).toContain('flex-col')
+    expect(topBar).toHaveAttribute('data-testid', 'studio-top-bar')
+    expect(topBar.className).toContain('flex')
+    expect(topBar.className).toContain('shrink-0')
+    expect(topBar.className).toContain('h-11')
 
-    // Order: children[0] = header, children[1] = dockview host,
-    // children[2] = bottom rail row (InfoBar + separator; BottomRailBadges
-    // wired later — status-bar style at the BOTTOM, VSCode-like).
-    expect(main!.children.length).toBeGreaterThanOrEqual(1)
-    const dockview = main!.children[0]
-    const railRow = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center') as HTMLElement
-    // railRow 已上面赋值
-    // Top header bar (☰ + 连接点 + 会话名 / TopRail / 环 + ⚙).
-    // header 已删——功能统一到底栏
-    expect(dockview.className).toContain('flex-1')
-    // Dockview host fills the REMAINING space (flex-1 min-h-0), not
-    // h-full w-full — h-full would overflow since the rail row consumed height.
     expect(dockview.className).toContain('flex-1')
     expect(dockview.className).toContain('min-h-0')
     expect(dockview.className).toContain('w-full')
     expect(dockview.className).not.toContain('h-full')
-    // Bottom rail row: flex line, shrink-0 (fixed height, never squeezed).
-    expect(railRow.className).toContain('flex')
-    expect(railRow.className).toContain('shrink-0')
-    // InfoBar stays INSIDE the rail row with its fixed-height strip (the
-    // always-rendered gotcha is untouched): height = 1.5rem + bottom
-    // safe-area inset, top border (sits below the workspace).
-    // InfoBar removed from bottom bar
-    // InfoBar 已移除——底栏仍是固定高度 h-10
-    expect(railRow.className).toContain('h-10')
+
+    // Unified single-column sidebar with frosted bottom Mini-Dock (no legacy 48px vertical ActivityBar).
+    expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
+    expect(screen.getByTestId('sidebar-mini-dock')).toBeInTheDocument()
+    expect(document.querySelector('nav.w-12')).toBeNull()
   })
 
-  it('bottom bar renders (no InfoBar, SWUpdateButton + Badges only)', () => {
+  it('toggles Zen Mode via ⌘B / Ctrl+B and reveals EdgePeekDrawer on left-edge hover', async () => {
     renderWithProviders(<AppShell />)
-    const railRow = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center') as HTMLElement
-    expect(railRow).toBeTruthy()
-    expect(railRow.className).toContain('h-10')
+    expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
+    expect(screen.queryByTestId('edge-peek-drawer')).toBeNull()
+
+    // Collapse into Zen Mode via Ctrl+B
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true })
+    expect(screen.queryByTestId('studio-sidebar')).toBeNull()
+    const drawer = screen.getByTestId('edge-peek-drawer')
+    expect(drawer).toHaveAttribute('data-peek-open', 'false')
+
+    // Hover left 12px edge sensor -> EdgePeekDrawer slides in
+    fireEvent.mouseEnter(screen.getByTestId('edge-peek-trigger'))
+    expect(drawer).toHaveAttribute('data-peek-open', 'true')
+
+    // Click pin-open button inside EdgePeekDrawer -> restores main sidebar
+    fireEvent.click(screen.getByTestId('edge-peek-pin-open'))
+    expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
+    expect(screen.queryByTestId('edge-peek-drawer')).toBeNull()
+  })
+
+  it('opens Session Time Machine from the studio top bar trigger', () => {
+    renderWithProviders(<AppShell />)
+    expect(screen.queryByTestId('session-time-machine-dialog')).toBeNull()
+    fireEvent.click(screen.getByTestId('studio-time-machine-trigger'))
+    expect(screen.getByTestId('session-time-machine-dialog')).toBeInTheDocument()
   })
 
   it('layout v5 header: no model pill / think pill, no status_bar_right container', () => {
@@ -249,7 +262,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
 
   it('keeps the connection indicator in sync with connection changes', () => {
     renderWithProviders(<AppShell />)
-    const status = document.querySelector('.flex.h-10.min-w-0.shrink-0.items-center span[title]') as HTMLElement
+    const status = document.querySelector('[data-testid="studio-top-bar"] span[title]') as HTMLElement
     expect(status.title).toMatch(/已连接|Connected/)
     expect(status.firstElementChild?.className).toContain('bg-emerald-500')
 

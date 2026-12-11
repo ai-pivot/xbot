@@ -135,16 +135,26 @@ func (t *RemoteTransport) Call(method string, payload json.RawMessage) (json.Raw
 	t.rpcMu.Unlock()
 	req := protocol.WSClientMessage{Type: protocol.MsgTypeRPC, ID: id, Method: method, Params: payload}
 	// Set write deadline to avoid blocking indefinitely on dead connections.
-	t.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := t.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.connMu.Unlock()
+		t.rpcMu.Lock()
+		delete(t.pending, id)
+		t.rpcMu.Unlock()
+		return nil, fmt.Errorf("set write deadline for RPC %s: %w", method, err)
+	}
 	if err := t.conn.WriteJSON(req); err != nil {
-		t.conn.SetWriteDeadline(time.Time{})
+		if clearErr := t.conn.SetWriteDeadline(time.Time{}); clearErr != nil {
+			log.WithError(clearErr).Debug("Failed to clear RPC write deadline after WriteJSON failure")
+		}
 		t.connMu.Unlock()
 		t.rpcMu.Lock()
 		delete(t.pending, id)
 		t.rpcMu.Unlock()
 		return nil, fmt.Errorf("send RPC %s: %w", method, err)
 	}
-	t.conn.SetWriteDeadline(time.Time{})
+	if err := t.conn.SetWriteDeadline(time.Time{}); err != nil {
+		log.WithError(err).Debug("Failed to clear RPC write deadline")
+	}
 	t.connMu.Unlock()
 	select {
 	case resp, ok := <-ch:
@@ -222,10 +232,7 @@ func (t *RemoteTransport) Stop() {
 		close(t.done)
 		t.connMu.Lock()
 		if t.conn != nil {
-			t.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			t.conn.WriteMessage(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseNormalClosure, "client shutdown"))
-			t.conn.Close()
+			closeWebSocketGracefully(t.conn, "client shutdown")
 			t.conn = nil
 		}
 		t.connMu.Unlock()
@@ -262,8 +269,11 @@ func (t *RemoteTransport) SendMessage(msg protocol.InboundMessage) error {
 		t.connMu.Unlock()
 		return fmt.Errorf("not connected to server")
 	}
-	t.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	defer t.conn.SetWriteDeadline(time.Time{})
+	conn := t.conn
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.connMu.Unlock()
+		return fmt.Errorf("set write deadline: %w", err)
+	}
 	msgType := "message"
 	// /stop 是 /cancel 的别名（飞书 CoT「停止生成」按钮发 "/Stop" 消息）——
 	// 与 agent.Run 的入站拦截用同一谓词，见 isCancelCommand。
@@ -279,11 +289,13 @@ func (t *RemoteTransport) SendMessage(msg protocol.InboundMessage) error {
 		SenderName: msg.SenderName,
 		ChatType:   msg.ChatType,
 	}
-	writeErr = t.conn.WriteJSON(outMsg)
+	writeErr = conn.WriteJSON(outMsg)
 	if writeErr != nil {
 		// Closing unblocks the read pump before the connection pointer is lost.
-		_ = t.conn.Close()
+		_ = conn.Close()
 		t.conn = nil
+	} else if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+		log.WithError(err).Debug("Failed to clear SendMessage write deadline")
 	}
 	t.connMu.Unlock()
 
@@ -310,9 +322,16 @@ func (t *RemoteTransport) BindChat(chatID string) error {
 		return fmt.Errorf("not connected to server")
 	}
 	subMsg := t.subscriptionForRoute(route)
-	t.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	defer t.conn.SetWriteDeadline(time.Time{})
-	if err := t.conn.WriteJSON(subMsg); err != nil {
+	conn := t.conn
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
+	defer func() {
+		if err := conn.SetWriteDeadline(time.Time{}); err != nil {
+			log.WithError(err).Debug("Failed to clear BindChat write deadline")
+		}
+	}()
+	if err := conn.WriteJSON(subMsg); err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}
 	// A successfully written subscription may reach the server even when its
@@ -425,7 +444,10 @@ func (t *RemoteTransport) connect(ctx context.Context) error {
 	logURL.RawQuery = ""
 	log.WithField("url", logURL.String()).Info("Connecting to remote xbot server...")
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
+	conn, resp, err := dialer.DialContext(ctx, wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return fmt.Errorf("WS dial: %w", err)
 	}
@@ -433,11 +455,13 @@ func (t *RemoteTransport) connect(ctx context.Context) error {
 	// Set up pong handler to detect server liveness.
 	// Server sends pings every 30s; pong handler resets read deadline.
 	conn.SetPongHandler(func(_ string) error {
-		conn.SetReadDeadline(time.Now().Add(120 * time.Second))
-		return nil
+		return conn.SetReadDeadline(time.Now().Add(120 * time.Second))
 	})
 	// Initial read deadline — if no data (including pongs) in 120s, connection is dead.
-	conn.SetReadDeadline(time.Now().Add(120 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("set read deadline: %w", err)
+	}
 
 	// Atomically replace the connection and restore the active route before
 	// releasing connMu. No replay is requested until a route has been bound.
@@ -468,14 +492,26 @@ func (t *RemoteTransport) connect(ctx context.Context) error {
 	}
 	t.connMu.Unlock()
 	if old != nil {
-		old.WriteMessage(websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "reconnecting"))
-		old.Close()
+		closeWebSocketGracefully(old, "reconnecting")
 	}
 	log.Info("Connected to remote xbot server")
 	t.setConnState("connected")
 
 	return nil
+}
+
+// closeWebSocketGracefully sends a normal close frame with a short deadline and closes conn.
+func closeWebSocketGracefully(conn *websocket.Conn, reason string) {
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		log.WithError(err).Debug("Failed to set WebSocket close deadline")
+	}
+	if err := conn.WriteMessage(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason)); err != nil {
+		log.WithError(err).Debug("Failed to write WebSocket close frame")
+	}
+	if err := conn.Close(); err != nil {
+		log.WithError(err).Debug("Failed to close WebSocket connection")
+	}
 }
 
 func (t *RemoteTransport) subscriptionForRoute(route remoteRoute) protocol.WSClientMessage {

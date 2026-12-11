@@ -757,7 +757,7 @@ func (r *simRunner) doAssert(idx int, step SimStep) error {
 	if step.Matches != "" {
 		re, err := regexp.Compile(step.Matches)
 		if err != nil {
-			return fmt.Errorf("invalid regex: %v", err)
+			return fmt.Errorf("invalid regex: %w", err)
 		}
 		passed := re.MatchString(view)
 		r.result.Assertions = append(r.result.Assertions, SimAssertion{
@@ -819,7 +819,7 @@ func (r *simRunner) doAssert(idx int, step SimStep) error {
 		if step.AssertContentRegex != "" {
 			re, err := regexp.Compile(step.AssertContentRegex)
 			if err != nil {
-				return fmt.Errorf("invalid assert_content_regex: %v", err)
+				return fmt.Errorf("invalid assert_content_regex: %w", err)
 			}
 			found := false
 			for _, msg := range msgs {
@@ -1451,13 +1451,13 @@ func (r *simRunner) doExport(idx int, step SimStep) error {
 	// Write as a scenario history file (just the history array)
 	data, err := json.MarshalIndent(history, "", "  ")
 	if err != nil {
-		return fmt.Errorf("failed to marshal history: %v", err)
+		return fmt.Errorf("failed to marshal history: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(step.ExportPath), 0755); err != nil {
-		return fmt.Errorf("failed to create export directory: %v", err)
+		return fmt.Errorf("failed to create export directory: %w", err)
 	}
 	if err := os.WriteFile(step.ExportPath, data, 0644); err != nil {
-		return fmt.Errorf("failed to write export file: %v", err)
+		return fmt.Errorf("failed to write export file: %w", err)
 	}
 
 	// Record the export in an inspection
@@ -1558,11 +1558,11 @@ func (r *simRunner) doInclude(idx int, step SimStep) error {
 	}
 	data, err := os.ReadFile(step.IncludePath)
 	if err != nil {
-		return fmt.Errorf("failed to read include file: %v", err)
+		return fmt.Errorf("failed to read include file: %w", err)
 	}
 	var steps []SimStep
 	if err := json.Unmarshal(data, &steps); err != nil {
-		return fmt.Errorf("failed to parse include file: %v", err)
+		return fmt.Errorf("failed to parse include file: %w", err)
 	}
 	for i, s := range steps {
 		if err := r.processStep(idx, s); err != nil {
@@ -2389,7 +2389,9 @@ func TestSimExport(t *testing.T) {
 	if history[0].Role != "user" || history[1].Role != "assistant" {
 		t.Errorf("Unexpected roles: %s, %s", history[0].Role, history[1].Role)
 	}
-	os.Remove(tmpFile)
+	if err := os.Remove(tmpFile); err != nil {
+		t.Fatalf("Remove temp export file: %v", err)
+	}
 }
 
 func TestSimSummary(t *testing.T) {
@@ -2905,9 +2907,14 @@ func TestSimIncludeAction(t *testing.T) {
 	subSteps := []SimStep{
 		{Action: "turn", Content: "included msg", Response: "included resp"},
 	}
-	data, _ := json.Marshal(subSteps)
+	data, err := json.Marshal(subSteps)
+	if err != nil {
+		t.Fatalf("Marshal subSteps: %v", err)
+	}
 	tmpFile := t.TempDir() + "/sub.json"
-	os.WriteFile(tmpFile, data, 0644)
+	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+		t.Fatalf("WriteFile subSteps: %v", err)
+	}
 
 	scenario := SimScenario{
 		Config: SimConfig{Width: 120, Height: 40},

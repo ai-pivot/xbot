@@ -210,3 +210,45 @@ func AgentAddress(nameOrID string) string {
 	}
 	return AgentChannel + ":" + n
 }
+
+// Root peels nested interactive sub-agent segments ("/<role>:<instance>") off
+// (channel, chatID) and returns the owning top-level root session address.
+//
+// Filesystem slashes in non-child paths (e.g. ("cli", "/home/smith/ws")) are
+// preserved because path segments do not carry "<role>:<instance>" colons.
+func Root(channel, chatID string) (rootChannel, rootChatID string) {
+	ch := strings.TrimSpace(channel)
+	id := strings.TrimSpace(chatID)
+	if id == "" {
+		return "", ""
+	}
+	if ch != "" && ch != AgentChannel && !IsChildKey(id) {
+		return ch, id
+	}
+	var cur string
+	if ch == "" || ch == AgentChannel || IsChildKey(id) {
+		cur = TrimAgentLayers(id)
+	} else {
+		cur = TrimAgentLayers(Key(ch, id))
+	}
+	for i := 0; i < 16; i++ {
+		slash := strings.LastIndex(cur, "/")
+		if slash <= 0 {
+			break
+		}
+		colon := strings.Index(cur, ":")
+		if colon <= 0 || colon >= slash {
+			break
+		}
+		tail := cur[slash+1:]
+		if !strings.Contains(tail, ":") {
+			break
+		}
+		cur = TrimAgentLayers(cur[:slash])
+	}
+	a, ok := Parse(cur)
+	if !ok {
+		return "", ""
+	}
+	return a.Channel, a.ChatID
+}

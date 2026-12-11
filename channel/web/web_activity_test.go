@@ -42,7 +42,7 @@ func newActivityTestEnv(t *testing.T) *activityTestEnv {
 	if err != nil {
 		t.Fatalf("open main db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 
 	wc, _ := newTestWebChannel(t, db)
 	idx := sqlite.NewActivityIndex(db.Conn())

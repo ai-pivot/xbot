@@ -26,6 +26,18 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.10.1
+          args: --timeout=5m
+
+      - name: golangci-lint (Windows + plugin submodules)
+        run: |
+          set -euo pipefail
+          GOOS=windows golangci-lint run --config "$GITHUB_WORKSPACE/.golangci.yml" --timeout 5m ./...
+          for mod in plugin/protocol plugins/*/; do
+            [ -f "${mod%/}/go.mod" ] || continue
+            echo "::group::golangci-lint ${mod%/}"
+            (cd "$mod" && golangci-lint run --config "$GITHUB_WORKSPACE/.golangci.yml" --timeout 5m ./...)
+            echo "::endgroup::"
+          done
 
   build:
     name: Build

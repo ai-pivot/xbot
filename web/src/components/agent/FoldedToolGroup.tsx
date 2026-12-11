@@ -21,16 +21,19 @@ import { AnsiText } from './AnsiText'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ArgsView } from './ToolCallBlock'
 import { SweepText } from './SweepText'
-import { ToolRender } from './ToolRender'
+import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
+import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
+import { extractToolFilePath, FileLangLogo, getFileLangMeta } from './FileLangLogo'
 import { getToolIcon } from './toolIcons'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { isToolInProgress } from './statusVisual'
 import { syntheticShortName, syntheticSubject } from './SyntheticToolCard'
 import { useI18n } from '@/providers/i18n'
 import { useRegionActions, useTurnID } from './RegionActionsContext'
 import { syntheticKindOf } from './SyntheticToolCard'
-import { CATEGORY_COLOR, syntheticKindBadge, syntheticKindColor, toolCategory } from './toolVisuals'
+import { CATEGORY_COLOR, syntheticKindColor, toolCategory } from './toolVisuals'
 
-import { Check, Loader2, Minus, RefreshCw, X } from 'lucide-react'
+import { Check, Columns2, ExternalLink, FileDiff, Loader2, Minus, RefreshCw, X } from 'lucide-react'
 import type { WebToolProgress } from '@/types/shared'
 import i18n from '@/i18n'
 
@@ -47,10 +50,10 @@ const PILL_INLINE_HEAD = 7
 // `min-w-0 flex-1` 让它占据剩余宽度（pills 才能在其中 wrap），chip 与它同行。
 const ROW_ROW_CLASS = 'flex min-w-0 flex-1 flex-wrap items-center gap-2 px-0.5 py-1 text-xs'
 
-/** 浮层样式（设计稿 1:1）：固定深色玻璃底 + 大阴影；宽 430px、内部滚动。
+/** 浮层样式：通透毛玻璃浮层 + 高阶阴影 + 细腻边框；宽 430px、内部滚动。
  *  覆盖 ui/popover 默认的 w-72/rounded-md/bg-popover/p-4/shadow-md。 */
 const POPOVER_CLASS =
-  'w-[430px] max-w-[calc(100vw-2rem)] max-h-[min(60vh,480px)] overflow-y-auto rounded-xl border-border bg-bg-secondary p-2 text-text-primary shadow-2xl backdrop-blur-md'
+  'w-[430px] max-w-[calc(100vw-2rem)] max-h-[min(60vh,480px)] overflow-y-auto rounded-2xl border border-border-strong/60 bg-bg-elevated/95 p-3 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-xl'
 
 interface FoldedToolGroupProps {
   tools: WebToolProgress[]
@@ -67,8 +70,81 @@ interface FoldedToolGroupProps {
   iterationNumber?: number
 }
 
+/** Tool names that may carry unified diff or Codex patch stats for inline `+N -M` pill badges. */
+const DIFF_STAT_TOOLS = new Set(['ApplyPatch', 'Edit', 'FileReplace', 'FileCreate'])
+
+/**
+ * Extract compact `+N -M` line counts from an edit/patch tool's diff source
+ * (`toolHints`, `detail`, or Codex patch in `args`). Returns null when unavailable
+ * or when both counts are zero.
+ */
+export function extractToolDiffStats(tool: WebToolProgress): { adds: number; dels: number } | null {
+  if (!DIFF_STAT_TOOLS.has(tool.name)) return null
+  if ((tool.diffAdds ?? 0) > 0 || (tool.diffDels ?? 0) > 0) {
+    return { adds: tool.diffAdds ?? 0, dels: tool.diffDels ?? 0 }
+  }
+  const sources: string[] = []
+  if (tool.toolHints) {
+    const src = extractDiffSource(tool.toolHints)
+    if (src) sources.push(src)
+  }
+  if (sources.length === 0 && tool.detail) {
+    const src = extractDiffSource(tool.detail)
+    if (src) sources.push(src)
+  }
+  if (sources.length === 0 && tool.args) {
+    let rawPatch = ''
+    if (tool.args.includes('*** Begin Patch')) {
+      try {
+        const parsed = JSON.parse(tool.args) as Record<string, unknown>
+        const candidate = parsed.input ?? parsed.patch
+        if (typeof candidate === 'string') rawPatch = candidate
+      } catch {
+        rawPatch = tool.args
+      }
+      if (rawPatch.includes('*** Begin Patch')) {
+        const unified = codexPatchToUnifiedDiff(rawPatch)
+        if (unified) sources.push(unified)
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(tool.args) as Record<string, unknown>
+        const countLines = (s: string): number => (s ? s.replace(/\n$/, '').split('\n').length : 0)
+        if (tool.name === 'FileCreate' && typeof parsed.content === 'string' && parsed.content.length > 0) {
+          return { adds: countLines(parsed.content), dels: 0 }
+        }
+        if (typeof parsed.old_string === 'string' || typeof parsed.new_string === 'string') {
+          const a = typeof parsed.new_string === 'string' ? countLines(parsed.new_string) : 0
+          const d = typeof parsed.old_string === 'string' ? countLines(parsed.old_string) : 0
+          if (a > 0 || d > 0) return { adds: a, dels: d }
+        }
+      } catch {
+        // non-JSON args
+      }
+    }
+  }
+  if (sources.length === 0) return null
+  let adds = 0
+  let dels = 0
+  for (const src of sources) {
+    const files = parseUnifiedDiff(src)
+    for (const f of files) {
+      adds += f.adds
+      dels += f.dels
+    }
+  }
+  return adds > 0 || dels > 0 ? { adds, dels } : null
+}
+
 /** Extract a short parameter hint from the tool label (text after ": "). */
 function toolParam(tool: WebToolProgress): string {
+  if (tool.name === 'ApplyPatch') {
+    const paths = extractApplyPatchPaths(tool)
+    if (paths.length > 0) {
+      const firstBase = paths[0].split('/').pop() || paths[0]
+      return paths.length > 1 ? `${firstBase} +${paths.length - 1}` : paths[0]
+    }
+  }
   const label = tool.label || ''
   const idx = label.indexOf(': ')
   return idx >= 0 ? label.slice(idx + 2) : ''
@@ -182,7 +258,6 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
   const isSyn = synName !== null
   const kind = isSyn ? syntheticKindOf(tool) : ''
   const hue = isSyn ? syntheticKindColor(kind) : CATEGORY_COLOR[toolCategory(tool.name)]
-  const okColor = 'var(--status-success, #22c55e)'
   const errColor = 'var(--destructive, #ef4444)'
   const name = synName ?? displayName(tool, t)
   const rawParam = isSyn ? syntheticSubject(tool) : toolParam(tool)
@@ -208,93 +283,77 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           : executing
             ? tr('statusRunning', 'Running')
             : ''
-  const statusFg = failed ? '#fff' : killed || pending ? 'var(--text-muted)' : hue
+  const statusFg = failed ? errColor : killed || pending ? 'var(--text-muted)' : hue
   const statusBg = failed
-    ? errColor
+    ? `color-mix(in srgb, ${errColor} 12%, transparent)`
     : killed || pending
-      ? 'color-mix(in srgb, var(--text-muted) 18%, transparent)'
-      : `color-mix(in srgb, ${hue} 16%, transparent)`
+      ? 'color-mix(in srgb, var(--text-muted) 14%, transparent)'
+      : `color-mix(in srgb, ${hue} 14%, transparent)`
   const border = failed
-    ? `1px solid color-mix(in srgb, ${errColor} 45%, transparent)`
-    : (isSyn || killed)
-      ? `1px dashed color-mix(in srgb, ${isSyn ? hue : 'var(--text-muted)'} 38%, transparent)`
-      : '1px solid var(--border)'
-  // ⚠️ 底色一律**不透明**：此前失败/假工具把颜色 mix 到 `transparent` ⇒ 真的半透明（能看到背景），
-  // 与成功态（`--bg-secondary` 不透明）在同一排里**透明度不一致**（用户 2026-09-15 指出：失败像半透明）。
+    ? `1px solid color-mix(in srgb, ${errColor} 30%, transparent)`
+    : isSyn
+      ? `1px dashed color-mix(in srgb, ${hue} 38%, transparent)`
+      : killed
+        ? '1px solid color-mix(in srgb, var(--border-subtle) 85%, transparent)'
+        : '1px solid var(--border-subtle)'
   const bg = failed
-    ? `color-mix(in srgb, ${errColor} 10%, var(--bg-secondary))`
-    : isSyn ? `color-mix(in srgb, ${hue} 6%, var(--bg-secondary))` : 'var(--bg-secondary)'
-  // 设计原则「色彩只表达状态，成功要安静」：名称一律**中性前景色**，分类色只留在左侧 3px 条 + 图标槽。
-  // 原因（用户 2026-09-15）：写入类的琥珀黄名字看着像 warn —— 黄/橙/红必须只属于失败与终止。
-  // 设计原则「色彩只表达状态」的精确边界（用户 2026-09-15）：
-  //   - **运行/生成中** = 需要注意力 ⇒ 名称保留**分类色**（sweep 动效也是分类色，契约测试守护）；
-  //   - **成功/排队/终止** = 安静 ⇒ 名称用中性前景色，分类色只留在左侧 3px 条 + 图标槽
-  //     （此前"写入"的琥珀黄名字看着像 warn —— 黄/橙/红只应属于失败与终止）。
-  // ── 设计（依据业界 color-system 指南：**categorical 色必须低彩度**，且绝不与 semantic
-  // （success/warning/danger）色争抢注意力；中性色是主力、semantic 是例外）────────────
-  // 用户 2026-09-15：「分类色不应该直接抓人眼球导致像是警报，但分类我是支持的」⇒ 换表现方案：
-  //   分类色**只以低彩度形态**出现在 ① 图标 ② 极细左条（对位用，恒定槽位）；
-  //   pill 底色/边框保持**中性**；只有**失败/终止**使用高饱和 semantic 色（响亮是它的语义）。
-  const hueQuiet = `color-mix(in srgb, ${hue} 62%, var(--text-secondary))` // 图标：静音分类色
+    ? `color-mix(in srgb, ${errColor} 5%, var(--bg-elevated))`
+    : 'var(--bg-elevated)'
+  const iconWellBg = failed
+    ? `color-mix(in srgb, ${errColor} 12%, transparent)`
+    : killed || pending
+      ? 'color-mix(in srgb, var(--text-muted) 10%, transparent)'
+      : `color-mix(in srgb, ${hue} 11%, transparent)`
   const nameColor = failed
-    ? 'color-mix(in srgb, var(--destructive) 78%, var(--text-primary))'
-    // ⚠️ 名称颜色**与 done 完全一致**（用户 2026-09-15：「生成中文字和生成完毕不一样」）：
-    // 运行中不再用满饱和分类色 —— "进行中"改由 sweep 动画 + 脉动环 + `执行中` chip 表达（非颜色通道）。
+    ? 'color-mix(in srgb, var(--destructive) 85%, var(--text-primary))'
     : 'var(--text-primary)'
+  const doneOk = !failed && !killed && !pending && !executing && !generating
+  const diffStats = isSyn ? null : extractToolDiffStats(tool)
+  const filePath = isSyn ? '' : extractToolFilePath(tool)
+  const fileMeta = filePath ? getFileLangMeta(filePath) : null
+  const effectiveIconWellBg = !failed && !killed && !pending && !executing && !generating && fileMeta
+    ? fileMeta.bg
+    : iconWellBg
   return (
     <span
       data-tool-name={tool.name}
       data-tool-status={failed ? 'error' : killed ? 'killed' : pending ? 'pending' : executing || generating ? 'running' : 'done'}
-      // ⚠️ 上限**不能**写在这里：pill 的包含块是外层 `LazyPillPopover` wrapper（内容定宽 = indefinite），
-      // 规范规定百分比 max-width 对 indefinite 包含块**按 none 处理** ⇒ `calc(50% - 8px)` 完全失效，
-      // 只剩 15rem=240px 生效 ⇒ 手机 362px 行宽下 240×2+gap > 362 ⇒ **每个 pill 独占一行**
-      // （2026-09-15 用户真机截图 + E2E 实测：4 个 pill 占 4 行）。上限见 wrapper（那里包含块=行宽，definite）。
-      className="tool-pill inline-flex h-[22px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-1 pr-2 text-[11px] leading-[22px] font-medium"
+      className="tool-pill inline-flex h-[28px] min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[8px] px-1.5 pr-2 text-[11.5px] leading-[28px] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,background-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-[var(--shadow-sm)]"
       style={{ border, background: bg, ['--pill-hue' as string]: hue } as React.CSSProperties}
     >
-      {/* 左 3px 色条：**每个** pill 都有（失败=红实条 / 终止=灰虚线 / 其余=分类色）——
-          恒定槽位是"所有 pill 的 icon 与首字符左对齐"的前提（用户 2026-09-15 明确要求）。 */}
+      {/* 精致图标微容器（Editorial V3 + Antigravity 语言徽标）：文件类工具优先展示对应语言 Logo（Python/Rust/Go/TS 等）。 */}
       <span
         aria-hidden
-        className="tool-pill-bar h-3.5 w-[3px] shrink-0 rounded-full"
-        style={killed || failed ? { background: killed ? 'transparent' : errColor, borderRight: killed ? '3px dotted var(--text-muted)' : undefined } : undefined}
-      />
-      {/* 状态标记：**恒定 14px 槽**，所有状态都塞进同一个 `size-3.5` 盒子 —— running 的点（6px）比
-          done 的勾（14px）小 8px，槽位不定宽会让 icon 与名字整体左移（用户 2026-09-15 实测
-          「执行中的工具和执行完毕的 align 有问题」）。 */}
-      <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center">
+        data-testid="tool-pill-icon"
+        data-file-lang={fileMeta?.id}
+        className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px]"
+        style={{ background: effectiveIconWellBg }}
+      >
         {failed ? (
-          <span className="flex size-3.5 items-center justify-center rounded-full text-white" style={{ background: errColor }}><X className="size-2.5" strokeWidth={3.5} /></span>
+          <X className="size-3" strokeWidth={2.5} style={{ color: errColor }} />
         ) : killed ? (
-          <span className="flex size-3.5 items-center justify-center rounded-full" style={{ color: 'var(--text-muted)', border: '1.5px dashed var(--border)' }}><Minus className="size-2.5" strokeWidth={3} /></span>
+          <Minus className="size-3 text-text-muted" strokeWidth={2.5} />
         ) : executing || generating ? (
-          <span className="size-1.5 rounded-full" style={{ background: hue, animation: 'pulse-blue 1.2s infinite' }} />
+          <span className="size-1.5 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
         ) : pending ? (
-          <span className="size-1.5 rounded-full" style={{ border: '1.5px solid var(--text-muted)' }} />
-        ) : (
-          <span className="flex size-3.5 items-center justify-center rounded-full" style={{ color: okColor, border: `1.5px solid ${okColor}` }}><Check className="size-2.5" strokeWidth={3.5} /></span>
-        )}
-      </span>
-      {/* 图标槽位：真工具（12px glyph）与假工具（16px 字母头像）都塞进**同一个 16px 方槽** ——
-          槽位宽度恒定是"所有 pill 的 icon 列与名字首字符左对齐"的前提（用户 2026-09-15 要求）。 */}
-      <span aria-hidden data-testid="tool-pill-icon" className="flex size-4 shrink-0 items-center justify-center">
-        {isSyn
-          ? <span className="flex size-4 items-center justify-center rounded-full text-[8px] font-extrabold leading-none text-black/80" style={{ background: hue }}>{syntheticKindBadge(kind)}</span>
-          : (() => {
-              const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
-              return <Icon className="size-3" style={{ color: executing || generating ? hue : failed ? errColor : hueQuiet }} />
-            })()}
+          <span className="size-1.5 rounded-full border border-text-muted" />
+        ) : isSyn ? (
+          <span className="size-1.5 rounded-full bg-accent/70" />
+        ) : fileMeta ? (
+          <FileLangLogo meta={fileMeta} />
+        ) : (() => {
+          const Icon = getToolIcon(tool.name) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
+          return <Icon className="size-3" style={{ color: hue }} />
+        })()}
       </span>
       {((executing || (tool as { streaming?: boolean }).streaming === true) && !isSubAgentTool(tool))
-        ? <SweepText text={label} color={nameColor} className={`min-w-0 truncate ${isSyn ? '' : 'font-mono'}`} />
+        ? <SweepText text={label} color={nameColor} className={`min-w-0 truncate ${isSyn ? 'font-medium' : 'font-mono font-medium'}`} />
         : isSyn
           ? (
             <>
-              {/* 假工具名字是句子（"BG task done"）⇒ 允许截断；「系统」徽标 shrink-0 ⇒ **永不被裁**
-                  （此前名字 shrink-0 + pill overflow-hidden ⇒ 窄视口下徽标被裁成 "Sys…"，我自己看 mobile 样张发现的）。 */}
-              <span data-testid="tool-pill-name" className="min-w-0 shrink truncate" style={{ color: nameColor }}>{name}</span>
+              <span data-testid="tool-pill-name" className="min-w-0 shrink truncate font-medium" style={{ color: nameColor }}>{name}</span>
               {param && (
-                <span className="min-w-0 truncate font-mono text-text-secondary" style={{ flexShrink: 1000 }}>
+                <span className="min-w-0 truncate font-mono text-[11px] text-text-muted" style={{ flexShrink: 1000 }}>
                   {truncate(formatParam(param), MAX_PARAM_LEN)}
                 </span>
               )}
@@ -302,23 +361,38 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
           )
           : (
             <>
-              {/* 名字优先：**不截断**（用户 2026-09-15：「工具名尽可能显示全」）——先截参数 */}
-              <span data-testid="tool-pill-name" className="min-w-0 truncate font-mono" style={{ color: nameColor, flexShrink: 1 }}>{name}</span>
+              <span data-testid="tool-pill-name" className="min-w-0 truncate font-mono font-medium" style={{ color: nameColor, flexShrink: 1 }}>{name}</span>
               {param && (
-                <span className="min-w-0 truncate font-mono text-text-secondary" style={{ flexShrink: 1000 }}>
+                <span className="min-w-0 truncate font-mono text-[11px] text-text-muted" style={{ flexShrink: 1000 }}>
                   {truncate(formatParam(param), MAX_PARAM_LEN)}
                 </span>
               )}
             </>
           )}
+      {diffStats && (
+        <span data-testid="tool-pill-diff-stats" className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] font-semibold tabular-nums leading-none">
+          {diffStats.adds > 0 && (
+            <span data-testid="tool-pill-diff-adds" className="text-emerald-600 dark:text-emerald-400">
+              +{diffStats.adds}
+            </span>
+          )}
+          {diffStats.dels > 0 && (
+            <span data-testid="tool-pill-diff-dels" className="text-rose-600 dark:text-rose-400">
+              -{diffStats.dels}
+            </span>
+          )}
+        </span>
+      )}
+      {doneOk && !isSyn && (
+        <Check aria-hidden className="tool-pill-check size-2.5 shrink-0 text-emerald-600/75 dark:text-emerald-400/75" strokeWidth={2.5} />
+      )}
       {isSyn && (
-        <span aria-hidden className="shrink-0 rounded-[4px] border px-1 text-[9px] font-extrabold leading-4" style={{ color: hue, borderColor: `color-mix(in srgb, ${hue} 50%, transparent)` }}>{tr('syntheticBadge', 'System')}</span>
+        <span aria-hidden className="shrink-0 rounded bg-text-primary/[0.05] px-1 text-[9.5px] font-medium leading-4 text-text-muted">{tr('syntheticBadge', 'System')}</span>
       )}
       {statusText && (
-        <span aria-hidden className="shrink-0 rounded-full px-1.5 py-px text-[9.5px] font-bold leading-4" style={{ color: statusFg, background: statusBg }}>{statusText}</span>
-      )}
-      {failed && exit !== undefined && (
-        <span aria-hidden className="shrink-0 rounded-full border px-1.5 py-px text-[9.5px] font-bold leading-4" style={{ color: errColor, borderColor: `color-mix(in srgb, ${errColor} 50%, transparent)` }}>exit {exit}</span>
+        <span aria-hidden className="shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] font-medium leading-4" style={{ color: statusFg, background: statusBg }}>
+          {failed && exit !== undefined ? `${statusText} · exit ${exit}` : statusText}
+        </span>
       )}
     </span>
   )
@@ -342,12 +416,24 @@ function ToolPopoverDetail({
   tool,
   toolsFolded,
   iterationNumber,
+  onClose,
 }: {
   tool: WebToolProgress
   toolsFolded?: boolean
   iterationNumber?: number
+  onClose?: () => void
 }) {
   const { t } = useI18n()
+  const workspace = useWorkspaceActions()
+  const filePath = useMemo(() => primaryFilePathOfTool(tool), [tool])
+  const primaryDiffFile = useMemo(() => {
+    if (!tool.toolHints) return null
+    if (tool.name !== 'ApplyPatch' && tool.name !== 'FileCreate' && tool.name !== 'FileReplace') return null
+    const src = extractDiffSource(tool.toolHints)
+    if (!src) return null
+    const known = tool.name === 'ApplyPatch' ? extractApplyPatchPaths(tool) : (filePath ? [filePath] : undefined)
+    return parseUnifiedDiff(src, known)[0] ?? null
+  }, [tool, filePath])
   const status = singleStatus(tool)
   const color = statusColorVar(status)
   const running = status === 'running'
@@ -361,21 +447,75 @@ function ToolPopoverDetail({
   const gate = useIterationDetailGate(toolsFolded === true, iterationNumber)
   // 头部（标题/状态/工具名/耗时）：全部来自**轻字段** ⇒ 浮层打开瞬间即可渲染。
   const header = (
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2 border-b border-border-subtle pb-2 text-xs">
       {running
         ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: color, animation: 'pulse-blue 1.2s infinite' }} />
         : failed
           ? <X className="shrink-0" size={11} strokeWidth={3} style={{ color }} />
           : <Check className="shrink-0" size={11} strokeWidth={3} style={{ color }} />}
-      <span data-tool-name={tool.name} className="shrink-0 text-[11.5px] font-medium" style={{ color }}>{shownName}</span>
+      <span data-tool-name={tool.name} className="shrink-0 text-[11.5px] font-semibold" style={{ color }}>{shownName}</span>
       {subject && (
-        <code className="truncate rounded bg-bg-tertiary/60 px-1 py-0.5 font-mono text-[10px] text-text-muted">
+        <code className="truncate rounded-md bg-bg-tertiary/70 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
           {subject}
         </code>
       )}
-      {tool.elapsedMs > 0 && (
-        <span className="ml-auto shrink-0 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
-      )}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {filePath && (
+          <>
+            <button
+              type="button"
+              data-testid="popover-open-file"
+              title={t('agent.tool.openFile')}
+              onClick={() => {
+                workspace.openFile(filePath)
+                onClose?.()
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <ExternalLink className="size-2.5" />
+              <span>{t('agent.tool.openFile')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="popover-split-file"
+              title={t('agent.tool.splitRight')}
+              aria-label={t('agent.tool.splitRight')}
+              onClick={() => {
+                workspace.openFile(filePath, { split: true })
+                onClose?.()
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+            >
+              <Columns2 className="size-2.5" />
+            </button>
+            {primaryDiffFile && (
+              <button
+                type="button"
+                data-testid="popover-open-diff"
+                title={t('agent.tool.openDiff')}
+                aria-label={t('agent.tool.openDiff')}
+                onClick={(e) => {
+                  const sides = reconstructDiffSides(primaryDiffFile)
+                  workspace.openDiff({
+                    path: primaryDiffFile.path || filePath,
+                    original: sides.original,
+                    modified: sides.modified,
+                    diffKey: `tool-diff:${primaryDiffFile.path || filePath}:${primaryDiffFile.adds}:${primaryDiffFile.dels}`,
+                    split: e.metaKey || e.ctrlKey,
+                  })
+                  onClose?.()
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+              >
+                <FileDiff className="size-2.5" />
+              </button>
+            )}
+          </>
+        )}
+        {tool.elapsedMs > 0 && (
+          <span className="shrink-0 pl-1 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
+        )}
+      </div>
     </div>
   )
   // 详情区（summary / 参数 / fancy 渲染）——`toolsFolded` 时这些字段尚未下发。
@@ -385,10 +525,10 @@ function ToolPopoverDetail({
           ANSI 渲染：Shell 等工具的 summary 取自命令输出首行，携带 SGR 颜色码
           （vitest/ls 等）——用 AnsiText 渲染成彩色，而非 raw 转义序列泄漏。 */}
       {tool.summary && tool.summary !== tool.detail ? <p className="text-[11.5px] leading-relaxed text-text-secondary"><AnsiText text={tool.summary} /></p> : null}
-      {tool.args ? (
+      {tool.args && tool.name !== 'ApplyPatch' ? (
         <div>
-          <div className="mb-1 text-[9px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
-          <div className="max-h-[150px] overflow-y-auto rounded-md border border-border">
+          <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
+          <div className="max-h-[150px] overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/65">
             <ArgsView args={tool.args} />
           </div>
         </div>
@@ -487,14 +627,20 @@ function LazyPillPopover({
   content,
   testId,
   toolName,
+  quickFilePath,
 }: {
   children: ReactNode
-  content: ReactNode
+  content: ReactNode | ((close: () => void) => ReactNode)
   testId: string
   /** 内部工具名（稳定标识）：E2E/测试按它定位，绝不依赖可见文案（会随 i18n 变化）。 */
   toolName?: string
+  /** 若是文件类工具，Cmd/Ctrl+Click pill 直接在右侧分屏打开文件，不弹浮窗。 */
+  quickFilePath?: string | null
 }) {
   const [open, setOpen] = useState(false)
+  const workspace = useWorkspaceActions()
+  const close = useCallback(() => setOpen(false), [])
+  const resolvedContent = typeof content === 'function' ? content(close) : content
   if (!open) {
     return (
       <span
@@ -502,14 +648,26 @@ function LazyPillPopover({
         data-tool-name={toolName}
         role="button"
         tabIndex={0}
-        onClick={() => setOpen(true)}
+        onClick={(e) => {
+          if (quickFilePath && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            e.stopPropagation()
+            workspace.openFile(quickFilePath, { split: true })
+            return
+          }
+          setOpen(true)
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
+            if (quickFilePath && (e.metaKey || e.ctrlKey)) {
+              workspace.openFile(quickFilePath, { split: true })
+              return
+            }
             setOpen(true)
           }
         }}
-        className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-85"
+        className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-90"
         // ⚠️ 上限**必须是不含百分比**的确定值：wrapper 的包含块是 flex item（内容尺寸 = indefinite），
         // 百分比（`50%`）在里面无法解析 ⇒ Chrome 把整个 `min()` 当作 `none` ⇒ **上限等于没有**
         // （2026-09-15 真机仍一行一个的根因；`50vw` 是视口单位，永远可解析）。
@@ -522,12 +680,12 @@ function LazyPillPopover({
   return (
     <Popover open onOpenChange={(o) => { if (!o) setOpen(false) }}>
       <PopoverTrigger asChild>
-        <span data-testid={testId} data-tool-name={toolName} className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-85" style={{ maxWidth: 'calc(50% - 6px)' /* 容器相对：任何面板宽度都一行 ≥2 个（50vw 在窄面板里会退化成一行一个） */ }}>
+        <span data-testid={testId} data-tool-name={toolName} className="inline-flex min-w-0 cursor-pointer items-center transition-opacity hover:opacity-90" style={{ maxWidth: 'calc(50% - 6px)' /* 容器相对：任何面板宽度都一行 ≥2 个（50vw 在窄面板里会退化成一行一个） */ }}>
           {children}
         </span>
       </PopoverTrigger>
       <PopoverContent align="start" className={POPOVER_CLASS}>
-        {content}
+        {resolvedContent}
       </PopoverContent>
     </Popover>
   )
@@ -557,13 +715,15 @@ const MergedPills = memo(function MergedPills({
           key={`${tool.name}-${i}`}
           testId="tool-pill"
           toolName={tool.name}
-          content={
+          quickFilePath={primaryFilePathOfTool(tool)}
+          content={(close) => (
             <ToolPopoverDetail
               tool={tool}
               toolsFolded={toolsFolded}
               iterationNumber={tool.iteration ?? iterationNumber}
+              onClose={close}
             />
-          }
+          )}
         >
           {toolPill(tool, t)}
         </LazyPillPopover>
@@ -590,7 +750,7 @@ function OverflowPillsMenu({
       toolName="__overflow__"
       content={<ToolPopoverContent tools={hidden} toolsFolded={toolsFolded} iterationNumber={iterationNumber} />}
     >
-      <span className="inline-flex shrink-0 cursor-pointer items-center rounded-full bg-bg-hover px-2 py-0.5 text-[11px] font-medium text-text-muted transition-opacity hover:opacity-85">
+      <span className="inline-flex h-[26px] shrink-0 cursor-pointer items-center rounded-[7px] border border-border-subtle bg-bg-secondary px-2 text-[11px] font-medium tabular-nums text-text-muted transition-colors duration-150 hover:border-border-strong hover:bg-bg-elevated hover:text-text-primary">
         {i18n.t('agent.tool.overflowBadge', { count: hidden.length, defaultValue: `+${hidden.length}` }) as string}
       </span>
     </LazyPillPopover>
@@ -617,7 +777,13 @@ function ToolPopoverContent({
   const { t } = useI18n()
   const [sel, setSel] = useState<number | null>(null)
   return (
-    <div className="flex flex-col">
+    <div className="relative flex flex-col">
+      {tools.length > 1 && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute left-[11px] top-3 bottom-3 w-px bg-border-strong/70"
+        />
+      )}
       {tools.map((tool, i) => {
         const status = singleStatus(tool)
         const running = status === 'running'
@@ -626,10 +792,11 @@ function ToolPopoverContent({
           ? 'var(--accent)'
           : failed
             ? 'var(--destructive)'
-            : 'var(--status-success, #22c55e)'
+            : 'var(--success, #10b981)'
         const active = sel === i
+        const rowDiff = extractToolDiffStats(tool)
         return (
-          <div key={`${tool.name}-${tool.label}-${i}`}>
+          <div key={`${tool.name}-${tool.label}-${i}`} className="relative">
             <button
               type="button"
               data-testid="tool-row"
@@ -637,19 +804,28 @@ function ToolPopoverContent({
               onClick={() => setSel(active ? null : i)}
               className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-hover"
             >
-              {running
-                ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: c, animation: 'pulse-blue 1.2s infinite' }} />
-                : failed
-                  ? <X className="shrink-0" size={11} strokeWidth={3} style={{ color: c }} />
-                  : <Check className="shrink-0" size={11} strokeWidth={3} style={{ color: c }} />}
+              <span
+                aria-hidden
+                className="relative z-10 size-[7px] shrink-0 rounded-full ring-2 ring-bg-elevated"
+                style={{
+                  background: c,
+                  ...(running ? { animation: 'v4TimelinePulse 1.5s ease-in-out infinite' } : undefined),
+                }}
+              />
               <span className="shrink-0 font-mono text-[11px] font-medium" style={{ color: c }}>{displayName(tool, t)}</span>
               <span className="min-w-0 flex-1 truncate text-[11px] text-text-muted">{tool.label}</span>
+              {rowDiff && (
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold tabular-nums">
+                  {rowDiff.adds > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{rowDiff.adds}</span>}
+                  {rowDiff.dels > 0 && <span className="text-rose-600 dark:text-rose-400">-{rowDiff.dels}</span>}
+                </span>
+              )}
               {tool.elapsedMs > 0 && (
                 <span className="shrink-0 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
               )}
             </button>
             {active && (
-              <div className="px-2 pb-2">
+              <div className="pl-5 pr-2 pb-2">
                 <ToolCardGated
                   tool={tool}
                   toolsFolded={toolsFolded}
@@ -732,8 +908,10 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
     [otherTools, toolsFolded, iterationNumber],
   )
 
-  // 行级失败告警：组内任一工具失败 ⇒ 行左侧红条 + `N 失败` chip（折叠/滚动时也不漏）。
+  // 行级失败告警与语义时间线节点：cobalt 运行中 / rose 失败 / emerald 完成。
   const failedCount = useMemo(() => otherTools.filter((x) => isFailed(x.status)).length, [otherTools])
+  const hasRunning = useMemo(() => otherTools.some((x) => isToolInProgress(x.status)), [otherTools])
+  const groupNodeStatus: 'running' | 'error' | 'done' = hasRunning ? 'running' : failedCount > 0 ? 'error' : 'done'
 
   if (!tools.length) return null
 
@@ -750,8 +928,8 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
     )
   }
 
-  // 唯一形态：pill 行——每个 pill 独立浮窗（该工具 summary+参数+fancy 渲染），
-  // +N 徽标弹溢出列表。行本身不是 trigger（无 ▸ 箭头，用户要求）。
+  // V4 Precision 1px Timeline Rail: 垂直 1px 细轨 + 语义状态节点串联工具胶囊行，
+  // 每个 pill 独立浮窗（该工具 summary+参数+fancy 渲染），+N 徽标弹溢出列表。
   return (
     <div
       className="flex flex-col gap-1.5"
@@ -759,23 +937,32 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
       data-failed-count={failedCount > 0 ? failedCount : undefined}
       title={failedCount > 0 ? (i18n.t('agent.tool.groupFailed', { count: failedCount, defaultValue: '{{count}} failed' }) as string) : undefined}
       aria-label={failedCount > 0 ? (i18n.t('agent.tool.groupFailed', { count: failedCount, defaultValue: '{{count}} failed' }) as string) : undefined}
-      style={
-        failedCount > 0
-          ? {
-              // 「工具组失败」新机制（用户 2026-09-15 要求换机制）：整组左侧 2px 红导轨 + 极淡红渐变。
-              // 导轨**不参与 pill wrap** ⇒ 与 pill 行天然对齐（浮动 chip 是所有对齐问题的根源，已删除）；
-              // 计数通过 title / aria-label 暴露（信息不丢、不占位）。
-              borderLeft: '2px solid color-mix(in srgb, var(--destructive) 62%, transparent)',
-              paddingLeft: '8px',
-              borderRadius: '6px',
-              backgroundImage:
-                'linear-gradient(90deg, color-mix(in srgb, var(--destructive) 7%, transparent), transparent 45%)',
-            }
-          : undefined
-      }
     >
       {genuiElements}
-      <div className="flex min-w-0 flex-wrap items-start gap-1.5">
+      <div
+        data-testid="tool-timeline-rail"
+        data-rail-single={otherTools.length === 1 ? 'true' : undefined}
+        className="v4-timeline-rail flex min-w-0 flex-wrap items-start gap-1.5 rounded-md"
+        style={
+          failedCount > 0
+            ? ({
+                '--v4-rail-color': 'color-mix(in srgb, var(--destructive) 52%, transparent)',
+                backgroundImage:
+                  'linear-gradient(90deg, color-mix(in srgb, var(--destructive) 6%, transparent), transparent 48%)',
+              } as React.CSSProperties)
+            : hasRunning
+              ? ({
+                  '--v4-rail-color': 'color-mix(in srgb, var(--accent) 42%, transparent)',
+                } as React.CSSProperties)
+              : undefined
+        }
+      >
+        <span
+          aria-hidden
+          data-testid="tool-timeline-node"
+          data-node-status={groupNodeStatus}
+          className="v4-timeline-node"
+        />
         <div data-testid="tool-pill-row" className={ROW_ROW_CLASS}>{pillsRow}</div>
       </div>
     </div>

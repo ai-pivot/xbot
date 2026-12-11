@@ -137,7 +137,15 @@ func TestResolveReadPath_SandboxPathConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected sandbox path to be accepted, got err: %v", err)
 	}
-	if !isWithinRoot(got, sandboxDir) {
+	realGot, err := resolveRealPath(got)
+	if err != nil {
+		t.Fatalf("resolveRealPath(got): %v", err)
+	}
+	realSandboxDir, err := resolveRealPath(sandboxDir)
+	if err != nil {
+		t.Fatalf("resolveRealPath(sandboxDir): %v", err)
+	}
+	if !isWithinRoot(realGot, realSandboxDir) {
 		t.Fatalf("expected resolved path under sandbox dir, got: %s", got)
 	}
 
@@ -165,7 +173,15 @@ func TestResolveWritePath_SandboxPathConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected sandbox path to be accepted, got err: %v", err)
 	}
-	if !isWithinRoot(got, sandboxDir) {
+	realGot, err := resolveRealPath(got)
+	if err != nil {
+		t.Fatalf("resolveRealPath(got): %v", err)
+	}
+	realSandboxDir, err := resolveRealPath(sandboxDir)
+	if err != nil {
+		t.Fatalf("resolveRealPath(sandboxDir): %v", err)
+	}
+	if !isWithinRoot(realGot, realSandboxDir) {
 		t.Fatalf("expected resolved path under sandbox dir, got: %s", got)
 	}
 }
@@ -293,12 +309,24 @@ func TestResolveReadPath_CurrentDir(t *testing.T) {
 		WorkingDir: tmpDir,
 	}
 
+	// EvalSymlinks may return short (8.3) vs long paths on Windows; normalize both sides.
+	normalizePath := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return real
+		}
+		// File may not exist yet; resolve its parent directory instead.
+		if realDir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			return filepath.Join(realDir, filepath.Base(p))
+		}
+		return p
+	}
+
 	// 无 CurrentDir 时，相对路径基于 WorkingDir
 	got, err := ResolveReadPath(ctx, "hello.txt")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != filepath.Join(tmpDir, "hello.txt") {
+	if normalizePath(got) != normalizePath(filepath.Join(tmpDir, "hello.txt")) {
 		t.Errorf("without CurrentDir: got %q, want %q", got, filepath.Join(tmpDir, "hello.txt"))
 	}
 
@@ -307,14 +335,6 @@ func TestResolveReadPath_CurrentDir(t *testing.T) {
 	got, err = ResolveReadPath(ctx, "hello.txt")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-	// EvalSymlinks may return short (8.3) paths on Windows; normalize both sides
-	normalizePath := func(p string) string {
-		real, err := filepath.EvalSymlinks(p)
-		if err == nil {
-			return real
-		}
-		return p
 	}
 	if normalizePath(got) != normalizePath(testFile) {
 		t.Errorf("with CurrentDir: got %q, want %q", got, testFile)
@@ -350,7 +370,9 @@ func TestResolveWritePath_CurrentDir_EscapeWorkspace(t *testing.T) {
 
 	// 路径穿越也应被拒绝
 	ctx.CurrentDir = filepath.Join(workspace, "sub")
-	os.MkdirAll(ctx.CurrentDir, 0755)
+	if err := os.MkdirAll(ctx.CurrentDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	_, err = ResolveWritePath(ctx, "../../etc/passwd")
 	if err == nil {
 		t.Fatal("expected error for path traversal, got nil")

@@ -59,11 +59,11 @@ model_tier parameter takes priority over the role's model setting. If neither is
 
 Sub-agents run in BACKGROUND by default: spawn returns immediately with a task ID,
 the sub-agent works asynchronously, and the result is delivered to your conversation
-automatically as a notification when it finishes — no need to wait, and never sleep
-to poll it. For a quick state check use task_status(task_id=["sub-xxx"]) (task_id is
+automatically as a notification when it finishes — never sleep to poll it.
+For a quick state check use task_status(task_id=["sub-xxx"]) (task_id is
 ALWAYS an array of ID strings), or action="inspect" to see its latest activity.
-For multiple sub-agents, pass all IDs in one array: task_status(task_id=["sub-a","sub-b"]).
-Avoid task_wait — it blocks a whole turn doing nothing.
+When your next step depends on sub-agent completion, call task_wait(task_id=["sub-a","sub-b"])
+directly instead of polling.
 Set background=false only when you must block synchronously and get the final reply directly.
 
 ## One-shot mode (default)
@@ -84,17 +84,17 @@ Persistent multi-turn session. Create once, send multiple messages, unload when 
 
 ## Background rule
 Background sub-agents report progress automatically; when one finishes, the result is delivered to your
-conversation as a notification — no need to wait. Use action="inspect"
+conversation as a notification. Use action="inspect"
 to check progress, action="send" to send messages, action="interrupt" to stop,
 action="unload" to terminate. For multiple background sub-agents, pass all IDs in one array:
-task_status(task_id=["sub-a","sub-b"]) (non-blocking; prefer it over task_wait).
+task_status(task_id=["sub-a","sub-b"]) (non-blocking) or task_wait(task_id=["sub-a","sub-b"]) when waiting on their results.
 
 Parameters (JSON):
   - task: string (required except some control actions), the task or message for the sub-agent
   - role: string (REQUIRED on every call — 必填. Copy the role verbatim from <available_agents>; for send/inspect/interrupt/unload it selects the target together with instance — a misspelled role is matched best-effort within your own sub-agent tree)
   - instance: string (REQUIRED on every call), unique instance ID used to identify the session/run
   - interactive: boolean (optional), create or reuse an interactive session
-  - background: boolean (optional), defaults to true — spawn returns immediately and the result is injected when done (no need to wait; task_wait only if you have nothing else to do). Set false to block for the final reply synchronously.
+  - background: boolean (optional), defaults to true — spawn returns immediately and the result is injected when done (continue other work in parallel, or call task_wait if your next step depends on it). Set false to block for the final reply synchronously.
   - action: string (optional), one of "send", "unload", "inspect", "interrupt"
   - model_tier: string (optional), model tier for this call: "vanguard", "swift", or "balance" (default). Overrides the role's model setting.
   - fork: string (optional), fork (inherit) the conversation context of an existing session into this NEW sub-agent.
@@ -319,14 +319,25 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 			// Register AgentChannel in Dispatcher so SendMessage(agent://) can route to it
 			agentChName := "agent:" + params.Role + "/" + params.Instance
 			if ctx.RegisterAgentChannel != nil {
+				baseCtx := *ctx
+				if ctx.Metadata != nil {
+					baseCtx.Metadata = make(map[string]string, len(ctx.Metadata))
+					for k, v := range ctx.Metadata {
+						baseCtx.Metadata[k] = v
+					}
+				}
 				sendFn := func(sendCtx context.Context, task string) (string, error) {
-					// Replace ctx.Ctx with the AgentChannel's long-lived context.
-					// The original ctx.Ctx is cancelled when the tool returns,
-					// but sendFn may be called much later via SendMessage.
-					oldCtx := ctx.Ctx
-					ctx.Ctx = sendCtx
-					defer func() { ctx.Ctx = oldCtx }()
-					return im.SendInteractive(ctx, task, params.Role, appendRoleRules(ctx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
+					// Copy ToolContext instead of mutating shared ctx.Ctx so
+					// concurrent SendMessage calls never race.
+					callCtx := baseCtx
+					if baseCtx.Metadata != nil {
+						callCtx.Metadata = make(map[string]string, len(baseCtx.Metadata))
+						for k, v := range baseCtx.Metadata {
+							callCtx.Metadata[k] = v
+						}
+					}
+					callCtx.Ctx = sendCtx
+					return im.SendInteractive(&callCtx, task, params.Role, appendRoleRules(&callCtx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
 				}
 				if regErr := ctx.RegisterAgentChannel(agentChName, sendFn); regErr != nil {
 					// Non-fatal: SubAgent works, but SendMessage routing won't work

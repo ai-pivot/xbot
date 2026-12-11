@@ -548,11 +548,13 @@ export function PanelDockProvider({ tabManager, children }: { tabManager: TabMan
   // stateRef.current 已变——缺 state 则 zoneIds 永不重算，拖拽落盘后渲染序
   // 不更新（测试「重排基于渲染序」复现）。
   const byZone = useCallback(
-    (zone: PanelZone): string[] =>
-      defs
-        .filter((d) => entryOf(d.id).loc.zone === zone)
-        .sort((a, b) => entryOf(a.id).loc.order - entryOf(b.id).loc.order)
-        .map((d) => d.id),
+    (zone: PanelZone): string[] => {
+      const entry = (id: string): PanelLayoutEntry => state[id] ?? entryOf(id)
+      return defs
+        .filter((d) => entry(d.id).loc.zone === zone)
+        .sort((a, b) => entry(a.id).loc.order - entry(b.id).loc.order)
+        .map((d) => d.id)
+    },
     [defs, entryOf, state],
   )
   const zoneIds = byZone
@@ -762,10 +764,9 @@ export function PanelDockProvider({ tabManager, children }: { tabManager: TabMan
       registerDockEl,
       registerLayerEl,
     }),
-    // ⚠️ deps 必须含 state：entryOf 读 stateRef 引用稳定——collapse/拖拽落盘只改
-    // state，若缺则 context value 永不重建（v4 已修，保持）。v5 另需 drag +
-    // activeZone + dropHint（拖拽本地跟随渲染全靠 context 重建）。
-    [tabManager, defs, entryOf, zoneIds, state, drag, toggleCollapse, focusPanel, onHeightPointerDown, registerDockEl, registerLayerEl],
+    // ⚠️ zoneIds 依赖 state（见 byZone）：collapse/拖拽落盘改 state 后 zoneIds
+    // 身份变化 ⇒ context value 自动重建。v5 另需 drag（拖拽本地跟随渲染）。
+    [tabManager, defs, entryOf, zoneIds, drag, toggleCollapse, focusPanel, onHeightPointerDown, registerDockEl, registerLayerEl],
   )
 
   return <PanelDockContext.Provider value={value}>{children}</PanelDockContext.Provider>
@@ -843,6 +844,7 @@ export function PanelDock(): ReactNode {
               pinned={PINNED_DEFAULTS[id] !== undefined}
               onToggleCollapse={() => dock.toggleCollapse(id)}
               emptyHint={def.emptyHint}
+              framelessHeader={def.framelessHeader}
               headerExtra={def.headerExtra ? def.headerExtra({ tabManager: dock.tabManager }) : undefined}
               onResizeHeightPointerDown={id === lastExpandedId ? undefined : dock.onHeightPointerDown(id)}
               style={{

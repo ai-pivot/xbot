@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -597,7 +598,8 @@ func TestPluginContext_UseMiddleware_NoPermission(t *testing.T) {
 		t.Fatal("expected permission error")
 		return
 	}
-	if _, ok := err.(*PermissionError); !ok {
+	var permErr *PermissionError
+	if !errors.As(err, &permErr) {
 		t.Errorf("error type = %T, want *PermissionError", err)
 	}
 }

@@ -16,7 +16,7 @@ func createSkillZip(t *testing.T, zipPath string, files map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	zw := zip.NewWriter(f)
 	for name, content := range files {
@@ -29,6 +29,9 @@ func createSkillZip(t *testing.T, zipPath string, files map[string]string) {
 		}
 	}
 	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
 }

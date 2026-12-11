@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -693,7 +694,8 @@ func (pm *PluginManager) activate(ctx context.Context, entry *PluginEntry) error
 	case result := <-done:
 		if result.err != nil {
 			// Wrap in ErrPluginActivationFailed (avoid double-wrapping)
-			if _, ok := result.err.(*ErrPluginActivationFailed); !ok {
+			var actErr *ErrPluginActivationFailed
+			if !errors.As(result.err, &actErr) {
 				result.err = &ErrPluginActivationFailed{PluginID: entry.Manifest.ID, Err: result.err}
 			}
 			entry.stateMu.Lock()
@@ -1252,14 +1254,18 @@ func (pm *PluginManager) InstallPlugin(ctx context.Context, sourceDir string) (*
 		return nil, fmt.Errorf("install: failed to create plugin directory: %w", err)
 	}
 	if err := copyDir(sourceDir, targetDir); err != nil {
-		os.RemoveAll(targetDir)
+		if rmErr := os.RemoveAll(targetDir); rmErr != nil {
+			log.WithField("dir", targetDir).Warn("Failed to clean up target dir after copy failure: ", rmErr)
+		}
 		return nil, fmt.Errorf("install: failed to copy plugin files: %w", err)
 	}
 
 	// Step 5: Load manifest from the installed location (re-validate after copy)
 	installedManifest, err := LoadManifest(targetDir)
 	if err != nil {
-		os.RemoveAll(targetDir)
+		if rmErr := os.RemoveAll(targetDir); rmErr != nil {
+			log.WithField("dir", targetDir).Warn("Failed to clean up target dir after manifest load failure: ", rmErr)
+		}
 		return nil, fmt.Errorf("install: failed to load manifest after copy: %w", err)
 	}
 
@@ -1329,7 +1335,11 @@ func (pm *PluginManager) InstallPluginFromZip(ctx context.Context, zipPath strin
 	if err != nil {
 		return nil, fmt.Errorf("plugin zip: create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() {
+		if rmErr := os.RemoveAll(tmpDir); rmErr != nil {
+			log.WithField("dir", tmpDir).Warn("Failed to clean up temp plugin dir: ", rmErr)
+		}
+	}()
 
 	if err := extractZip(zipPath, tmpDir); err != nil {
 		return nil, fmt.Errorf("plugin zip: %w", err)
@@ -1350,19 +1360,21 @@ func extractZip(zipPath, destDir string) error {
 	if err != nil {
 		return fmt.Errorf("open zip: %w", err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
-	// zip bomb guard: limit file count and per-file decompressed size. The
-	// upload path already caps the compressed archive at 32 MiB, but a
+	// zip bomb guard: limit file count, per-file, and total decompressed size.
+	// The upload path already caps the compressed archive at 32 MiB, but a
 	// high-ratio zip bomb inflates to TBs on extraction.
 	const (
 		maxExtractFileCount = 2000
 		maxExtractFileSize  = 100 << 20 // 100 MiB per file
+		maxExtractTotalSize = 500 << 20 // 500 MiB total across archive
 	)
 	if len(r.File) > maxExtractFileCount {
 		return fmt.Errorf("zip contains too many files: %d (max %d)", len(r.File), maxExtractFileCount)
 	}
 
+	var totalExtracted int64
 	destRoot := filepath.Clean(destDir) + string(os.PathSeparator)
 	for _, f := range r.File {
 		destPath := filepath.Join(destDir, f.Name)
@@ -1378,31 +1390,71 @@ func extractZip(zipPath, destDir string) error {
 		if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 			return err
 		}
-		rc, err := f.Open()
-		if err != nil {
+		if err := extractZipFile(f, destPath, &totalExtracted, maxExtractFileSize, maxExtractTotalSize); err != nil {
 			return err
 		}
-		out, err := os.Create(destPath)
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		if _, err := io.Copy(out, io.LimitReader(rc, maxExtractFileSize)); err != nil {
-			out.Close()
-			rc.Close()
-			return err
-		}
-		// Detect truncation: if the reader still holds data beyond the limit,
-		// the file exceeded maxExtractFileSize.
-		if remaining, _ := io.Copy(io.Discard, rc); remaining > 0 {
-			out.Close()
-			rc.Close()
-			return fmt.Errorf("file %s exceeds max decompressed size %d", f.Name, maxExtractFileSize)
-		}
-		out.Close()
-		rc.Close()
 	}
 	return nil
+}
+
+func extractZipFile(f *zip.File, destPath string, totalExtracted *int64, maxFileSize, maxTotalSize int64) error {
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+
+	out, err := os.Create(destPath)
+	if err != nil {
+		return err
+	}
+
+	remainingTotal := maxTotalSize - *totalExtracted
+	if remainingTotal <= 0 {
+		_ = out.Close()
+		return fmt.Errorf("zip exceeds max total decompressed size %d", maxTotalSize)
+	}
+	limit := maxFileSize
+	if remainingTotal < limit {
+		limit = remainingTotal
+	}
+	n, err := io.Copy(out, io.LimitReader(rc, limit))
+	if err != nil {
+		_ = out.Close()
+		return err
+	}
+	*totalExtracted += n
+	// Detect truncation using CopyN(..., 1) instead of unbounded io.Copy(Discard)
+	// so a zip bomb cannot exhaust CPU decompressing gigabytes.
+	if extra, _ := io.CopyN(io.Discard, rc, 1); extra > 0 {
+		_ = out.Close()
+		if *totalExtracted >= maxTotalSize {
+			return fmt.Errorf("zip exceeds max total decompressed size %d", maxTotalSize)
+		}
+		return fmt.Errorf("file %s exceeds max decompressed size %d", f.Name, maxFileSize)
+	}
+	return out.Close()
+}
+
+// markPluginError marks an active plugin entry as StateError after a runtime
+// failure (e.g. a timed-out or cancelled stdio plugin process that was killed).
+func (pm *PluginManager) markPluginError(pluginID string, err error) {
+	if pm == nil || pluginID == "" {
+		return
+	}
+	pm.mu.RLock()
+	entry, ok := pm.entries[pluginID]
+	pm.mu.RUnlock()
+	if !ok || entry == nil {
+		return
+	}
+	entry.stateMu.Lock()
+	if entry.State == StateActive {
+		entry.State = StateError
+		entry.lastError = err
+		entry.lastErrorAt = time.Now()
+	}
+	entry.stateMu.Unlock()
 }
 
 // locatePluginDir finds the directory containing plugin.json inside a freshly
@@ -1472,7 +1524,9 @@ func (pm *PluginManager) UninstallPlugin(ctx context.Context, pluginID string) e
 		if err2 != nil {
 			realHome = pm.xbotHome
 		}
-		if strings.HasPrefix(realDir, realHome) {
+		realDir = filepath.Clean(realDir)
+		realHome = filepath.Clean(realHome)
+		if realDir != realHome && strings.HasPrefix(realDir, realHome+string(filepath.Separator)) {
 			if err := os.RemoveAll(pluginDir); err != nil {
 				log.WithField("plugin", pluginID).WithField("dir", pluginDir).
 					Warn("Failed to remove plugin directory: ", err)
@@ -1684,7 +1738,9 @@ func (w *configWatcher) applyDiff(old, new_ *configChangeState) {
 				}
 			} else {
 				// Entry doesn't exist → discover from disk and activate
-				pm.Discover(ctx)
+				if _, err := pm.Discover(ctx); err != nil {
+					log.WithField("plugin", id).Warn("Failed to discover plugins after config enable: ", err)
+				}
 				if entry2, ok := pm.GetPlugin(id); ok && hasActivationEvent(entry2.Manifest, "onStart") {
 					if err := pm.activate(ctx, entry2); err != nil {
 						log.WithField("plugin", id).Warn("Failed to activate after config enable: ", err)
@@ -1733,7 +1789,8 @@ func (pm *PluginManager) resolveActivationOrder() error {
 
 	// Validate first — missing deps mark plugins as error
 	if err := dr.Validate(); err != nil {
-		if missing, ok := err.(*ErrMissingDependency); ok {
+		var missing *ErrMissingDependency
+		if errors.As(err, &missing) {
 			if entry, exists := pm.entries[missing.PluginID]; exists {
 				entry.stateMu.Lock()
 				entry.State = StateError

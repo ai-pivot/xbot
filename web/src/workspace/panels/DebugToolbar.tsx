@@ -49,51 +49,50 @@ export function DebugToolbar({ ws, getStateSnapshot }: { ws: WSConnection; getSt
   const llmDumpActive = llmDumpOn === true
 
   return (
-    <div className="flex items-center gap-2 border-b border-border/50 px-3 py-1">
+    <div
+      data-testid="debug-toolbar"
+      className="pointer-events-auto absolute top-2 right-12 z-20 flex items-center gap-1 rounded-full border border-border-subtle bg-bg-elevated/90 px-2 py-0.5 shadow-[var(--shadow-sm)] backdrop-blur-md"
+    >
       {!recording && count === 0 ? (
         <button
           type="button"
           onClick={start}
-          className="flex items-center gap-1.5 rounded border border-border/60 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-red-400/60 hover:text-red-500"
+          className="flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-text-muted transition-colors hover:bg-bg-tertiary/70 hover:text-red-500"
           title={t('panel.debugRecStart')}
         >
-          <Radio className="size-3" />
+          <Radio className="size-2.5" />
           REC
         </button>
       ) : (
         <button
           type="button"
           onClick={stop}
-          className="flex items-center gap-1.5 rounded border border-red-400/60 bg-red-500/10 px-2 py-0.5 text-[11px] text-red-500 transition-colors hover:bg-red-500/20"
+          className="flex cursor-pointer items-center gap-1 rounded-full bg-red-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-red-500 transition-colors hover:bg-red-500/20"
           title={t('panel.debugRecStop')}
         >
-          <span className="size-2 animate-pulse rounded-full bg-red-500" />
+          <span className="size-1.5 animate-pulse rounded-full bg-red-500" />
           STOP ({count})
         </button>
       )}
+      <span aria-hidden className="h-2.5 w-px bg-border-subtle" />
       <button
         type="button"
         onClick={() => void toggleLlmDump()}
         disabled={llmDumpBusy || llmDumpOn === null}
         className={
           llmDumpActive
-            ? 'flex items-center gap-1.5 rounded border border-amber-400/60 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-500 transition-colors hover:bg-amber-500/20'
-            : 'flex items-center gap-1.5 rounded border border-border/60 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-amber-400/60 hover:text-amber-500 disabled:opacity-50'
+            ? 'flex cursor-pointer items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400'
+            : 'flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-text-muted transition-colors hover:bg-bg-tertiary/70 hover:text-amber-600 disabled:opacity-50'
         }
         title={t('panel.debugDumpLlm')}
       >
-        {llmDumpBusy ? <Loader2 className="size-3 animate-spin" /> : <FileDown className="size-3" />}
-        {llmDumpActive ? 'DUMP LLM ON' : 'DUMP LLM'}
+        {llmDumpBusy ? <Loader2 className="size-2.5 animate-spin" /> : <FileDown className="size-2.5" />}
+        {llmDumpActive ? 'DUMP ON' : 'DUMP LLM'}
       </button>
       {recording && count > 0 && (
-        <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
-          <Loader2 className="size-3 animate-spin" />
+        <span className="flex items-center gap-1 text-[10px] text-text-muted">
+          <Loader2 className="size-2.5 animate-spin" />
           {t('panel.debugRecording')}
-        </span>
-      )}
-      {llmDumpActive && (
-        <span className="text-[11px] text-amber-500/80">
-          {t('panel.debugDumpActive')}
         </span>
       )}
     </div>

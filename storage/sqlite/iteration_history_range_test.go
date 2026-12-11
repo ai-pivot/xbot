@@ -438,14 +438,14 @@ func TestIterationHistoryTurnIterIndexFreshAndLegacy(t *testing.T) {
 			t.Fatalf("open raw legacy db: %v", err)
 		}
 		if _, err := raw.Exec(legacySessionSchemaNoTurnIterIndex); err != nil {
-			raw.Close()
+			_ = raw.Close()
 			t.Fatalf("seed legacy session schema: %v", err)
 		}
 		// 前置断言：老库确实没有索引（否则本用例无判别力）。
 		assertIndexAbsent(t, raw, "legacy fixture")
 		var v0 int
 		if err := raw.QueryRow("SELECT COUNT(*) FROM schema_version WHERE version = 1").Scan(&v0); err != nil || v0 != 1 {
-			raw.Close()
+			_ = raw.Close()
 			t.Fatalf("legacy fixture must pin version=1 (got count=%d err=%v)", v0, err)
 		}
 		_ = raw.Close()
@@ -464,7 +464,7 @@ func TestIterationHistoryTurnIterIndexFreshAndLegacy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenSessionDB reopen: %v", err)
 		}
-		defer db2.Close()
+		defer func() { _ = db2.Close() }()
 		assertIndex(t, db2.Conn(), "reopen #2 (idempotency)")
 		assertSingleSchemaVersion(t, db2, "reopen #2 (idempotency)")
 		var n int

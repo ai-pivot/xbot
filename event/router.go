@@ -43,9 +43,10 @@ type DispatchResult struct {
 
 // Router matches incoming events to registered triggers and injects messages.
 type Router struct {
-	store    TriggerStore
-	injectFn InjectFunc
-	mu       sync.RWMutex
+	store     TriggerStore
+	injectFn  InjectFunc
+	mu        sync.RWMutex
+	oneShotMu sync.Mutex
 }
 
 // NewRouter creates a new Router.
@@ -61,8 +62,9 @@ func (r *Router) SetInjectFunc(fn InjectFunc) {
 }
 
 // dispatchOne is the shared core logic for dispatching an event to a single trigger.
-// It verifies the signature, renders the message template, injects, records fire, and handles one-shot.
-func (r *Router) dispatchOne(t *Trigger, evt Event) DispatchResult {
+// It verifies the signature, claims one-shot triggers atomically, renders the message
+// template, injects, and records fire.
+func (r *Router) dispatchOne(t *Trigger, evt Event, injectFn InjectFunc) DispatchResult {
 	if t.Secret != "" && !verifySignature(evt, t.Secret) {
 		return DispatchResult{
 			TriggerID: t.ID,
@@ -71,8 +73,29 @@ func (r *Router) dispatchOne(t *Trigger, evt Event) DispatchResult {
 		}
 	}
 
+	// Claim OneShot trigger atomically BEFORE injecting so concurrent requests
+	// cannot double-fire the same one-shot trigger.
+	if t.OneShot {
+		r.oneShotMu.Lock()
+		latest, err := r.store.GetTrigger(t.ID)
+		if err != nil {
+			r.oneShotMu.Unlock()
+			return DispatchResult{TriggerID: t.ID, OK: false, Error: "failed to verify trigger state"}
+		}
+		if latest == nil || !latest.Enabled {
+			r.oneShotMu.Unlock()
+			return DispatchResult{TriggerID: t.ID, OK: false, Error: "trigger disabled"}
+		}
+		if err := r.store.UpdateEnabled(t.ID, false); err != nil {
+			r.oneShotMu.Unlock()
+			log.WithError(err).WithField("trigger_id", t.ID).Warn("EventRouter: failed to disable one-shot trigger")
+			return DispatchResult{TriggerID: t.ID, OK: false, Error: "failed to claim one-shot trigger"}
+		}
+		r.oneShotMu.Unlock()
+	}
+
 	message := RenderMessage(t.MessageTpl, evt)
-	r.injectFn(Message{
+	injectFn(Message{
 		Channel:  t.Channel,
 		ChatID:   t.ChatID,
 		SenderID: t.SenderID,
@@ -82,12 +105,6 @@ func (r *Router) dispatchOne(t *Trigger, evt Event) DispatchResult {
 	now := time.Now()
 	if err := r.store.RecordFire(t.ID, now); err != nil {
 		log.WithError(err).WithField("trigger_id", t.ID).Warn("EventRouter: failed to record fire")
-	}
-
-	if t.OneShot {
-		if err := r.store.UpdateEnabled(t.ID, false); err != nil {
-			log.WithError(err).WithField("trigger_id", t.ID).Warn("EventRouter: failed to disable one-shot trigger")
-		}
 	}
 
 	log.WithFields(log.Fields{
@@ -123,7 +140,7 @@ func (r *Router) Dispatch(evt Event) []DispatchResult {
 			continue
 		}
 
-		result := r.dispatchOne(t, evt)
+		result := r.dispatchOne(t, evt, injectFn)
 		if !result.OK {
 			log.WithField("trigger_id", t.ID).Warn("EventRouter: signature mismatch")
 		}
@@ -155,7 +172,7 @@ func (r *Router) DispatchByID(triggerID string, evt Event) (*DispatchResult, err
 		return &DispatchResult{TriggerID: t.ID, OK: false, Error: "trigger disabled"}, nil
 	}
 
-	result := r.dispatchOne(t, evt)
+	result := r.dispatchOne(t, evt, injectFn)
 	return &result, nil
 }
 

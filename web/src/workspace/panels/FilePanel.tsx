@@ -67,6 +67,7 @@ export function FilePanel({ params, api }: PanelProps) {
   const monacoRef = useRef<typeof monacoNs | null>(null)
   const decorationsRef = useRef<monacoNs.editor.IEditorDecorationsCollection | null>(null)
   const initialAppliedRef = useRef<string | null>(null)
+  const [editorMountTick, setEditorMountTick] = useState(0)
 
   // Directory of the markdown file — used to resolve relative image paths.
   const baseDir = useMemo(() => {
@@ -80,12 +81,12 @@ export function FilePanel({ params, api }: PanelProps) {
     return parentPath(absPath)
   }, [filePath, cwd.cwd])
 
-  // Re-seed the view mode if the file ever changes (dockview reuses a panel
-  // instance when its params update). Image files ignore `mode` entirely.
+  // Re-seed the view mode if the file or explicit reveal target changes (dockview
+  // reuses a panel instance when its params update). Image files ignore `mode`.
   useEffect(() => {
     setMode(params.fileViewMode ?? defaultViewMode(fileName))
     setLanguageOverride(params.fileLanguage)
-  }, [fileName, params.fileViewMode, params.fileLanguage])
+  }, [fileName, params.fileViewMode, params.fileLanguage, params.revealNonce])
 
   const editorId = params.editorId
   const contentRef = useRef(content)
@@ -142,31 +143,83 @@ export function FilePanel({ params, api }: PanelProps) {
     return attachEditor(editorId, controller)
   }, [editorId, isImage, fileName, setContent, api])
 
-  // 初始定位（opts.line / opts.highlight）：内容加载 + editor 挂载后执行一次。
+  // 初始定位与高亮（initialLine / initialHighlight / revealNonce）：
+  // 等待内容加载完成 AND Monaco 实例已挂载；已挂载面板被再次跳转到新行号或
+  // Dockview moveTo / 0px 挂载延后完成布局时均重新居中高亮目标行。
   useEffect(() => {
-    if (!editorId || loading || !editorRef.current) return
-    const mark = `${editorId}:${filePath}`
+    if (loading || !editorRef.current || !monacoRef.current) return
+    const hasTarget = Boolean(
+      (params.initialLine && params.initialLine > 0) || params.initialHighlight,
+    )
+    if (!hasTarget) return
+    const mark = `${filePath}:${params.initialLine ?? ''}:${params.initialHighlight?.startLine ?? ''}:${params.initialHighlight?.endLine ?? ''}:${params.revealNonce ?? ''}`
     if (initialAppliedRef.current === mark) return
     initialAppliedRef.current = mark
     const ed = editorRef.current
     const monaco = monacoRef.current
-    if (!monaco) return
-    if (params.initialLine && params.initialLine > 0) {
-      ed.revealLineInCenter(params.initialLine)
-      ed.setPosition({ lineNumber: params.initialLine, column: 1 })
+    const startLine = params.initialHighlight?.startLine ?? params.initialLine ?? 1
+    const endLine = params.initialHighlight?.endLine ?? startLine
+    const focusLine = params.initialLine && params.initialLine > 0 ? params.initialLine : startLine
+
+    const col = decorationsRef.current ?? ed.createDecorationsCollection([])
+    decorationsRef.current = col
+    col.set([
+      {
+        range: new monaco.Range(startLine, 1, endLine, 1),
+        options: { isWholeLine: true, className: 'plugin-line-highlight xbot-line-spotlight' },
+      },
+    ])
+
+    const immediateScroll =
+      (monaco.editor?.ScrollType?.Immediate ?? 1) as monacoNs.editor.ScrollType
+    const revealTarget = () => {
+      ed.setPosition({ lineNumber: focusLine, column: 1 })
+      if (endLine > startLine) {
+        ed.revealLinesInCenter(startLine, endLine, immediateScroll)
+      } else {
+        ed.revealLineInCenter(focusLine, immediateScroll)
+      }
     }
-    if (params.initialHighlight) {
-      const { startLine, endLine } = params.initialHighlight
-      const col = ed.createDecorationsCollection([
-        {
-          range: new monaco.Range(startLine, 1, endLine ?? startLine, 1),
-          options: { isWholeLine: true, className: 'plugin-line-highlight' },
-        },
-      ])
-      decorationsRef.current = col
-      if (!params.initialLine) ed.revealLineInCenter(startLine)
+
+    const syncDomLayout = (): boolean => {
+      const node = ed.getDomNode?.()
+      if (node && node.clientWidth > 0 && node.clientHeight > 0) {
+        ed.layout?.({ width: node.clientWidth, height: node.clientHeight })
+      }
+      return (ed.getLayoutInfo?.()?.height ?? 1) > 0
     }
-  }, [editorId, loading, filePath, params.initialLine, params.initialHighlight])
+
+    let settled = syncDomLayout()
+    revealTarget()
+
+    let layoutSub: { dispose: () => void } | null = null
+    if (!settled && ed.onDidLayoutChange) {
+      layoutSub = ed.onDidLayoutChange((info) => {
+        if (info.height > 0) {
+          settled = true
+          revealTarget()
+          layoutSub?.dispose()
+          layoutSub = null
+        }
+      })
+    }
+    const rafId = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => {
+          if (syncDomLayout()) settled = true
+          revealTarget()
+        })
+      : null
+
+    return () => {
+      layoutSub?.dispose()
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
+      if (!settled && initialAppliedRef.current === mark) {
+        initialAppliedRef.current = null
+      }
+    }
+  }, [loading, filePath, editorMountTick, params.initialLine, params.initialHighlight, params.revealNonce])
 
   // Image files are preview-only and have no text content.
   if (isImage) {
@@ -198,8 +251,14 @@ export function FilePanel({ params, api }: PanelProps) {
         {loading ? (
           <PanelLoading />
         ) : error ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-text-secondary">
-            {error}
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+            <div className="text-sm font-medium text-text-primary">{error}</div>
+            <code className="max-w-full truncate rounded-md bg-bg-secondary px-2 py-0.5 font-mono text-[11px] text-text-muted">
+              {filePath}
+            </code>
+            <p className="max-w-xs text-xs leading-relaxed text-text-muted">
+              文件可能已被移动或删除；若来自历史修改记录，仍可在左侧工具弹窗中查看当年的 Diff 快照。
+            </p>
           </div>
         ) : canToggle && mode === 'preview' ? (
           isHtmlFile(fileName) ? (
@@ -220,6 +279,7 @@ export function FilePanel({ params, api }: PanelProps) {
             onEditorMount={(ed, monaco) => {
               editorRef.current = ed
               monacoRef.current = monaco
+              setEditorMountTick((n) => n + 1)
             }}
           />
         )}

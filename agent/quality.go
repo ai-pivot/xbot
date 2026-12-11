@@ -278,7 +278,7 @@ func extractPathsFromToolArgs(toolName, argsJSON string) []string {
 
 	var paths []string
 	switch toolName {
-	case "Read", "FileCreate", "FileReplace", "Write":
+	case "Read", "FileCreate", "FileReplace", "ApplyPatch", "Write":
 		if p, ok := args["path"].(string); ok && p != "" {
 			paths = append(paths, p)
 		}

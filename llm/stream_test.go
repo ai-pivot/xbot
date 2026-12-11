@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -111,7 +112,7 @@ func TestCollectStream_ContextCancelled(t *testing.T) {
 	cancel()
 
 	_, err := CollectStream(ctx, ch)
-	if err != context.Canceled {
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
 }

@@ -40,7 +40,7 @@ func (s *UserSettingsService) Get(channel, senderID string) (map[string]string, 
 	if err != nil {
 		return nil, fmt.Errorf("get user settings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	result := make(map[string]string)
 	for rows.Next() {

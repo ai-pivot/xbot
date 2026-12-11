@@ -594,10 +594,14 @@ func fakeChatCompletionServer(t *testing.T, toolCalls int) (*httptest.Server, fu
 
 		w.Header().Set("Content-Type", "application/json")
 		if idx < toolCalls {
-			fmt.Fprintf(w, `{"id":"cmpl-%d","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_%d","type":"function","function":{"name":"Echo","arguments":"{\"n\":%d}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, idx, idx+1, idx+1)
+			if _, err := fmt.Fprintf(w, `{"id":"cmpl-%d","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_%d","type":"function","function":{"name":"Echo","arguments":"{\"n\":%d}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, idx, idx+1, idx+1); err != nil {
+				t.Errorf("write tool response: %v", err)
+			}
 			return
 		}
-		fmt.Fprintf(w, `{"id":"cmpl-%d","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, idx)
+		if _, err := fmt.Fprintf(w, `{"id":"cmpl-%d","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, idx); err != nil {
+			t.Errorf("write final response: %v", err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv, func() []reqBodyDump {

@@ -25,6 +25,8 @@ interface CodeViewProps {
   maxHeight?: number
   /** Muted notice line pinned at the bottom (e.g. truncation hint). */
   notice?: string
+  /** Optional click handler on gutter line numbers (jumps to line in FilePanel). */
+  onLineClick?: (line: number, split: boolean) => void
 }
 
 export const CodeView = memo(function CodeView({
@@ -33,9 +35,10 @@ export const CodeView = memo(function CodeView({
   startLine = 1,
   maxHeight = 320,
   notice,
+  onLineClick,
 }: CodeViewProps) {
   const hljsReady = useHljsReady()
-  const html = useMemo(() => highlightSync(code, language), [code, language, hljsReady])
+  const html = useMemo(() => (hljsReady ? highlightSync(code, language) : null), [code, language, hljsReady])
   useEffect(() => {
     ensureHljsLoaded()
   }, [])
@@ -58,7 +61,19 @@ export const CodeView = memo(function CodeView({
           style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
         >
           {lineNumbers.map((n) => (
-            <div key={n}>{n}</div>
+            onLineClick ? (
+              <button
+                key={n}
+                type="button"
+                data-testid="codeview-line-num"
+                onClick={(e) => onLineClick(n, e.metaKey || e.ctrlKey)}
+                className="block h-5 w-full cursor-pointer text-right leading-5 transition-colors hover:text-accent"
+              >
+                {n}
+              </button>
+            ) : (
+              <div key={n}>{n}</div>
+            )
           ))}
         </div>
         {/* Highlighted code */}

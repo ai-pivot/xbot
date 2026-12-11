@@ -84,7 +84,7 @@ async function newPage(browser: import('@playwright/test').Browser): Promise<Pag
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) =>
     r.fulfill({
       json: {
         ok: true,

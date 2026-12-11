@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -204,7 +205,7 @@ func (wc *WebChannel) handleRegister(w http.ResponseWriter, r *http.Request) {
 	req.Username = strings.TrimSpace(req.Username)
 	req.Password = strings.TrimSpace(req.Password)
 
-	if req.Username == "" || len(req.Username) > 64 || req.Password == "" || len(req.Password) > 128 {
+	if !isValidUsername(req.Username) || req.Password == "" || len(req.Password) > 128 {
 		writeJSON(w, http.StatusBadRequest, authResponse{OK: false, Message: "invalid username or password"})
 		return
 	}
@@ -241,10 +242,114 @@ func (wc *WebChannel) handleRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, authResponse{OK: true, UserID: int(id)})
 }
 
+const (
+	loginRateLimitMax    = 20
+	loginRateLimitWindow = time.Minute
+)
+
+// isValidUsername checks that a registration username is 1..64 chars and
+// contains only safe identifier characters (letters, digits, '_', '-', '.', '@'),
+// rejecting control chars, whitespace, path separators, and "..".
+func isValidUsername(u string) bool {
+	if len(u) == 0 || len(u) > 64 || strings.Contains(u, "..") {
+		return false
+	}
+	for i := 0; i < len(u); i++ {
+		c := u[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == '@' {
+			continue
+		}
+		return false
+	}
+	return u[0] != '.' && u[0] != '-'
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (wc *WebChannel) isLoginRateLimited(ip string, now time.Time) bool {
+	if ip == "" {
+		return false
+	}
+	wc.loginRateMu.Lock()
+	defer wc.loginRateMu.Unlock()
+	if wc.loginFailures == nil {
+		return false
+	}
+	cutoff := now.Add(-loginRateLimitWindow)
+	entries := wc.loginFailures[ip]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(wc.loginFailures, ip)
+		return false
+	}
+	wc.loginFailures[ip] = kept
+	return len(kept) >= loginRateLimitMax
+}
+
+func (wc *WebChannel) recordLoginFailure(ip string, now time.Time) {
+	if ip == "" {
+		return
+	}
+	wc.loginRateMu.Lock()
+	defer wc.loginRateMu.Unlock()
+	if wc.loginFailures == nil {
+		wc.loginFailures = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-loginRateLimitWindow)
+	if len(wc.loginFailures) > 1024 {
+		for k, v := range wc.loginFailures {
+			n := 0
+			for _, ts := range v {
+				if ts.After(cutoff) {
+					n++
+				}
+			}
+			if n == 0 {
+				delete(wc.loginFailures, k)
+			}
+		}
+	}
+	entries := wc.loginFailures[ip]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	wc.loginFailures[ip] = append(kept, now)
+}
+
+func (wc *WebChannel) clearLoginFailures(ip string) {
+	if ip == "" {
+		return
+	}
+	wc.loginRateMu.Lock()
+	delete(wc.loginFailures, ip)
+	wc.loginRateMu.Unlock()
+}
+
 // handleLogin handles POST /api/auth/login
 func (wc *WebChannel) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	clientIP := clientIPFromRequest(r)
+	if wc.isLoginRateLimited(clientIP, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, authResponse{OK: false, Message: "too many login attempts, please try again later"})
 		return
 	}
 
@@ -257,15 +362,18 @@ func (wc *WebChannel) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Look up user
 	id, hash, err := wc.webAuth().GetWebUserForLogin(strings.TrimSpace(req.Username))
 	if err != nil {
+		wc.recordLoginFailure(clientIP, time.Now())
 		writeJSON(w, http.StatusUnauthorized, authResponse{OK: false, Message: "invalid credentials"})
 		return
 	}
 
 	// Verify password
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		wc.recordLoginFailure(clientIP, time.Now())
 		writeJSON(w, http.StatusUnauthorized, authResponse{OK: false, Message: "invalid credentials"})
 		return
 	}
+	wc.clearLoginFailures(clientIP)
 
 	// Create session
 	token := strings.ReplaceAll(uuid.New().String(), "-", "")

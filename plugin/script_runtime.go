@@ -8,13 +8,35 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	log "xbot/logger"
+	"xbot/redact"
 )
+
+const (
+	// maxScriptOutputCacheDirs caps the number of workDirs cached in scriptPlugin.outputs (LRU eviction).
+	maxScriptOutputCacheDirs = 64
+	// maxScriptEnvValueBytes caps XBOT_TOOL_OUTPUT / XBOT_TOOL_INPUT env vars to prevent E2BIG.
+	maxScriptEnvValueBytes = 16 * 1024
+)
+
+func sanitizeScriptEnv(val string) string {
+	val = redact.Secrets(val)
+	if len(val) <= maxScriptEnvValueBytes {
+		return val
+	}
+	cut := val[:maxScriptEnvValueBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}
 
 // ---------------------------------------------------------------------------
 // ScriptRuntime — language-agnostic plugin via external scripts
@@ -54,8 +76,9 @@ type scriptPlugin struct {
 	// Per-workDir per-widget output cache — each CLI window (different workDir)
 	// sees its own git branch, not the branch of whichever window last refreshed.
 	// Map structure: workDir → widgetID → last script output.
-	outputMu sync.RWMutex
-	outputs  map[string]map[string]string // workDir → widgetID → output
+	outputMu       sync.RWMutex
+	outputs        map[string]map[string]string // workDir → widgetID → output
+	outputLastUsed map[string]time.Time         // workDir → last access/write time (LRU)
 
 	// Pending workDirs from OnWorkDirChanged that haven't been processed yet.
 	// Prevents multi-session races where session B's Cd overwrites pctx before
@@ -458,12 +481,7 @@ func (p *scriptPlugin) runAndUpdate() {
 	// branch on it and produce different content for each slot.
 	for _, wd := range workDirs {
 		p.outputMu.Lock()
-		if p.outputs == nil {
-			p.outputs = make(map[string]map[string]string)
-		}
-		if p.outputs[wd] == nil {
-			p.outputs[wd] = make(map[string]string)
-		}
+		p.ensureOutputDirLocked(wd)
 		p.outputMu.Unlock()
 
 		for _, wid := range p.widgetIDs {
@@ -473,6 +491,7 @@ func (p *scriptPlugin) runAndUpdate() {
 				continue
 			}
 			p.outputMu.Lock()
+			p.ensureOutputDirLocked(wd)
 			p.outputs[wd][wid] = output
 			p.outputMu.Unlock()
 		}
@@ -557,12 +576,7 @@ func (p *scriptPlugin) subscribeTrigger(ctx PluginContext, trigger string) error
 			p.logger().Debugf("hint sync: wd=%s widget=%s len=%d", wd, primaryWidgetID, len(output))
 			if err == nil && output != "" {
 				p.outputMu.Lock()
-				if p.outputs == nil {
-					p.outputs = make(map[string]map[string]string)
-				}
-				if p.outputs[wd] == nil {
-					p.outputs[wd] = make(map[string]string)
-				}
+				p.ensureOutputDirLocked(wd)
 				// Store for all sync widgets
 				for _, wid := range p.syncWidgets {
 					p.outputs[wd][wid] = output
@@ -702,6 +716,7 @@ func (p *scriptPlugin) runScript(workDir, widgetID string) (string, error) {
 		parts[1] = filepath.Join(p.dir, parts[1])
 		cmd = exec.CommandContext(ctx, parts[0], parts[1:]...)
 	}
+	configureScriptProcessGroup(cmd)
 	// Use the captured workDir — concurrent RPCs cannot corrupt it.
 	if workDir != "" {
 		if _, err := os.Stat(workDir); err == nil {
@@ -730,10 +745,10 @@ func (p *scriptPlugin) runScript(workDir, widgetID string) (string, error) {
 			env = append(env, "XBOT_TOOL_NAME="+hp.ToolName)
 		}
 		if hp.ToolOutput != "" {
-			env = append(env, "XBOT_TOOL_OUTPUT="+hp.ToolOutput)
+			env = append(env, "XBOT_TOOL_OUTPUT="+sanitizeScriptEnv(hp.ToolOutput))
 		}
 		if hp.ToolInput != "" {
-			env = append(env, "XBOT_TOOL_INPUT="+hp.ToolInput)
+			env = append(env, "XBOT_TOOL_INPUT="+sanitizeScriptEnv(hp.ToolInput))
 		}
 		// Session context from Extra — available on all hook events
 		if hp.Extra != nil {
@@ -802,6 +817,7 @@ func (p *scriptPlugin) runCommand(cmdName, args string) (string, error) {
 		parts[1] = filepath.Join(p.dir, parts[1])
 		cmd = exec.CommandContext(ctx, parts[0], parts[1:]...)
 	}
+	configureScriptProcessGroup(cmd)
 
 	// Use the plugin context's working directory
 	workDir := ""
@@ -886,5 +902,43 @@ func parseStyleHint(hint string) StyleClass {
 		return StyleAccent
 	default:
 		return StyleNormal
+	}
+}
+
+// ensureOutputDirLocked initializes p.outputs[wd], updates its LRU timestamp,
+// and evicts the least-recently-used workDirs if the cache exceeds maxScriptOutputCacheDirs.
+// Caller must hold p.outputMu.Lock().
+func (p *scriptPlugin) ensureOutputDirLocked(wd string) {
+	if p.outputs == nil {
+		p.outputs = make(map[string]map[string]string)
+	}
+	if p.outputLastUsed == nil {
+		p.outputLastUsed = make(map[string]time.Time)
+	}
+	if p.outputs[wd] == nil {
+		p.outputs[wd] = make(map[string]string)
+	}
+	p.outputLastUsed[wd] = time.Now()
+	if len(p.outputs) <= maxScriptOutputCacheDirs {
+		return
+	}
+	type dirAge struct {
+		wd string
+		ts time.Time
+	}
+	items := make([]dirAge, 0, len(p.outputs))
+	for k := range p.outputs {
+		if k == wd {
+			continue
+		}
+		items = append(items, dirAge{wd: k, ts: p.outputLastUsed[k]})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].ts.Before(items[j].ts)
+	})
+	excess := len(p.outputs) - maxScriptOutputCacheDirs
+	for i := 0; i < excess && i < len(items); i++ {
+		delete(p.outputs, items[i].wd)
+		delete(p.outputLastUsed, items[i].wd)
 	}
 }

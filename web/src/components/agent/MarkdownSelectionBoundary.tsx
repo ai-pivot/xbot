@@ -80,6 +80,14 @@ export class MarkdownSelectionBoundary extends Component<Props, object, Selectio
   }
 
   render() {
-    return <div ref={this.props.rootRef} className={this.props.className}>{this.props.children}</div>
+    return (
+      <div
+        ref={this.props.rootRef}
+        data-streaming={this.props.streaming ? 'true' : undefined}
+        className={this.props.className}
+      >
+        {this.props.children}
+      </div>
+    )
   }
 }

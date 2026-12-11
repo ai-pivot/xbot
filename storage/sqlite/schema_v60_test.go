@@ -13,7 +13,7 @@ import (
 func TestV60ControlRecordPartialIndex(t *testing.T) {
 	// Path 1: fresh schema (createSchema) already carries the index DDL.
 	db := openTestDB(t)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	assertControlRecordIndex := func(t *testing.T, q interface {
 		QueryRow(query string, args ...any) *sql.Row
@@ -94,7 +94,9 @@ func TestV60ControlRecordPartialIndex(t *testing.T) {
 		t.Errorf("ask_answer row not found via partial index lookup")
 	}
 
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	// Path 2: v59 → v60 migration on a legacy DB (fixture pinned at v59).
 	dbPath := t.TempDir() + "/test_v60_migration.db"
@@ -205,13 +207,15 @@ func TestV60ControlRecordPartialIndex(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("create v59 fixture: %v", err)
 	}
-	raw.Close()
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
 
 	db2, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open v59 fixture for migration: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	var version int
 	if err := db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read version: %v", err)

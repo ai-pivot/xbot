@@ -12,7 +12,7 @@ func TestSessionService_AddMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -54,7 +54,7 @@ func TestSessionService_GetHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -104,7 +104,7 @@ func TestSessionService_GetHistoryBefore_MessageLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -172,7 +172,7 @@ func TestSessionService_GetAllMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -230,7 +230,7 @@ func TestSessionService_Clear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -279,7 +279,7 @@ func TestSessionService_ToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -339,7 +339,9 @@ func TestSessionService_ClosedDB_NoPanic(t *testing.T) {
 	}
 
 	// Close the DB — simulates shutdown while an agent is still running
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	// All write methods must return an error, not panic
 	if err := sessionSvc.AddMessage(tenantID, llm.NewUserMessage("hello")); err == nil {

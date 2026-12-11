@@ -21,10 +21,11 @@ type RewindResult = protocol.RewindResult
 // CheckpointStore persists file snapshots as JSONL.
 // Thread-safe: all access is protected by a mutex.
 type CheckpointStore struct {
-	mu      sync.Mutex
-	baseDir string // directory containing changes.jsonl
-	file    *os.File
-	dirty   bool
+	mu          sync.Mutex
+	baseDir     string // directory containing changes.jsonl
+	file        *os.File
+	dirty       bool
+	gitLookPath func() (string, error) // optional override for tests; nil uses exec.LookPath("git")
 }
 
 // NewCheckpointStore creates a fresh checkpoint store for a new session.
@@ -91,8 +92,18 @@ func (s *CheckpointStore) ReadAll() ([]FileSnapshot, error) {
 
 // Rewind restores files to their state before the given turn index.
 // All file edits from turnIdx onwards are reverted.
+// When git-shadow turn snapshots exist for turnIdx (or later), the entire
+// workspace is restored via the isolated shadow repo; otherwise it falls back
+// seamlessly to per-file snapshots in changes.jsonl.
 func (s *CheckpointStore) Rewind(turnIdx int) (RewindResult, error) {
-	snapshots, err := s.ReadAll()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if res, handled, err := s.rewindGitLocked(turnIdx); handled {
+		return res, err
+	}
+
+	snapshots, err := s.readAllInternal()
 	if err != nil {
 		log.WithError(err).Warn("checkpoint rewind: failed to read snapshots")
 		return RewindResult{Errors: []string{fmt.Sprintf("read checkpoints: %v", err)}}, nil
@@ -150,16 +161,12 @@ func (s *CheckpointStore) Rewind(turnIdx int) (RewindResult, error) {
 	}
 
 	// After rewind, truncate the JSONL to only keep pre-turnIdx snapshots
-	s.truncateTo(turnIdx)
+	s.truncateToLocked(turnIdx)
 
 	return result, nil
 }
 
-// truncateTo removes all snapshots with turnIdx >= cutoff from the JSONL file.
-func (s *CheckpointStore) truncateTo(cutoff int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+func (s *CheckpointStore) truncateToLocked(cutoff int) {
 	snapshots, err := s.readAllInternal()
 	if err != nil {
 		log.WithError(err).Warn("checkpoint truncate: failed to read")
@@ -167,8 +174,12 @@ func (s *CheckpointStore) truncateTo(cutoff int) {
 	}
 
 	// Close current file
-	s.file.Close()
-	s.file = nil
+	if s.file != nil {
+		if err := s.file.Close(); err != nil {
+			log.WithError(err).Warn("checkpoint truncate: failed to close file")
+		}
+		s.file = nil
+	}
 
 	// Rewrite with only pre-cutoff snapshots
 	f, err := os.Create(filepath.Join(s.baseDir, "changes.jsonl"))
@@ -183,7 +194,9 @@ func (s *CheckpointStore) truncateTo(cutoff int) {
 			if err != nil {
 				continue
 			}
-			f.Write(append(data, '\n'))
+			if _, err := f.Write(append(data, '\n')); err != nil {
+				log.WithError(err).Warn("checkpoint truncate: failed to write snapshot")
+			}
 		}
 	}
 	s.file = f
@@ -230,11 +243,15 @@ func (s *CheckpointStore) Close() error {
 func (s *CheckpointStore) Cleanup() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var closeErr error
 	if s.file != nil {
-		s.file.Close()
+		closeErr = s.file.Close()
 		s.file = nil
 	}
-	return os.RemoveAll(s.baseDir)
+	if err := os.RemoveAll(s.baseDir); err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // splitJSONLLines splits byte data into JSONL lines.

@@ -189,7 +189,7 @@ func (s *SeenSenderStore) appendLocked(e SeenSender) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -211,28 +211,31 @@ func (s *SeenSenderStore) rewriteLocked() error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // rename 成功后这里是 no-op
+	closed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		_ = os.Remove(tmpName) // rename 成功后这里是 no-op
+	}()
 
 	w := bufio.NewWriter(tmp)
 	for _, id := range s.order {
 		b, err := json.Marshal(s.entries[id])
 		if err != nil {
-			tmp.Close()
 			return err
 		}
 		if _, err := w.Write(append(b, '\n')); err != nil {
-			tmp.Close()
 			return err
 		}
 	}
 	if err := w.Flush(); err != nil {
-		tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
 		return err
 	}
+	closed = true
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -248,7 +251,7 @@ func (s *SeenSenderStore) load() {
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)

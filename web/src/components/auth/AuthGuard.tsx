@@ -7,7 +7,7 @@
  */
 import { Navigate, useLocation } from 'react-router-dom'
 import type { ReactNode } from 'react'
-import { Loader2 } from 'lucide-react'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { useAuth } from '@/hooks/useAuth'
 
 export function AuthGuard({ children }: { children: ReactNode }) {
@@ -16,8 +16,8 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   if (loading) {
     return (
-      <div className="flex h-dvh w-full items-center justify-center bg-bg-primary">
-        <Loader2 className="size-6 animate-spin text-muted-foreground" />
+      <div className="xbot-dot-grid flex h-dvh w-full flex-col items-center justify-center gap-3 bg-bg-primary">
+        <AntigravityGlyph size="md" animated />
       </div>
     )
   }

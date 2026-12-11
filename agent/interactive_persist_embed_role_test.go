@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,8 @@ func TestLookupRoleDefinition_UnknownRoleStillFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("未知 role 必须返回错误 —— 不能用空 prompt 的假角色顶上")
 	}
-	if _, ok := err.(*restoreRoleMissingError); !ok {
+	var missingErr *restoreRoleMissingError
+	if !errors.As(err, &missingErr) {
 		t.Fatalf("错误类型 = %T，want *restoreRoleMissingError", err)
 	}
 	if !strings.Contains(err.Error(), "not found") {

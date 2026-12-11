@@ -137,7 +137,7 @@ func unzipToDir(zipPath, destDir string) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	for _, f := range r.File {
 		destPath := filepath.Join(destDir, f.Name)
@@ -165,15 +165,18 @@ func unzipToDir(zipPath, destDir string) error {
 
 		rc, err := f.Open()
 		if err != nil {
-			out.Close()
+			_ = out.Close()
 			return err
 		}
 
 		_, err = io.Copy(out, rc)
-		out.Close()
-		rc.Close()
+		closeOutErr := out.Close()
+		_ = rc.Close()
 		if err != nil {
 			return err
+		}
+		if closeOutErr != nil {
+			return closeOutErr
 		}
 	}
 	return nil
@@ -196,7 +199,7 @@ func (rm *RegistryManager) InstallSkillFromFile(zipPath, senderID string, force 
 	if err != nil {
 		return "", fmt.Errorf("create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	if err := unzipToDir(zipPath, tmpDir); err != nil {
 		return "", fmt.Errorf("unzip: %w", err)

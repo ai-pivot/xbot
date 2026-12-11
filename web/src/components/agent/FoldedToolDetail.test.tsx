@@ -13,9 +13,10 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 
 import { FoldedToolGroup } from '@/components/agent/FoldedToolGroup'
+import { TurnBody } from '@/components/agent/TurnBody'
 import { RegionActionsContext, TurnIDContext, type RegionActions } from '@/components/agent/RegionActionsContext'
 import i18n from '@/i18n'
-import type { WebToolProgress } from '@/types/shared'
+import type { WebIteration, WebToolProgress } from '@/types/shared'
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN')
@@ -170,5 +171,51 @@ describe('浮层详情按需：toolsFolded = true（先骨架 → 完整覆盖�
     await act(async () => {})
     expect(actions.loadIterationDetail).not.toHaveBeenCalled()
     expect(screen.queryByTestId('tool-detail-skeleton')).toBeNull()
+  })
+
+  it('REPRO: TurnBody 内部 extendContiguous 原地替换中间迭代（非锚点下标）时必须刷新浮层详情', async () => {
+    // 构造 5 个独立迭代（各自带文本 ⇒ mergeToolRuns 不合并），全部 toolsFolded=true。
+    // 点击中间迭代 #3（index 2，非首项、非末项、非 CONTIGUOUS_ANCHOR_STRIDE 倍数）并原地替换。
+    const makeIter = (n: number, folded: boolean, detail?: Partial<WebToolProgress>): WebIteration => ({
+      iteration: n,
+      content: `step-${n}`,
+      reasoning: '',
+      tools: [makeTool({ name: 'Shell', label: `Shell: cmd-${n}`, iteration: n, ...detail })],
+      toolCount: 1,
+      toolsFolded: folded,
+    })
+
+    const initial = [1, 2, 3, 4, 5].map((n) => makeIter(n, true))
+    const load = vi.fn(async () => true)
+    const actions = makeActions({ loadIterationDetail: load })
+
+    const { rerender } = render(
+      <Providers actions={actions} turnID={7}>
+        <TurnBody iterations={initial} turnID={7} />
+      </Providers>,
+    )
+
+    const pills = screen.getAllByTestId('tool-pill')
+    expect(pills).toHaveLength(5)
+    // 点开中间迭代 #3 的 pill
+    fireEvent.click(pills[2])
+    await waitFor(() => expect(load).toHaveBeenCalledWith(7, 3))
+
+    // 模拟 iterations_loaded 同号原地覆盖 index 2（数组长度不变，仅 iterations[2] 换成完整对象）
+    const hydrated = initial.slice()
+    hydrated[2] = makeIter(3, false, {
+      summary: 'hydrated-summary-iter3',
+      args: '{"command":"ls -la"}',
+      detail: 'total 42',
+    })
+
+    rerender(
+      <Providers actions={actions} turnID={7}>
+        <TurnBody iterations={hydrated} turnID={7} />
+      </Providers>,
+    )
+
+    await waitFor(() => expect(screen.queryByTestId('tool-detail-skeleton')).toBeNull())
+    expect(popoverContent()?.textContent).toContain('hydrated-summary-iter3')
   })
 })

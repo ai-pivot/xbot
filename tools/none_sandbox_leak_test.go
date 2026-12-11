@@ -15,9 +15,13 @@ import (
 // "created by" frames so leaked watcher goroutines are attributable.
 func goroutineProfileCount(substr string) int {
 	p := pprof.Lookup("goroutine")
+	if p == nil {
+		return 0
+	}
 	var buf bytes.Buffer
-	//nolint:errcheck // WriteTo to bytes.Buffer cannot fail
-	p.WriteTo(&buf, 2)
+	if err := p.WriteTo(&buf, 2); err != nil {
+		return 0
+	}
 	return strings.Count(buf.String(), substr)
 }
 

@@ -35,6 +35,11 @@ interface PluginStatusResponse {
 
 type PendingAction = 'toggle' | 'reload' | 'uninstall'
 
+function omitKey<T>(obj: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _removed, ...rest } = obj
+  return rest
+}
+
 export function PluginManagerPanel() {
   const isTouch = useIsTouch()
   const runtime = usePluginRuntime()
@@ -87,11 +92,7 @@ export function PluginManagerPanel() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setPending((p) => {
-        const next = { ...p }
-        delete next[id]
-        return next
-      })
+      setPending((p) => omitKey(p, id))
     }
   }
 
@@ -118,11 +119,7 @@ export function PluginManagerPanel() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setPending((p) => {
-        const next = { ...p }
-        delete next[id]
-        return next
-      })
+      setPending((p) => omitKey(p, id))
     }
   }
 
@@ -135,11 +132,7 @@ export function PluginManagerPanel() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setPending((p) => {
-        const next = { ...p }
-        delete next[id]
-        return next
-      })
+      setPending((p) => omitKey(p, id))
     }
   }
 

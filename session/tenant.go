@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"xbot/config"
@@ -28,10 +29,15 @@ type TenantSession struct {
 	// one DB); PG: the shared pool with tenant_id filtering. Concrete SQLite-only
 	// operations go through MultiTenantSession.SessionServiceForSQLite.
 	sessionStore storage.SessionStore
+	// sessionDB is the per-session SQLite handle (nil on PG / non-SQLite backends).
+	// Used exclusively for O(1) index-only freshness probes on session_messages
+	// (COUNT(*) + MAX(id)) so writes bypassing TenantSession are detected immediately.
+	sessionDB *sqlite.DB
 	// tenantStore is the backend-agnostic tenant registry accessor (tenants
 	// table: CWD / preview / migration metadata). Lives in the main DB (SQLite)
 	// or the shared PG database.
-	tenantStore storage.TenantStore
+	tenantStore  storage.TenantStore
+	catalogStore storage.SessionCatalogStore
 	// memorySvc is the SQLite-only memory service for consolidation state
 	// (LastConsolidated / tenant_state). nil on the PG backend, which forces the
 	// flat memory provider (the letta/xbot providers are SQLite-only).
@@ -41,6 +47,17 @@ type TenantSession struct {
 	lastActive time.Time                // 会话活跃时间
 	mu         sync.RWMutex             // 保护 lastActive 和 cwd
 	cwd        string                   // 当前工作目录（PWD 工具优化）
+
+	// Active-view message history cache. Protected by its own RWMutex (never
+	// nested with mu) to eliminate full SQLite replay on every LLM iteration.
+	historyCacheMu     sync.RWMutex
+	cachedMessages     []llm.ChatMessage
+	cachedValid        bool
+	cachedMaxID        int64
+	cachedRowCount     int64
+	historyCacheGen    uint64
+	historyCacheHits   atomic.Uint64
+	historyCacheMisses atomic.Uint64
 }
 
 // SessionService 返回该会话的**会话数据**读写入口（消息/迭代数据），后端无关。
@@ -54,12 +71,23 @@ func (s *TenantSession) SessionService() storage.SessionStore {
 
 // AddMessage adds a message to this tenant's session
 func (s *TenantSession) AddMessage(msg llm.ChatMessage) error {
-	return s.sessionStore.AddMessage(s.tenantID, msg)
+	if err := s.sessionStore.AddMessage(s.tenantID, msg); err != nil {
+		return err
+	}
+	s.invalidateHistoryCache()
+	return nil
 }
 
 // AddMessageWithID adds a message and returns the DB auto-increment id.
 func (s *TenantSession) AddMessageWithID(msg llm.ChatMessage) (int64, error) {
-	return s.sessionStore.AddMessageWithID(s.tenantID, msg)
+	if msg.Timestamp.IsZero() {
+		msg.Timestamp = time.Now().Local().Round(0)
+	}
+	id, err := s.sessionStore.AddMessageWithID(s.tenantID, msg)
+	if err == nil {
+		s.appendCachedMessage(msg, id)
+	}
+	return id, err
 }
 
 // AppendIterationHistory writes a structured iteration record (v54+).
@@ -109,8 +137,12 @@ func (s *TenantSession) GetUsageStats(recentLimit int) (*sqlite.TenantUsageStats
 // v71（每会话一个 DB）：追加落会话库；eligible 消息（user/assistant 非展示）
 // 同步更新主库 tenants.preview（跨会话列表读这一列 —— 拆库后主库没有消息数据）。
 func (s *TenantSession) AppendMessage(msg llm.ChatMessage) (int64, error) {
+	if msg.Timestamp.IsZero() {
+		msg.Timestamp = time.Now().Local().Round(0)
+	}
 	id, err := s.sessionStore.AppendMessage(s.tenantID, msg)
 	if err == nil {
+		s.appendCachedMessage(msg, id)
 		s.updatePreviewForMessage(msg)
 	}
 	return id, err
@@ -122,18 +154,24 @@ func (s *TenantSession) AppendMessage(msg llm.ChatMessage) (int64, error) {
 // 目的是让命令行在**页面刷新后仍在**（刷新 = 从 DB 重建渲染状态，用户报告
 // 2026-09-21：「为什么 !cmd 消息的输入输出在页面刷新之后就消失了？」）。
 func (s *TenantSession) AppendCommandRow(role, content string) (int64, error) {
-	return s.sessionStore.AppendCommandMessage(s.tenantID, role, content)
+	id, err := s.sessionStore.AppendCommandMessage(s.tenantID, role, content)
+	if err == nil {
+		s.recordCachedHiddenRow(id)
+	}
+	return id, err
 }
 
 // AppendMessages atomically appends a related message batch.
 // v71（每会话一个 DB）：追加落会话库；批内最后一条 eligible 消息（user/assistant
 // 非展示，id 单调递增 ⇒ 它就是最新一条）同步更新主库 tenants.preview。
 func (s *TenantSession) AppendMessages(messages []llm.ChatMessage) ([]int64, error) {
-	ids, err := s.sessionStore.AppendMessages(s.tenantID, messages)
+	msgsToWrite := ensureMessageTimestamps(messages)
+	ids, err := s.sessionStore.AppendMessages(s.tenantID, msgsToWrite)
 	if err == nil {
-		for i := len(messages) - 1; i >= 0; i-- {
-			if (messages[i].Role == "user" || messages[i].Role == "assistant") && !messages[i].DisplayOnly {
-				s.updatePreviewForMessage(messages[i])
+		s.appendCachedMessages(msgsToWrite, ids)
+		for i := len(msgsToWrite) - 1; i >= 0; i-- {
+			if (msgsToWrite[i].Role == "user" || msgsToWrite[i].Role == "assistant") && !msgsToWrite[i].DisplayOnly {
+				s.updatePreviewForMessage(msgsToWrite[i])
 				break
 			}
 		}
@@ -144,23 +182,51 @@ func (s *TenantSession) AppendMessages(messages []llm.ChatMessage) ([]int64, err
 // AppendMessagesAndAskQuestion atomically appends an AskUser tool exchange and
 // the control record that makes the question pending across restarts.
 func (s *TenantSession) AppendMessagesAndAskQuestion(messages []llm.ChatMessage, metadata map[string]string) ([]int64, int64, error) {
-	return s.sessionStore.AppendMessagesAndAskQuestion(s.tenantID, messages, metadata)
+	ids, qID, err := s.sessionStore.AppendMessagesAndAskQuestion(s.tenantID, messages, metadata)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return ids, qID, err
 }
 
 func (s *TenantSession) AppendControl(recordType sqlite.HistoryRecordType, targetHistoryID int64, data any) (int64, error) {
-	return s.sessionStore.AppendControl(s.tenantID, recordType, targetHistoryID, data)
+	id, err := s.sessionStore.AppendControl(s.tenantID, recordType, targetHistoryID, data)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
 }
 
 func (s *TenantSession) AppendContextSnapshot(recordType sqlite.HistoryRecordType, messages []llm.ChatMessage) (int64, error) {
-	return s.sessionStore.AppendContextSnapshot(s.tenantID, recordType, messages)
+	id, err := s.sessionStore.AppendContextSnapshot(s.tenantID, recordType, messages)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
+}
+
+func (s *TenantSession) AppendContextSnapshotAt(recordType sqlite.HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error) {
+	id, err := s.sessionStore.AppendContextSnapshotAt(s.tenantID, recordType, turnID, afterIter, messages)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
 }
 
 func (s *TenantSession) AppendAskQuestion(metadata map[string]string) (int64, error) {
-	return s.sessionStore.AppendAskQuestion(s.tenantID, metadata)
+	id, err := s.sessionStore.AppendAskQuestion(s.tenantID, metadata)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
 }
 
 func (s *TenantSession) AppendAskAnswer(answer string) (int64, error) {
-	return s.sessionStore.AppendAskAnswer(s.tenantID, answer)
+	id, err := s.sessionStore.AppendAskAnswer(s.tenantID, answer)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return id, err
 }
 
 // AppendAskAnswerWithUserMessage atomically appends the ask_answer control record
@@ -170,13 +236,18 @@ func (s *TenantSession) AppendAskAnswer(answer string) (int64, error) {
 func (s *TenantSession) AppendAskAnswerWithUserMessage(answer string, answerMsg llm.ChatMessage) (int64, error) {
 	id, err := s.sessionStore.AppendAskAnswerWithUserMessage(s.tenantID, answer, answerMsg)
 	if err == nil {
+		s.invalidateHistoryCache()
 		s.updatePreviewForMessage(answerMsg)
 	}
 	return id, err
 }
 
 func (s *TenantSession) AppendMasks(mutations []sqlite.MaskMutation) error {
-	return s.sessionStore.AppendMasks(s.tenantID, mutations)
+	err := s.sessionStore.AppendMasks(s.tenantID, mutations)
+	if err == nil {
+		s.invalidateHistoryCache()
+	}
+	return err
 }
 
 func (s *TenantSession) Replay() (*sqlite.ReplayResult, error) {
@@ -198,6 +269,7 @@ func (s *TenantSession) RewindToHistoryID(historyID int64) (llm.ChatMessage, int
 	if err != nil {
 		return llm.ChatMessage{}, 0, err
 	}
+	s.invalidateHistoryCache()
 	// tenant_state 恢复（主库，尽力而为）：截断后剩余历史的最后一条用户消息的
 	// context_tokens。失败只 Warn —— 水位是派生缓存，不阻塞 rewind。
 	if s.memorySvc != nil {
@@ -242,18 +314,27 @@ func (s *TenantSession) updatePreviewForMessage(msg llm.ChatMessage) {
 	if msg.Role != "user" && msg.Role != "assistant" {
 		return
 	}
-	if msg.DisplayOnly {
+	if msg.DisplayOnly || msg.Internal {
 		return
 	}
 	if err := s.tenantStore.SetTenantPreview(s.tenantID, msg.Content); err != nil {
 		log.WithError(err).WithField("tenant_id", s.tenantID).Warn("update tenants.preview failed (display-only redundancy)")
+	}
+	if s.catalogStore != nil {
+		if err := s.catalogStore.RecordMessage(s.tenantID, msg.Role, msg.Content, time.Now()); err != nil {
+			log.WithError(err).WithField("tenant_id", s.tenantID).Warn("update session_catalog failed")
+		}
 	}
 }
 
 // ReplaceToolMessage updates the most recent matching tool-role message.
 // Empty toolName/toolCallID act as wildcards (match any).
 func (s *TenantSession) ReplaceToolMessage(toolName, toolCallID, content string) error {
-	return s.sessionStore.ReplaceToolMessage(s.tenantID, toolName, toolCallID, content)
+	if err := s.sessionStore.ReplaceToolMessage(s.tenantID, toolName, toolCallID, content); err != nil {
+		return err
+	}
+	s.invalidateHistoryCache()
+	return nil
 }
 
 // GetHistory retrieves recent messages for LLM context window
@@ -275,9 +356,244 @@ func (s *TenantSession) GetHistoryBeforeForDisplay(beforeID int64, maxMessages i
 	return s.sessionStore.GetHistoryBeforeForDisplay(s.tenantID, beforeID, maxMessages)
 }
 
-// GetMessages retrieves all messages for this tenant
+// historyStateProber is an optional interface a storage.SessionStore may
+// implement to provide an O(1) freshness probe on non-SQLite backends.
+type historyStateProber interface {
+	GetHistoryState(tenantID int64) (rowCount int64, maxID int64, err error)
+}
+
+func (s *TenantSession) probeHistoryState() (int64, int64, bool, error) {
+	if s.sessionDB != nil {
+		conn := s.sessionDB.Conn()
+		if conn == nil {
+			return 0, 0, false, nil
+		}
+		var rowCount, maxID int64
+		err := conn.QueryRow(
+			`SELECT COUNT(*), COALESCE(MAX(id), 0) FROM session_messages WHERE tenant_id = ?`,
+			s.tenantID,
+		).Scan(&rowCount, &maxID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		return rowCount, maxID, true, nil
+	}
+	if prober, ok := s.sessionStore.(historyStateProber); ok {
+		rowCount, maxID, err := prober.GetHistoryState(s.tenantID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		return rowCount, maxID, true, nil
+	}
+	return 0, 0, false, nil
+}
+
+func (s *TenantSession) invalidateHistoryCache() {
+	s.historyCacheMu.Lock()
+	s.invalidateHistoryCacheLocked()
+	s.historyCacheMu.Unlock()
+}
+
+func (s *TenantSession) invalidateHistoryCacheLocked() {
+	s.historyCacheGen++
+	s.cachedMessages = nil
+	s.cachedValid = false
+	s.cachedMaxID = 0
+	s.cachedRowCount = 0
+}
+
+func (s *TenantSession) appendCachedMessage(msg llm.ChatMessage, id int64) {
+	s.historyCacheMu.Lock()
+	defer s.historyCacheMu.Unlock()
+	s.historyCacheGen++
+	if !s.cachedValid {
+		return
+	}
+	if id <= s.cachedMaxID {
+		s.invalidateHistoryCacheLocked()
+		return
+	}
+	s.cachedMaxID = id
+	s.cachedRowCount++
+	if !msg.DisplayOnly {
+		s.cachedMessages = append(s.cachedMessages, normalizeMessageForCache(msg, id))
+	}
+}
+
+func (s *TenantSession) appendCachedMessages(msgs []llm.ChatMessage, ids []int64) {
+	if len(msgs) == 0 {
+		return
+	}
+	s.historyCacheMu.Lock()
+	defer s.historyCacheMu.Unlock()
+	s.historyCacheGen++
+	if !s.cachedValid {
+		return
+	}
+	if len(ids) != len(msgs) {
+		s.invalidateHistoryCacheLocked()
+		return
+	}
+	for i, msg := range msgs {
+		id := ids[i]
+		if id <= s.cachedMaxID {
+			s.invalidateHistoryCacheLocked()
+			return
+		}
+		s.cachedMaxID = id
+		s.cachedRowCount++
+		if !msg.DisplayOnly {
+			s.cachedMessages = append(s.cachedMessages, normalizeMessageForCache(msg, id))
+		}
+	}
+}
+
+func (s *TenantSession) recordCachedHiddenRow(id int64) {
+	s.historyCacheMu.Lock()
+	defer s.historyCacheMu.Unlock()
+	s.historyCacheGen++
+	if !s.cachedValid {
+		return
+	}
+	if id <= s.cachedMaxID {
+		s.invalidateHistoryCacheLocked()
+		return
+	}
+	s.cachedMaxID = id
+	s.cachedRowCount++
+}
+
+func ensureMessageTimestamps(msgs []llm.ChatMessage) []llm.ChatMessage {
+	for i := range msgs {
+		if msgs[i].Timestamp.IsZero() {
+			out := make([]llm.ChatMessage, len(msgs))
+			copy(out, msgs)
+			now := time.Now().Local().Round(0)
+			for j := i; j < len(out); j++ {
+				if out[j].Timestamp.IsZero() {
+					out[j].Timestamp = now
+				}
+			}
+			return out
+		}
+	}
+	return msgs
+}
+
+// normalizeMessageForCache mirrors the exact fields populated by SQLite's
+// appendMessageWith -> getHistoryFromWith -> ApplyHistoryRecords round-trip,
+// cloning reference slices and dropping non-persisted fields (e.g. TokenLogprobs).
+func normalizeMessageForCache(msg llm.ChatMessage, id int64) llm.ChatMessage {
+	ts := msg.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	out := llm.ChatMessage{
+		ID:               id,
+		Role:             msg.Role,
+		Content:          msg.Content,
+		ReasoningContent: msg.ReasoningContent,
+		ToolCallID:       msg.ToolCallID,
+		ToolName:         msg.ToolName,
+		ToolArguments:    msg.ToolArguments,
+		Detail:           msg.Detail,
+		Timestamp:        ts.Local().Round(0),
+		Iteration:        msg.Iteration,
+		DisplayOnly:      msg.DisplayOnly,
+		Internal:         msg.Internal,
+		TurnID:           msg.TurnID,
+	}
+	if len(msg.ToolCalls) > 0 {
+		out.ToolCalls = append([]llm.ToolCall(nil), msg.ToolCalls...)
+	}
+	if len(msg.ReasoningItems) > 0 {
+		out.ReasoningItems = append([]llm.ReasoningItem(nil), msg.ReasoningItems...)
+	}
+	return out
+}
+
+func cloneMessagesShallow(src []llm.ChatMessage) []llm.ChatMessage {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]llm.ChatMessage, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func cloneMessagesForCache(src []llm.ChatMessage) []llm.ChatMessage {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]llm.ChatMessage, len(src))
+	for i := range src {
+		m := src[i]
+		if len(m.ToolCalls) > 0 {
+			m.ToolCalls = append([]llm.ToolCall(nil), m.ToolCalls...)
+		}
+		if len(m.ReasoningItems) > 0 {
+			m.ReasoningItems = append([]llm.ReasoningItem(nil), m.ReasoningItems...)
+		}
+		m.TokenLogprobs = nil
+		dst[i] = m
+	}
+	return dst
+}
+
+// GetMessages retrieves all active messages for this tenant.
+// Served from an incremental in-memory active-view cache verified against an
+// O(1) DB freshness probe so external/direct DB writes are detected immediately.
 func (s *TenantSession) GetMessages() ([]llm.ChatMessage, error) {
-	return s.sessionStore.GetAllMessages(s.tenantID)
+	s.historyCacheMu.RLock()
+	valid := s.cachedValid
+	s.historyCacheMu.RUnlock()
+
+	if valid {
+		dbCount, dbMaxID, canProbe, err := s.probeHistoryState()
+		if err == nil && canProbe {
+			s.historyCacheMu.RLock()
+			if s.cachedValid && s.cachedRowCount == dbCount && s.cachedMaxID == dbMaxID {
+				out := cloneMessagesShallow(s.cachedMessages)
+				s.historyCacheMu.RUnlock()
+				s.historyCacheHits.Add(1)
+				return out, nil
+			}
+			s.historyCacheMu.RUnlock()
+		}
+	}
+
+	s.historyCacheMisses.Add(1)
+
+	c1, m1, canProbe, probeErr := s.probeHistoryState()
+	if !canProbe || probeErr != nil {
+		// Unprobeable backend (e.g. PG) or probe error (e.g. closed DB): read
+		// directly from sessionStore without caching so external writes cannot
+		// leave stale cached entries behind.
+		return s.sessionStore.GetAllMessages(s.tenantID)
+	}
+
+	s.historyCacheMu.RLock()
+	genBefore := s.historyCacheGen
+	s.historyCacheMu.RUnlock()
+
+	msgs, err := s.sessionStore.GetAllMessages(s.tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	c2, m2, canProbe2, probeErr2 := s.probeHistoryState()
+	if probeErr2 == nil && canProbe2 && c1 == c2 && m1 == m2 {
+		s.historyCacheMu.Lock()
+		if s.historyCacheGen == genBefore {
+			s.cachedMessages = cloneMessagesForCache(msgs)
+			s.cachedRowCount = c1
+			s.cachedMaxID = m1
+			s.cachedValid = true
+		}
+		s.historyCacheMu.Unlock()
+	}
+
+	return msgs, nil
 }
 
 // Len returns the number of messages in this tenant's session
@@ -318,6 +634,7 @@ func (s *TenantSession) Clear() error {
 	if err := s.sessionStore.Clear(s.tenantID); err != nil {
 		return err
 	}
+	s.invalidateHistoryCache()
 	s.recomputePreview()
 	return nil
 }
@@ -325,13 +642,21 @@ func (s *TenantSession) Clear() error {
 // UpdateMessageContent updates the content of the Nth message (0-indexed) in this tenant's session.
 // Used by observation masking to persist masked content back to session.
 func (s *TenantSession) UpdateMessageContent(messageIndex int, content string) error {
-	return s.sessionStore.UpdateMessageContent(s.tenantID, messageIndex, content)
+	if err := s.sessionStore.UpdateMessageContent(s.tenantID, messageIndex, content); err != nil {
+		return err
+	}
+	s.invalidateHistoryCache()
+	return nil
 }
 
 // UpdateMessageContentNonDisplayOnly updates the content of the Nth non-display-only
 // message (0-indexed). Aligns with GetAllMessages() ordering (both filter display_only).
 func (s *TenantSession) UpdateMessageContentNonDisplayOnly(messageIndex int, content string) error {
-	return s.sessionStore.UpdateMessageContentNonDisplayOnly(s.tenantID, messageIndex, content)
+	if err := s.sessionStore.UpdateMessageContentNonDisplayOnly(s.tenantID, messageIndex, content); err != nil {
+		return err
+	}
+	s.invalidateHistoryCache()
+	return nil
 }
 
 // Memory returns the memory provider for this tenant
@@ -362,6 +687,21 @@ func (s *TenantSession) GetLastContextTokens() (int64, error) {
 // Used to restore the per-session turn ID counter after a server restart.
 func (s *TenantSession) GetMaxTurnID() (uint64, error) {
 	return s.sessionStore.GetMaxTurnID(s.tenantID)
+}
+
+// GetTimelineBefore returns paginated timeline blocks ending before beforeSeq (0 = tail).
+func (s *TenantSession) GetTimelineBefore(beforeSeq int64, limit int) ([]storage.TimelineBlock, bool, int64, error) {
+	return s.sessionStore.GetTimelineBefore(s.tenantID, beforeSeq, limit)
+}
+
+// GetTimelineAfter returns timeline blocks strictly after afterSeq for incremental SSE catch-up.
+func (s *TenantSession) GetTimelineAfter(afterSeq int64, limit int) ([]storage.TimelineBlock, bool, int64, error) {
+	return s.sessionStore.GetTimelineAfter(s.tenantID, afterSeq, limit)
+}
+
+// GetTimelineDetail returns the full timeline block (including detail_json) for one seq.
+func (s *TenantSession) GetTimelineDetail(seq int64) (*storage.TimelineBlock, bool, error) {
+	return s.sessionStore.GetTimelineDetail(s.tenantID, seq)
 }
 
 // GetLastUserMessageContent returns the content of the most recent user
@@ -469,12 +809,12 @@ func (s *TenantSession) CleanupInactiveMCPs() time.Time {
 // Close 关闭会话资源
 func (s *TenantSession) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.mcpManager != nil {
 		s.mcpManager.Close()
 		s.mcpManager = nil
 	}
+	s.mu.Unlock()
+	s.invalidateHistoryCache()
 }
 
 // InvalidateMCP 使会话的 MCP 连接失效，强制下次使用时重新加载

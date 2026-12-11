@@ -62,10 +62,18 @@ func newPGTestPool(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(func() {
 		pool.Close()
 		// Drop the test database
-		dropPool, _ := pgxpool.New(context.Background(), dsn)
+		dropPool, err := pgxpool.New(context.Background(), dsn)
+		if err != nil {
+			t.Logf("cleanup pgxpool: %v", err)
+			return
+		}
 		defer dropPool.Close()
-		dropPool.Exec(ctx, fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='%s'", dbName))
-		dropPool.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", dbName))
+		if _, err := dropPool.Exec(ctx, fmt.Sprintf("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='%s'", dbName)); err != nil {
+			t.Logf("terminate backend %s: %v", dbName, err)
+		}
+		if _, err := dropPool.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", dbName)); err != nil {
+			t.Logf("drop database %s: %v", dbName, err)
+		}
 	})
 
 	return pool
@@ -81,7 +89,7 @@ func newPGTestStorage(t *testing.T) Storage {
 	if err != nil {
 		t.Fatalf("NewStorageWithPool: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
 
@@ -100,7 +108,7 @@ func TestPGStorageContract(t *testing.T) {
 // be storable and read back as valid UTF-8 without NUL.
 func TestPGSessionStoreNULMessageStoredSanitized(t *testing.T) {
 	s := newPGTestStorage(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	tenantID := createTestTenant(t, s, uniqueChatID(t))
 	ss := getSessionStore(t, s, tenantID)
 

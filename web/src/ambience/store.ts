@@ -226,7 +226,8 @@ export const ambienceStore = {
       const target = chatID ?? state.activeChatID
       if (!target) return
       if (profile === null) {
-        delete state.sessionOverrides[target]
+        const { [target]: _removed, ...rest } = state.sessionOverrides
+        state.sessionOverrides = rest
       } else {
         state.sessionOverrides[target] = {
           ...state.sessionOverrides[target],
@@ -304,7 +305,10 @@ export const ambienceStore = {
   },
 
   /** 解析壁纸 id（`pluginId:presetId` / `user:<id>` / URL / null）→ 渲染描述。 */
-  resolveWallpaper(id: string | null): { css: string; focus: string } | null {
+  resolveWallpaper(
+    id: string | null,
+    wallpapers?: AmbienceSnapshot['wallpapers'],
+  ): { css: string; focus: string } | null {
     if (!id) return null
     // 服务器文件 URL（ctx.files 上传——/api/plugin-files/{plugin_id}/{filename}）。
     if (id.startsWith('/api/plugin-files/') || id.startsWith('http://') || id.startsWith('https://')) {
@@ -317,14 +321,16 @@ export const ambienceStore = {
       return { css: `url(${JSON.stringify(u.css)}) center/cover no-repeat`, focus: 'center' }
     }
     // 插件预设。
-    for (const { pluginId, presets } of state.pluginWallpapers) {
-      for (const preset of presets) {
-        if (`${pluginId}:${preset.id}` === id) {
-          const url = preset.src ? appResourceUrl(`/plugins/${pluginId}/web/${preset.src.replace(/^\/+/, '')}`) : null
-          return {
-            css: url ? `url(${JSON.stringify(url)}) center/cover no-repeat` : (preset.css ?? ''),
-            focus: preset.focus ?? 'center',
-          }
+    const list = wallpapers
+      ?? state.pluginWallpapers.flatMap(({ pluginId, presets }) =>
+        presets.map((preset) => ({ pluginId, preset })),
+      )
+    for (const { pluginId, preset } of list) {
+      if (`${pluginId}:${preset.id}` === id) {
+        const url = preset.src ? appResourceUrl(`/plugins/${pluginId}/web/${preset.src.replace(/^\/+/, '')}`) : null
+        return {
+          css: url ? `url(${JSON.stringify(url)}) center/cover no-repeat` : (preset.css ?? ''),
+          focus: preset.focus ?? 'center',
         }
       }
     }

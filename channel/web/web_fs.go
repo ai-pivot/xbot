@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -322,11 +323,11 @@ func (wc *WebChannel) handleFsRead(w http.ResponseWriter, r *http.Request) {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	sniff := make([]byte, binarySniffSize)
 	n, err := f.Read(sniff)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -431,6 +432,7 @@ func (wc *WebChannel) handleFsRaw(w http.ResponseWriter, r *http.Request) {
 	// Set Content-Type based on extension
 	contentType := contentTypeFromExt(safePath)
 	w.Header().Set("Content-Type", contentType)
+	setInlineContentSecurityHeaders(w, contentType)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	http.ServeFile(w, r, safePath)
 }

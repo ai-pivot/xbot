@@ -24,6 +24,9 @@ func (f *fakeInteractiveAgentStore) Upsert(sqlite.InteractiveAgentRecord) error 
 func (f *fakeInteractiveAgentStore) Get(string) (*sqlite.InteractiveAgentRecord, error) {
 	return nil, sqlite.ErrInteractiveAgentNotFound
 }
+func (f *fakeInteractiveAgentStore) FindByRoleInstance(string, string) ([]sqlite.InteractiveAgentRecord, error) {
+	return nil, nil
+}
 func (f *fakeInteractiveAgentStore) ListChildAgents(string, string) ([]sqlite.InteractiveAgentRecord, error) {
 	return nil, nil
 }
@@ -49,6 +52,8 @@ type fakeStorage struct {
 }
 
 func (f *fakeStorage) InteractiveAgents() storage.InteractiveAgentStore { return f.agents }
+func (f *fakeStorage) Mailbox() storage.MailboxStore                    { return nil }
+func (f *fakeStorage) SessionCatalog() storage.SessionCatalogStore      { return nil }
 
 // TestReconcileInteractiveAgentsOnStartup_NoSQLiteHandle is the regression test
 // for the CLI panic: on a PG deployment there is no SQLite handle, and the old

@@ -224,7 +224,7 @@ func TestBuildToolExecutor_SessionKeyPhysicalChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 
 	var capturedSessionKey string
 	captureTool := &mockTool{
@@ -1576,7 +1576,7 @@ func TestSpawnAgentAdapter_ErrorPropagation(t *testing.T) {
 	}
 
 	result, err := adapter.RunSubAgent(parentCtx, "task", "", nil, tools.SubAgentCapabilities{}, "test-role", "", "")
-	if err != context.Canceled {
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
 	if result != "partial result" {

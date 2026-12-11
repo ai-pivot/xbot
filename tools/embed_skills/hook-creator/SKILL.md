@@ -88,7 +88,7 @@ Priority: `deny > defer > ask > allow`
 
 1. **Understand requirement**: Which event? What action? Blocking or not?
 2. **Choose config layer**: User-level (`~/.xbot/hooks.json`) or project-level (`.xbot/hooks.json`)
-3. **Create/update config**: Use FileCreate or FileReplace to write hooks.json
+3. **Create/update config**: Use `ApplyPatch` to create or update hooks.json
 4. **Create handler script** (if command type): Write shell script, make executable
 5. **Reload hooks**: Use `config` with action `reload_hooks` to apply changes immediately
 

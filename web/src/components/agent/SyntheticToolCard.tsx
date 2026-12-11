@@ -23,6 +23,7 @@ import {
   Clock,
   Copy,
   CornerUpLeft,
+  ExternalLink,
   Mail,
   RotateCcw,
   Send,
@@ -32,6 +33,8 @@ import {
 
 import { useI18n } from '@/providers/i18n'
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { useToolSession } from './ToolSessionContext'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import type { WebToolProgress } from '@/types/shared'
 
 // ── payload ───────────────────────────────────────────────────────────
@@ -420,6 +423,8 @@ function CodeBlock({
  *  async / delivery / cancel / loop / pre-turn reminder). */
 export const SyntheticToolCard = memo(function SyntheticToolCard({ tool }: { tool: WebToolProgress }) {
   const { t } = useI18n()
+  const session = useToolSession()
+  const workspace = useWorkspaceActions()
   const hints = useMemo(() => parseSyntheticHints(tool.toolHints), [tool.toolHints])
   const [open, setOpen] = useState(false)
 
@@ -506,6 +511,25 @@ export const SyntheticToolCard = memo(function SyntheticToolCard({ tool }: { too
               </Chip>
             )}
             {elapsed && <Chip>{elapsed}</Chip>}
+            {kind === 'bg_task' && hints?.task_id && (
+              <button
+                type="button"
+                data-testid="synthetic-open-bgtask"
+                onClick={(e) => {
+                  workspace.openBackgroundTask({
+                    taskID: hints.task_id!,
+                    command: task || undefined,
+                    channel: session.channel,
+                    chatID: session.chatID ?? undefined,
+                    split: e.metaKey || e.ctrlKey,
+                  })
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-px font-mono text-[9.5px] font-medium text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
+              >
+                <ExternalLink size={9} aria-hidden="true" />
+                {t('agent.tool.openBgLog')}
+              </button>
+            )}
           </div>
         </div>
       </div>

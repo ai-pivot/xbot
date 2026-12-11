@@ -148,12 +148,13 @@ export function historyToReplaced(
     // 各自携带同一个 turn 级数字，相加会翻倍（服务端每个 turn 只算一次区域数）。
     const regionsBeforeRaw = slot.assistants.reduce((n, a) => Math.max(n, a.regionsBefore ?? 0), 0)
     const regionsBefore = regionsBeforeRaw > 0 ? regionsBeforeRaw : undefined
+    const changedFiles = slot.assistants.find((a) => a.changedFiles && a.changedFiles.length > 0)?.changedFiles
     const nonEmptyIts = nonEmptyArr(iterations)
     const payload =
       nonEmptyIts !== null
-        ? commitViaFold(nonEmptyIts, lastContent, itsTruncated, compactions, regionsBefore)
+        ? commitViaFold(nonEmptyIts, lastContent, itsTruncated, compactions, regionsBefore, changedFiles)
         : nonEmptyStr(lastContent) !== null
-          ? commitViaText(nonEmptyStr(lastContent)!, [], compactions, regionsBefore)
+          ? commitViaText(nonEmptyStr(lastContent)!, [], compactions, regionsBefore, changedFiles)
           : null
     turns.push({
       id,
@@ -211,6 +212,7 @@ function snapshotToLive(live: ProgressSnapshot): LiveSnapshot {
     content: live.streamContent || live.content || '',
     reasoning: live.reasoningStreamContent || '',
     iterations: live.iterationHistory ?? [],
+    compactions: live.compactions,
     // busy 快照折叠视图的区域窗口声明（live 闭环）—— live/frozen 行顶部的
     // 「更早区域」分隔条数据源（与 committed 的 payload.regionsBefore 同语义）。
     regionsBefore: live.iterationRegionsBefore,
@@ -304,6 +306,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         // 透传引用（不拷贝）：iterations 的引用稳定性是 TurnBody→CommittedTurn
         // memo 生效的前提（详见 rowsToChatMessages 的 memo 契约）。
         iterations: r.iterations as WebIteration[],
+        compactions: r.compactions as WebCompaction[] | undefined,
         iterationsTruncated: r.iterationsTruncated ?? 0,
         timestamp: '',
         isPartial: true,
@@ -316,6 +319,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         role: 'assistant',
         content: r.content,
         iterations: r.iterations as WebIteration[],
+        compactions: r.compactions as WebCompaction[] | undefined,
         iterationsTruncated: r.iterationsTruncated ?? 0,
         timestamp: '',
         isPartial: true,
@@ -339,6 +343,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         turnID: r.turnID,
         persisted: true,
         regionsBefore: r.regionsBefore,
+        changedFiles: r.changedFiles ? [...r.changedFiles] : undefined,
         // 命令回复（standalone 段）的「无 turn」标记必须透传到渲染层 ——
         // `bindTurnIDs` 据此跳过绑定，避免与 live 行撞虚拟列表 key（CI 实证尺寸缓存
         // 串味 → 总高翻倍 → 命令输出被推到可视区之上）。
@@ -395,6 +400,7 @@ export function liveProgressFromState(s: ChatState): ProgressSnapshot {
     completedTools: [],
     streamingTools: d.streamingTools as WebToolProgress[],
     iterationHistory: d.iterations as WebIteration[],
+    compactions: d.compactions as WebCompaction[] | undefined,
     genuiContent: d.genui,
     // todos 统一读会话级（iteration/phase_done 事件同步写入；live data 的
     // todos 仅作 hydration union 的中间态）。

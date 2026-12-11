@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	log "xbot/logger"
 )
@@ -30,6 +32,28 @@ const maxBgOutputSize = 50 * 1024
 
 // maxBgTaskLifetime is the safety upper bound for background task lifetime (24h).
 const maxBgTaskLifetime = 24 * time.Hour
+
+// maxCompletedBgTasks caps retained finished background tasks to bound memory usage.
+const maxCompletedBgTasks = 200
+
+// completedBgTaskTTL is the retention period for finished background tasks before eviction.
+const completedBgTaskTTL = 1 * time.Hour
+
+// truncateTailUTF8 keeps at most maxBytes from the tail of s without splitting
+// a multi-byte UTF-8 rune.
+func truncateTailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	tail := s[len(s)-maxBytes:]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return tail
+}
 
 // BgTaskStatus represents the status of a background task.
 type BgTaskStatus string
@@ -198,6 +222,7 @@ func (m *BackgroundTaskManager) Start(
 	}
 
 	m.mu.Lock()
+	m.evictCompletedLocked(time.Now())
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
@@ -209,9 +234,9 @@ func (m *BackgroundTaskManager) Start(
 		outputBuf := func(s string) {
 			task.mu.Lock()
 			task.Output += s
-			// Keep only the tail (most recent output) when exceeding max size
+			// Keep only the tail (most recent output) when exceeding max size (UTF-8 safe)
 			if len(task.Output) > maxBgOutputSize {
-				task.Output = task.Output[len(task.Output)-maxBgOutputSize:]
+				task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 			}
 			task.mu.Unlock()
 			// Fire real-time output push (e.g. WebChannel bg_task_output WS events).
@@ -316,6 +341,7 @@ func (m *BackgroundTaskManager) Adopt(
 	}
 
 	m.mu.Lock()
+	m.evictCompletedLocked(time.Now())
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
@@ -342,7 +368,7 @@ func (m *BackgroundTaskManager) Adopt(
 			task.mu.Lock()
 			task.Output = out
 			if len(task.Output) > maxBgOutputSize {
-				task.Output = task.Output[len(task.Output)-maxBgOutputSize:]
+				task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 			}
 			task.mu.Unlock()
 		}
@@ -412,7 +438,7 @@ func (m *BackgroundTaskManager) Adopt(
 			// Tail-truncate (same cap as the Start path's outputBuf) so the
 			// final output stays bounded for /api/tasks/list and task_read.
 			if len(task.Output) > maxBgOutputSize {
-				task.Output = task.Output[len(task.Output)-maxBgOutputSize:]
+				task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 			}
 		}
 
@@ -534,6 +560,7 @@ func (m *BackgroundTaskManager) AdoptRunning(
 	}
 
 	m.mu.Lock()
+	m.evictCompletedLocked(time.Now())
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
@@ -551,7 +578,7 @@ func (m *BackgroundTaskManager) AdoptRunning(
 		task.ExitCode = exitCode
 		task.Output = handle.Output()
 		if len(task.Output) > maxBgOutputSize {
-			task.Output = task.Output[len(task.Output)-maxBgOutputSize:]
+			task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 		}
 
 		if execErr != nil {
@@ -682,9 +709,87 @@ func (m *BackgroundTaskManager) RegisterSubAgentTask(id, sessionKey, senderID, r
 		done:       make(chan struct{}),
 	}
 	m.mu.Lock()
+	m.evictCompletedLocked(time.Now())
 	m.subAgents[id] = task
 	m.mu.Unlock()
 	return task
+}
+
+// evictCompletedLocked removes finished tasks and sub-agent tasks that have
+// exceeded completedBgTaskTTL or the maxCompletedBgTasks cap. Caller holds m.mu.
+func (m *BackgroundTaskManager) evictCompletedLocked(now time.Time) {
+	// 1. Shell background tasks
+	type finishedItem struct {
+		id         string
+		sessionKey string
+		finishedAt time.Time
+	}
+	var finished []finishedItem
+	evicted := make(map[string]bool)
+
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		status := t.Status
+		fin := t.FinishedAt
+		sk := t.sessionKey
+		t.mu.Unlock()
+		if status == BgTaskRunning || fin == nil {
+			continue
+		}
+		if now.Sub(*fin) > completedBgTaskTTL {
+			delete(m.tasks, id)
+			evicted[id] = true
+		} else {
+			finished = append(finished, finishedItem{id: id, sessionKey: sk, finishedAt: *fin})
+		}
+	}
+	if len(finished) > maxCompletedBgTasks {
+		sort.Slice(finished, func(i, j int) bool {
+			return finished[i].finishedAt.Before(finished[j].finishedAt)
+		})
+		excess := len(finished) - maxCompletedBgTasks
+		for i := 0; i < excess; i++ {
+			delete(m.tasks, finished[i].id)
+			evicted[finished[i].id] = true
+		}
+	}
+	if len(evicted) > 0 {
+		for sk, ids := range m.sessions {
+			kept := ids[:0]
+			for _, id := range ids {
+				if !evicted[id] {
+					kept = append(kept, id)
+				}
+			}
+			if len(kept) == 0 {
+				delete(m.sessions, sk)
+			} else {
+				m.sessions[sk] = kept
+			}
+		}
+	}
+
+	// 2. Sub-agent tasks
+	var finishedSubs []finishedItem
+	for id, st := range m.subAgents {
+		if st.Status == BgTaskRunning || st.FinishedAt == nil {
+			continue
+		}
+		if now.Sub(*st.FinishedAt) > completedBgTaskTTL {
+			delete(m.subAgents, id)
+		} else {
+			finishedSubs = append(finishedSubs, finishedItem{id: id, finishedAt: *st.FinishedAt})
+		}
+	}
+	if len(finishedSubs) > maxCompletedBgTasks {
+		sort.Slice(finishedSubs, func(i, j int) bool {
+			return finishedSubs[i].finishedAt.Before(finishedSubs[j].finishedAt)
+		})
+		excess := len(finishedSubs) - maxCompletedBgTasks
+		for i := 0; i < excess; i++ {
+			delete(m.subAgents, finishedSubs[i].id)
+		}
+	}
 }
 
 // CloseSubAgentTask marks a sub-agent task finished: updates status/content and
@@ -1028,7 +1133,7 @@ func (m *BackgroundTaskManager) SendAsyncMessage(n *AsyncMessageNotification) {
 		return
 	}
 	defer func() {
-		recover() // send on closed channel panics — safe to ignore during shutdown
+		_ = recover() // send on closed channel panics — safe to ignore during shutdown
 	}()
 	select {
 	case m.NotifyCh <- n:
@@ -1068,7 +1173,7 @@ func (m *BackgroundTaskManager) SendSubAgentNotify(n *SubAgentBgNotify) {
 		return
 	}
 	defer func() {
-		recover() // send on closed channel panics — safe to ignore during shutdown
+		_ = recover() // send on closed channel panics — safe to ignore during shutdown
 	}()
 	select {
 	case m.NotifyCh <- n:
@@ -1088,7 +1193,7 @@ func (m *BackgroundTaskManager) SendCronFired(c *CronFired) {
 		return
 	}
 	defer func() {
-		recover()
+		_ = recover()
 	}()
 	select {
 	case m.NotifyCh <- c:

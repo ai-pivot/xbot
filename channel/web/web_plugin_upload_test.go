@@ -31,11 +31,16 @@ func TestPluginFileUploadLargeBody(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	// Register + Login → session cookie
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u9","password":"p9"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u9","password":"p9"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"u9","password":"p9"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = loginResp.Body.Close() }()
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
 		if c.Name == webSessionCookieName {
@@ -56,9 +61,15 @@ func TestPluginFileUploadLargeBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fw.Write([]byte("\x89PNG\r\n\x1a\n"))
-	fw.Write(bytes.Repeat([]byte{0}, 2<<20)) // 2MB padding
-	w.Close()
+	if _, err := fw.Write([]byte("\x89PNG\r\n\x1a\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(bytes.Repeat([]byte{0}, 2<<20)); err != nil { // 2MB padding
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	req, _ := http.NewRequest("POST", server.URL+"/api/plugin-files/upload", &buf)
 	req.Header.Set("Content-Type", w.FormDataContentType())
@@ -67,7 +78,7 @@ func TestPluginFileUploadLargeBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 
 	// 修复前：authMiddleware 包 1MB MaxBytesReader → ParseMultipartForm 报

@@ -84,7 +84,7 @@ export const ShimmerThinking = memo(function ShimmerThinking() {
 
   return (
     <div ref={ref} data-thinking-marker className="mt-1">
-      <SweepText text={text} className="text-sm font-bold" />
+      <SweepText text={text} className="text-sm font-semibold tracking-tight" />
     </div>
   )
 })

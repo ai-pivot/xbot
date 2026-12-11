@@ -16,7 +16,7 @@ import (
 func testCrossStoreContract(t *testing.T, factory StorageFactory) {
 	t.Run("CreateChat_ListUserChats_RoundTrip", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 
 		chatID, err := s.Tenant().CreateChat("web", "cross-user", "Cross Test")
 		if err != nil {
@@ -43,18 +43,34 @@ func testCrossStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("DeleteTenant_CascadesAllTables", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 
 		chatID := fmt.Sprintf("chat_cascade_%s", t.Name())
-		tid, _ := s.Tenant().GetOrCreateTenantID("web", chatID)
+		tid, err := s.Tenant().GetOrCreateTenantID("web", chatID)
+		if err != nil {
+			t.Fatalf("GetOrCreateTenantID: %v", err)
+		}
 
 		// Seed data across stores
-		ss, _ := s.Session(tid)
-		ss.AddMessage(tid, llm.ChatMessage{Role: "user", Content: "cascade test"})
-		s.Memory().InitBlocks(tid, "cascade-user")
-		s.Memory().SetBlock(tid, "persona", "p", "cascade-user")
-		s.Memory().WriteLongTerm(context.Background(), tid, "lt content")
-		s.Memory().AppendHistory(context.Background(), tid, `{"e":"h"}`)
+		ss, err := s.Session(tid)
+		if err != nil {
+			t.Fatalf("Session: %v", err)
+		}
+		if err := ss.AddMessage(tid, llm.ChatMessage{Role: "user", Content: "cascade test"}); err != nil {
+			t.Fatalf("AddMessage: %v", err)
+		}
+		if err := s.Memory().InitBlocks(tid, "cascade-user"); err != nil {
+			t.Fatalf("InitBlocks: %v", err)
+		}
+		if err := s.Memory().SetBlock(tid, "persona", "p", "cascade-user"); err != nil {
+			t.Fatalf("SetBlock: %v", err)
+		}
+		if err := s.Memory().WriteLongTerm(context.Background(), tid, "lt content"); err != nil {
+			t.Fatalf("WriteLongTerm: %v", err)
+		}
+		if err := s.Memory().AppendHistory(context.Background(), tid, `{"e":"h"}`); err != nil {
+			t.Fatalf("AppendHistory: %v", err)
+		}
 
 		// Verify data exists
 		count, _ := ss.GetMessagesCount(tid)
@@ -102,7 +118,7 @@ func testCrossStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetOrCreateTenantID_TouchTenantID", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 
 		chatID := fmt.Sprintf("chat_touch_%s", t.Name())
 		tid, _ := s.Tenant().GetOrCreateTenantID("web", chatID)
@@ -119,7 +135,7 @@ func testCrossStoreContract(t *testing.T, factory StorageFactory) {
 
 	t.Run("GetTenantInfo_AfterCreate", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 
 		chatID := fmt.Sprintf("chat_info_%s", t.Name())
 		tid, _ := s.Tenant().GetOrCreateTenantID("web", chatID)
@@ -147,7 +163,7 @@ func testCrossStoreContract(t *testing.T, factory StorageFactory) {
 func testCopySessionFromContract(t *testing.T, factory StorageFactory) {
 	t.Run("CopySessionFrom", func(t *testing.T) {
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 
 		srcID := createTestTenant(t, s, uniqueChatID(t))
 		dstID := createTestTenant(t, s, uniqueChatID(t))

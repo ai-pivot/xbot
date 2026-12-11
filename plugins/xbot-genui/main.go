@@ -70,12 +70,6 @@ type rpcRequest struct {
 	Params json.RawMessage `json:"params,omitempty"`
 }
 
-// typeMessage is a type-based (async) message from xbot (e.g. channel_config).
-type typeMessage struct {
-	Type     string          `json:"type"`
-	Metadata json.RawMessage `json:"metadata,omitempty"`
-}
-
 // ─── display_html tool description (fancy GenUI) ───────────────────────────
 
 const displayHTMLDesc = `Render an interactive UI for the user. The UI renders live in the chat as a streaming preview.
@@ -125,9 +119,10 @@ func main() {
 			continue
 		}
 		var peek struct {
-			ID     string `json:"id"`
-			Method string `json:"method"`
-			Type   string `json:"type"`
+			ID     string          `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params,omitempty"`
+			Type   string          `json:"type"`
 		}
 		if err := json.Unmarshal([]byte(line), &peek); err != nil {
 			continue
@@ -137,16 +132,12 @@ func main() {
 		case peek.Method == "activate":
 			handleActivate(enc)
 		case peek.Method == "execute_tool":
-			var req rpcRequest
-			json.Unmarshal([]byte(line), &req)
-			handleExecuteTool(enc, req)
+			handleExecuteTool(enc, rpcRequest{ID: peek.ID, Method: peek.Method, Params: peek.Params})
 		case peek.Method == "web_ui_action":
 			// GenUI interactions are routed back to the agent loop by default
 			// (genui_action → InjectAsyncMessage). We respond with a no-op so
 			// xbot's routing falls through to the agent fallback.
-			var req rpcRequest
-			json.Unmarshal([]byte(line), &req)
-			writeResult(enc, req.ID, map[string]any{"result": ""})
+			writeResult(enc, peek.ID, map[string]any{"result": ""})
 		case peek.Type == "channel_config":
 			// Channel is live — declare our tools for the web channel.
 			declareTools(enc)
@@ -206,7 +197,10 @@ func handleExecuteTool(enc *json.Encoder, req rpcRequest) {
 		Input string `json:"input"`
 	}
 	if len(req.Params) > 0 {
-		json.Unmarshal(req.Params, &params)
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			writeResult(enc, req.ID, map[string]any{"content": fmt.Sprintf("parse params: %v", err), "is_error": true})
+			return
+		}
 	}
 	if params.Name != "display_html" {
 		writeResult(enc, req.ID, map[string]any{"content": fmt.Sprintf("unknown tool: %s", params.Name), "is_error": true})
@@ -259,69 +253,6 @@ func handleExecuteTool(enc *json.Encoder, req rpcRequest) {
 		"ui_code":      code,
 		"render_check": true,
 	})
-}
-
-// basicSyntaxCheck validates bracket/string balance in TSX code.
-// Returns "" if OK, or a descriptive error string.
-// It tracks string context (backtick, single-quote, double-quote) and only
-// counts brackets OUTSIDE strings. Handles escape sequences within strings.
-// Does NOT handle regex literals (e.g. /[/]/) — accepted false-positive risk
-// for the common case benefit.
-func basicSyntaxCheck(code string) string {
-	var stack []rune
-	var stackLines []int
-	inString := rune(0) // 0 = not in string; '\'' | '"' | '`'
-	escaped := false
-	line := 1
-
-	for i, r := range code {
-		if r == '\n' {
-			line++
-		}
-		if escaped {
-			escaped = false
-			continue
-		}
-		if r == '\\' && inString != 0 {
-			escaped = true
-			continue
-		}
-
-		if inString != 0 {
-			// Inside a string — only look for the closing quote
-			if r == inString {
-				inString = 0
-			}
-			continue
-		}
-
-		// Outside a string
-		switch r {
-		case '\'', '"', '`':
-			inString = r
-		case '{', '(', '[':
-			stack = append(stack, r)
-			stackLines = append(stackLines, line)
-		case '}', ')', ']':
-			if len(stack) == 0 {
-				return fmt.Sprintf("unmatched closing %c at line %d (position %d) — no matching opening bracket", r, line, i)
-			}
-			top := stack[len(stack)-1]
-			if (r == '}' && top != '{') || (r == ')' && top != '(') || (r == ']' && top != '[') {
-				return fmt.Sprintf("mismatched closing %c at line %d (position %d) — expected closing for %c", r, line, i, top)
-			}
-			stack = stack[:len(stack)-1]
-			stackLines = stackLines[:len(stackLines)-1]
-		}
-	}
-
-	if inString != 0 {
-		return fmt.Sprintf("unclosed string literal (%c) starting before line %d", inString, line)
-	}
-	if len(stack) > 0 {
-		return fmt.Sprintf("unclosed bracket %c opened at line %d — %d unclosed bracket(s) total", stack[len(stack)-1], stackLines[len(stackLines)-1], len(stack))
-	}
-	return ""
 }
 
 // ─── Validation helpers (migrated from the removed tools/display_html.go) ──

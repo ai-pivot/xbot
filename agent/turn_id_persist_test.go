@@ -44,7 +44,9 @@ func TestHandleRunOutput_PersistsTurnID(t *testing.T) {
 	// bus, it returns an error — but the assistant message is persisted
 	// BEFORE sendMessage is called. We only need to verify the DB row's
 	// turn_id.
-	a.handleRunOutput(context.Background(), msg, out, sess, "")
+	if _, err := a.handleRunOutput(context.Background(), msg, out, sess, ""); err != nil {
+		t.Fatalf("handleRunOutput: %v", err)
+	}
 
 	// Read back the persisted messages and find the assistant reply.
 	msgs, err := sess.GetMessages()
@@ -89,7 +91,9 @@ func TestHandleCancelledRun_PersistsTurnID(t *testing.T) {
 	// turn_id is set by chatProcessLoop before calling processMessage.
 	msg.Metadata = map[string]string{"turn_id": "99"}
 
-	a.handleCancelledRun(context.Background(), msg, &RunOutput{}, sess)
+	if _, err := a.handleCancelledRun(context.Background(), msg, &RunOutput{}, sess); err != nil {
+		t.Fatalf("handleCancelledRun: %v", err)
+	}
 
 	msgs, err := sess.GetMessages()
 	if err != nil {

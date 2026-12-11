@@ -42,7 +42,7 @@ async function setupMock(page: Page) {
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) => r.fulfill({
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({
     json: { ok: true, data: {
       sessions: [
         { chat_id: 'chat-1', channel: 'web', label: 'Session 1', last_active: new Date().toISOString() },
@@ -61,13 +61,21 @@ async function setupMock(page: Page) {
   })
 }
 
-/** Count occurrences of a text in the DOM (as leaf text nodes). */
+/** Count occurrences of a text in the DOM (combining transient ink-fade spans with their owning Text node). */
 async function countText(page: Page, text: string): Promise<number> {
   return page.evaluate((t) => {
     let count = 0
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
     while (walker.nextNode()) {
-      if (walker.currentNode.textContent?.includes(t)) count++
+      const node = walker.currentNode
+      if (node.parentElement?.getAttribute('data-tw-fade') === '1') continue
+      let combined = node.textContent || ''
+      let sib = node.nextSibling
+      while (sib && sib.nodeType === Node.ELEMENT_NODE && (sib as Element).getAttribute('data-tw-fade') === '1') {
+        combined += sib.textContent || ''
+        sib = sib.nextSibling
+      }
+      if (combined.includes(t)) count++
     }
     return count
   }, text)

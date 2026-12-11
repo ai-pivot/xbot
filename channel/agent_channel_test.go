@@ -94,6 +94,40 @@ func TestAgentChannelDoubleStop(t *testing.T) {
 	ac.Stop()
 }
 
+func TestAgentChannel_SendBeforeStartNoPanic(t *testing.T) {
+	ac := NewAgentChannel("agent:test/before-start", func(ctx context.Context, task string) (string, error) {
+		return "ok", nil
+	})
+
+	// Fast path (inbox has space), cancelled caller ctx — previously panicked on nil ac.ctx.Done().
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ac.Send(OutboundMsg{Content: "hello", Ctx: ctx}); err == nil {
+		t.Fatal("expected error when caller ctx is cancelled")
+	}
+
+	// Slow path (inbox full) + Stop() before Start() — previously panicked on nil ac.ctx.Done().
+	for len(ac.inbox) < cap(ac.inbox) {
+		ac.inbox <- &rpcRequest{task: "fill", replyCh: make(chan string, 1)}
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ac.Send(OutboundMsg{Content: "overflow"})
+		errCh <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	ac.Stop()
+
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected error after Stop on full inbox")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send before Start hung after Stop")
+	}
+}
+
 func TestAgentChannelRunFnError(t *testing.T) {
 	runFn := func(ctx context.Context, task string) (string, error) {
 		return "Error: something went wrong", nil
@@ -129,10 +163,14 @@ func TestAgentChannelContextCancellation(t *testing.T) {
 	defer ac.Stop()
 
 	// Start a Send that will block on context cancellation
+	var (
+		sendReply string
+		sendErr   error
+	)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ac.Send(OutboundMsg{Content: "block"})
+		sendReply, sendErr = ac.Send(OutboundMsg{Content: "block"})
 	}()
 
 	// Wait for runFn to start
@@ -152,7 +190,9 @@ func TestAgentChannelContextCancellation(t *testing.T) {
 	// The blocked Send should eventually return
 	select {
 	case <-done:
-		// good
+		if sendErr == nil && sendReply != "cancelled" {
+			t.Fatalf("unexpected Send reply: %q", sendReply)
+		}
 	case <-time.After(testAsyncWait):
 		t.Fatal("Send never returned after Stop")
 	}

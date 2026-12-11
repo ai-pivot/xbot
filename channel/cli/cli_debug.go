@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -135,7 +136,10 @@ func parseKeyInput(input string) tea.KeyPressMsg {
 func (m *cliModel) debugCaptureUI() {
 	home := config.XbotHome()
 	dir := filepath.Join(home, debugDir)
-	os.MkdirAll(dir, 0700)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		log.WithError(err).Debug("Failed to create debug capture directory")
+		return
+	}
 
 	view := m.View().Content
 	if view == "" {
@@ -179,7 +183,9 @@ type debugSockListener struct {
 // injects them into the tea program via sendFn.
 func startDebugSock(sockPath string, sendFn func(tea.Msg)) (*debugSockListener, error) {
 	// Remove stale socket
-	os.Remove(sockPath)
+	if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
+		log.WithError(err).Debug("Failed to remove stale debug socket")
+	}
 
 	listener, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -216,7 +222,7 @@ func (dl *debugSockListener) acceptLoop(sendFn func(tea.Msg)) {
 
 func (dl *debugSockListener) handleConn(conn net.Conn, sendFn func(tea.Msg)) {
 	defer dl.wg.Done()
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	scanner := bufio.NewScanner(conn)
 	for scanner.Scan() {
@@ -236,7 +242,9 @@ func (dl *debugSockListener) handleConn(conn net.Conn, sendFn func(tea.Msg)) {
 
 func (dl *debugSockListener) Stop() {
 	close(dl.done)
-	dl.listener.Close()
+	if err := dl.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.WithError(err).Debug("Failed to close debug socket listener")
+	}
 	dl.wg.Wait()
 }
 
@@ -567,7 +575,7 @@ func humanBytes(b uint64) string {
 		exp++
 	}
 	units := "KMGTPE"
-	if int(exp) >= len(units) {
+	if exp >= len(units) {
 		exp = len(units) - 1
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), units[exp])

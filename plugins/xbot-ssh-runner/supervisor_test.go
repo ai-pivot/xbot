@@ -122,12 +122,13 @@ func TestBuildPipeCommand_TunnelForwardsAndRewritesServer(t *testing.T) {
 	if !containsSeq(argv, "-R") || !containsSeq(argv, "127.0.0.1:0:127.0.0.1:8082") {
 		t.Fatalf("reverse forward must let sshd allocate the port: %v", argv)
 	}
-	// 远端脚本先 `read` 拿到分配端口，再用它拼 runner 的 --server。
+	// 远端脚本先 `read` 拿到分配端口，再用它拼 runner 的 --server（且参数经单引号安全转义）。
 	if !strings.Contains(script, "read -r "+tunnelPortVar) {
 		t.Fatalf("remote script must read the allocated port from stdin: %s", script)
 	}
-	if !strings.Contains(script, "--server ws://127.0.0.1:$"+tunnelPortVar+"/ws") {
-		t.Fatalf("runner must dial the tunnel endpoint via the allocated port, got: %s", script)
+	wantTunnelServer := `'--server' 'ws://127.0.0.1:'"$` + tunnelPortVar + `"'/ws'`
+	if !strings.Contains(script, wantTunnelServer) {
+		t.Fatalf("runner must dial the tunnel endpoint via the allocated port (%s), got: %s", wantTunnelServer, script)
 	}
 	if strings.Contains(script, "xbot.example:8082") {
 		t.Fatalf("the original server address must be replaced in tunnel mode: %s", script)
@@ -167,8 +168,8 @@ func TestBuildPipeCommand_DirectKeepsServerAddress(t *testing.T) {
 	if containsSeq(argv, "-R") {
 		t.Fatalf("direct mode must not set up a tunnel: %v", argv)
 	}
-	if !strings.Contains(script, "--server ws://xbot.example:8082/ws") {
-		t.Fatalf("direct mode must keep the server address: %s", script)
+	if !strings.Contains(script, "'--server' 'ws://xbot.example:8082/ws'") {
+		t.Fatalf("direct mode must keep the server address (shell-quoted): %s", script)
 	}
 	if strings.Contains(script, "read -r "+tunnelPortVar) {
 		t.Fatalf("direct mode has no allocated port to read: %s", script)
@@ -526,11 +527,11 @@ func TestBuildRemoteScript_StripsMintedProgramToken(t *testing.T) {
 		t.Fatalf("script has no exec line: %s", script)
 	}
 	execLine := script[execAt:]
-	// exec 行必须是 `exec '<bin>' --server …`：bin 之后紧跟旗标，不得再出现裸 xbot-runner。
-	if !strings.Contains(execLine, "xbot-runner' --server") {
+	// exec 行必须是 `exec '<bin>' '--server' …`：bin 之后紧跟安全单引号转义后的旗标，不得再出现裸 xbot-runner。
+	if !strings.Contains(execLine, "xbot-runner' '--server'") {
 		t.Fatalf("exec line must go straight to the flags after the binary:\n%s", execLine)
 	}
-	if strings.Contains(execLine, "xbot-runner' xbot-runner") {
+	if strings.Contains(execLine, "xbot-runner' 'xbot-runner'") || strings.Contains(execLine, "xbot-runner' xbot-runner") {
 		t.Fatalf("the minted program token must be stripped (stray positional arg breaks flag parsing):\n%s", execLine)
 	}
 }

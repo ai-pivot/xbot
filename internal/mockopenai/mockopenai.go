@@ -72,10 +72,14 @@ func NewServer(t *testing.T, chunks []Chunk) *Server {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			fmt.Fprintf(w, "data: %s\n\n", data)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			return
+		}
 		flusher.Flush()
 	}))
 	t.Cleanup(s.srv.Close)

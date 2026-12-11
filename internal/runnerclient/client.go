@@ -35,21 +35,28 @@ func Connect(serverURL, authToken, workspace, shell string, opts ...ConnectOptio
 	}
 
 	callLogf(opt.LogFunc, "Dialing server %s ...", u.String())
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	conn, hsResp, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	if hsResp != nil && hsResp.Body != nil {
+		_ = hsResp.Body.Close()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial server: %w", err)
 	}
 
 	// 收到 server 心跳时重置读超时
 	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(PongWait))
-		return nil
+		return conn.SetReadDeadline(time.Now().Add(PongWait))
 	})
 	conn.SetPingHandler(func(appData string) error {
-		conn.SetReadDeadline(time.Now().Add(PongWait))
+		if err := conn.SetReadDeadline(time.Now().Add(PongWait)); err != nil {
+			return err
+		}
 		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(WriteWait))
 	})
-	conn.SetReadDeadline(time.Now().Add(PongWait))
+	if err := conn.SetReadDeadline(time.Now().Add(PongWait)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("set read deadline: %w", err)
+	}
 
 	regBody, _ := json.Marshal(runnerproto.RegisterRequest{
 		AuthToken:       authToken,
@@ -66,31 +73,39 @@ func Connect(serverURL, authToken, workspace, shell string, opts ...ConnectOptio
 		Body: regBody,
 	})
 	if err := conn.WriteMessage(websocket.TextMessage, regMsg); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("send registration: %w", err)
 	}
 
 	// 等待 server 确认或拒绝
-	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("set registration read deadline: %w", err)
+	}
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("waiting for registration response: %w", err)
 	}
 	var resp runnerproto.RunnerMessage
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("invalid registration response: %w", err)
 	}
 	if resp.Type == "error" {
 		var e runnerproto.ErrorResponse
-		json.Unmarshal(resp.Body, &e)
-		conn.Close()
+		_ = conn.Close()
+		if err := json.Unmarshal(resp.Body, &e); err != nil {
+			return nil, fmt.Errorf("registration rejected (decode error: %w)", err)
+		}
 		return nil, fmt.Errorf("registration rejected: %s", e.Message)
 	}
 
 	// 重置读超时为正常操作的 pongWait
-	conn.SetReadDeadline(time.Now().Add(PongWait))
+	if err := conn.SetReadDeadline(time.Now().Add(PongWait)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("reset read deadline: %w", err)
+	}
 
 	callLogf(opt.LogFunc, "Registration sent  name=%s  workspace=%s", opt.RunnerName, workspace)
 	return conn, nil
@@ -102,7 +117,7 @@ func WritePump(conn *websocket.Conn, writeCh <-chan WriteMsg, stop <-chan struct
 	ticker := time.NewTicker(PingPeriod)
 	defer func() {
 		ticker.Stop()
-		conn.Close()
+		_ = conn.Close()
 		close(done)
 	}()
 
@@ -156,7 +171,7 @@ func ReadLoop(conn *websocket.Conn, handler *Handler, writeCh chan<- WriteMsg, w
 		}
 
 		// Fire-and-forget 消息（无需响应）
-		if msg.Type == runnerproto.ProtoStdioWrite {
+		if isFireAndForgetMessage(msg.Type) {
 			go handler.DispatchFireAndForget(msg)
 			continue
 		}
@@ -169,5 +184,14 @@ func ReadLoop(conn *websocket.Conn, handler *Handler, writeCh chan<- WriteMsg, w
 			case <-writeDone:
 			}
 		}()
+	}
+}
+
+func isFireAndForgetMessage(msgType string) bool {
+	switch msgType {
+	case runnerproto.ProtoStdioWrite, runnerproto.ProtoPtyStdin, runnerproto.ProtoPtyResize:
+		return true
+	default:
+		return false
 	}
 }

@@ -1,14 +1,19 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"xbot/internal/ftsutil"
 	"xbot/llm"
 	log "xbot/logger"
+	"xbot/storage/common"
 )
 
 // SessionService handles session message operations
@@ -204,7 +209,8 @@ func (s *SessionService) Clear(tenantID int64) error {
 	if err != nil {
 		return err
 	}
-	// Delete iteration_history first (no FK cascade when foreign_keys=OFF).
+	// Delete dependent tables first (no FK cascade when foreign_keys=OFF).
+	_, _ = conn.Exec("DELETE FROM session_timeline WHERE tenant_id = ?", tenantID)
 	_, _ = conn.Exec("DELETE FROM iteration_history WHERE tenant_id = ?", tenantID)
 	result, err := conn.Exec("DELETE FROM session_messages WHERE tenant_id = ?", tenantID)
 	if err != nil {
@@ -298,7 +304,7 @@ SELECT context_tokens FROM session_messages
 WHERE tenant_id = ? AND role = 'user' AND COALESCE(display_only, 0) = 0
 ORDER BY id DESC LIMIT 1
 `, tenantID).Scan(&tokens)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
 	if err != nil {
@@ -332,7 +338,7 @@ SELECT content FROM session_messages
 WHERE tenant_id = ? AND role = 'user' AND COALESCE(display_only, 0) = 0 AND COALESCE(internal_only, 0) = 0
 ORDER BY id DESC LIMIT 1
 `, tenantID).Scan(&content)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
@@ -360,7 +366,7 @@ func (s *SessionService) GetLastAssistantPreview(tenantID int64, maxRunes int) (
 	WHERE tenant_id = ? AND content <> ''
   AND turn_id = (SELECT COALESCE(MAX(turn_id), 0) FROM iteration_history WHERE tenant_id = ?)
 	ORDER BY iteration DESC LIMIT 1`, tenantID, tenantID).Scan(&content)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
@@ -554,7 +560,7 @@ func (s *SessionService) LatestPreview(tenantID int64) (string, error) {
 		SELECT substr(content, 1, 256) FROM session_messages
 		WHERE tenant_id = ? AND role IN ('user', 'assistant') AND COALESCE(display_only, 0) = 0
 		ORDER BY id DESC LIMIT 1`, tenantID).Scan(&preview)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
@@ -564,6 +570,180 @@ func (s *SessionService) LatestPreview(tenantID int64) (string, error) {
 		return preview.String, nil
 	}
 	return "", nil
+}
+
+// SearchMessages performs a bounded read-only scan over visible user/assistant
+// messages in this session database for Layer 2 deep recall.
+func (s *SessionService) SearchMessages(ctx context.Context, tenantID int64, query string, limit int) ([]SessionMessageMatch, error) {
+	raw := strings.TrimSpace(query)
+	if raw == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 3
+	}
+	conn, err := s.conn()
+	if err != nil {
+		return nil, err
+	}
+
+	tokens := ftsutil.RawTokens(raw)
+	if len(tokens) > 8 {
+		tokens = tokens[:8]
+	}
+
+	var where strings.Builder
+	args := []any{tenantID}
+	where.WriteString(`
+		tenant_id = ?
+		AND role IN ('user', 'assistant')
+		AND COALESCE(display_only, 0) = 0
+		AND COALESCE(internal_only, 0) = 0
+		AND COALESCE(record_type, 'message') = 'message'
+		AND TRIM(content) != ''
+	`)
+	if len(tokens) == 0 {
+		where.WriteString(` AND LOWER(content) LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeSQLiteLike(strings.ToLower(raw))+"%")
+	} else {
+		for _, tok := range tokens {
+			where.WriteString(` AND LOWER(content) LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeSQLiteLike(strings.ToLower(tok))+"%")
+		}
+	}
+	args = append(args, limit)
+
+	rows, err := conn.QueryContext(ctx, `
+		SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+		  FROM session_messages
+		 WHERE `+where.String()+`
+		 ORDER BY id DESC
+		 LIMIT ?
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search session messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var matches []SessionMessageMatch
+	for rows.Next() {
+		var m SessionMessageMatch
+		var content string
+		if scanErr := rows.Scan(&m.MessageID, &m.TurnID, &m.Role, &content, &m.CreatedAt); scanErr != nil {
+			continue
+		}
+		m.Snippet = common.ExtractMatchSnippet(content, raw, tokens, common.SessionCatalogSnippetMaxRunes)
+		matches = append(matches, m)
+	}
+	return matches, rows.Err()
+}
+
+// PeekMessagesAroundTurn returns a compact chronological window of user/assistant
+// messages centered around turnID (or the latest messages when turnID == 0).
+func (s *SessionService) PeekMessagesAroundTurn(ctx context.Context, tenantID int64, turnID uint64, radius int) ([]SessionPeekMessage, error) {
+	conn, err := s.conn()
+	if err != nil {
+		return nil, err
+	}
+	if radius <= 0 {
+		radius = 2
+	}
+	if radius > 8 {
+		radius = 8
+	}
+
+	const basePred = `
+		tenant_id = ?
+		AND role IN ('user', 'assistant')
+		AND COALESCE(display_only, 0) = 0
+		AND COALESCE(internal_only, 0) = 0
+		AND COALESCE(record_type, 'message') = 'message'
+		AND TRIM(content) != ''
+	`
+
+	scanPeekRows := func(rows *sql.Rows, matchedTurn uint64) ([]SessionPeekMessage, error) {
+		defer func() { _ = rows.Close() }()
+		var out []SessionPeekMessage
+		for rows.Next() {
+			var m SessionPeekMessage
+			var rawContent string
+			if scanErr := rows.Scan(&m.ID, &m.TurnID, &m.Role, &rawContent, &m.CreatedAt); scanErr != nil {
+				continue
+			}
+			m.Content = common.NormalizeCatalogText(rawContent, 600)
+			m.Matched = matchedTurn > 0 && m.TurnID == matchedTurn
+			out = append(out, m)
+		}
+		return out, rows.Err()
+	}
+
+	if turnID > 0 {
+		var minID, maxID sql.NullInt64
+		_ = conn.QueryRowContext(ctx, `
+			SELECT MIN(id), MAX(id) FROM session_messages
+			 WHERE `+basePred+` AND turn_id = ?
+		`, tenantID, turnID).Scan(&minID, &maxID)
+
+		if minID.Valid && maxID.Valid {
+			beforeRows, bErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id < ?
+				 ORDER BY id DESC LIMIT ?
+			`, tenantID, minID.Int64, radius)
+			var before []SessionPeekMessage
+			if bErr == nil {
+				before, _ = scanPeekRows(beforeRows, turnID)
+				slices.Reverse(before)
+			}
+
+			midRows, mErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id >= ? AND id <= ?
+				 ORDER BY id ASC LIMIT 8
+			`, tenantID, minID.Int64, maxID.Int64)
+			var mid []SessionPeekMessage
+			if mErr == nil {
+				mid, _ = scanPeekRows(midRows, turnID)
+			}
+
+			afterRows, aErr := conn.QueryContext(ctx, `
+				SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+				  FROM session_messages
+				 WHERE `+basePred+` AND id > ?
+				 ORDER BY id ASC LIMIT ?
+			`, tenantID, maxID.Int64, radius)
+			var after []SessionPeekMessage
+			if aErr == nil {
+				after, _ = scanPeekRows(afterRows, turnID)
+			}
+
+			combined := make([]SessionPeekMessage, 0, len(before)+len(mid)+len(after))
+			combined = append(combined, before...)
+			combined = append(combined, mid...)
+			combined = append(combined, after...)
+			return combined, nil
+		}
+	}
+
+	// Fallback / turnID == 0: latest messages in chronological order
+	window := max(6, radius*2+2)
+	rows, err := conn.QueryContext(ctx, `
+		SELECT id, COALESCE(turn_id, 0), role, content, COALESCE(CAST(created_at AS TEXT), '')
+		  FROM session_messages
+		 WHERE `+basePred+`
+		 ORDER BY id DESC LIMIT ?
+	`, tenantID, window)
+	if err != nil {
+		return nil, fmt.Errorf("peek latest session messages: %w", err)
+	}
+	latest, err := scanPeekRows(rows, 0)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(latest)
+	return latest, nil
 }
 
 // IterationRecord is a structured iteration history entry (v54+).
@@ -587,29 +767,31 @@ func RedactIterationTools(raw string) string {
 
 // AppendIterationHistory inserts a single iteration record linked to a message.
 func (s *SessionService) AppendIterationHistory(tenantID int64, msgID int64, turnID uint64, rec IterationRecord) error {
-	conn, err := s.conn()
-	if err != nil {
-		return err
-	}
-	// 写入侧脱敏：iteration_history **不走 appendMessageWith**（独立 INSERT，见本函数），
-	// 所以 content / reasoning / tools 必须在这里各脱一次（W5 的 sqlite 侧写入点）。
-	// 2026-11-10 用户裁定：存储原版（脱敏只在出站层）。
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
 	content := rec.Content
 	reasoning := rec.Reasoning
 	tools := RedactIterationTools(rec.Tools)
-	// ⚠️ 时间表示铁律（2026-10-14「压缩分隔条堆一摞」事故）：created_at 必须
-	// 显式写带时区偏移的 canonical 形态（与 session_messages 的 Go 写侧同款），
-	// ⛔ 绝不依赖 DDL 默认 —— `CURRENT_TIMESTAMP` 产出的是 **UTC 裸串**，与本仓
-	// 其它表「RFC3339 带本地偏移」混存；读侧一旦按 local 猜裸串 = 8 小时级错位，
-	// 压缩标记整体"晚于"迭代时间线 ⇒ compactionAnchor 退化（全部分隔条堆到
-	// 最后一个 turn 末尾）。判据见 iteration_created_at_tz_test.go。
-	if _, err := conn.Exec(`
-		INSERT INTO iteration_history (message_id, tenant_id, turn_id, iteration, content, reasoning, tools, tokens, ttft_ms, tokens_per_sec, total_ms, tpot_ms, input_tokens, cached_tokens, model, subscription_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msgID, tenantID, turnID, rec.Iteration, content, reasoning, tools, rec.Tokens, rec.TTFTMs, rec.TokensPerSec, rec.TotalMs, rec.TPOTMs, rec.InputTokens, rec.CachedTokens, rec.Model, rec.SubscriptionID, canonicalTimestamp(time.Now())); err != nil {
-		return fmt.Errorf("append iteration_history: %w", err)
-	}
-	return nil
+	now := time.Now()
+	return s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		if _, err := store.Exec(`
+			INSERT INTO iteration_history (message_id, tenant_id, turn_id, iteration, content, reasoning, tools, tokens, ttft_ms, tokens_per_sec, total_ms, tpot_ms, input_tokens, cached_tokens, model, subscription_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, msgID, tenantID, turnID, rec.Iteration, content, reasoning, tools, rec.Tokens, rec.TTFTMs, rec.TokensPerSec, rec.TotalMs, rec.TPOTMs, rec.InputTokens, rec.CachedTokens, rec.Model, rec.SubscriptionID, canonicalTimestamp(now)); err != nil {
+			return fmt.Errorf("append iteration_history: %w", err)
+		}
+		tlRec := rec
+		tlRec.MessageID = msgID
+		tlRec.TurnID = turnID
+		tlRec.Tools = tools
+		tlRec.CreatedAt = now
+		summaryJSON, detailJSON := buildIterationTimelinePayloads(tlRec)
+		if _, err := upsertIterationTimelineWith(store, tenantID, turnID, rec.Iteration, summaryJSON, detailJSON, now); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // AppendIterationHistories writes many iteration records, in order.
@@ -666,7 +848,7 @@ func (s *SessionService) AppendIterationTool(tenantID int64, turnID uint64, iter
 		"SELECT tools FROM iteration_history WHERE tenant_id = ? AND turn_id = ? AND iteration = ?",
 		tenantID, turnID, iteration,
 	).Scan(&existing)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
@@ -691,6 +873,11 @@ func (s *SessionService) AppendIterationTool(tenantID int64, turnID uint64, iter
 		return false, fmt.Errorf("append iteration tool: update: %w", err)
 	}
 	rows, _ := result.RowsAffected()
+	if rows > 0 {
+		if err := syncIterationTimelineFromHistory(conn, tenantID, turnID, iteration); err != nil {
+			return false, err
+		}
+	}
 	return rows > 0, nil
 }
 
@@ -711,7 +898,7 @@ func (s *SessionService) GetIterationHistoryByTurn(tenantID int64, turnID uint64
 	if err != nil {
 		return nil, fmt.Errorf("get iteration_history by turn: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanIterationRecords(rows)
 }
 
@@ -745,7 +932,7 @@ func (s *SessionService) GetIterationHistoryBeforeRange(tenantID int64, turnID u
 	if err != nil {
 		return nil, fmt.Errorf("get iteration_history before range: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanIterationRecords(rows)
 }
 
@@ -777,7 +964,7 @@ func (s *SessionService) GetIterationHistoryByNumber(tenantID int64, turnID uint
 		&rec.Tokens, &rec.TTFTMs, &rec.TokensPerSec, &rec.TotalMs, &rec.TPOTMs,
 		&rec.InputTokens, &rec.CachedTokens, &rec.Model, &rec.SubscriptionID, &createdAt,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return IterationRecord{}, false, nil
 	}
 	if err != nil {
@@ -816,7 +1003,7 @@ func (s *SessionService) GetIterationHistoryByTurns(tenantID int64, turnIDs []ui
 	if err != nil {
 		return nil, fmt.Errorf("get iteration_history by turns: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var rec IterationRecord
 		var createdAt string
@@ -826,7 +1013,7 @@ func (s *SessionService) GetIterationHistoryByTurns(tenantID int64, turnIDs []ui
 		rec.CreatedAt = parseIterationTime(createdAt)
 		result[rec.TurnID] = append(result[rec.TurnID], rec)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 // GetSyntheticPairRowsByTurn 返回该 turn 的【注入型】合成工具对候选行：
@@ -865,7 +1052,7 @@ func (s *SessionService) GetSyntheticPairRowsByTurn(tenantID int64, turnID uint6
 	if err != nil {
 		return nil, fmt.Errorf("get synthetic pair rows by turn: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var msgs []llm.ChatMessage
 	for rows.Next() {
 		var m llm.ChatMessage
@@ -910,7 +1097,7 @@ func (s *SessionService) GetIterationAnchorsByTurn(tenantID int64, turnID uint64
 	if err != nil {
 		return nil, fmt.Errorf("get iteration anchors by turn: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var anchors []IterationRecord
 	for rows.Next() {
 		var rec IterationRecord
@@ -938,7 +1125,7 @@ func scanIterationRecords(rows *sql.Rows) ([]IterationRecord, error) {
 		rec.CreatedAt = parseIterationTime(createdAt)
 		records = append(records, rec)
 	}
-	return records, nil
+	return records, rows.Err()
 }
 
 // GetAllIterationHistory returns ALL iteration records for a tenant, ordered by
@@ -958,7 +1145,7 @@ func (s *SessionService) GetAllIterationHistory(tenantID int64) ([]IterationReco
 	if err != nil {
 		return nil, fmt.Errorf("get all iteration_history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	return scanIterationRecords(rows)
 }
 
@@ -1013,7 +1200,7 @@ func (s *SessionService) GetTenantUsageStats(tenantID int64, recentLimit int) (*
 	// the real models. Exclude them from the per-model split (they still count
 	// toward the main aggregate above). subscription_id='' is pre-v62 history —
 	// grouped under the empty subscription (model-only attribution).
-	rows, err := conn.Query(`
+	modelRows, err := conn.Query(`
 		SELECT COALESCE(subscription_id, ''), COALESCE(model, ''), COUNT(*), COUNT(DISTINCT turn_id),
 		       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(tokens), 0), COALESCE(SUM(cached_tokens), 0),
 		       COALESCE(AVG(NULLIF(ttft_ms, 0)), 0), COALESCE(AVG(NULLIF(tpot_ms, 0)), 0)
@@ -1023,15 +1210,20 @@ func (s *SessionService) GetTenantUsageStats(tenantID int64, recentLimit int) (*
 	if err != nil {
 		return nil, fmt.Errorf("get tenant usage by model: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
+	defer func() { _ = modelRows.Close() }()
+	for modelRows.Next() {
 		var r UsageModelRow
-		if err := rows.Scan(&r.SubscriptionID, &r.Model, &r.Iterations, &r.Turns, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.AvgTTFTMs, &r.AvgTPOTMs); err != nil {
+		if err := modelRows.Scan(&r.SubscriptionID, &r.Model, &r.Iterations, &r.Turns, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.AvgTTFTMs, &r.AvgTPOTMs); err != nil {
 			continue
 		}
 		stats.ByModel = append(stats.ByModel, r)
 	}
-	rows.Close()
+	if err := modelRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tenant usage by model: %w", err)
+	}
+	if err := modelRows.Close(); err != nil {
+		return nil, fmt.Errorf("close tenant usage by model rows: %w", err)
+	}
 
 	// Recent iterations (newest first, then chronological for display).
 	if recentLimit != 0 {
@@ -1040,7 +1232,7 @@ func (s *SessionService) GetTenantUsageStats(tenantID int64, recentLimit int) (*
 		} else if recentLimit < 1 {
 			recentLimit = 20
 		}
-		rows, err = conn.Query(`
+		iterRows, err := conn.Query(`
 			SELECT turn_id, iteration, input_tokens, tokens, cached_tokens, ttft_ms, tpot_ms, tokens_per_sec, total_ms, COALESCE(model, ''), COALESCE(created_at, ''), COALESCE(subscription_id, '')
 			FROM iteration_history WHERE tenant_id = ?
 			ORDER BY id DESC LIMIT ?
@@ -1048,14 +1240,20 @@ func (s *SessionService) GetTenantUsageStats(tenantID int64, recentLimit int) (*
 		if err != nil {
 			return nil, fmt.Errorf("get recent iterations: %w", err)
 		}
-		for rows.Next() {
+		defer func() { _ = iterRows.Close() }()
+		for iterRows.Next() {
 			var r UsageIterationRow
-			if err := rows.Scan(&r.TurnID, &r.Iteration, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.TTFTMs, &r.TPOTMs, &r.TokensPerSec, &r.TotalMs, &r.Model, &r.CreatedAt, &r.SubscriptionID); err != nil {
+			if err := iterRows.Scan(&r.TurnID, &r.Iteration, &r.InputTokens, &r.OutputTokens, &r.CachedTokens, &r.TTFTMs, &r.TPOTMs, &r.TokensPerSec, &r.TotalMs, &r.Model, &r.CreatedAt, &r.SubscriptionID); err != nil {
 				continue
 			}
 			stats.RecentIterations = append(stats.RecentIterations, r)
 		}
-		rows.Close()
+		if err := iterRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate recent iterations: %w", err)
+		}
+		if err := iterRows.Close(); err != nil {
+			return nil, fmt.Errorf("close recent iterations rows: %w", err)
+		}
 		// Reverse to chronological order (oldest → newest).
 		for i, j := 0, len(stats.RecentIterations)-1; i < j; i, j = i+1, j-1 {
 			stats.RecentIterations[i], stats.RecentIterations[j] = stats.RecentIterations[j], stats.RecentIterations[i]
@@ -1177,7 +1375,7 @@ func (s *SessionService) GetTenantUsageBuckets(tenantID int64, bucketSeconds int
 	if err != nil {
 		return nil, fmt.Errorf("get tenant usage buckets: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	buckets := []UsageBucket{}
 	for rows.Next() {

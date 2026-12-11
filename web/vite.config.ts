@@ -233,6 +233,7 @@ export default defineConfig(({ mode }) => {
             if (id.includes('/@tiptap/') || id.includes('/tiptap-markdown/')) return 'vendor-tiptap'
             if (id.includes('/i18next/') || id.includes('/react-i18next/')) return 'vendor-i18n'
             if (id.includes('/xterm/')) return 'vendor-xterm'
+            if (id.includes('/sucrase/')) return 'vendor-sucrase'
           }
         },
       },

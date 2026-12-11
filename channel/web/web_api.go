@@ -20,6 +20,7 @@ import (
 
 	ch "xbot/channel"
 	"xbot/protocol"
+	"xbot/storage"
 	"xbot/tools"
 )
 
@@ -221,10 +222,13 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Channel  string `json:"channel"`
-		ChatID   string `json:"chat_id"`
-		Limit    int    `json:"limit"`
-		BeforeID int64  `json:"before_id"`
+		Channel      string `json:"channel"`
+		ChatID       string `json:"chat_id"`
+		Limit        int    `json:"limit"`
+		BeforeID     int64  `json:"before_id"`
+		AfterID      int64  `json:"after_id"`
+		AroundID     int64  `json:"around_id"`
+		AroundTurnID uint64 `json:"around_turn_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
@@ -240,10 +244,18 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	lastSeq := wc.getEventStream(sessionRouteKey(sel.Channel, sel.ChatID)).lastSeq()
 	if wc.callbacks.HistorySnapshot == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}, "last_seq": lastSeq, "chat_id": sel.ChatID, "channel": sel.Channel, "has_more": false, "oldest_id": 0})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}, "last_seq": lastSeq, "server_epoch": ServerEpoch(), "chat_id": sel.ChatID, "channel": sel.Channel, "has_more": false, "has_newer": false, "oldest_id": 0})
 		return
 	}
-	snapshot, err := wc.callbacks.HistorySnapshot(senderID, sel, limit, body.BeforeID)
+	var snapshot HistorySnapshot
+	var err error
+	if body.AfterID > 0 && wc.callbacks.HistoryAfter != nil {
+		snapshot, err = wc.callbacks.HistoryAfter(senderID, sel, limit, body.AfterID)
+	} else if (body.AroundID > 0 || body.AroundTurnID > 0) && wc.callbacks.HistoryAround != nil {
+		snapshot, err = wc.callbacks.HistoryAround(senderID, sel, limit, body.AroundID, body.AroundTurnID)
+	} else {
+		snapshot, err = wc.callbacks.HistorySnapshot(senderID, sel, limit, body.BeforeID)
+	}
 	if err != nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
@@ -257,10 +269,168 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"processing":      snapshot.Processing,
 		"active_progress": snapshot.ActiveProgress,
 		"last_seq":        snapshot.LastSeq,
+		"server_epoch":    ServerEpoch(),
 		"chat_id":         snapshot.ChatID,
 		"channel":         snapshot.Channel,
 		"has_more":        snapshot.HasMore,
+		"has_newer":       snapshot.HasNewer,
 		"oldest_id":       snapshot.OldestID,
+	})
+}
+
+func (wc *WebChannel) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	var (
+		channel string
+		chatID  string
+		query   TimelineQuery
+	)
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		channel = q.Get("channel")
+		chatID = q.Get("chat_id")
+		if v := strings.TrimSpace(q.Get("before_seq")); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				jsonErrorResponse(w, http.StatusBadRequest, "invalid before_seq")
+				return
+			}
+			query.BeforeSeq = n
+		}
+		if v := strings.TrimSpace(q.Get("after_seq")); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				jsonErrorResponse(w, http.StatusBadRequest, "invalid after_seq")
+				return
+			}
+			query.AfterSeq = n
+		}
+		if v := strings.TrimSpace(q.Get("limit")); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				jsonErrorResponse(w, http.StatusBadRequest, "invalid limit")
+				return
+			}
+			query.Limit = n
+		}
+	case http.MethodPost:
+		var body struct {
+			Channel string `json:"channel"`
+			ChatID  string `json:"chat_id"`
+			TimelineQuery
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		channel = body.Channel
+		chatID = body.ChatID
+		query = body.TimelineQuery
+	default:
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if query.BeforeSeq > 0 && query.AfterSeq > 0 {
+		jsonErrorResponse(w, http.StatusBadRequest, "before_seq and after_seq are mutually exclusive")
+		return
+	}
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, channel, chatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.Timeline == nil {
+		jsonErrorResponse(w, http.StatusNotImplemented, "timeline not available")
+		return
+	}
+	page, err := wc.callbacks.Timeline(sel, query)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	blocks := page.Blocks
+	if blocks == nil {
+		blocks = []storage.TimelineBlock{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"blocks":       blocks,
+		"has_more":     page.HasMore,
+		"head_seq":     page.HeadSeq,
+		"server_epoch": ServerEpoch(),
+	})
+}
+
+func (wc *WebChannel) handleTimelineDetail(w http.ResponseWriter, r *http.Request) {
+	var (
+		channel string
+		chatID  string
+		seq     int64
+	)
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		channel = q.Get("channel")
+		chatID = q.Get("chat_id")
+		rawSeq := strings.TrimSpace(r.PathValue("seq"))
+		if rawSeq == "" {
+			rawSeq = strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/timeline/"))
+		}
+		n, err := strconv.ParseInt(rawSeq, 10, 64)
+		if err != nil || n <= 0 {
+			jsonErrorResponse(w, http.StatusBadRequest, "valid timeline seq is required")
+			return
+		}
+		seq = n
+	case http.MethodPost:
+		var body struct {
+			Channel string `json:"channel"`
+			ChatID  string `json:"chat_id"`
+			Seq     int64  `json:"seq"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if body.Seq <= 0 {
+			jsonErrorResponse(w, http.StatusBadRequest, "valid timeline seq is required")
+			return
+		}
+		channel = body.Channel
+		chatID = body.ChatID
+		seq = body.Seq
+	default:
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, channel, chatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.TimelineDetail == nil {
+		jsonErrorResponse(w, http.StatusNotImplemented, "timeline detail not available")
+		return
+	}
+	blk, found, err := wc.callbacks.TimelineDetail(sel, seq)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found || blk == nil {
+		jsonErrorResponse(w, http.StatusNotFound, "timeline block not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"block":        blk,
+		"server_epoch": ServerEpoch(),
 	})
 }
 
@@ -373,6 +543,48 @@ func (wc *WebChannel) handleIterationDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "iteration": iteration})
+}
+
+// handleHistoryOutline handles POST /api/history/outline — returns lightweight
+// user turn summaries across the whole session so the scrubber can preview and
+// jump to unloaded historical turns.
+func (wc *WebChannel) handleHistoryOutline(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel  string `json:"channel"`
+		ChatID   string `json:"chat_id"`
+		BeforeID int64  `json:"before_id"`
+		Limit    int    `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.HistoryOutline == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": []protocol.HistoryTurnOutline{}, "total": 0, "has_more": false})
+		return
+	}
+	turns, total, hasMore, err := wc.callbacks.HistoryOutline(senderID, sel, body.BeforeID, body.Limit)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if turns == nil {
+		turns = []protocol.HistoryTurnOutline{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "turns": turns, "total": total, "has_more": hasMore})
 }
 
 // handleHistoryRewind handles POST /api/history/rewind.
@@ -581,21 +793,14 @@ func (wc *WebChannel) handlePluginInstallFile(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, marketResponse{OK: false, Error: "no file uploaded"})
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
-	tmpFile, err := os.CreateTemp("", "xbot-plugin-*.zip")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to create temp file"})
+	tmpPath, errMsg := writeUploadedTempFile(file, "xbot-plugin-*.zip")
+	if errMsg != "" {
+		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: errMsg})
 		return
 	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmpFile, file); err != nil {
-		tmpFile.Close()
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to save uploaded file"})
-		return
-	}
-	tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	_ = header // filename is informational; extraction derives plugin.json path
 
@@ -861,36 +1066,37 @@ func (wc *WebChannel) handleSkillsExport(w http.ResponseWriter, r *http.Request)
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	zwClosed := false
+	defer func() {
+		if !zwClosed {
+			_ = zw.Close()
+		}
+	}()
 
 	if strings.HasPrefix(req.Path, "embedded:") {
 		embDir := strings.TrimPrefix(req.Path, "embedded:")
 		files, err := tools.ListEmbeddedSkillFiles(embDir)
 		if err != nil {
-			zw.Close()
 			writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 			return
 		}
 		for _, f := range files {
 			content, err := tools.ReadEmbeddedSkillFile(embDir, f)
 			if err != nil {
-				zw.Close()
 				writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 				return
 			}
 			entry, err := safeZipEntryPath(name, f)
 			if err != nil {
-				zw.Close()
 				writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 				return
 			}
 			wf, err := zw.Create(entry)
 			if err != nil {
-				zw.Close()
 				writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 				return
 			}
 			if _, err := wf.Write(content); err != nil {
-				zw.Close()
 				writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 				return
 			}
@@ -911,7 +1117,7 @@ func (wc *WebChannel) handleSkillsExport(w http.ResponseWriter, r *http.Request)
 			if err != nil {
 				return err
 			}
-			defer src.Close()
+			defer func() { _ = src.Close() }()
 			entry, err := safeZipEntryPath(name, rel)
 			if err != nil {
 				return err
@@ -924,12 +1130,12 @@ func (wc *WebChannel) handleSkillsExport(w http.ResponseWriter, r *http.Request)
 			return err
 		})
 		if err != nil {
-			zw.Close()
 			writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 			return
 		}
 	}
 
+	zwClosed = true
 	if err := zw.Close(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: err.Error()})
 		return
@@ -960,21 +1166,14 @@ func (wc *WebChannel) handleSkillsInstallFile(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, marketResponse{OK: false, Error: "no file uploaded"})
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
-	tmpFile, err := os.CreateTemp("", "xbot-skill-install-*.zip")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to create temp file"})
+	tmpPath, errMsg := writeUploadedTempFile(file, "xbot-skill-install-*.zip")
+	if errMsg != "" {
+		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: errMsg})
 		return
 	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmpFile, file); err != nil {
-		tmpFile.Close()
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to save uploaded file"})
-		return
-	}
-	tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	var result struct {
 		Name string `json:"name"`
@@ -1034,7 +1233,7 @@ func (wc *WebChannel) handleAgentInstallFile(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, marketResponse{OK: false, Error: "no file uploaded"})
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Derive agent name from uploaded filename (without .md extension).
 	agentName := strings.TrimSuffix(handler.Filename, ".md")
@@ -1043,19 +1242,12 @@ func (wc *WebChannel) handleAgentInstallFile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tmpFile, err := os.CreateTemp("", "xbot-agent-install-*.md")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to create temp file"})
+	tmpPath, errMsg := writeUploadedTempFile(file, "xbot-agent-install-*.md")
+	if errMsg != "" {
+		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: errMsg})
 		return
 	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-	if _, err := io.Copy(tmpFile, file); err != nil {
-		tmpFile.Close()
-		writeJSON(w, http.StatusInternalServerError, marketResponse{OK: false, Error: "failed to save uploaded file"})
-		return
-	}
-	tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
 
 	var result struct {
 		Name string `json:"name"`
@@ -1070,6 +1262,24 @@ func (wc *WebChannel) handleAgentInstallFile(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": result.Name})
+}
+
+func writeUploadedTempFile(src io.Reader, pattern string) (string, string) {
+	tmpFile, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", "failed to create temp file"
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := io.Copy(tmpFile, src); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", "failed to save uploaded file"
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", "failed to save uploaded file"
+	}
+	return tmpPath, ""
 }
 
 // handleAgentUninstall handles POST /api/agents/uninstall — removes a

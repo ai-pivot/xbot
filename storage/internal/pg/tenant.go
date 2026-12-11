@@ -35,7 +35,7 @@ func (s *tenantStore) GetTenantIDByChannelChatID(channel, chatID string) (int64,
 	var id int64
 	err := s.pool.QueryRow(ctx,
 		`SELECT id FROM tenants WHERE channel = $1 AND chat_id = $2`, channel, chatID).Scan(&id)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
 	return id, err
@@ -111,7 +111,7 @@ func (s *tenantStore) GetTenantSubscription(channel, chatID string) (string, str
 	err := s.pool.QueryRow(ctx,
 		`SELECT subscription_id, model FROM tenants WHERE channel = $1 AND chat_id = $2`,
 		channel, chatID).Scan(&subID, &model)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
 	return subID, model, err
@@ -131,7 +131,7 @@ func (s *tenantStore) GetTenantRunner(channel, chatID string) (string, error) {
 	err := s.pool.QueryRow(ctx,
 		`SELECT runner_id FROM tenants WHERE channel = $1 AND chat_id = $2`,
 		channel, chatID).Scan(&runnerID)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	return runnerID, err
@@ -221,7 +221,7 @@ func (s *tenantStore) ListUserChats(channel, senderID, currentChatID string, off
 	if hasMore {
 		result = result[:limit]
 	}
-	return result, hasMore, nil
+	return result, hasMore, rows.Err()
 }
 
 func (s *tenantStore) UpdateChatSortOrders(channel, senderID string, orders map[string]int) error {
@@ -230,7 +230,7 @@ func (s *tenantStore) UpdateChatSortOrders(channel, senderID string, orders map[
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for chatID, order := range orders {
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_chats SET sort_order = $1 WHERE channel = $2 AND sender_id = $3 AND chat_id = $4`,
@@ -294,7 +294,7 @@ func (s *tenantStore) GetSenderForChat(channel, chatID string) (string, error) {
 	err := s.pool.QueryRow(ctx,
 		`SELECT sender_id FROM user_chats WHERE channel = $1 AND chat_id = $2 ORDER BY created_at DESC LIMIT 1`,
 		channel, chatID).Scan(&senderID)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	return senderID, err
@@ -351,7 +351,7 @@ func (s *tenantStore) GetSessionSenderID(channel, chatID string) (string, error)
 	err := s.pool.QueryRow(ctx,
 		`SELECT sender_id FROM user_chats WHERE channel = $1 AND chat_id = $2 ORDER BY created_at DESC LIMIT 1`,
 		channel, chatID).Scan(&senderID)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	return senderID, err
@@ -373,7 +373,7 @@ func (s *tenantStore) ListPendingResumes() ([]sqlite.PendingResume, error) {
 		}
 		result = append(result, r)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
 func (s *tenantStore) ClearPendingResume(channel, chatID string) error {

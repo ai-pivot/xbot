@@ -24,7 +24,7 @@ import (
 // there and the contract must not encode either behavior.
 func testTenantStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 
 	ts := s.Tenant()
 

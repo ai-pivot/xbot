@@ -27,7 +27,7 @@ async function setupMockBackend(page: import('@playwright/test').Page) {
   await page.route('**/api/auth/login', (route) =>
     route.fulfill({ json: { ok: true, data: { user_id: 'test-user' } } }),
   )
-  await page.route('**/api/session-tree', (route) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (route) =>
     route.fulfill({
       json: {
         ok: true,

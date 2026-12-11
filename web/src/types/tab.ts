@@ -63,6 +63,8 @@ export interface PanelParams {
   fileLanguage?: string
   /** openFileTab opts.viewMode——覆盖初始视图（markdown preview/editor）。 */
   fileViewMode?: 'editor' | 'preview'
+  /** 单调递增值：重复打开同一文件新行号时强制 FilePanel 重新定位并触发高亮动画。 */
+  revealNonce?: number
   /** 原生 diff tab 的去重逻辑键（ctx.ui.openDiffTab 传入）。 */
   diffKey?: string
   /** diff 旧内容（左/上侧）。 */
@@ -73,6 +75,15 @@ export interface PanelParams {
   diffPath?: string
   /** diff 范围标注（如 "commit abc1234" / "工作区"）。 */
   diffScope?: string
+  /** Turn Review 面板参数（右侧并排审查本轮所有改动文件）。 */
+  reviewTurnLabel?: string
+  reviewChannel?: string
+  reviewChatID?: string
+  reviewTurnID?: number
+  reviewFiles?: unknown[]
+  reviewTotalAdded?: number
+  reviewTotalRemoved?: number
+  reviewFocusPath?: string
   /** True when this dockview panel is the active panel. */
   active?: boolean
 }

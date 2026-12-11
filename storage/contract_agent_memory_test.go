@@ -19,7 +19,7 @@ import (
 // so no cleanup is needed and no subtest can observe another's rows.
 func testAgentMemoryStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	ctx := context.Background()
 	mem := s.Memory()
 

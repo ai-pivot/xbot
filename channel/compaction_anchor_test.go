@@ -201,3 +201,53 @@ func TestCompactionAnchor_AfterAllIterationsUsesLastTurn(t *testing.T) {
 		t.Fatalf("晚于所有迭代的压缩应归最后一个 turn（10）且锚点=1，got owner=%d after=%d ok=%v", owner, after, ok)
 	}
 }
+
+// TestCompactionCausalCoordinates_TurnIDAndAfterIteration verifies that v81+ compress
+// markers carrying causal (TurnID, Iteration) bypass wall-clock compactionAnchor
+// heuristics completely and attach deterministically (including AfterIteration=0).
+func TestCompactionCausalCoordinates_TurnIDAndAfterIteration(t *testing.T) {
+	base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	skewedEarlyTS := base.Add(-24 * time.Hour)
+	skewedLateTS := base.Add(24 * time.Hour)
+
+	m0 := compressMarker("compact-before-iter-1", skewedLateTS)
+	m0.TurnID = 2
+	m0.Iteration = 0
+
+	m2 := compressMarker("compact-after-iter-2", skewedEarlyTS)
+	m2.TurnID = 2
+	m2.Iteration = 2
+
+	msgs := []llm.ChatMessage{
+		{Role: "user", Content: "turn1 user", TurnID: 1, Timestamp: base},
+		{Role: "assistant", Content: "turn1 reply", TurnID: 1, Timestamp: base.Add(time.Second)},
+		{Role: "user", Content: "turn2 user", TurnID: 2, Timestamp: base.Add(2 * time.Second)},
+		m0,
+		m2,
+		{Role: "assistant", Content: "turn2 reply", TurnID: 2, Timestamp: base.Add(10 * time.Second)},
+	}
+	turnIterMap := map[uint64][]sqlite.IterationRecord{
+		1: {{Iteration: 1, CreatedAt: base.Add(500 * time.Millisecond)}},
+		2: {
+			{Iteration: 1, CreatedAt: base.Add(3 * time.Second)},
+			{Iteration: 2, CreatedAt: base.Add(5 * time.Second)},
+			{Iteration: 3, CreatedAt: base.Add(8 * time.Second)},
+		},
+	}
+
+	out := ConvertMessagesToHistoryWithIterations(msgs, turnIterMap)
+	if hasStandaloneCompactMarker(out) {
+		t.Fatalf("causal compaction marker must not fall back to standalone: %+v", out)
+	}
+	if t1 := findTurnRow(t, out, 1); t1 != nil && len(t1.Compactions) != 0 {
+		t.Fatalf("turn 1 must not capture turn 2 compactions: %+v", t1.Compactions)
+	}
+	t2 := findTurnRow(t, out, 2)
+	if t2 == nil || len(t2.Compactions) != 2 {
+		t.Fatalf("turn 2 compactions = %+v, want 2 entries", t2)
+	}
+	if t2.Compactions[0].AfterIteration != 0 || t2.Compactions[1].AfterIteration != 2 {
+		t.Fatalf("causal after_iteration = [%d, %d], want [0, 2]",
+			t2.Compactions[0].AfterIteration, t2.Compactions[1].AfterIteration)
+	}
+}

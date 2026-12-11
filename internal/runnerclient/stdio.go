@@ -3,6 +3,7 @@ package runnerclient
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -130,7 +131,7 @@ func (sm *stdioManager) HandleWrite(msg runnerproto.RunnerMessage) {
 	if err != nil {
 		return
 	}
-	proc.stdin.Write(data) //nolint:errcheck
+	_, _ = proc.stdin.Write(data)
 }
 
 // HandleClose 处理 stdio_close 请求。
@@ -148,7 +149,9 @@ func (sm *stdioManager) HandleClose(msg runnerproto.RunnerMessage) *runnerproto.
 	}
 
 	// 先关闭 stdin（向进程发信号 EOF）
-	proc.stdin.Close()
+	if err := proc.stdin.Close(); err != nil {
+		callLogf(sm.logf, "  stdio_close stdin close error stream=%s: %v", req.StreamID, err)
+	}
 
 	// 给进程优雅退出的时间，然后 kill
 	select {
@@ -158,7 +161,7 @@ func (sm *stdioManager) HandleClose(msg runnerproto.RunnerMessage) *runnerproto.
 		select {
 		case <-proc.done:
 		case <-time.After(3 * time.Second):
-			proc.cmd.Process.Kill() //nolint:errcheck
+			_ = proc.cmd.Process.Kill()
 		}
 	}
 
@@ -265,7 +268,8 @@ func (sm *stdioManager) waitExit(streamID string, proc *stdioProcess) {
 	exitCode := 0
 	errMsg := ""
 	if err := proc.cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = -1
@@ -299,8 +303,8 @@ func (sm *stdioManager) Cleanup() {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	for id, proc := range sm.procs {
-		proc.stdin.Close()
-		proc.cmd.Process.Kill() //nolint:errcheck
+		_ = proc.stdin.Close()
+		_ = proc.cmd.Process.Kill()
 		callLogf(sm.logf, "  stdio cleanup stream=%s", id)
 	}
 	sm.procs = make(map[string]*stdioProcess)

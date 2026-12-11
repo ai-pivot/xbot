@@ -13,6 +13,7 @@ import (
 	"xbot/clipanic"
 	"xbot/internal/runnerclient"
 	"xbot/llm"
+	log "xbot/logger"
 )
 
 // ---------------------------------------------------------------------------
@@ -101,21 +102,31 @@ func (rb *RunnerBridge) Connect(serverURL, token, workspace string, llmClient ll
 		defer close(doneCh)
 
 		// 1. 创建日志文件
-		cacheDir, _ := os.UserCacheDir()
-		logDir := filepath.Join(cacheDir, "xbot", "runner-logs")
-		os.MkdirAll(logDir, 0755)
-		ts := time.Now().Format("20060102-150405")
-		logPath := filepath.Join(logDir, fmt.Sprintf("runner-%s.log", ts))
-		logFile, logErr := os.Create(logPath)
-		if logErr != nil {
-			logFile = nil // fallback: no logging
+		var logFile *os.File
+		var logPath string
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			logDir := filepath.Join(cacheDir, "xbot", "runner-logs")
+			if mkErr := os.MkdirAll(logDir, 0755); mkErr == nil {
+				ts := time.Now().Format("20060102-150405")
+				logPath = filepath.Join(logDir, fmt.Sprintf("runner-%s.log", ts))
+				if f, crErr := os.Create(logPath); crErr == nil {
+					logFile = f
+				} else {
+					log.WithError(crErr).Debug("RunnerBridge: failed to create log file")
+					logPath = ""
+				}
+			} else {
+				log.WithError(mkErr).Debug("RunnerBridge: failed to create log directory")
+			}
 		}
 
 		// 2. 创建日志回调
 		logf := func(format string, args ...any) {
 			if logFile != nil {
 				now := time.Now().Format("15:04:05")
-				fmt.Fprintf(logFile, "[%s] "+format+"\n", append([]any{now}, args...)...)
+				if _, err := fmt.Fprintf(logFile, "[%s] "+format+"\n", append([]any{now}, args...)...); err != nil {
+					log.WithError(err).Debug("RunnerBridge: failed to write log entry")
+				}
 			}
 		}
 
@@ -214,7 +225,9 @@ func (rb *RunnerBridge) Disconnect() {
 
 	// 关闭日志文件
 	if rb.logFile != nil {
-		rb.logFile.Close()
+		if err := rb.logFile.Close(); err != nil {
+			log.WithError(err).Debug("RunnerBridge: failed to close log file")
+		}
 		rb.logFile = nil
 	}
 

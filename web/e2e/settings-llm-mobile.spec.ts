@@ -22,7 +22,7 @@ async function setupMock(page: import('@playwright/test').Page) {
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) =>
     r.fulfill({
       json: {
         ok: true,
@@ -247,12 +247,12 @@ test('desktop: settings LLM tab keeps sidebar layout (no mobile regression)', as
   console.log('DESKTOP LLM TAB LAYOUT:', JSON.stringify(layout, null, 2))
 
   // 桌面（1280px 视口，≥sm 640px）：居中 Dialog 896px（min(92vw,56rem) 取 56rem）
-  // + nav 竖直侧栏 144px + 内容区在其右侧（布局回归保护）
+  // + nav 竖直侧栏 160px（sm:w-40）+ 内容区在其右侧（布局回归保护）
   expect(layout.dialogWidth).toBe(896)
-  expect(layout.navW).toBe(144)
+  expect(layout.navW).toBe(160)
   expect(layout.navFlexDir).toBe('column')
   expect((layout.contentLeft ?? 0)).toBeGreaterThan((layout.navLeft ?? 0))
-  // 896 - 144 nav - 2px Dialog 左右 border（border-box）= 750（±1 容差防计法差）
-  expect(Math.abs((layout.contentW ?? 0) - (896 - 144 - 2))).toBeLessThanOrEqual(1)
+  // 896 - 160 nav - 2px Dialog 左右 border（border-box）= 734（±1 容差防计法差）
+  expect(Math.abs((layout.contentW ?? 0) - (896 - 160 - 2))).toBeLessThanOrEqual(1)
   await page.close()
 })

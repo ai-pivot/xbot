@@ -36,6 +36,8 @@ interface MessageItemProps {
    * 必须由调用方传入：它决定"同一内容重挂载时能否复用先前实测高度"。
    */
   heightScope?: string
+  /** Preceding user prompt text for completed assistant TurnFooter. */
+  promptText?: string
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -47,6 +49,7 @@ export const MessageItem = memo(function MessageItem({
   onEndEdit,
   editDisabled = false,
   heightScope,
+  promptText,
 }: MessageItemProps) {
   if (message.role === 'user') {
     return (
@@ -68,6 +71,7 @@ export const MessageItem = memo(function MessageItem({
       message={message}
       progress={liveProgress}
       heightScope={heightScope}
+      promptText={promptText}
     />
   )
 })

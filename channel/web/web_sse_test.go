@@ -227,7 +227,7 @@ func TestSSEReceivesHubStatefulAndStatelessEvents(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
 		t.Fatalf("Content-Type = %q", got)
 	}
@@ -279,7 +279,7 @@ func TestSSELastEventIDReplaysMissedEvents(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	event := readSSEEvent(t, bufio.NewReader(resp.Body))
 	msg := assertSSEMessage(t, event, protocol.MsgTypeText, 2)
 	if msg.Content != "missed" {
@@ -300,7 +300,7 @@ func TestSSEIsolatesChannelsWithTheSameChatID(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "0")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	wc.hub.sendToSession("cli", "web-1", protocol.WSMessage{Type: protocol.MsgTypeText, Content: "foreign cli"})
 	wc.hub.sendToSession("web", "web-1", protocol.WSMessage{Type: protocol.MsgTypeText, Content: "web event"})
 
@@ -353,7 +353,7 @@ func TestSSEFreshConnectionCursorRecoversEventsPublishedWhileDisconnected(t *tes
 
 	wc.hub.sendToClient("web-1", protocol.WSMessage{Type: protocol.MsgTypeText, Content: "while disconnected"})
 	reconnected := openSSE(t, server.URL, cookie, "web-1", cursor["id"])
-	defer reconnected.Body.Close()
+	defer func() { _ = reconnected.Body.Close() }()
 	msg := assertSSEMessage(t, readSSEEvent(t, bufio.NewReader(reconnected.Body)), protocol.MsgTypeText, 1)
 	if msg.Content != "while disconnected" {
 		t.Fatalf("replayed content = %q, want while disconnected", msg.Content)
@@ -373,7 +373,7 @@ func TestSSEResumeAtHighWaterForcesAuthoritativeResync(t *testing.T) {
 	// also ended at 1". The server cannot distinguish them, so it requires one
 	// authoritative client resync instead of silently dropping a new reset.
 	resp := openSSE(t, server.URL, cookie, "web-1", "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	control := assertSSEResyncControl(t, readSSEEvent(t, bufio.NewReader(resp.Body)), "web", "web-1")
 	if control.Metadata["baseline_seq"] != "1" {
 		t.Fatalf("resync baseline = %q, want 1", control.Metadata["baseline_seq"])
@@ -389,7 +389,7 @@ func TestSSEInitialConnectStartsAtCurrentHighWater(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	wc.hub.sendToClient("web-1", protocol.WSMessage{Type: protocol.MsgTypeText, Content: "live"})
 
 	msg := assertSSEMessage(t, readSSEEvent(t, bufio.NewReader(resp.Body)), protocol.MsgTypeText, 3)
@@ -468,7 +468,7 @@ func TestSSEPositiveLastEventIDReplaysStreamAndFullProgress(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, chatID, "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	reader := bufio.NewReader(resp.Body)
 	stream := assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeStreamContent, 2)
 	if stream.Progress == nil || stream.Progress.StreamContent != "partial" {
@@ -497,7 +497,7 @@ func TestSSEReconnectMergesIndependentStreamFields(t *testing.T) {
 	server := startTestServer(t, wc)
 	cookie := loginTestAdmin(t, server.URL)
 	resp := openSSE(t, server.URL, cookie, chatID, "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	reader := bufio.NewReader(resp.Body)
 	assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeProgress, 2)
 	stream := assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeStreamContent, 6)
@@ -567,7 +567,7 @@ func TestSSEReconnectSendsActiveProgressWhenReplayHasNone(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	reader := bufio.NewReader(resp.Body)
 	assertSSEResyncControl(t, readSSEEvent(t, reader), "web", "web-1")
 	msg := assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeProgress, 2)
@@ -636,7 +636,7 @@ func TestSSEIdleReconnectAtWatermarkSkipsForcedResync(t *testing.T) {
 	// steady state of ANY reconnect while the backend is idle (heartbeat
 	// only, no business events).
 	resp := openSSE(t, server.URL, cookie, sel.ChatID, strconv.FormatUint(watermark, 10))
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	reader := bufio.NewReader(resp.Body)
 
 	// A new event arrives right after the reconnect — the client must simply
@@ -705,7 +705,9 @@ func TestSSEReconnectRetainsDestructiveBarrierBeyondRingCapacity(t *testing.T) {
 	if firstSuffix.Seq <= barrierSeq+1 {
 		t.Fatalf("SSE reconnect did not expose expected sequence gap: %#v", firstSuffix)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	waitForHubClients(t, wc, 0)
 	if got := wc.replaySSEEvents(sel, barrierSeq); len(got) != eventStreamSize || got[0].Session != nil {
 		t.Fatalf("cursor at barrier replayed barrier again: %#v", got)
@@ -740,7 +742,7 @@ func TestSSEReplayHandoffSuppressesStaleFallback(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	select {
 	case <-progressLookup:
 	case <-time.After(testAsyncWait):
@@ -1180,7 +1182,7 @@ func TestSSEReconnectSkipsResolvedRetainedAskUser(t *testing.T) {
 	server := startTestServer(t, wc)
 	cookie := loginTestAdmin(t, server.URL)
 	resp := openSSE(t, server.URL, cookie, chatID, "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// The handler's reconnect reconcile publishes ask_user_resolved("cleared")
 	// — wait until it lands in the route stream so "after" sequences
@@ -1221,7 +1223,7 @@ func TestSSEReconnectReplaysMatchingPendingAskUser(t *testing.T) {
 	server := startTestServer(t, wc)
 	cookie := loginTestAdmin(t, server.URL)
 	resp := openSSE(t, server.URL, cookie, chatID, "1")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	msg := assertSSEMessage(t, readSSEEvent(t, bufio.NewReader(resp.Body)), protocol.MsgTypeAskUser, 2)
 	if askUserRequestID(msg) != "request-1" {
@@ -1314,11 +1316,12 @@ func TestSSEActiveProgressFallbackHonorsIdleAtHighWater(t *testing.T) {
 	}
 }
 
-//nolint:staticcheck // The empty critical section intentionally verifies lock acquisition without deadlock.
 func TestSSEProgressFallbackDoesNotHoldSequenceLockDuringCallback(t *testing.T) {
 	wc, _ := newTestWebChannel(t, nil)
 	chatID := "web-1"
 	var stateMu sync.Mutex
+	completed := false
+	acquiredAfterCompletion := false
 	stateLocked := make(chan struct{})
 	emitIdle := make(chan struct{})
 	completionDone := make(chan struct{})
@@ -1327,6 +1330,7 @@ func TestSSEProgressFallbackDoesNotHoldSequenceLockDuringCallback(t *testing.T) 
 		close(stateLocked)
 		<-emitIdle
 		wc.SendSessionState(protocol.SessionEvent{Channel: "web", ChatID: chatID, Action: "idle"})
+		completed = true
 		stateMu.Unlock()
 		close(completionDone)
 	}()
@@ -1340,6 +1344,7 @@ func TestSSEProgressFallbackDoesNotHoldSequenceLockDuringCallback(t *testing.T) 
 			if lookupCount == 2 {
 				close(secondLookup)
 				stateMu.Lock()
+				acquiredAfterCompletion = completed
 				stateMu.Unlock()
 			}
 			return &protocol.ProgressEvent{Phase: "thinking"}
@@ -1362,6 +1367,9 @@ func TestSSEProgressFallbackDoesNotHoldSequenceLockDuringCallback(t *testing.T) 
 		case <-time.After(testAsyncWait):
 			t.Fatalf("%s path deadlocked", name)
 		}
+	}
+	if !acquiredAfterCompletion {
+		t.Fatal("acquired stateMu before SendSessionState completed")
 	}
 	if got := wc.getEventStream(chatID).lastSeq(); got != 1 {
 		t.Fatalf("last sequence = %d, want idle sequence 1", got)
@@ -1569,7 +1577,7 @@ func TestSSECatchesUpAfterSendChannelOverflow(t *testing.T) {
 	cookie := loginTestAdmin(t, server.URL)
 
 	resp := openSSE(t, server.URL, cookie, "web-1", "")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	select {
 	case <-progressLookup:
 	case <-time.After(testAsyncWait):
@@ -2170,7 +2178,9 @@ func TestSSEHandlerCannotRegisterAfterStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stopped SSE handler did not return: %v", err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	wc.hub.mu.RLock()
 	connections := len(wc.hub.conns)
@@ -2386,7 +2396,7 @@ func TestSSERejectsInvalidLastEventID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", resp.StatusCode)
 	}
@@ -2555,7 +2565,9 @@ func TestSSERequiresAuthenticationAndChatID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated status = %d, want 401", resp.StatusCode)
 	}
@@ -2570,7 +2582,9 @@ func TestSSERequiresAuthenticationAndChatID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing chat_id status = %d, want 400", resp.StatusCode)
 	}
@@ -2587,7 +2601,7 @@ func TestSSEAllowsAdminToExistingForeignWebSession(t *testing.T) {
 	}
 
 	resp := openSSE(t, server.URL, adminCookie, "web-2", "")
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	wc.hub.sendToClient("web-2", protocol.WSMessage{Type: protocol.MsgTypeText, Content: "admin view"})
 	msg := assertSSEMessage(t, readSSEEvent(t, bufio.NewReader(resp.Body)), protocol.MsgTypeText, 1)
 	if msg.Content != "admin view" {
@@ -2605,7 +2619,7 @@ func loginTestWebUser(t *testing.T, serverURL, username string) *http.Cookie {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registerResp.Body.Close()
+	_ = registerResp.Body.Close()
 	if registerResp.StatusCode != http.StatusOK {
 		t.Fatalf("register %s status = %d, want 200", username, registerResp.StatusCode)
 	}
@@ -2618,7 +2632,7 @@ func loginTestWebUser(t *testing.T, serverURL, username string) *http.Cookie {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer loginResp.Body.Close()
+	defer func() { _ = loginResp.Body.Close() }()
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login %s status = %d", username, loginResp.StatusCode)
 	}
@@ -2678,7 +2692,7 @@ func openSSE(t *testing.T, serverURL string, cookie *http.Cookie, chatID, lastEv
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		t.Fatalf("SSE status = %d: %s", resp.StatusCode, body)
 	}
 	return resp
@@ -2934,11 +2948,13 @@ func TestSSEPacketDropHTTPReconnect(t *testing.T) {
 			t.Fatalf("event %d content=%q, want %q", i, msg.Content, want)
 		}
 	}
-	resp1.Body.Close() // simulate connection drop after event 2
+	if err := resp1.Body.Close(); err != nil { // simulate connection drop after event 2
+		t.Fatal(err)
+	}
 
 	// Reconnect with Last-Event-ID = 2 — server must replay events 3-5.
 	resp2 := openSSE(t, server.URL, cookie, chatID, "2")
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 	reader2 := bufio.NewReader(resp2.Body)
 	for i := 3; i <= total; i++ {
 		msg := assertSSEMessage(t, readSSEEvent(t, reader2), protocol.MsgTypeText, uint64(i))

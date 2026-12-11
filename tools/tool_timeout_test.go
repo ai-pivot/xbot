@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -252,7 +253,7 @@ func TestSearchFile_ContextCancellation(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for cancelled searchFile, got %d matches", len(matches))
 	}
-	if err != context.Canceled {
+	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got: %v", err)
 	}
 }

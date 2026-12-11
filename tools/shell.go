@@ -32,7 +32,7 @@ PROCESS CLEANUP: Non-background commands are killed (including all child process
   - or pass a realistic "timeout" and let the command finish (a timeout auto-promotes it to a background task; nothing is lost).
 Polling with sleep inside a loop is only acceptable when the loop itself is the background task (see the example below).
 
-BACKGROUND MODE: Set "background": true to run long-running commands (dev servers, build processes) without blocking. Returns a task ID immediately. The agent continues working while the command runs in the background. When the command finishes, its output is automatically injected into the conversation — no waiting required. Use task_status only if you briefly need its current state; do NOT block on task_wait unless you truly have nothing else to do.
+BACKGROUND MODE: Set "background": true to run long-running commands (dev servers, build processes) without blocking. Returns a task ID immediately. The agent continues working while the command runs in the background. When the command finishes, its output is automatically injected into the conversation. Use task_status for a quick non-blocking check, or task_wait when your next step depends on the command's result.
 
 AUTO-BACKGROUND: If a command times out (default 1 min), it is automatically converted to a background task so no work is lost. The agent receives the task ID and can continue. Its completion arrives as a notification.
 
@@ -201,19 +201,16 @@ func (t *ShellTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, er
 }
 
 // bgTaskTips is the SINGLE source of the model-facing guidance attached to every
-// background task (shell background start + timeout auto-promote). Contract
-// (user requirement, 2026-09-13): tell the model the result arrives as a
-// notification on completion, that task_status is the non-blocking way to check,
-// and to avoid task_wait. Do NOT duplicate this text at call sites — a second
-// copy drifts (same failure mode as the duplicated capability probes).
+// background task (shell background start + timeout auto-promote). Do NOT
+// duplicate this text at call sites — a second copy drifts.
 func bgTaskTips(taskID string) string {
 	return fmt.Sprintf(
-		"When it completes, its output is automatically delivered to you as a notification — no waiting needed.\n"+
-			"- Keep working on other useful work; do NOT block on it (never sleep to poll it)\n"+
+		"When it completes, its output is automatically delivered to you as a notification.\n"+
+			"- Keep working on other independent tasks if you have any (never sleep to poll it)\n"+
+			"- When your next step depends on this result, call task_wait (task_id=[%q]) to wait cleanly\n"+
 			"- Quick status check (non-blocking): task_status (task_id=[%q])\n"+
-			"- Avoid task_wait — it blocks a whole turn doing nothing (multi-ID: task_status (task_id=[\"id1\",\"id2\"]))\n"+
 			"- Use task_kill (task_id=[%q]) to terminate",
-		taskID, taskID,
+		taskID, taskID, taskID,
 	)
 }
 
@@ -553,7 +550,9 @@ func remoteSandboxExecAsync(
 		case <-ctx.Done():
 			// Try to kill the task on the runner before returning.
 			killCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			rs.KillBg(killCtx, spec.SessionKey, taskID)
+			if killErr := rs.KillBg(killCtx, spec.SessionKey, taskID); killErr != nil {
+				log.WithError(killErr).WithField("task_id", taskID).Warn("Failed to kill remote background task on cancel")
+			}
 			cancel()
 			return -1, ctx.Err()
 		case <-time.After(pollInterval):

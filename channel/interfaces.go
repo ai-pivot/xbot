@@ -39,6 +39,12 @@ type TurnFrameSender interface {
 	SendTurnFinal(chatID string, final *protocol.TurnFinalFrame)
 }
 
+// CompactionSender is implemented by channels that transport live mid-turn
+// compaction events to Web/UI clients.
+type CompactionSender interface {
+	SendCompaction(chatID string, ev *protocol.CompactionEvent)
+}
+
 // UserMessageInjector is implemented by channels that support injecting
 // user messages from background sources (cron, bg task notifications).
 // Used by agent's injectCLIUserMessage for type assertion.

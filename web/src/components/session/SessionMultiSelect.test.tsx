@@ -15,8 +15,9 @@ vi.mock('@/components/agent/api', async original => ({ ...await original<typeof 
 vi.mock('@/components/ui/scroll-area', () => ({ ScrollArea: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }))
 vi.mock('@/components/ui/tooltip', () => ({ Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>, TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>, TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</> }))
 const tabs = { tabs: [], openTab: vi.fn(), closeTab: vi.fn() }
+const nowIso = new Date().toISOString()
 const sessions: SessionInfo[] = ['Alpha', 'Beta', 'Gamma'].map((label, i) => ({
-  label, chatID: `${i}`, channel: 'web', preview: '', lastActive: new Date().toISOString(),
+  label, chatID: `${i}`, channel: 'web', preview: '', lastActive: nowIso,
   createdAt: `2026-10-01T00:00:0${i}Z`, status: 'idle', isCurrent: false,
 }))
 function setup(mobile = false) {

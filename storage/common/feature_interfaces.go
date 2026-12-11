@@ -7,6 +7,16 @@ import (
 	"xbot/llm"
 )
 
+// TurnOutlineEntry is a lightweight user-turn summary for the session turn scrubber.
+type TurnOutlineEntry struct {
+	Seq           int
+	TurnID        uint64
+	DBID          int64
+	UserText      string
+	AssistantText string
+	Timestamp     string
+}
+
 // StructuredStore is the session-scoped structured-message capability
 // (report / ask_user / answer / decision / inbox). It is embedded into
 // SessionStore so callers never have to type-assert a backend implementation.
@@ -37,6 +47,11 @@ type StructuredStore interface {
 	// 只删 kind 非空的结构化行（ask_user/report/decision/answer/event/command），
 	// 普通聊天消息不可经此路径删除 —— 避免把清收件箱做成"删聊天记录"。
 	DeleteStructuredMessages(tenantID int64, ids []int64) (int, error)
+
+	// ResolveNotice atomically transitions an open user-board card (report or
+	// ask_user) to resolved and records the decision/answer resolution row
+	// while preserving the card's record_type and correlation_id.
+	ResolveNotice(tenantID int64, chatID string, targetID int64, action, content, resolutionJSON, idempotencyKey, senderID, senderName string) (*NoticeResolution, error)
 }
 
 // GroupMessageStore is the session-scoped group-message capability.

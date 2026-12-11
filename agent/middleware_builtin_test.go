@@ -318,8 +318,12 @@ func TestProjectContextMiddleware(t *testing.T) {
 	t.Run("cwd_preferred_over_workdir", func(t *testing.T) {
 		dir1 := t.TempDir()
 		dir2 := t.TempDir()
-		os.WriteFile(filepath.Join(dir1, "AGENT.md"), []byte("from CWD"), 0644)
-		os.WriteFile(filepath.Join(dir2, "AGENT.md"), []byte("from WorkDir"), 0644)
+		if err := os.WriteFile(filepath.Join(dir1, "AGENT.md"), []byte("from CWD"), 0644); err != nil {
+			t.Fatalf("WriteFile dir1: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir2, "AGENT.md"), []byte("from WorkDir"), 0644); err != nil {
+			t.Fatalf("WriteFile dir2: %v", err)
+		}
 
 		m := NewProjectContextMiddleware()
 		mc := newMC()
@@ -350,9 +354,15 @@ func TestProjectContextMiddleware(t *testing.T) {
 
 	t.Run("priority_order_xbot_context_md_first", func(t *testing.T) {
 		dir := t.TempDir()
-		os.MkdirAll(filepath.Join(dir, ".xbot"), 0755)
-		os.WriteFile(filepath.Join(dir, ".xbot", "context.md"), []byte("xbot context"), 0644)
-		os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("agent context"), 0644)
+		if err := os.MkdirAll(filepath.Join(dir, ".xbot"), 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".xbot", "context.md"), []byte("xbot context"), 0644); err != nil {
+			t.Fatalf("WriteFile context.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("agent context"), 0644); err != nil {
+			t.Fatalf("WriteFile AGENT.md: %v", err)
+		}
 
 		m := NewProjectContextMiddleware()
 		mc := newMC()
@@ -368,7 +378,9 @@ func TestProjectContextMiddleware(t *testing.T) {
 
 	t.Run("empty_context_file_ignored", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("   \n  \n"), 0644)
+		if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("   \n  \n"), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
 
 		m := NewProjectContextMiddleware()
 		mc := newMC()
@@ -383,7 +395,9 @@ func TestProjectContextMiddleware(t *testing.T) {
 
 	t.Run("cursorrules_loaded_third", func(t *testing.T) {
 		dir := t.TempDir()
-		os.WriteFile(filepath.Join(dir, ".cursorrules"), []byte("cursor rules content"), 0644)
+		if err := os.WriteFile(filepath.Join(dir, ".cursorrules"), []byte("cursor rules content"), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
 
 		m := NewProjectContextMiddleware()
 		mc := newMC()
@@ -703,7 +717,9 @@ func TestLoadProjectContextFile(t *testing.T) {
 	t.Run("loads_agent_md", func(t *testing.T) {
 		dir := t.TempDir()
 		content := "# My Project\nSome instructions."
-		os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte(content), 0644)
+		if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte(content), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
 
 		got := LoadProjectContextFile(dir)
 		if !strings.Contains(got, content) {
@@ -713,9 +729,15 @@ func TestLoadProjectContextFile(t *testing.T) {
 
 	t.Run("priority_xbot_context_over_agent_md", func(t *testing.T) {
 		dir := t.TempDir()
-		os.MkdirAll(filepath.Join(dir, ".xbot"), 0755)
-		os.WriteFile(filepath.Join(dir, ".xbot", "context.md"), []byte("xbot"), 0644)
-		os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("agent"), 0644)
+		if err := os.MkdirAll(filepath.Join(dir, ".xbot"), 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".xbot", "context.md"), []byte("xbot"), 0644); err != nil {
+			t.Fatalf("WriteFile context.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("agent"), 0644); err != nil {
+			t.Fatalf("WriteFile AGENT.md: %v", err)
+		}
 
 		got := LoadProjectContextFile(dir)
 		if !strings.Contains(got, "xbot") {

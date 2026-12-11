@@ -230,7 +230,7 @@ export function AskUserFooter({
 
   useEffect(() => {
     if (cards.length === 0) setExpanded(false)
-  }, [cards.length])
+  }, [cards.length, setExpanded])
 
   const onAnswer = useCallback<AnswerFn>(
     async (correlationId, answers, cancelled) => {
@@ -258,7 +258,7 @@ export function AskUserFooter({
         throw e
       }
     },
-    [store, channel, chatID, prompt, submit, inboxRows, setExpanded],
+    [store, channel, chatID, prompt, submit, inboxRows, setExpanded, sessionKey],
   )
 
   if (cards.length === 0) return null
@@ -268,40 +268,39 @@ export function AskUserFooter({
   const what = askSummary(first)
   const more = cards.length > 1
 
-  // ── 收起态：消息区顶部的一条横幅（sticky 由 AgentPanel 负责）──
+  // ── 收起态：消息区顶部居中的温和横幅（sticky 由 AgentPanel 负责）──
   if (!expanded) {
     return (
-      <div data-ask-entry={sessionKey} data-testid="ask-user-banner-wrap" className="mx-3 mt-2">
+      <div data-ask-entry={sessionKey} data-testid="ask-user-banner-wrap" className="mx-auto mt-2 w-full max-w-[780px] px-4 md:px-6">
         <div
-          className="flex items-start gap-2 rounded-lg border border-lane-busy/40 bg-lane-busy/10 px-3 py-2 text-[11px] leading-4"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-2 text-[12px] leading-4"
         >
           <button
             type="button"
             data-testid="ask-user-banner"
             aria-expanded={false}
             onClick={() => setExpanded(true)}
-            className="flex min-w-0 flex-1 items-start gap-2 text-left"
+            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 text-left"
           >
-            <span aria-hidden className="mt-[1px] text-[12px]">⚠️</span>
+            <span aria-hidden className="mt-1 size-1.5 shrink-0 rounded-full bg-amber-500" />
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-text-primary">
                 {more
                   ? `有 ${cards.length} 个待回答的提问`
-                  : `${who}询问：${what ? clip(what, 46) : '（没有填写问题正文）'}`}
+                  : `${who}询问：${what ? clip(what, 54) : '（没有填写问题正文）'}`}
               </span>
               {more ? (
-                <span className="mt-0.5 block truncate text-[10px] text-text-secondary" data-testid="ask-user-banner-summary">
-                  最近：{who}「{what ? clip(what, 40) : '未填写正文'}」
+                <span className="mt-0.5 block truncate text-[11px] text-text-secondary" data-testid="ask-user-banner-summary">
+                  最近：{who}「{what ? clip(what, 44) : '未填写正文'}」
                 </span>
               ) : what ? null : (
-                <span className="mt-0.5 block text-[10px] text-lane-waiting">发问方没有填写问题正文</span>
+                <span className="mt-0.5 block text-[11px] text-amber-600 dark:text-amber-400">发问方没有填写问题正文</span>
               )}
             </span>
-            <span className="mt-0.5 shrink-0 text-[10px] font-normal text-text-secondary">展开 ▾</span>
+            <span className="mt-0.5 shrink-0 text-[11px] font-medium text-text-secondary">展开 ▾</span>
           </button>
-          {/* 「去处理」直达结构化消息页（收起态也能走），不触发展开。 */}
           <StructuredLink
-            className="mt-0.5 shrink-0 rounded bg-app-accent/15 px-2 py-0.5 text-[10px] font-medium text-app-accent hover:bg-app-accent/25"
+            className="mt-0.5 shrink-0 rounded-md bg-bg-elevated/80 px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:bg-bg-elevated"
             title="打开结构化消息页处理这条提问"
           >
             去处理 →
@@ -313,12 +312,12 @@ export function AskUserFooter({
 
   // ── 展开态（用户点开的）：完整问题 + 选项 + 提交，带「收起」──
   return (
-    <div data-testid="ask-user-expanded" data-ask-entry={sessionKey} className="mx-3 mt-2 space-y-2">
-      <div className="flex items-center gap-2 text-[11px] font-semibold text-text-primary">
-        <span aria-hidden>⚠️</span>
-        <span>{more ? `有 ${cards.length} 个待回答的提问` : `${who}询问：${what ? clip(what, 40) : '（未填写正文）'}`}</span>
+    <div data-testid="ask-user-expanded" data-ask-entry={sessionKey} className="mx-auto mt-2 w-full max-w-[780px] space-y-2 px-4 md:px-6">
+      <div className="flex items-center gap-2 text-[12px] font-medium text-text-primary">
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+        <span>{more ? `有 ${cards.length} 个待回答的提问` : `${who}询问：${what ? clip(what, 46) : '（未填写正文）'}`}</span>
         <StructuredLink
-          className="ml-auto shrink-0 rounded bg-app-accent/15 px-2 py-0.5 text-[10px] font-normal text-app-accent hover:bg-app-accent/25"
+          className="ml-auto shrink-0 rounded-md bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/18"
           title="打开结构化消息页处理这条提问"
         >
           去处理 →
@@ -327,7 +326,7 @@ export function AskUserFooter({
           type="button"
           data-testid="ask-user-collapse"
           onClick={() => setExpanded(false)}
-          className="shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-normal text-text-secondary hover:text-text-primary"
+          className="shrink-0 cursor-pointer rounded-md bg-bg-tertiary px-2 py-0.5 text-[11px] font-normal text-text-secondary hover:text-text-primary"
         >
           收起 ▴
         </button>

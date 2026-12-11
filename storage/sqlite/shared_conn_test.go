@@ -24,7 +24,7 @@ func TestOpen_SharedConnectionPool(t *testing.T) {
 	}
 	b, err := Open(path)
 	if err != nil {
-		a.Close()
+		_ = a.Close()
 		t.Fatalf("second Open: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestOpen_CloseIsIdempotent(t *testing.T) {
 	}
 	b, err := Open(path)
 	if err != nil {
-		a.Close()
+		_ = a.Close()
 		t.Fatal(err)
 	}
 
@@ -98,12 +98,12 @@ func TestOpen_MemoryIsNotShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	b, err := Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Close()
+	defer func() { _ = b.Close() }()
 
 	if a.Conn() == b.Conn() {
 		t.Fatal(":memory: databases must NOT share a pool")

@@ -87,6 +87,8 @@ func (de *DockerExecutor) getOrCreateContainer() error {
 		"run", "-d",
 		"--name", containerName,
 		"--hostname", fmt.Sprintf("xbot-runner-%s", strings.TrimPrefix(containerName, "xbot-runner-")),
+		"--pids-limit", "512",
+		"--security-opt=no-new-privileges",
 		"-v", fmt.Sprintf("%s:/workspace:rw", de.HostWorkspace),
 		"-w", "/workspace",
 		de.Image,
@@ -229,8 +231,8 @@ func (de *DockerExecutor) ReadFile(path string) ([]byte, error) {
 			return nil, fmt.Errorf("file exceeds maximum size of %d bytes (actual: %d)", MaxSandboxFileSize, info.Size)
 		}
 	}
-	// path 作为独立参数传给 base64（不经过 shell），避免 shell 注入
-	out, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "base64", path)
+	// path 作为独立参数传给 base64（不经过 shell），加 -- 防止 - 开头路径参数注入
+	out, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "base64", "--", path)
 	if err != nil {
 		if strings.Contains(string(out), "No such file") || strings.Contains(string(out), "cannot open") {
 			return nil, os.ErrNotExist
@@ -253,7 +255,7 @@ func (de *DockerExecutor) WriteFile(path string, data []byte, perm os.FileMode) 
 		return fmt.Errorf("data exceeds maximum size of %d bytes", MaxSandboxFileSize)
 	}
 	dir := filepath.Dir(path)
-	if _, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", dir); err != nil {
+	if _, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", "--", dir); err != nil {
 		return fmt.Errorf("docker exec mkdir -p: %w", err)
 	}
 	// 通过 dockerExecWithStdin 将 data 写入文件
@@ -263,14 +265,14 @@ func (de *DockerExecutor) WriteFile(path string, data []byte, perm os.FileMode) 
 		return fmt.Errorf("docker exec write: %w", err)
 	}
 	if _, err := de.dockerExec("exec", "-i", de.ContainerName,
-		"chmod", fmt.Sprintf("%o", uint32(perm)), path); err != nil {
+		"chmod", fmt.Sprintf("%o", uint32(perm)), "--", path); err != nil {
 		return fmt.Errorf("docker exec chmod: %w", err)
 	}
 	return nil
 }
 
 func (de *DockerExecutor) Stat(path string) (FileInfo, error) {
-	out, err := de.dockerExec("exec", "-i", de.ContainerName, "stat", "--format", "%s|%a|%Y|%F", path)
+	out, err := de.dockerExec("exec", "-i", de.ContainerName, "stat", "--format", "%s|%a|%Y|%F", "--", path)
 	if err != nil {
 		if strings.Contains(string(out), "No such file") || strings.Contains(string(out), "cannot stat") {
 			return FileInfo{}, os.ErrNotExist
@@ -310,7 +312,7 @@ func (de *DockerExecutor) Stat(path string) (FileInfo, error) {
 }
 
 func (de *DockerExecutor) ReadDir(path string) ([]DirEntry, error) {
-	out, err := de.dockerExec("exec", "-i", de.ContainerName, "ls", "-1p", path)
+	out, err := de.dockerExec("exec", "-i", de.ContainerName, "ls", "-1p", "--", path)
 	if err != nil {
 		if strings.Contains(string(out), "No such file") || strings.Contains(string(out), "cannot access") {
 			return nil, os.ErrNotExist
@@ -339,7 +341,7 @@ func (de *DockerExecutor) ReadDir(path string) ([]DirEntry, error) {
 }
 
 func (de *DockerExecutor) MkdirAll(path string, perm os.FileMode) error {
-	_, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", "-m", fmt.Sprintf("%o", uint32(perm.Perm())), path)
+	_, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", "-m", fmt.Sprintf("%o", uint32(perm.Perm())), "--", path)
 	if err != nil {
 		return fmt.Errorf("docker exec mkdir -p: %w", err)
 	}
@@ -347,7 +349,7 @@ func (de *DockerExecutor) MkdirAll(path string, perm os.FileMode) error {
 }
 
 func (de *DockerExecutor) Remove(path string) error {
-	_, err := de.dockerExec("exec", "-i", de.ContainerName, "rm", path)
+	_, err := de.dockerExec("exec", "-i", de.ContainerName, "rm", "--", path)
 	if err != nil {
 		return fmt.Errorf("docker exec rm: %w", err)
 	}
@@ -355,7 +357,7 @@ func (de *DockerExecutor) Remove(path string) error {
 }
 
 func (de *DockerExecutor) RemoveAll(path string) error {
-	_, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "rm", "-rf", path)
+	_, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "rm", "-rf", "--", path)
 	if err != nil {
 		return fmt.Errorf("docker exec rm -rf: %w", err)
 	}
@@ -364,19 +366,19 @@ func (de *DockerExecutor) RemoveAll(path string) error {
 
 func (de *DockerExecutor) DownloadFile(ctx context.Context, url, outputPath string) (int64, error) {
 	dir := filepath.Dir(outputPath)
-	if _, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", dir); err != nil {
+	if _, err := de.dockerExec("exec", "-i", de.ContainerName, "mkdir", "-p", "--", dir); err != nil {
 		return 0, fmt.Errorf("docker exec mkdir -p: %w", err)
 	}
 
-	// 优先使用 curl，回退 wget
-	_, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "curl", "-fsSL", "-o", outputPath, url)
+	// 优先使用 curl，回退 wget（补 -- 防止 - 开头 URL/路径参数注入）
+	_, err := de.dockerExecSlow("exec", "-i", de.ContainerName, "curl", "-fsSL", "--output="+outputPath, "--", url)
 	if err != nil {
-		if _, wgetErr := de.dockerExecSlow("exec", "-i", de.ContainerName, "wget", "-q", "-O", outputPath, url); wgetErr != nil {
+		if _, wgetErr := de.dockerExecSlow("exec", "-i", de.ContainerName, "wget", "-q", "--output-document="+outputPath, "--", url); wgetErr != nil {
 			return 0, fmt.Errorf("docker exec download (curl/wget): %w", err)
 		}
 	}
 
-	statOut, err := de.dockerExec("exec", "-i", de.ContainerName, "stat", "--format", "%s", outputPath)
+	statOut, err := de.dockerExec("exec", "-i", de.ContainerName, "stat", "--format", "%s", "--", outputPath)
 	if err != nil {
 		return 0, fmt.Errorf("docker exec stat: %w", err)
 	}

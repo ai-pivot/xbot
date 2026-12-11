@@ -1,25 +1,70 @@
 /**
- * SessionGroup — a titled bucket of sessions within a category (Spec 3 §3.2).
- *
- * Renders the translated group header (time / status) and its
- * sorted SessionItem children. Collapsible so long lists stay scannable.
+ * SessionGroup — titled collapsible horizon bucket in Chrono-Stream / Projects / Status.
  */
 import { ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/providers/i18n'
-import { sameSession, sessionKey } from '@/lib/session-grouping'
+import { parseMonthBucketKey, sameSession, sessionKey } from '@/lib/session-grouping'
 import type { SessionCategory, SessionInfo, SessionSelector } from '@/types/shared'
 import type { ExportFormat } from '@/components/agent/api'
 import { SessionItem } from './SessionItem'
 import { childrenForParent } from './session-tree'
 import { AnimatedCollapse } from '@/components/ui/animated-collapse'
 
+export function SessionGroupHeaderButton({
+  groupKey,
+  category,
+  count,
+  open,
+  onToggle,
+}: {
+  groupKey: string
+  category: SessionCategory
+  count: number
+  open: boolean
+  onToggle: () => void
+}) {
+  const { t } = useI18n()
+  const title = formatSessionGroupTitle(groupKey, category, t)
+  const isLive = category === 'time' && groupKey === 'live'
+
+  return (
+    <button
+      type="button"
+      data-group-header={groupKey}
+      onClick={onToggle}
+      aria-expanded={open}
+      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider transition-colors hover:bg-bg-tertiary/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+      style={{ color: isLive ? 'var(--status-running)' : 'var(--text-muted)' }}
+    >
+      <ChevronRight className={cn('size-3 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
+      {isLive && (
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 rounded-full animate-pulse"
+          style={{ backgroundColor: 'var(--status-running)' }}
+        />
+      )}
+      <span
+        className="truncate"
+        title={category === 'path' && groupKey !== '__unset__' ? groupKey : undefined}
+      >
+        {title}
+      </span>
+      <span
+        className="ml-auto rounded-full bg-bg-tertiary/80 px-1.5 py-px text-[9.5px] font-medium tabular-nums"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        {count}
+      </span>
+    </button>
+  )
+}
+
 interface SessionGroupProps {
   groupKey: string
   category: SessionCategory
   sessions: SessionInfo[]
-  /** Controlled collapsed state — the store owns it so it survives remounts
-   *  and is shared by every panel instance（「全部折叠/展开」也要能改它）。 */
   open: boolean
   onToggle: () => void
   starredIds: string[]
@@ -30,15 +75,13 @@ interface SessionGroupProps {
   onRename: (session: SessionInfo) => void
   onDelete: (session: SessionInfo) => void
   onFork?: (session: SessionInfo) => void
+  onArchive?: (session: SessionInfo, archived: boolean) => void
   onExport?: (session: SessionInfo, format: ExportFormat) => void
   onExportOptions?: (session: SessionInfo) => void
-  /** Multi-select mode props (passed through to SessionItem). */
   multiSelectMode?: boolean
   selectedIds?: Set<string>
-  /** D-04：处于「待答提问」状态的会话键集合（`channel:chatID`，来自 store 的 askUserPrompts）。 */
   pendingAskIds?: Set<string>
   onToggleSelect?: (key: string, shiftKey: boolean) => void
-  /** Drag-and-drop reorder. */
   onDragStartItem?: (key: string) => void
   onDropItem?: (targetKey: string) => void
 }
@@ -57,6 +100,7 @@ export function SessionGroup({
   onRename,
   onDelete,
   onFork,
+  onArchive,
   onExport,
   onExportOptions,
   multiSelectMode = false,
@@ -66,32 +110,18 @@ export function SessionGroup({
   onDragStartItem,
   onDropItem,
 }: SessionGroupProps) {
-  const { t } = useI18n()
-  const title = groupTitle(groupKey, category, t)
   const starred = new Set(starredIds)
   const unreadSet = new Set(unreadIds)
 
   return (
     <section className="flex flex-col">
-      {/* Group header — always shown for time/status/path categories.
-          Content is 项目名 + 会话数 only（用户要求：组头不加额外按钮）；完整路径留在 title
-          tooltip 上，用来消歧同名目录。 */}
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider transition-spring hover:bg-bg-tertiary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-        style={{ color: 'var(--text-secondary)' }}
-      >
-        <ChevronRight className={cn('size-3.5 transition-transform duration-200', open && 'rotate-90')} />
-        <span title={category === 'path' && groupKey !== '__unset__' ? groupKey : undefined}>{title}</span>
-        <span
-          className="rounded-full bg-bg-tertiary/70 px-1.5 py-px font-medium tabular-nums"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {sessions.length}
-        </span>
-      </button>
+      <SessionGroupHeaderButton
+        groupKey={groupKey}
+        category={category}
+        count={sessions.length}
+        open={open}
+        onToggle={onToggle}
+      />
       <AnimatedCollapse open={open} lazy>
         <div className="flex flex-col gap-0.5">
           {sessions.map((s) => (
@@ -107,6 +137,7 @@ export function SessionGroup({
                 onRename={onRename}
                 onDelete={onDelete}
                 onFork={onFork}
+                onArchive={onArchive}
                 onExport={onExport}
                 onExportOptions={onExportOptions}
                 multiSelectMode={multiSelectMode}
@@ -115,19 +146,20 @@ export function SessionGroup({
                 onDragStartItem={onDragStartItem}
                 onDropItem={onDropItem}
               />
-              {/* Render SubAgent children (indented) for this parent session */}
-              {childrenForParent(s).filter(isVisibleSubAgent).map((sa) => (
-                <SubAgentTreeItem
-                  multiSelectMode={multiSelectMode}
-                  key={sessionKey(sa)}
-                  session={sa}
-                  activeSession={activeSession}
-                  depth={1}
+              {childrenForParent(s)
+                .filter(isVisibleSubAgentRow)
+                .map((sa) => (
+                  <SubAgentTreeItem
+                    multiSelectMode={multiSelectMode}
+                    key={sessionKey(sa)}
+                    session={sa}
+                    activeSession={activeSession}
+                    depth={1}
                     onSelect={(id, channel) => onSelect(id, channel)}
-                  onRename={onRename}
-                  onDelete={onDelete}
-                />
-              ))}
+                    onRename={onRename}
+                    onDelete={onDelete}
+                  />
+                ))}
             </div>
           ))}
         </div>
@@ -168,39 +200,41 @@ function SubAgentTreeItem({
         onRename={onRename}
         onDelete={onDelete}
       />
-      {childrenForParent(session).filter(isVisibleSubAgent).map((child) => (
-        <SubAgentTreeItem
-                  multiSelectMode={multiSelectMode}
-          key={sessionKey(child)}
-          session={child}
-          activeSession={activeSession}
-          depth={depth + 1}
-          onSelect={onSelect}
-          onRename={onRename}
-          onDelete={onDelete}
-        />
-      ))}
+      {childrenForParent(session)
+        .filter(isVisibleSubAgentRow)
+        .map((child) => (
+          <SubAgentTreeItem
+            multiSelectMode={multiSelectMode}
+            key={sessionKey(child)}
+            session={child}
+            activeSession={activeSession}
+            depth={depth + 1}
+            onSelect={onSelect}
+            onRename={onRename}
+            onDelete={onDelete}
+          />
+        ))}
     </>
   )
 }
 
-function isVisibleSubAgent(session: SessionInfo): boolean {
-  // Always show sub-agents (running AND completed) so users can open and review
-  // them. Previously this filtered to running/waiting_input/pending only — a
-  // completed sub-agent vanished from the sidebar immediately, and with the
-  // (now fixed) unreliable running flag even active ones could disappear.
-  // Only historical legacy rows are hidden.
+function isVisibleSubAgentRow(session: SessionInfo): boolean {
   return session.historical !== true
 }
 
-function groupTitle(
+export function formatSessionGroupTitle(
   key: string,
   category: SessionCategory,
   t: (k: string, p?: Record<string, string | number>) => string,
 ): string {
   switch (category) {
-    case 'time':
+    case 'time': {
+      const month = parseMonthBucketKey(key)
+      if (month) {
+        return t('time.monthFormat', { year: month.year, month: month.month })
+      }
       return t(`time.${key}`)
+    }
     case 'status':
       return t(`session.status.${statusKey(key)}`)
     case 'path':
@@ -208,7 +242,7 @@ function groupTitle(
   }
 }
 
-function basename(path: string): string {
+export function basename(path: string): string {
   if (path === '/' || /^[A-Za-z]:[\\/]$/.test(path)) return path
   const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   return slash >= 0 ? path.slice(slash + 1) : path

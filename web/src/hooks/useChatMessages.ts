@@ -30,7 +30,7 @@ import { normalizeWebIteration } from '@/components/agent/normalize'
 import { MessageStore } from '@/components/agent/messageStore'
 import { assertIterationContinuity } from '@/components/agent/progressStore'
 import { postAPI } from '@/lib/api'
-import { getProgressGeneration, sessionCacheKey } from '@/lib/webCache'
+import { getProgressGeneration, getServerEpoch, resetLastSeq, sessionCacheKey, setServerEpoch } from '@/lib/webCache'
 import { matchesChatID } from '@/hooks/useProgressStream'
 import type { WSConnection } from '@/types/ws'
 import type { ChatMessage, WebIteration } from '@/types/shared'
@@ -109,10 +109,18 @@ export interface UseChatMessagesResult {
   clearMessages: () => void
   /** Load older messages (scroll-up pagination). Returns false when no more. */
   loadMore: () => Promise<boolean>
+  /** Load newer messages (scroll-down pagination when viewing a historical jump window). */
+  loadNewer: () => Promise<boolean>
+  /** Jump to a localized history window centered on a target turn (random-access). */
+  jumpToHistory: (target: { turnID: number; dbID?: number }) => Promise<boolean>
   /** True if there are older messages available to load. */
   hasMore: boolean
+  /** True when viewing a historical jump window with newer messages after it. */
+  hasNewer: boolean
   /** True while loadMore is fetching. */
   loadingMore: boolean
+  /** True while loadNewer is fetching. */
+  loadingNewer: boolean
   /** Cancel a queued message by msg_id (REST RPC queue_cancel). */
   cancelQueued: (msgID: string) => void
   /** Convert a queued message to an interjection: cancel it from the queue,
@@ -248,6 +256,16 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
       // 后端不携带该键即 0）；>0 才透传（渲染层判 `>0`，不给 0 造键）。
       regionsBefore:
         typeof m.regions_before === 'number' && m.regions_before > 0 ? m.regions_before : undefined,
+      changedFiles:
+        Array.isArray(m.changed_files) && m.changed_files.length > 0
+          ? m.changed_files
+              .filter((f) => f && typeof f.path === 'string' && f.path !== '')
+              .map((f) => ({
+                path: f.path,
+                added: typeof f.added === 'number' ? f.added : 0,
+                removed: typeof f.removed === 'number' ? f.removed : 0,
+              }))
+          : undefined,
       // turn 内压缩点（迭代之间内联渲染）—— 后端转成 `compactions`。
       compactions: Array.isArray(m.compactions)
         ? m.compactions
@@ -376,8 +394,15 @@ export function useChatMessages({
   const [initialProgress, setInitialProgress] = useState<HistProgress | null>(null)
   const [resolvedChatID, setResolvedChatID] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
+  const [hasNewer, setHasNewer] = useState(false)
+  const hasNewerRef = useRef(false)
+  hasNewerRef.current = hasNewer
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadingNewer, setLoadingNewer] = useState(false)
+  const loadingMoreInFlightRef = useRef(false)
+  const loadingNewerInFlightRef = useRef(false)
   const oldestIdRef = useRef<number | null>(null)
+  const newestIdRef = useRef<number | null>(null)
 
   const chatIDRef = useRef(chatID)
   chatIDRef.current = chatID
@@ -450,6 +475,10 @@ export function useChatMessages({
   // fires → ws.setLastSeq → restartSource → connected changes → ...
   const wsRef = useRef(ws)
   wsRef.current = ws
+  const onSendSuccessRef = useRef(onSendSuccess)
+  onSendSuccessRef.current = onSendSuccess
+  const onSendFailRef = useRef(onSendFail)
+  onSendFailRef.current = onSendFail
 
   const reload = useCallback(async () => {
     const w = wsRef.current
@@ -474,7 +503,9 @@ export function useChatMessages({
       messagesRef.current = []
       setMessages([])
       setHasMore(false)
+      setHasNewer(false)
       oldestIdRef.current = null
+      newestIdRef.current = null
       setLoading(true)
       // 切换会话/首次加载：history 未 ready —— live 延迟写入 MessageStore，
       // 与 history（fetchHistory committed）一起渲染（用户要求：live progress
@@ -535,6 +566,13 @@ export function useChatMessages({
       const cursorChatID = data.chat_id ?? chatID
       const cursorChannel = data.channel ?? channel
       const cursorCacheKey = cursorChatID ? sessionCacheKey(cursorChannel, cursorChatID) : null
+      if (cursorCacheKey && typeof data.server_epoch === 'string' && data.server_epoch !== '') {
+        const prevEpoch = getServerEpoch(cursorCacheKey)
+        if (prevEpoch && prevEpoch !== data.server_epoch) {
+          resetLastSeq(cursorCacheKey)
+        }
+        setServerEpoch(cursorCacheKey, data.server_epoch)
+      }
       const progressChanged = Boolean(
         cursorCacheKey &&
         progressCacheKey &&
@@ -559,7 +597,9 @@ export function useChatMessages({
       syncMessages()
       // Track pagination cursor.
       setHasMore(Boolean(data.has_more))
+      setHasNewer(false)
       oldestIdRef.current = data.oldest_id ?? null
+      newestIdRef.current = messagesRef.current.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0) || null
       // Always restore active_progress — it contains the COMPLETE iterationHistory
       // from the server. Don't skip it when progressChanged (SSE delta arrived
       // during reload) — that's exactly when we need the full snapshot most,
@@ -586,11 +626,11 @@ export function useChatMessages({
     } finally {
       if (gen === reloadGenRef.current) setLoading(false)
     }
-  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, activeMessageCacheKey])
+  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, activeMessageCacheKey, store, syncMessages])
 
   // Load older messages (scroll-up pagination).
   const loadMore = useCallback(async (): Promise<boolean> => {
-    if (loadingMore || !hasMore || !oldestIdRef.current) return false
+    if (loadingMoreInFlightRef.current || loadingMore || !hasMore || !oldestIdRef.current) return false
     // 🔴 子代理面板（agentChatID 为空、subAgentRole 存在）的 loadMore 修复（2026-10-06 P0）：
     // AgentPanel 传给本 hook 的 chatID = parentChatID（父会话 ID）—— reload() 走
     // get_agent_session_dump 拉子代理专属数据，但 loadMore 的 fetchHistory(chatID)
@@ -603,6 +643,7 @@ export function useChatMessages({
     }
     const w = wsRef.current
     if (!w) return false
+    loadingMoreInFlightRef.current = true
     setLoadingMore(true)
     try {
       // Loop2 F4：本批的 beforeId cursor（fetch 前捕获）作批判别符 —— id-less
@@ -653,9 +694,89 @@ export function useChatMessages({
     } catch {
       return false
     } finally {
+      loadingMoreInFlightRef.current = false
       setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID])
+  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
+
+  // Load newer messages (scroll-down pagination when viewing a historical jump window).
+  const loadNewer = useCallback(async (): Promise<boolean> => {
+    if (loadingNewerInFlightRef.current || loadingNewer || !hasNewer || !newestIdRef.current) return false
+    if (!chatID || (!agentChatID && subAgentRole && parentChatID)) {
+      setHasNewer(false)
+      return false
+    }
+    const w = wsRef.current
+    if (!w) return false
+    loadingNewerInFlightRef.current = true
+    setLoadingNewer(true)
+    try {
+      const afterId = newestIdRef.current
+      const data = await fetchHistory(w, { channel, chatID }, { limit: 60, afterId })
+      const rows = data.messages ?? []
+      if (rows.length === 0) {
+        setHasNewer(false)
+        return false
+      }
+      const parsed = parseHistoryMessages(rows, afterId)
+      const prev = messagesRef.current
+      const existingIds = new Set(prev.map((m) => m.id))
+      const noExactDups = parsed.filter((m) => !existingIds.has(m.id))
+      const maxBatchDBID = parsed.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0)
+      if (noExactDups.length === 0 && maxBatchDBID <= afterId) {
+        setHasNewer(false)
+        return false
+      }
+      if (noExactDups.length > 0) {
+        store.mergeHistory(noExactDups)
+        syncMessages()
+      }
+      if (maxBatchDBID > afterId) {
+        newestIdRef.current = maxBatchDBID
+      }
+      setHasNewer(Boolean(data.has_newer))
+      return true
+    } catch {
+      return false
+    } finally {
+      loadingNewerInFlightRef.current = false
+      setLoadingNewer(false)
+    }
+  }, [loadingNewer, hasNewer, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
+
+  // Direct localized window jump: fetch ONLY a 40-message window centered around
+  // a distant historical turn (1 HTTP request, zero intermediate pages loaded).
+  const jumpToHistory = useCallback(async (target: { turnID: number; dbID?: number }): Promise<boolean> => {
+    if (!chatID || (!agentChatID && subAgentRole && parentChatID)) return false
+    const w = wsRef.current
+    if (!w) return false
+    setLoadingMore(true)
+    try {
+      const data = await fetchHistory(w, { channel, chatID }, {
+        limit: 40,
+        aroundId: target.dbID && target.dbID > 0 ? target.dbID : undefined,
+        aroundTurnId: target.turnID > 0 ? target.turnID : undefined,
+      })
+      const rows = data.messages ?? []
+      if (rows.length === 0) return false
+      const parsed = parseHistoryMessages(rows, target.dbID ?? target.turnID)
+      messageMutationGenRef.current += 1
+      destructiveMutationGenRef.current += 1
+      store.clear()
+      store.mergeHistory(parsed)
+      syncMessages()
+      setInitialProgress(null)
+      setHasMore(Boolean(data.has_more))
+      setHasNewer(Boolean(data.has_newer))
+      oldestIdRef.current = data.oldest_id ?? null
+      newestIdRef.current = parsed.reduce((mx, m) => (m.dbID && m.dbID > mx ? m.dbID : mx), 0) || null
+      return true
+    } catch {
+      return false
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
 
   // Load history when the chatID changes, on first enable, **or when historyEpoch
   // 递增**（收件箱里处置过卡片 ⇒ 本会话的回答/决策行已落库，但前端还是旧快照）。
@@ -688,6 +809,7 @@ export function useChatMessages({
       // cross-turn), show a loading spinner during reload — the UI is too
       // stale to render incrementally.
       if (msg.type === 'replay_gap') {
+        if (hasNewerRef.current) return
         if (msg.metadata?.force_reload === 'true') {
           setLoading(true)
         }
@@ -702,6 +824,7 @@ export function useChatMessages({
       // DB to restore the authoritative iteration history; otherwise the
       // live message keeps an incomplete iteration list (漏 iter).
       if (msg.type === 'resync_required') {
+        if (hasNewerRef.current) return
         setLoading(true)
         void reload()
         return
@@ -715,6 +838,7 @@ export function useChatMessages({
       // (onHistoryCompacted → reload) which became dead code after the M4
       // dual-track removal — rewire here, same pattern as resync_required.
       if (msg.type === 'progress_structured' && msg.progress?.history_compacted) {
+        if (hasNewerRef.current) return
         void reload()
         return
       }
@@ -759,7 +883,7 @@ export function useChatMessages({
       syncMessages()
     })
     return off
-  }, [ws, chatID, channel, activeMessageCacheKey, liveEventsEnabled])
+  }, [ws, chatID, channel, activeMessageCacheKey, liveEventsEnabled, reload, store, syncMessages])
 
   const sendMessage = useCallback(
     async (content: string, attachments?: Attachments, requestID?: string, interrupt?: boolean): Promise<boolean> => {
@@ -794,12 +918,12 @@ export function useChatMessages({
               // which is a no-op when no pendingUser exists (we skipped
               // optimistic rendering), and the turn_started/user_echo will
               // arrive via SSE to render the message normally.
-              onSendSuccess?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
+              onSendSuccessRef.current?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
             }
             return true
           })
           .catch((error: unknown) => {
-            onSendFail?.(rid)
+            onSendFailRef.current?.(rid)
             toast.error(error instanceof Error ? error.message : 'message send failed')
             return false
           })
@@ -857,7 +981,7 @@ export function useChatMessages({
           // Two renders with different scroll heights = visible jitter.
           // Calling onSendSuccess first lets both updates land in the same
           // React batch (React 18 automatic batching for promises).
-          onSendSuccess?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
+          onSendSuccessRef.current?.({ requestID: rid, turnID: resp?.turn_id ?? undefined, queued: resp?.queued === true, command: resp?.command === true })
           if (optimisticID && resp) {
             const sentID = optimisticID
             const respTurnID = resp.turn_id
@@ -892,12 +1016,12 @@ export function useChatMessages({
             syncMessages()
           }
           // 状态机乐观行同步移除。
-          onSendFail?.(rid)
+          onSendFailRef.current?.(rid)
           toast.error(error instanceof Error ? error.message : 'message send failed')
           return false
         })
     },
-    [ws, channel],
+    [ws, channel, store, syncMessages],
   )
 
   const [cancelling, setCancelling] = useState(false)
@@ -992,8 +1116,12 @@ export function useChatMessages({
     upload,
     clearMessages,
     loadMore,
+    loadNewer,
+    jumpToHistory,
     hasMore,
+    hasNewer,
     loadingMore,
+    loadingNewer,
     cancelQueued,
     interjectQueued,
   }

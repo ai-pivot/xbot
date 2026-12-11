@@ -61,8 +61,12 @@ func TestPendingResume_CRUD(t *testing.T) {
 	}
 
 	// Clear multiple entries individually
-	db.AddPendingResume("web", "chat-1", "web-1")
-	db.AddPendingResume("feishu", "chat-2", "ou_xxx")
+	if err := db.AddPendingResume("web", "chat-1", "web-1"); err != nil {
+		t.Fatalf("AddPendingResume web: %v", err)
+	}
+	if err := db.AddPendingResume("feishu", "chat-2", "ou_xxx"); err != nil {
+		t.Fatalf("AddPendingResume feishu: %v", err)
+	}
 	if err := db.ClearPendingResume("web", "chat-1"); err != nil {
 		t.Fatalf("ClearPendingResume web: %v", err)
 	}
@@ -86,6 +90,13 @@ func TestPendingResume_CRUD(t *testing.T) {
 // TestSessionService_GetLastUserMessageContent 会话库版「最后一条用户消息」：
 // 多轮取最后一条；internal_only 注入行（view_image follow-up 复用触发消息
 // 的 turn、排在真实 user 之后）绝不能被选成 resume 内容。
+func mustAddPendingResumeMsg(t *testing.T, svc *SessionService, tenantID int64, msg llm.ChatMessage) {
+	t.Helper()
+	if err := svc.AddMessage(tenantID, msg); err != nil {
+		t.Fatalf("AddMessage: %v", err)
+	}
+}
+
 func TestSessionService_GetLastUserMessageContent(t *testing.T) {
 	_, svc := openSessionDBForTest(t)
 	const tenantID = int64(42)
@@ -100,9 +111,9 @@ func TestSessionService_GetLastUserMessageContent(t *testing.T) {
 	}
 
 	// user → assistant → user：取最后一条 user
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "user", Content: "first question", Timestamp: time.Now()})
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "first answer", Timestamp: time.Now()})
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "user", Content: "second question", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "first question", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "first answer", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "second question", Timestamp: time.Now()})
 	content, err = svc.GetLastUserMessageContent(tenantID)
 	if err != nil {
 		t.Fatalf("GetLastUserMessageContent: %v", err)
@@ -115,7 +126,7 @@ func TestSessionService_GetLastUserMessageContent(t *testing.T) {
 	// 若不过滤 internal_only，重启 resume 会把「📷 …」注入行当用户输入。
 	injected := llm.ChatMessage{Role: "user", Content: "![img](/api/files/viewimg/xxx)", Timestamp: time.Now()}
 	injected.Internal = true
-	svc.AddMessage(tenantID, injected)
+	mustAddPendingResumeMsg(t, svc, tenantID, injected)
 	content, err = svc.GetLastUserMessageContent(tenantID)
 	if err != nil {
 		t.Fatalf("GetLastUserMessageContent after internal row: %v", err)
@@ -170,7 +181,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	}
 
 	// user only, no assistant reply yet
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "user", Content: "hello", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "hello", Timestamp: time.Now()})
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser after user: %v", err)
@@ -180,7 +191,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	}
 
 	// assistant reply added → true
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "hi there", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "hi there", Timestamp: time.Now()})
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser after reply: %v", err)
@@ -190,7 +201,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	}
 
 	// new user message (turn 2), no reply yet → false
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "user", Content: "again", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "again", Timestamp: time.Now()})
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser turn2: %v", err)
@@ -203,7 +214,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	// as a reply — key for graceful shutdown resume.
 	cancelMsg := llm.ChatMessage{Role: "assistant", Content: "cancelled", Timestamp: time.Now()}
 	cancelMsg.DisplayOnly = true
-	svc.AddMessage(tenantID, cancelMsg)
+	mustAddPendingResumeMsg(t, svc, tenantID, cancelMsg)
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser after display_only: %v", err)
@@ -213,7 +224,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	}
 
 	// real (non-display-only) assistant reply → true
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "real reply", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "real reply", Timestamp: time.Now()})
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser after real reply: %v", err)
@@ -224,8 +235,8 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 
 	// new user message (turn 3), then an intermediate assistant with tool_calls
 	// (persisted mid-Run by IncrementalPersist) — NOT a final reply
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "user", Content: "turn 3", Timestamp: time.Now()})
-	svc.AddMessage(tenantID, llm.ChatMessage{
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "turn 3", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{
 		Role:      "assistant",
 		Content:   "I'll call a tool",
 		ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "Shell", Arguments: "{}"}},
@@ -240,7 +251,7 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	}
 
 	// final reply (no tool_calls) → true
-	svc.AddMessage(tenantID, llm.ChatMessage{Role: "assistant", Content: "final answer", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "final answer", Timestamp: time.Now()})
 	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
 	if err != nil {
 		t.Fatalf("HasAssistantReplyAfterLastUser after final reply: %v", err)

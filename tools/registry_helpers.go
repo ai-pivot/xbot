@@ -3,9 +3,19 @@ package tools
 import (
 	"slices"
 	"sort"
+	"sync/atomic"
 
 	"xbot/llm"
 )
+
+// visionEnabled 是进程级视觉开关（config.Vision.Enabled / XBOT_VISION）。
+var visionEnabled atomic.Bool
+
+// SetVisionEnabled 设置进程级视觉开关。由 agent.New（读 cfg.Vision）调用。
+func SetVisionEnabled(v bool) { visionEnabled.Store(v) }
+
+// VisionEnabled 返回当前视觉开关状态。
+func VisionEnabled() bool { return visionEnabled.Load() }
 
 // ToolGroupProvider 工具组提供者接口，用于将工具分组显示
 // 实现此接口的工具将显示在独立的工具组中，而非 Built-in 分组
@@ -232,12 +242,17 @@ func DefaultRegistry(memoryProvider string) *Registry {
 	r := NewRegistry()
 	// 基础文件/系统操作工具
 	r.RegisterCore(&ShellTool{})
+	r.RegisterCore(&TerminalTool{})
 	r.RegisterCore(&CdTool{})
 	r.RegisterCore(&GlobTool{})
 	r.RegisterCore(&GrepTool{})
 	r.RegisterCore(&ReadTool{})
-	r.RegisterCore(&FileCreateTool{})
-	r.RegisterCore(&FileReplaceTool{})
+	// view_image — 视觉入口：把图片拉进上下文（只在视觉开关打开时暴露，
+	// 否则模型会调用一个拿不到像素的工具）。见 VisionEnabled 的注释。
+	if VisionEnabled() {
+		r.RegisterCore(NewViewImageTool())
+	}
+	r.RegisterCore(&ApplyPatchTool{})
 	r.RegisterCore(&SubAgentTool{})
 	// CreateChatTool — creates agent private chats and moderated group chats.
 	r.RegisterCore(&CreateChatTool{})

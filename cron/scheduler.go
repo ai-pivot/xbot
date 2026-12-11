@@ -2,6 +2,7 @@ package cron
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type Scheduler struct {
 	notifyCronFn NotifyCronFunc // preferred: unified bg notification pipeline
 	stopCh       chan struct{}
 	once         sync.Once
+	wg           sync.WaitGroup
 	running      bool
 	mu           sync.Mutex
 }
@@ -63,7 +65,11 @@ func (s *Scheduler) Start() {
 		s.mu.Lock()
 		s.running = true
 		s.mu.Unlock()
-		go s.runLoop()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.runLoop()
+		}()
 		log.Info("Cron scheduler started")
 	})
 }
@@ -76,12 +82,16 @@ func (s *Scheduler) StartDelayed(delay time.Duration) {
 		s.running = true
 		s.mu.Unlock()
 
+		s.wg.Add(1)
 		go func() {
+			defer s.wg.Done()
 			// Wait for the delay, but allow Stop() to interrupt
 			log.WithField("delay", delay).Info("Cron scheduler waiting before start")
+			timer := time.NewTimer(delay)
 			select {
-			case <-time.After(delay):
+			case <-timer.C:
 			case <-s.stopCh:
+				timer.Stop()
 				s.mu.Lock()
 				s.running = false
 				s.mu.Unlock()
@@ -92,8 +102,8 @@ func (s *Scheduler) StartDelayed(delay time.Duration) {
 			// Clean up expired jobs before first tick
 			s.cleanupExpiredJobs()
 
-			go s.runLoop()
 			log.Info("Cron scheduler started after delay")
+			s.runLoop()
 		}()
 	})
 }
@@ -145,8 +155,11 @@ func (s *Scheduler) cleanupExpiredJobs() {
 				nextRun, err = nextCronTime(job.CronExpr, now)
 				if err != nil {
 					log.WithError(err).WithField("job_id", job.ID).Warn("Failed to calculate next cron time, removing job")
-					s.cronSvc.RemoveJob(job.ID)
-					cleaned++
+					if remErr := s.cronSvc.RemoveJob(job.ID); remErr != nil {
+						log.WithError(remErr).WithField("job_id", job.ID).Warn("Failed to remove invalid cron job")
+					} else {
+						cleaned++
+					}
 					continue
 				}
 			} else {
@@ -171,10 +184,9 @@ func (s *Scheduler) cleanupExpiredJobs() {
 	}
 }
 
-// Stop stops the scheduler
+// Stop stops the scheduler and waits for any in-flight tick to finish.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.running {
 		select {
 		case <-s.stopCh:
@@ -184,6 +196,8 @@ func (s *Scheduler) Stop() {
 		}
 		s.running = false
 	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 // runLoop is the main scheduling loop
@@ -236,28 +250,12 @@ func (s *Scheduler) checkAndFire(now time.Time) {
 			continue
 		}
 
-		log.WithFields(log.Fields{
-			"job_id":  job.ID,
-			"channel": job.Channel,
-			"chat_id": job.ChatID,
-		}).Info("Cron job fired")
-
-		if notifyCronFn != nil {
-			notifyCronFn(job.Channel, job.ChatID, job.SenderID, job.Message)
-		} else {
-			injectFunc(job.Channel, job.ChatID, job.SenderID, job.Message)
-		}
-
-		// Record trigger time for deduplication
-		if err := s.cronSvc.UpdateLastTrigger(job.ID, now); err != nil {
-			log.WithError(err).WithField("job_id", job.ID).Warn("Failed to update last trigger time")
-		}
-
-		// Handle job after firing
+		// Persist schedule advancement BEFORE invoking the callback so that a DB
+		// failure never causes repeated fire storms on subsequent ticks.
 		if job.OneShot {
-			// Remove one-shot jobs after firing
 			if err := s.cronSvc.RemoveJob(job.ID); err != nil {
-				log.WithError(err).WithField("job_id", job.ID).Error("Failed to remove one-shot job")
+				log.WithError(err).WithField("job_id", job.ID).Error("Failed to remove one-shot job; skipping fire to prevent duplicate triggers")
+				continue
 			}
 		} else if job.EverySeconds > 0 {
 			// Update next run for interval jobs.
@@ -271,19 +269,43 @@ func (s *Scheduler) checkAndFire(now time.Time) {
 				nextRun = nextRun.Add(interval)
 			}
 			if err := s.cronSvc.UpdateNextRun(job.ID, nextRun); err != nil {
-				log.WithError(err).WithField("job_id", job.ID).Error("Failed to update interval job")
+				log.WithError(err).WithField("job_id", job.ID).Error("Failed to update interval job; skipping fire to prevent duplicate triggers")
+				continue
+			}
+			if err := s.cronSvc.UpdateLastTrigger(job.ID, now); err != nil {
+				log.WithError(err).WithField("job_id", job.ID).Warn("Failed to update last trigger time")
 			}
 		} else if job.CronExpr != "" {
 			// Calculate next run for cron expression jobs
 			next, err := nextCronTime(job.CronExpr, now)
 			if err != nil {
 				log.WithError(err).WithField("job_id", job.ID).Error("Failed to calculate next cron time, removing job")
-				s.cronSvc.RemoveJob(job.ID)
-			} else {
-				if err := s.cronSvc.UpdateNextRun(job.ID, next); err != nil {
-					log.WithError(err).WithField("job_id", job.ID).Error("Failed to update cron job")
-				}
+				_ = s.cronSvc.RemoveJob(job.ID)
+				continue
 			}
+			if err := s.cronSvc.UpdateNextRun(job.ID, next); err != nil {
+				log.WithError(err).WithField("job_id", job.ID).Error("Failed to update cron job; skipping fire to prevent duplicate triggers")
+				continue
+			}
+			if err := s.cronSvc.UpdateLastTrigger(job.ID, now); err != nil {
+				log.WithError(err).WithField("job_id", job.ID).Warn("Failed to update last trigger time")
+			}
+		} else {
+			if err := s.cronSvc.UpdateLastTrigger(job.ID, now); err != nil {
+				log.WithError(err).WithField("job_id", job.ID).Warn("Failed to update last trigger time")
+			}
+		}
+
+		log.WithFields(log.Fields{
+			"job_id":  job.ID,
+			"channel": job.Channel,
+			"chat_id": job.ChatID,
+		}).Info("Cron job fired")
+
+		if notifyCronFn != nil {
+			notifyCronFn(job.Channel, job.ChatID, job.SenderID, job.Message)
+		} else {
+			injectFunc(job.Channel, job.ChatID, job.SenderID, job.Message)
 		}
 	}
 }
@@ -343,9 +365,13 @@ func nextCronTime(expr string, now time.Time) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("month field: %w", err)
 	}
-	dowSet, err := parseCronField(fields[4], 0, 6)
+	dowSet, err := parseCronField(fields[4], 0, 7)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("day-of-week field: %w", err)
+	}
+	if dowSet[7] {
+		dowSet[0] = true
+		delete(dowSet, 7)
 	}
 
 	// Start searching from now+1 minute, max 4 years
@@ -369,13 +395,26 @@ func nextCronTime(expr string, now time.Time) (time.Time, error) {
 			dayMatch = domSet[t.Day()] || dowSet[int(t.Weekday())]
 		}
 		if !dayMatch {
-			t = t.AddDate(0, 0, 1)
-			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+			prev := t
+			next := t.AddDate(0, 0, 1)
+			next = time.Date(next.Year(), next.Month(), next.Day(), 0, 0, 0, 0, next.Location())
+			for !next.After(prev) {
+				next = next.Add(time.Hour)
+			}
+			t = next
 			continue
 		}
 		if !hourSet[t.Hour()] {
-			t = t.Add(time.Hour)
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
+			// Advance past the current hour, guarding against DST fall-back where
+			// time.Date maps the repeated local hour back to the earlier offset
+			// (which would otherwise spin forever at next <= prev).
+			prev := t
+			next := t.Add(time.Hour)
+			next = time.Date(next.Year(), next.Month(), next.Day(), next.Hour(), 0, 0, 0, next.Location())
+			for !next.After(prev) {
+				next = next.Add(time.Hour)
+			}
+			t = next
 			continue
 		}
 		if !minuteSet[t.Minute()] {
@@ -415,8 +454,8 @@ func parseCronPart(part string, min, max int, result map[int]bool) error {
 	// Handle step: */n or range/n
 	step := 1
 	if idx := strings.Index(part, "/"); idx >= 0 {
-		s := 0
-		if _, err := fmt.Sscanf(part[idx+1:], "%d", &s); err != nil || s <= 0 {
+		s, err := strconv.Atoi(part[idx+1:])
+		if err != nil || s <= 0 {
 			return fmt.Errorf("invalid step in %q", part)
 		}
 		step = s
@@ -432,11 +471,12 @@ func parseCronPart(part string, min, max int, result map[int]bool) error {
 
 	// Range: a-b
 	if idx := strings.Index(part, "-"); idx >= 0 {
-		var a, b int
-		if _, err := fmt.Sscanf(part[:idx], "%d", &a); err != nil {
+		a, err := strconv.Atoi(part[:idx])
+		if err != nil {
 			return fmt.Errorf("invalid range start in %q", part)
 		}
-		if _, err := fmt.Sscanf(part[idx+1:], "%d", &b); err != nil {
+		b, err := strconv.Atoi(part[idx+1:])
+		if err != nil {
 			return fmt.Errorf("invalid range end in %q", part)
 		}
 		if a < min || b > max || a > b {
@@ -449,8 +489,8 @@ func parseCronPart(part string, min, max int, result map[int]bool) error {
 	}
 
 	// Single value
-	var v int
-	if _, err := fmt.Sscanf(part, "%d", &v); err != nil {
+	v, err := strconv.Atoi(part)
+	if err != nil {
 		return fmt.Errorf("invalid value %q", part)
 	}
 	if v < min || v > max {

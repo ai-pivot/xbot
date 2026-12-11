@@ -237,6 +237,7 @@ func MapIterationRecord(rec common.IterationRecord, foldTools bool) HistoryItera
 			if label == "" {
 				label = t.Name
 			}
+			diffAdds, diffDels := protocol.ComputeToolDiffStats(t.Name, t.ToolHints, t.Detail, t.Args)
 			tp := protocol.ToolProgress{
 				Name:      t.Name,
 				Label:     label,
@@ -247,6 +248,8 @@ func MapIterationRecord(rec common.IterationRecord, foldTools bool) HistoryItera
 				Args:      t.Args,
 				Detail:    t.Detail,
 				ToolHints: t.ToolHints,
+				DiffAdds:  diffAdds,
+				DiffDels:  diffDels,
 				UIMode:    t.UIMode,
 				UILibs:    t.UILibs,
 				UISurface: t.UISurface,

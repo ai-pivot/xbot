@@ -8,7 +8,16 @@ import i18n from '@/i18n'
 beforeAll(async () => { await i18n.changeLanguage('zh-CN') })
 import type { GroupPanelPartInitParameters } from 'dockview'
 
-vi.mock('@/workspace/panels/AgentPanel', () => ({ AgentPanel: () => null }))
+const { agentPanelParams } = vi.hoisted(() => ({
+  agentPanelParams: [] as Array<Record<string, unknown>>,
+}))
+
+vi.mock('@/workspace/panels/AgentPanel', () => ({
+  AgentPanel: ({ params }: { params: Record<string, unknown> }) => {
+    agentPanelParams.push(params)
+    return null
+  },
+}))
 vi.mock('@/workspace/panels/BackgroundPanel', () => ({ BackgroundPanel: () => null }))
 vi.mock('@/workspace/panels/FilePanel', () => ({ FilePanel: () => null }))
 vi.mock('@/workspace/panels/TerminalPanel', () => ({ TerminalPanel: () => null }))
@@ -55,6 +64,40 @@ describe('Dockview provider bridge', () => {
     act(() => renderer.init(parameters))
 
     expect(onDidActivePanelChange).not.toHaveBeenCalled()
+
+    act(() => renderer.dispose())
+  })
+
+  it('propagates fresh event.params when Dockview calls renderer.update(event)', () => {
+    agentPanelParams.length = 0
+    const renderer = new ReactContentRenderer('agent', {
+      current: {} as DockviewContextValue,
+    })
+    const initialParams = Object.freeze({
+      tabId: 'agent',
+      type: 'agent',
+      title: 'Agent',
+      sessionId: 'chat-initial',
+      closable: false,
+    })
+    const parameters = {
+      params: initialParams,
+      api: { id: 'agent' },
+      containerApi: { onDidActivePanelChange: vi.fn() },
+    } as unknown as GroupPanelPartInitParameters
+
+    act(() => renderer.init(parameters))
+    expect(agentPanelParams[agentPanelParams.length - 1]?.sessionId).toBe('chat-initial')
+
+    act(() => {
+      renderer.update({
+        params: {
+          ...initialParams,
+          sessionId: 'chat-updated',
+        },
+      })
+    })
+    expect(agentPanelParams[agentPanelParams.length - 1]?.sessionId).toBe('chat-updated')
 
     act(() => renderer.dispose())
   })

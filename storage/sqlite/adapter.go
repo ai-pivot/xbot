@@ -46,19 +46,29 @@ var _ SessionStore = (*sqliteSessionStore)(nil)
 type sqliteTenantStore struct {
 	tenants *TenantService
 	chats   *ChatService
+	catalog *SessionCatalog
 	db      *DB // for pending_resume methods (AddPendingResume etc.)
 }
 
 func NewSQLiteTenantStore(db *DB) TenantStore {
+	return newSQLiteTenantStoreWithCatalog(db, NewSessionCatalogFromDB(db))
+}
+
+func newSQLiteTenantStoreWithCatalog(db *DB, catalog *SessionCatalog) *sqliteTenantStore {
 	return &sqliteTenantStore{
 		tenants: NewTenantService(db),
 		chats:   NewChatService(db),
+		catalog: catalog,
 		db:      db,
 	}
 }
 
 func (s *sqliteTenantStore) GetOrCreateTenantID(channel, chatID string) (int64, error) {
-	return s.tenants.GetOrCreateTenantID(channel, chatID)
+	id, err := s.tenants.GetOrCreateTenantID(channel, chatID)
+	if err == nil && id > 0 && s.catalog != nil {
+		_ = s.catalog.BindTenant(channel, chatID, id)
+	}
+	return id, err
 }
 func (s *sqliteTenantStore) GetTenantIDByChannelChatID(channel, chatID string) (int64, error) {
 	return s.tenants.GetTenantIDByChannelChatID(channel, chatID)
@@ -67,13 +77,21 @@ func (s *sqliteTenantStore) GetTenantInfo(tenantID int64) (string, string, error
 	return s.tenants.GetTenantInfo(tenantID)
 }
 func (s *sqliteTenantStore) DeleteTenant(tenantID int64) error {
-	return s.tenants.DeleteTenant(tenantID)
+	err := s.tenants.DeleteTenant(tenantID)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.DeleteByTenantID(tenantID)
+	}
+	return err
 }
 func (s *sqliteTenantStore) DeleteTenantHistory(tenantID int64) error {
 	return s.tenants.DeleteTenantHistory(tenantID)
 }
 func (s *sqliteTenantStore) TouchTenantID(channel, chatID string) error {
-	return s.tenants.TouchTenantID(channel, chatID)
+	err := s.tenants.TouchTenantID(channel, chatID)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.Touch(channel, chatID, time.Now())
+	}
+	return err
 }
 func (s *sqliteTenantStore) SetTenantDBPath(tenantID int64, dbPath string) error {
 	return s.tenants.SetTenantDBPath(tenantID, dbPath)
@@ -85,7 +103,11 @@ func (s *sqliteTenantStore) GetTenantDBInfo(tenantID int64) (TenantDBInfo, error
 	return s.tenants.GetTenantDBInfo(tenantID)
 }
 func (s *sqliteTenantStore) SetTenantSubscription(channel, chatID, subscriptionID, model string) error {
-	return s.tenants.SetTenantSubscription(channel, chatID, subscriptionID, model)
+	err := s.tenants.SetTenantSubscription(channel, chatID, subscriptionID, model)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetModel(channel, chatID, model)
+	}
+	return err
 }
 func (s *sqliteTenantStore) GetTenantSubscription(channel, chatID string) (string, string, error) {
 	return s.tenants.GetTenantSubscription(channel, chatID)
@@ -100,28 +122,61 @@ func (s *sqliteTenantStore) ClearSubscriptionFromTenants(subID string) error {
 	return s.tenants.ClearSubscriptionFromTenants(subID)
 }
 func (s *sqliteTenantStore) SetTenantCWD(tenantID int64, cwd string) error {
-	return s.tenants.SetTenantCWD(tenantID, cwd)
+	err := s.tenants.SetTenantCWD(tenantID, cwd)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetWorkDir(tenantID, cwd)
+	}
+	return err
 }
 func (s *sqliteTenantStore) GetTenantCWD(tenantID int64) (string, error) {
 	return s.tenants.GetTenantCWD(tenantID)
 }
 func (s *sqliteTenantStore) SetTenantPreview(tenantID int64, content string) error {
-	return s.tenants.SetTenantPreview(tenantID, content)
+	err := s.tenants.SetTenantPreview(tenantID, content)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.RecomputePreview(tenantID, content)
+	}
+	return err
 }
 func (s *sqliteTenantStore) CreateChat(channel, senderID, label string) (string, error) {
-	return s.chats.CreateChat(channel, senderID, label)
+	chatID, err := s.chats.CreateChat(channel, senderID, label)
+	if err == nil && s.catalog != nil {
+		resolvedLabel, _ := s.chats.GetChatLabel(channel, chatID)
+		now := time.Now().UnixNano()
+		_ = s.catalog.Upsert(SessionCatalogEntry{
+			Channel:      channel,
+			ChatID:       chatID,
+			SenderID:     senderID,
+			Label:        resolvedLabel,
+			CreatedAtNs:  now,
+			LastActiveNs: now,
+		})
+	}
+	return chatID, err
 }
 func (s *sqliteTenantStore) DeleteChat(channel, senderID, chatID string) error {
-	return s.chats.DeleteChat(channel, senderID, chatID)
+	err := s.chats.DeleteChat(channel, senderID, chatID)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.Delete(channel, chatID)
+	}
+	return err
 }
 func (s *sqliteTenantStore) RenameChat(channel, senderID, chatID, label string) error {
-	return s.chats.RenameChat(channel, senderID, chatID, label)
+	err := s.chats.RenameChat(channel, senderID, chatID, label)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetLabel(channel, chatID, senderID, label)
+	}
+	return err
 }
 func (s *sqliteTenantStore) ListUserChats(channel, senderID, currentChatID string, offset, limit int) ([]UserChatWithPreview, bool, error) {
 	return s.chats.ListUserChats(channel, senderID, currentChatID, offset, limit)
 }
 func (s *sqliteTenantStore) UpdateChatSortOrders(channel, senderID string, orders map[string]int) error {
-	return s.chats.UpdateChatSortOrders(channel, senderID, orders)
+	err := s.chats.UpdateChatSortOrders(channel, senderID, orders)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetSortOrders(channel, senderID, orders)
+	}
+	return err
 }
 func (s *sqliteTenantStore) GetSenderForChat(channel, chatID string) (string, error) {
 	return s.chats.GetSenderForChat(channel, chatID)
@@ -137,7 +192,7 @@ func (s *sqliteTenantStore) ListDistinctChannels() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var channels []string
 	for rows.Next() {
 		var ch string
@@ -347,7 +402,7 @@ func NewSQLiteConfigStore(db *DB) ConfigStore {
 		trigger:  NewTriggerService(db),
 		share:    NewShareService(db),
 		db:       db,
-		webAuth:  NewSQLiteWebAuthStoreFromConn(db.Conn()),
+		webAuth:  newSQLiteWebAuthStore(db),
 	}
 }
 
@@ -538,7 +593,7 @@ func (s *sqliteConfigStore) ListPushTargetsBySender(senderID string) ([]PushTarg
 	if err != nil {
 		return nil, fmt.Errorf("list push targets: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]PushTarget, 0, 4)
 	for rows.Next() {
@@ -621,9 +676,15 @@ ON CONFLICT(id) DO UPDATE SET config = excluded.config, updated_at = excluded.up
 // The SQL is byte-for-byte the one previously inlined in channel/web/web_auth.go
 // (? placeholders, LastInsertId) — SQLite behaviour is unchanged.
 
-// sqliteWebAuthStore implements WebAuthStore on a raw SQLite connection.
+// sqliteWebAuthStore implements WebAuthStore backed by *DB (preferred, tracks
+// walguard pool swaps) or a raw *sql.DB (tests).
 type sqliteWebAuthStore struct {
+	db   *DB
 	conn *sql.DB
+}
+
+func newSQLiteWebAuthStore(db *DB) WebAuthStore {
+	return &sqliteWebAuthStore{db: db, conn: db.Conn()}
 }
 
 // NewSQLiteWebAuthStoreFromConn wraps an already-open SQLite connection as a
@@ -633,8 +694,27 @@ func NewSQLiteWebAuthStoreFromConn(conn *sql.DB) WebAuthStore {
 	return &sqliteWebAuthStore{conn: conn}
 }
 
+func (s *sqliteWebAuthStore) activeConn() *sql.DB {
+	if s.db != nil {
+		if c := s.db.Conn(); c != nil {
+			return c
+		}
+	}
+	return s.conn
+}
+
+func (s *sqliteWebAuthStore) writeLock() func() {
+	if s.db != nil {
+		mu := s.db.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
+}
+
 func (s *sqliteWebAuthStore) CreateWebUser(username, hashedPassword string) (int64, error) {
-	res, err := s.conn.Exec(
+	defer s.writeLock()()
+	res, err := s.activeConn().Exec(
 		"INSERT INTO web_users (username, password) VALUES (?, ?)",
 		username, hashedPassword,
 	)
@@ -648,7 +728,7 @@ func (s *sqliteWebAuthStore) CreateWebUser(username, hashedPassword string) (int
 func (s *sqliteWebAuthStore) GetWebUserForLogin(username string) (int64, string, error) {
 	var id int64
 	var hashed string
-	err := s.conn.QueryRow(
+	err := s.activeConn().QueryRow(
 		"SELECT id, password FROM web_users WHERE username = ?", username,
 	).Scan(&id, &hashed)
 	if err != nil {
@@ -658,11 +738,11 @@ func (s *sqliteWebAuthStore) GetWebUserForLogin(username string) (int64, string,
 }
 
 func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
-	rows, err := s.conn.Query("SELECT id, username, created_at FROM web_users ORDER BY id")
+	rows, err := s.activeConn().Query("SELECT id, username, created_at FROM web_users ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var users []WebUserInfo
 	for rows.Next() {
 		var u WebUserInfo
@@ -672,6 +752,9 @@ func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
 		}
 		users = append(users, u)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	if users == nil {
 		users = []WebUserInfo{}
 	}
@@ -679,7 +762,8 @@ func (s *sqliteWebAuthStore) ListWebUsers() ([]WebUserInfo, error) {
 }
 
 func (s *sqliteWebAuthStore) DeleteWebUser(username string) error {
-	res, err := s.conn.Exec("DELETE FROM web_users WHERE username = ?", username)
+	defer s.writeLock()()
+	res, err := s.activeConn().Exec("DELETE FROM web_users WHERE username = ?", username)
 	if err != nil {
 		return err
 	}
@@ -692,7 +776,7 @@ func (s *sqliteWebAuthStore) DeleteWebUser(username string) error {
 
 func (s *sqliteWebAuthStore) CountWebUsers() (int, error) {
 	var n int
-	if err := s.conn.QueryRow("SELECT COUNT(*) FROM web_users").Scan(&n); err != nil {
+	if err := s.activeConn().QueryRow("SELECT COUNT(*) FROM web_users").Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -800,6 +884,8 @@ type sqliteStorage struct {
 	groups    GroupStore
 	activity  ActivityStore
 	runners   RunnerStore
+	mailbox   MailboxStore
+	catalog   SessionCatalogStore
 	sessionFn func(int64) (SessionStore, error)
 	closeFn   func() error
 }
@@ -812,18 +898,21 @@ func NewSQLiteStorage(
 	sessionFactory func(tenantID int64) (SessionStore, error),
 	close func() error,
 ) Storage {
+	cat := NewSessionCatalogFromDB(mainDB)
 	return &sqliteStorage{
 		mainDB:    mainDB,
-		tenant:    NewSQLiteTenantStore(mainDB),
+		tenant:    newSQLiteTenantStoreWithCatalog(mainDB, cat),
 		memory:    NewSQLiteMemoryStore(mainDB),
 		config:    NewSQLiteConfigStore(mainDB),
 		cron:      NewCronService(mainDB),
 		trigger:   NewTriggerService(mainDB),
 		oauth:     &sqliteOAuthTokenStore{db: mainDB},
 		agents:    newSQLiteInteractiveAgentStore(mainDB),
-		groups:    &sqliteGroupStore{GroupService: NewGroupService(mainDB.Conn())},
-		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndex(mainDB.Conn())},
+		groups:    &sqliteGroupStore{GroupService: NewGroupServiceFromDB(mainDB)},
+		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndexFromDB(mainDB)},
 		runners:   newSQLiteRunnerStore(mainDB),
+		mailbox:   NewMailboxService(mainDB),
+		catalog:   &sqliteSessionCatalogStore{SessionCatalog: cat},
 		sessionFn: sessionFactory,
 		closeFn:   close,
 	}
@@ -831,6 +920,9 @@ func NewSQLiteStorage(
 
 func (s *sqliteStorage) Session(tenantID int64) (SessionStore, error) {
 	return s.sessionFn(tenantID)
+}
+func (s *sqliteStorage) Feedback() common.MessageFeedbackStore {
+	return NewMessageFeedbackService(s.mainDB)
 }
 func (s *sqliteStorage) Tenant() TenantStore                      { return s.tenant }
 func (s *sqliteStorage) Memory() MemoryStore                      { return s.memory }
@@ -842,6 +934,8 @@ func (s *sqliteStorage) InteractiveAgents() InteractiveAgentStore { return s.age
 func (s *sqliteStorage) Groups() GroupStore                       { return s.groups }
 func (s *sqliteStorage) Activity() ActivityStore                  { return s.activity }
 func (s *sqliteStorage) Runners() RunnerStore                     { return s.runners }
+func (s *sqliteStorage) Mailbox() MailboxStore                    { return s.mailbox }
+func (s *sqliteStorage) SessionCatalog() SessionCatalogStore      { return s.catalog }
 func (s *sqliteStorage) Close() error                             { return s.closeFn() }
 
 // CopySessionFrom copies a session's conversation into another session.
@@ -868,6 +962,9 @@ func (s *sqliteStorage) CopySessionFrom(dstTenantID, srcTenantID int64) (int, er
 	if err := common.CopySessionIterations(src, dst, srcTenantID, dstTenantID); err != nil {
 		log.WithError(err).Warn("copy session: iteration history copy failed (skipped)")
 	}
+	if err := dst.EnsureTimelineBackfilled(dstTenantID); err != nil {
+		log.WithError(err).Warn("copy session: timeline backfill failed (skipped)")
+	}
 	return len(msgs), nil
 }
 
@@ -882,7 +979,7 @@ type sqliteInteractiveAgentStore struct {
 }
 
 func newSQLiteInteractiveAgentStore(db *DB) InteractiveAgentStore {
-	return &sqliteInteractiveAgentStore{NewInteractiveAgentService(db.Conn())}
+	return &sqliteInteractiveAgentStore{NewInteractiveAgentServiceFromDB(db)}
 }
 
 var _ InteractiveAgentStore = (*sqliteInteractiveAgentStore)(nil)
@@ -900,6 +997,13 @@ type sqliteActivityStore struct {
 }
 
 var _ ActivityStore = (*sqliteActivityStore)(nil)
+
+// sqliteSessionCatalogStore adapts *SessionCatalog to SessionCatalogStore.
+type sqliteSessionCatalogStore struct {
+	*SessionCatalog
+}
+
+var _ SessionCatalogStore = (*sqliteSessionCatalogStore)(nil)
 
 // sqliteOAuthTokenStore adapts the SQLite oauth_tokens table to the
 // backend-neutral OAuthTokenStore. It keeps the credential semantics of the

@@ -2,10 +2,38 @@ package agent
 
 import (
 	"context"
+	"strings"
 
 	"xbot/llm"
 	"xbot/memory"
+	"xbot/tools"
 )
+
+// compactionCacheTools carries the active conversation's tool-definition context
+// into compactMessages so the verbatim compaction request keeps the exact same
+// tool-schema prefix as the main conversation (true KV/radix cache hit) while
+// enforcing tool_choice="none" via llm.WithToolChoiceNone.
+type compactionCacheTools struct {
+	Tools      *tools.Registry
+	SessionKey string
+	TenantID   int64
+	PermUsers  *PermUsersConfig
+	Channel    string
+}
+
+type compactionCacheToolsKey struct{}
+
+func withCompactionCacheTools(ctx context.Context, ct compactionCacheTools) context.Context {
+	return context.WithValue(ctx, compactionCacheToolsKey{}, ct)
+}
+
+func compactionCacheToolsFrom(ctx context.Context) (compactionCacheTools, bool) {
+	if ctx == nil {
+		return compactionCacheTools{}, false
+	}
+	v, ok := ctx.Value(compactionCacheToolsKey{}).(compactionCacheTools)
+	return v, ok && v.Tools != nil
+}
 
 // CompressPipelineParams holds the inputs for a compression pipeline execution.
 type CompressPipelineParams struct {
@@ -26,8 +54,14 @@ type CompressPipelineParams struct {
 	RealPromptTokens int64
 	// TokenTracker receives the ResetAfterCompress call.
 	TokenTracker *TokenTracker
-	// Persistence receives the RewriteAfterCompress call.
+	// Persistence receives the RewriteAfterCompressAt call.
 	Persistence *PersistenceBridge
+	// AfterIteration is the causal iteration index before this compression
+	// (0 = before first iteration, k = after iteration k).
+	AfterIteration int
+	// OnCompaction is invoked after persistence succeeds with the [Compacted context]
+	// marker content and afterIter.
+	OnCompaction func(summary string, afterIter int)
 	// OffloadStore is cleaned after compression (nil = skip).
 	OffloadStore *OffloadStore
 	// OffloadSessionKey is the key for offload store cleaning.
@@ -51,6 +85,16 @@ type CompressPipelineParams struct {
 	Memory memory.MemoryProvider
 	// SessionID is the current session ID (for memory PreCompress/PostCompress).
 	SessionID string
+
+	// --- Prompt-cache alignment for verbatim compaction ---
+	// When CacheTools is set, verbatim compaction forwards the exact same tool
+	// definitions as the main loop together with llm.WithToolChoiceNone(ctx) so
+	// provider prefix/radix caches stay warm instead of missing at token 0.
+	CacheTools      *tools.Registry
+	CacheSessionKey string
+	CacheTenantID   int64
+	CachePermUsers  *PermUsersConfig
+	CacheChannel    string
 }
 
 // CompressPipelineResult holds the outputs of a compression pipeline execution.
@@ -79,10 +123,21 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 	var result *CompressResult
 	var err error
 
+	compressCtx := ctx
+	if params.CacheTools != nil {
+		compressCtx = withCompactionCacheTools(ctx, compactionCacheTools{
+			Tools:      params.CacheTools,
+			SessionKey: params.CacheSessionKey,
+			TenantID:   params.CacheTenantID,
+			PermUsers:  params.CachePermUsers,
+			Channel:    params.CacheChannel,
+		})
+	}
+
 	if params.UseManual {
-		result, err = params.CM.ManualCompress(ctx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
+		result, err = params.CM.ManualCompress(compressCtx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
 	} else {
-		result, err = params.CM.Compress(ctx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
+		result, err = params.CM.Compress(compressCtx, params.Messages, params.LLMClient, params.Model, params.RealPromptTokens)
 	}
 	if err != nil {
 		return nil, err
@@ -112,7 +167,7 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 				persistView = append(persistView, msg)
 			}
 		}
-		historyID, persistErr := params.Persistence.RewriteAfterCompress(persistView, len(newMessages))
+		historyID, persistErr := params.Persistence.RewriteAfterCompressAt(persistView, len(newMessages), params.AfterIteration)
 		if persistErr != nil {
 			return nil, persistErr
 		}
@@ -126,6 +181,18 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 	}
 	if params.SyncMessages != nil {
 		newMessages = params.SyncMessages(newMessages)
+	}
+	if params.OnCompaction != nil {
+		compactContent := ""
+		for _, msg := range newMessages {
+			if msg.Role == "user" && strings.HasPrefix(strings.TrimSpace(msg.Content), "[Compacted context]") {
+				compactContent = msg.Content
+				break
+			}
+		}
+		if compactContent != "" {
+			params.OnCompaction(compactContent, params.AfterIteration)
+		}
 	}
 
 	// Smart cleanup: only clean mask/offload entries that are NOT referenced
@@ -145,7 +212,7 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 
 	return &CompressPipelineResult{
 		NewMessages:    newMessages,
-		NewTokenCount:  int64(newTokenCount),
+		NewTokenCount:  newTokenCount,
 		CompressOutput: result,
 	}, nil
 }

@@ -25,7 +25,7 @@ func TestHandleCancelledRun_EarlyExit_PreservesUserCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	t.Cleanup(func() { multiSession.Close() })
+	t.Cleanup(func() { _ = multiSession.Close() })
 
 	var sentMsgs []ch.OutboundMsg
 	a := &Agent{

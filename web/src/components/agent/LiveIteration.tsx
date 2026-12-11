@@ -261,7 +261,7 @@ export const LiveIteration = memo(function LiveIteration({
             ? <SweepText
                 text={t('agent.thinkingLive', { count: reasoningCount })}
                 color="var(--text-muted)"
-                className="text-[10px]"
+                className="text-[11.5px]"
               />
             : t('agent.thoughtChars', { count: reasoningCount })}
         >

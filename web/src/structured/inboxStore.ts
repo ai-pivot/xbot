@@ -93,6 +93,82 @@ export function resetInboxStore(): void {
   generation += 1
 }
 
+function inboxScopeMatches(msgScope?: InboxScope): boolean {
+  if (!msgScope) return true
+  if (msgScope.chat_id && scope.chat_id && msgScope.chat_id !== scope.chat_id) return false
+  if (msgScope.channel && scope.channel && msgScope.channel !== scope.channel) return false
+  return true
+}
+
+/**
+ * 实时 SSE structured_message 事件直写 inboxStore，保障侧栏徽标与看板即时收敛。
+ */
+export function applyStructuredMessageToInbox(msg: StructuredMessage, msgScope?: InboxScope): void {
+  if (!msg.message_id || !inboxScopeMatches(msgScope)) return
+  if (msg.kind === 'ask_user' || msg.kind === 'report') {
+    const idx = state.items.findIndex((it) => it.message_id === msg.message_id)
+    const pending = !msg.answered && !msg.cancelled
+    if (pending) {
+      if (idx >= 0) {
+        const items = state.items.slice()
+        items[idx] = msg
+        emit({ items })
+        return
+      }
+      knownIds.add(msg.message_id)
+      emit({ items: [msg, ...state.items], unanswered: state.unanswered + 1 })
+      if (primed) notifyNew(1)
+      return
+    }
+    if (idx >= 0) {
+      knownIds.delete(msg.message_id)
+      emit({
+        items: state.items.filter((it) => it.message_id !== msg.message_id),
+        unanswered: Math.max(0, state.unanswered - 1),
+      })
+    }
+    return
+  }
+  if (msg.kind === 'answer' || msg.kind === 'decision') {
+    const rawTargetId = msg.payload?.target_message_id
+    const targetMsgId =
+      typeof rawTargetId === 'string' || typeof rawTargetId === 'number'
+        ? String(rawTargetId)
+        : ''
+    const remaining: StructuredMessage[] = []
+    let removedCount = 0
+    for (const it of state.items) {
+      const matched =
+        (Boolean(msg.correlation_id) && it.correlation_id === msg.correlation_id) ||
+        (Boolean(msg.reply_to) && String(it.message_id) === msg.reply_to) ||
+        (targetMsgId !== '' && String(it.message_id) === targetMsgId)
+      if (matched) {
+        removedCount += 1
+        knownIds.delete(it.message_id)
+      } else {
+        remaining.push(it)
+      }
+    }
+    if (removedCount > 0) {
+      emit({ items: remaining, unanswered: Math.max(0, state.unanswered - removedCount) })
+    }
+  }
+}
+
+/**
+ * 实时 SSE structured_deleted 事件从 inboxStore 摘除已删除条目并递减未处理数。
+ */
+export function applyStructuredDeletedToInbox(ids: readonly number[], msgScope?: InboxScope): void {
+  if (!ids.length || !inboxScopeMatches(msgScope)) return
+  const delSet = new Set(ids)
+  const remaining = state.items.filter((it) => !delSet.has(it.message_id))
+  const removedCount = state.items.length - remaining.length
+  for (const id of delSet) knownIds.delete(id)
+  if (removedCount > 0) {
+    emit({ items: remaining, unanswered: Math.max(0, state.unanswered - removedCount) })
+  }
+}
+
 /**
  * 切换取数会话。tenant 是按会话解析的（见文件头实测），所以看板、侧栏入口
  * 都必须显式设置当前会话，否则看到的永远是「默认会话」那一份（常常是空的）。

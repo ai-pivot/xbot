@@ -33,6 +33,6 @@ export const manifest = {
   ],
 } satisfies PluginManifest
 
-export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | void {
+export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | undefined {
   return () => {}
 }

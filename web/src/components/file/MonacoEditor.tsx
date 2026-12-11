@@ -18,7 +18,7 @@
  * and wires the language web workers.
  */
 import Editor, { DiffEditor, type BeforeMount, type DiffOnMount, type OnMount } from '@monaco-editor/react'
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
 
 import { useTheme } from '@/hooks/useTheme'
 import type { Theme } from '@/types/shared'
@@ -58,12 +58,12 @@ function defineXbotTheme(monaco: typeof import('monaco-editor'), theme: Theme): 
   // 编辑器表面色全部写死——不读 CSS token（用户主题的 accent/gutter 可能是
   // 红粉色，把行号区域和光标染红，视觉噪音）。Monaco 编辑器有自己独立的
   // 调色体系，与全局 UI 主题解耦。
-  const bg = isDark ? '#1e1e1e' : '#ffffff'
-  const fg = isDark ? '#cccccc' : '#1e1e1e'
-  const gutter = isDark ? '#1e1e1e' : '#f0f0f0'
-  const cursor = isDark ? '#aeafad' : '#000000'
-  const border = isDark ? '#3c3c3c' : '#e0e0e0'
-  const selection = normalizeHex(isDark ? '#264f78' : '#add6ff')
+  const bg = isDark ? '#0b0d13' : '#ffffff'
+  const fg = isDark ? '#dcdfe8' : '#1e1e1e'
+  const gutter = isDark ? '#0b0d13' : '#f4f6f9'
+  const cursor = isDark ? '#7dd3fc' : '#2563eb'
+  const border = isDark ? '#222736' : '#e2e5ec'
+  const selection = normalizeHex(isDark ? '#1e3a5f' : '#add6ff')
 
   // `inherit: true` keeps the base theme's token rules so every language gets
   // full syntax highlighting; we only override the editor surface + accent.
@@ -82,30 +82,30 @@ function defineXbotTheme(monaco: typeof import('monaco-editor'), theme: Theme): 
     colors: {
       'editor.background': bg,
       'editor.foreground': fg,
-      'editorLineNumber.foreground': isDark ? '565656' : '8c959f',
+      'editorLineNumber.foreground': isDark ? '#4b5368' : '#8c959f',
       // 行号 active 色写死（不用 accent token——Dracula 粉红 accent 会把当前行
       // 行号染成红色，视觉噪音；固定中性亮灰保证任何全局主题下都是 dim 调）。
-      'editorLineNumber.activeForeground': isDark ? 'c6c6c6' : '24292f',
+      'editorLineNumber.activeForeground': isDark ? '#e2e8f0' : '#24292f',
       'editorGutter.background': gutter,
       'editor.selectionBackground': selection,
-      'editor.lineHighlightBackground': isDark ? '#2a2d2e' : '#f0f0f0',
+      'editor.lineHighlightBackground': isDark ? '#121622' : '#f2f4f8',
       'editorCursor.foreground': cursor,
-      'editorIndentGuide.background': isDark ? '#404040' : '#d0d0d0',
+      'editorIndentGuide.background': isDark ? '#1a1f2e' : '#dce0e8',
       'editorIndentGuide.activeBackground': border,
-      'editorWidget.background': isDark ? '#252526' : '#f3f3f3',
+      'editorWidget.background': isDark ? '#111520' : '#f3f3f3',
       'editorWidget.border': border,
-      'editorSuggestWidget.background': isDark ? '#252526' : '#f3f3f3',
-      'editorSuggestWidget.selectedBackground': isDark ? '#094771' : '#e6f0fb',
+      'editorSuggestWidget.background': isDark ? '#111520' : '#f3f3f3',
+      'editorSuggestWidget.selectedBackground': isDark ? '#192b48' : '#e6f0fb',
       // ---- DiffEditor palette（预混 6 位 hex；GitHub PR 官方配色值）----
       // 行级淡染 + 词级加深，gutter 同步行色；不覆盖通用编辑器任何颜色。
-      'diffEditor.insertedLineBackground': isDark ? '#173620' : '#e6ffec',
-      'diffEditor.removedLineBackground': isDark ? '#3a2124' : '#ffebe9',
-      'diffEditor.insertedTextBackground': isDark ? '#1f4d2e' : '#abf2bd',
-      'diffEditor.removedTextBackground': isDark ? '#5c2b30' : '#ffc0bd',
-      'diffEditorGutter.insertedLineBackground': isDark ? '#173620' : '#e6ffec',
-      'diffEditorGutter.removedLineBackground': isDark ? '#3a2124' : '#ffebe9',
+      'diffEditor.insertedLineBackground': isDark ? '#0f291e' : '#e6ffec',
+      'diffEditor.removedLineBackground': isDark ? '#2d151b' : '#ffebe9',
+      'diffEditor.insertedTextBackground': isDark ? '#164430' : '#abf2bd',
+      'diffEditor.removedTextBackground': isDark ? '#4c1f29' : '#ffc0bd',
+      'diffEditorGutter.insertedLineBackground': isDark ? '#0f291e' : '#e6ffec',
+      'diffEditorGutter.removedLineBackground': isDark ? '#2d151b' : '#ffebe9',
       'diffEditor.border': border,
-      'diffEditor.diagonalFill': isDark ? '#2a2a2a' : '#ececec',
+      'diffEditor.diagonalFill': isDark ? '#131722' : '#ececec',
     },
   })
 }
@@ -196,6 +196,7 @@ export function MonacoEditor({
         automaticLayout: true,
         readOnly,
         fixedOverflowWidgets: true,
+        padding: { top: 10, bottom: 12 },
       }}
     />
   )
@@ -244,6 +245,20 @@ export interface MonacoDiffEditorHandle {
   setRenderSideBySide: (sideBySide: boolean) => void
 }
 
+function getDiffLinesFromEditor(ed: import('monaco-editor').editor.IStandaloneDiffEditor | null): number[] {
+  if (!ed) return []
+  const model = ed.getModifiedEditor().getModel()
+  if (!model) return []
+  const lines = new Set<number>()
+  for (const d of model.getAllDecorations()) {
+    const cls = (d.options as { className?: string }).className
+    if (cls === 'line-insert' || cls === 'line-delete') {
+      lines.add(d.range.startLineNumber)
+    }
+  }
+  return [...lines].sort((a, b) => a - b)
+}
+
 export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEditorProps>(
   function MonacoDiffEditor(
     {
@@ -261,18 +276,6 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null)
   const editorRef = useRef<import('monaco-editor').editor.IStandaloneDiffEditor | null>(null)
 
-  useImperativeHandle(ref, () => ({
-    goDiff,
-    setRenderSideBySide: (sideBySide: boolean) => {
-      editorRef.current?.updateOptions({ renderSideBySide: sideBySide })
-    },
-  }), [])
-
-  const handleBeforeMount: BeforeMount = (monaco) => {
-    monacoRef.current = monaco
-    defineXbotTheme(monaco, theme)
-  }
-
   /**
    * 自实现 diff 跳转（monaco-editor 浏览器版没有 editor.action.diffEditor.
    * nextDiff action——那是 VSCode 桌面版功能；也不存在 getDiffLineInformation
@@ -281,25 +284,12 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
    * 修改行（修改行在 modified 侧必有 line-insert；纯删除行只在 original 侧，
    * 跳转聚焦 modified 侧的修改行——已覆盖"定位改动"的语义）。
    */
-  const getDiffLines = (): number[] => {
-    const ed = editorRef.current
-    if (!ed) return []
-    const model = ed.getModifiedEditor().getModel()
-    if (!model) return []
-    const lines = new Set<number>()
-    for (const d of model.getAllDecorations()) {
-      const cls = (d.options as { className?: string }).className
-      if (cls === 'line-insert' || cls === 'line-delete') {
-        lines.add(d.range.startLineNumber)
-      }
-    }
-    return [...lines].sort((a, b) => a - b)
-  }
+  const getDiffLines = useCallback(() => getDiffLinesFromEditor(editorRef.current), [])
 
   /** 跳到上/下一个修改行（环绕；reveal 到视口中央）。不 focus 编辑器——
    * 移动端 focus 会弹出软键盘（按钮点击不应抢焦点；F7 键位在用户主动
    * 点进编辑器后仍可用）。 */
-  const goDiff = (dir: 1 | -1) => {
+  const goDiff = useCallback((dir: 1 | -1) => {
     const ed = editorRef.current
     if (!ed) return
     const modified = ed.getModifiedEditor()
@@ -314,6 +304,18 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
     }
     modified.revealLineInCenter(target)
     modified.setPosition({ lineNumber: target, column: 1 })
+  }, [getDiffLines])
+
+  useImperativeHandle(ref, () => ({
+    goDiff,
+    setRenderSideBySide: (sideBySide: boolean) => {
+      editorRef.current?.updateOptions({ renderSideBySide: sideBySide })
+    },
+  }), [goDiff])
+
+  const handleBeforeMount: BeforeMount = (monaco) => {
+    monacoRef.current = monaco
+    defineXbotTheme(monaco, theme)
   }
 
   /** diff 行装饰可能晚于 onDidUpdateDiff 应用——重试直到拿到装饰为止。 */
@@ -383,8 +385,10 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
           automaticLayout: true,
           readOnly: true,
           renderSideBySide,
+          useInlineViewWhenSpaceIsLimited: false,
           renderOverviewRuler: false,
           fixedOverflowWidgets: true,
+          padding: { top: 10, bottom: 12 },
           diffWordWrap: 'off',
           ignoreTrimWhitespace: false,
           renderLineHighlight: 'none',

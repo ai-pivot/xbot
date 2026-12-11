@@ -361,6 +361,7 @@ func (m *cliModel) resetToIdleState() {
 	m.panelState.settings.schema = nil
 	m.panelState.misc.approvalReq = nil
 	m.panelState.misc.approvalCh = nil
+	m.panelState.misc.approvalQueue = nil
 	m.panelState.misc.approvalCursor = 0
 	m.panelState.misc.approvalDenyTA = textinput.Model{}
 	m.panelState.misc.approvalDenyMode = false

@@ -154,13 +154,19 @@ func removeBinary() error {
 	home, _ := os.UserHomeDir()
 	localBin := filepath.Join(home, ".local", "bin")
 	if entries, err := os.ReadDir(localBin); err == nil && len(entries) == 0 {
-		os.Remove(localBin)
-		fmt.Printf("  Removed empty directory %s\n", localBin)
-		// Try .local if also empty
-		localDir := filepath.Join(home, ".local")
-		if entries, err := os.ReadDir(localDir); err == nil && len(entries) == 0 {
-			os.Remove(localDir)
-			fmt.Printf("  Removed empty directory %s\n", localDir)
+		if err := os.Remove(localBin); err != nil {
+			fmt.Printf("  Warning: failed to remove empty directory %s: %v\n", localBin, err)
+		} else {
+			fmt.Printf("  Removed empty directory %s\n", localBin)
+			// Try .local if also empty
+			localDir := filepath.Join(home, ".local")
+			if entries, err := os.ReadDir(localDir); err == nil && len(entries) == 0 {
+				if err := os.Remove(localDir); err != nil {
+					fmt.Printf("  Warning: failed to remove empty directory %s: %v\n", localDir, err)
+				} else {
+					fmt.Printf("  Removed empty directory %s\n", localDir)
+				}
+			}
 		}
 	}
 	return nil

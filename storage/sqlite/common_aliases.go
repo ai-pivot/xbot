@@ -37,6 +37,23 @@ type InteractiveAgentStore = common.InteractiveAgentStore
 type GroupStore = common.GroupStore
 type ActivityStore = common.ActivityStore
 type RunnerStore = common.RunnerStore
+type MailboxStore = common.MailboxStore
+type MailboxItem = common.MailboxItem
+type MailboxDestination = common.MailboxDestination
+type TimelineStore = common.TimelineStore
+type TimelineBlock = common.TimelineBlock
+type TimelineBlockKind = common.TimelineBlockKind
+
+const (
+	TimelineBlockUser           = common.TimelineBlockUser
+	TimelineBlockAssistantIter  = common.TimelineBlockAssistantIter
+	TimelineBlockAssistantReply = common.TimelineBlockAssistantReply
+	TimelineBlockCompaction     = common.TimelineBlockCompaction
+	TimelineBlockCommand        = common.TimelineBlockCommand
+
+	MailboxStatusPending = common.MailboxStatusPending
+	MailboxStatusAcked   = common.MailboxStatusAcked
+)
 
 type HistoryRecordType = common.HistoryRecordType
 
@@ -107,6 +124,17 @@ type GroupMessageEnvelope = common.GroupMessageEnvelope
 type GroupRow = common.GroupRow
 type GroupMemberRow = common.GroupMemberRow
 type ActivityItem = common.ActivityItem
+type SessionCatalogStore = common.SessionCatalogStore
+type SessionCatalogKey = common.SessionCatalogKey
+type SessionCatalogEntry = common.SessionCatalogEntry
+type SessionCatalogCursor = common.SessionCatalogCursor
+type SessionCatalogProjectStat = common.SessionCatalogProjectStat
+type SessionCatalogListQuery = common.SessionCatalogListQuery
+type SessionCatalogListResult = common.SessionCatalogListResult
+type SessionCatalogSearchQuery = common.SessionCatalogSearchQuery
+type SessionCatalogSearchHit = common.SessionCatalogSearchHit
+type SessionMessageMatch = common.SessionMessageMatch
+type SessionPeekMessage = common.SessionPeekMessage
 
 const (
 	StructuredKindText     = common.StructuredKindText

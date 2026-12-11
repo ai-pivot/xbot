@@ -22,7 +22,7 @@ func sqliteColumns(ctx context.Context, db *sql.DB, table string) ([]string, err
 	if err != nil {
 		return nil, fmt.Errorf("pragma table_info(%s): %w", table, err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var cols []string
 	for rows.Next() {
 		var cid int
@@ -302,7 +302,7 @@ func copyTable(ctx context.Context, src *sql.DB, pool *pgxpool.Pool, table strin
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	_, hasIdentity := identityTables[table]
 	insertSQL := buildInsertSQL(table, dstCols, hasIdentity)

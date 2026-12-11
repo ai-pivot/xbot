@@ -34,14 +34,18 @@ func newTestDB(t *testing.T) *sqlite.DB {
 	// Close the temp file handle immediately — sqlite.Open will open its own.
 	// On Windows, an open file handle locks the file, preventing os.Remove
 	// cleanup and causing accumulation that can deadlock the SQLite driver.
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	// 清理必须覆盖 SQLite 的附属文件：只删主库会把 -wal / -shm / .lock 留给 /tmp。
 	// 实测 2026-10-23：/tmp 里积了 21,456 个 xbot_web_test_* 文件（7.1 GB），
 	// 每个测试实际留 3 个附属文件，根因就是这里只 os.Remove 了主库。
 	// 清理顺序靠 t.Cleanup 的 LIFO 保证：先 db.Close()，再删文件。
 	t.Cleanup(func() {
 		for _, suf := range []string{"", "-wal", "-shm", ".lock"} {
-			os.Remove(f.Name() + suf)
+			if err := os.Remove(f.Name() + suf); err != nil && !os.IsNotExist(err) {
+				t.Errorf("remove %s: %v", f.Name()+suf, err)
+			}
 		}
 	})
 
@@ -49,7 +53,7 @@ func newTestDB(t *testing.T) *sqlite.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -108,12 +112,16 @@ func startTestServer(t *testing.T, wc *WebChannel) *httptest.Server {
 
 func loginTestAdmin(t *testing.T, serverURL string) *http.Cookie {
 	t.Helper()
-	http.Post(serverURL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	regResp, err := http.Post(serverURL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(serverURL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer loginResp.Body.Close()
+	defer func() { _ = loginResp.Body.Close() }()
 	for _, c := range loginResp.Cookies() {
 		if c.Name == webSessionCookieName {
 			return c
@@ -133,6 +141,9 @@ func makeWSConnection(t *testing.T, serverURL, cookie string) *websocket.Conn {
 	// Convert http:// to ws:// for WebSocket dial
 	wsURL := strings.Replace(serverURL, "http://", "ws://", 1)
 	conn, resp, err := dialer.Dial(wsURL+"/ws", header)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		status := -1
 		if resp != nil {
@@ -140,7 +151,7 @@ func makeWSConnection(t *testing.T, serverURL, cookie string) *websocket.Conn {
 		}
 		t.Fatalf("WebSocket dial failed: %v (status: %d)", err, status)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 	return conn
 }
 
@@ -159,7 +170,7 @@ func TestRegisterAndLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
@@ -172,7 +183,11 @@ func TestRegisterAndLogin(t *testing.T) {
 	}
 
 	// Duplicate registration
-	resp2, _ := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(regBody))
+	resp2, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(regBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 for duplicate, got %d", resp2.StatusCode)
 	}
@@ -183,7 +198,7 @@ func TestRegisterAndLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp3.Body.Close()
+	defer func() { _ = resp3.Body.Close() }()
 
 	if resp3.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp3.StatusCode)
@@ -202,7 +217,11 @@ func TestRegisterAndLogin(t *testing.T) {
 
 	// Wrong password
 	badLogin := `{"username":"testuser","password":"wrong"}`
-	resp4, _ := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(badLogin))
+	resp4, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(badLogin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp4.Body.Close() }()
 	if resp4.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for wrong password, got %d", resp4.StatusCode)
 	}
@@ -214,8 +233,16 @@ func TestLogout(t *testing.T) {
 	server := startTestServer(t, wc)
 
 	// Register + Login
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u1","password":"p1"}`))
-	loginResp, _ := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"u1","password":"p1"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u1","password":"p1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
+	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"u1","password":"p1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loginResp.Body.Close() }()
 
 	var cookies []*http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -233,7 +260,7 @@ func TestLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
@@ -253,14 +280,26 @@ func TestAuthMiddleware(t *testing.T) {
 	server := startTestServer(t, wc)
 
 	// No cookie → 401
-	resp, _ := http.Get(server.URL + "/api/settings")
+	resp, err := http.Get(server.URL + "/api/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", resp.StatusCode)
 	}
 
 	// Register + Login
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u2","password":"p2"}`))
-	loginResp, _ := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"u2","password":"p2"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"u2","password":"p2"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
+	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"u2","password":"p2"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loginResp.Body.Close() }()
 
 	// With cookie → 200 (no history, but authenticated)
 	var sessionCookie *http.Cookie
@@ -276,7 +315,7 @@ func TestAuthMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp2.Body.Close()
+	defer func() { _ = resp2.Body.Close() }()
 
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with valid cookie, got %d", resp2.StatusCode)
@@ -295,8 +334,12 @@ func TestWebSocketAuth(t *testing.T) {
 	// No cookie → 401
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	wsURL := strings.Replace(server.URL, "http://", "ws://", 1)
-	_, resp, err := dialer.Dial(wsURL+"/ws", nil)
+	unauthConn, resp, err := dialer.Dial(wsURL+"/ws", nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
+		_ = unauthConn.Close()
 		t.Fatal("expected WebSocket upgrade to fail without auth")
 		return
 	}
@@ -309,7 +352,7 @@ func TestWebSocketAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	regResp.Body.Close()
+	_ = regResp.Body.Close()
 	if regResp.StatusCode != http.StatusOK {
 		t.Fatalf("register failed: %d", regResp.StatusCode)
 	}
@@ -319,7 +362,7 @@ func TestWebSocketAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login failed: %d", loginResp.StatusCode)
 	}
@@ -350,7 +393,9 @@ func TestWebSocketAuth(t *testing.T) {
 	if clientCID != "" {
 		wc.hub.subscribe(clientCID, sessionRouteKey("web", "web-1"))
 	}
-	conn.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestWebSocketChat(t *testing.T) {
@@ -363,13 +408,13 @@ func TestWebSocketChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	regResp.Body.Close()
+	_ = regResp.Body.Close()
 
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"chatuser","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -439,12 +484,16 @@ func TestChatsDefaultListAggregatesWebAndCLIForAdmin(t *testing.T) {
 	})
 	server := startTestServer(t, wc)
 
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer loginResp.Body.Close()
+	defer func() { _ = loginResp.Body.Close() }()
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
 		if c.Name == webSessionCookieName {
@@ -461,7 +510,7 @@ func TestChatsDefaultListAggregatesWebAndCLIForAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -512,7 +561,7 @@ func TestChatsRejectsAgentChannelList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", resp.StatusCode)
 	}
@@ -558,7 +607,7 @@ func TestChatsChannelListFiltersSubAgentRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -592,7 +641,7 @@ func TestChatsCreateSetsCurrentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -623,7 +672,7 @@ func TestChatsCreateForwardsModelParam(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -659,12 +708,16 @@ func TestSessionTreeReturnsChildrenForAdmin(t *testing.T) {
 	})
 	server := startTestServer(t, wc)
 
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer loginResp.Body.Close()
+	defer func() { _ = loginResp.Body.Close() }()
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
 		if c.Name == webSessionCookieName {
@@ -681,7 +734,7 @@ func TestSessionTreeReturnsChildrenForAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
@@ -723,12 +776,16 @@ func TestWebSocketBrowserMessageCanTargetCLISessionForAdmin(t *testing.T) {
 	wc, msgBus := newTestWebChannel(t, db)
 	server := startTestServer(t, wc)
 
-	http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin2","password":"pw"}`))
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"admin2","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"admin2","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer loginResp.Body.Close()
+	defer func() { _ = loginResp.Body.Close() }()
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
 		if c.Name == webSessionCookieName {
@@ -765,13 +822,16 @@ func TestSendToWebSocket(t *testing.T) {
 	server := startTestServer(t, wc)
 
 	// Register + Login
-	regResp, _ := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"recv","password":"pw"}`))
-	regResp.Body.Close()
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"recv","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"recv","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -809,14 +869,18 @@ func TestSendToWebSocket(t *testing.T) {
 	}
 
 	// Read from WebSocket
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var wsMsg protocol.WSMessage
-	json.Unmarshal(raw, &wsMsg)
+	if err := json.Unmarshal(raw, &wsMsg); err != nil {
+		t.Fatal(err)
+	}
 	if wsMsg.Content != "Hello from agent!" {
 		t.Errorf("expected 'Hello from agent!', got '%s'", wsMsg.Content)
 	}
@@ -836,13 +900,16 @@ func TestSendGenUIForwardsAsGenuiType(t *testing.T) {
 	wc, _ := newTestWebChannel(t, db)
 	server := startTestServer(t, wc)
 
-	regResp, _ := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"genui","password":"pw"}`))
-	regResp.Body.Close()
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"genui","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
 	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"genui","password":"pw"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	loginResp.Body.Close()
+	_ = loginResp.Body.Close()
 
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -877,14 +944,18 @@ func TestSendGenUIForwardsAsGenuiType(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var wsMsg protocol.WSMessage
-	json.Unmarshal(raw, &wsMsg)
+	if err := json.Unmarshal(raw, &wsMsg); err != nil {
+		t.Fatal(err)
+	}
 	if wsMsg.Type != "genui" {
 		t.Errorf("expected WS type 'genui', got '%s' — genui push leaked as text", wsMsg.Type)
 	}
@@ -916,6 +987,9 @@ func TestRemoteCLIUploadEchoUsesCLITransportRoute(t *testing.T) {
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second} // prevent infinite hang if server isn't ready
 	wsURL := strings.Replace(server.URL, "http://", "ws://", 1) + "/ws?client_type=cli&token=test-token"
 	conn, resp, err := dialer.Dial(wsURL, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		status := -1
 		if resp != nil {
@@ -923,13 +997,15 @@ func TestRemoteCLIUploadEchoUsesCLITransportRoute(t *testing.T) {
 		}
 		t.Fatalf("remote CLI WebSocket dial failed: %v (status: %d)", err, status)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := conn.WriteJSON(protocol.WSClientMessage{
 		Type: protocol.MsgTypeSubscribe, Channel: "cli", ChatID: chatID,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	var syncAck protocol.WSMessage
 	if err := conn.ReadJSON(&syncAck); err != nil || syncAck.Type != protocol.MsgTypeSync {
 		t.Fatalf("remote CLI subscribe ack = %#v, err=%v", syncAck, err)
@@ -945,7 +1021,9 @@ func TestRemoteCLIUploadEchoUsesCLITransportRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second)) // fresh deadline for echo read
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil { // fresh deadline for echo read
+		t.Fatal(err)
+	}
 	var echo protocol.WSMessage
 	if err := conn.ReadJSON(&echo); err != nil {
 		t.Fatal(err)
@@ -1308,10 +1386,16 @@ func TestConcurrentSends(t *testing.T) {
 	server := startTestServer(t, wc)
 
 	// Register + Login
-	regResp, _ := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"concurrent","password":"pw"}`))
-	regResp.Body.Close()
-	loginResp, _ := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"concurrent","password":"pw"}`))
-	loginResp.Body.Close()
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"concurrent","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
+	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"concurrent","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = loginResp.Body.Close()
 
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -1370,7 +1454,9 @@ func TestConcurrentSends(t *testing.T) {
 
 	// Read whatever messages arrived
 	time.Sleep(200 * time.Millisecond)
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	received := 0
 	for {
@@ -1484,10 +1570,16 @@ func TestRPCNonBlocking(t *testing.T) {
 	})
 
 	// Register + Login
-	regResp, _ := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"rpcuser","password":"pw"}`))
-	regResp.Body.Close()
-	loginResp, _ := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"rpcuser","password":"pw"}`))
-	loginResp.Body.Close()
+	regResp, err := http.Post(server.URL+"/api/auth/register", "application/json", strings.NewReader(`{"username":"rpcuser","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
+	loginResp, err := http.Post(server.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"rpcuser","password":"pw"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = loginResp.Body.Close()
 
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
@@ -1500,7 +1592,7 @@ func TestRPCNonBlocking(t *testing.T) {
 	}
 
 	conn := makeWSConnection(t, server.URL, sessionCookie.Name+"="+sessionCookie.Value)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	time.Sleep(50 * time.Millisecond) // let readPump start
 
 	// Send slow RPC first, then fast RPC immediately.
@@ -1514,7 +1606,9 @@ func TestRPCNonBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	// The fast RPC response MUST arrive before the slow RPC response.
 	// If readPump is still serial (pre-fix), the fast response is delayed

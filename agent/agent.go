@@ -284,8 +284,9 @@ func (a *Agent) IndexGlobalTools() {
 //   - During active Run, wireBgNotificationDrain picks up notifications between
 //     iterations as tool results.
 type bgSessionState struct {
-	notifyCh chan struct{} // buffered(1): signal that bgRunPending has new items
-	busy     atomic.Bool   // true while chatProcessLoop is processing a turn
+	notifyCh   chan struct{} // buffered(1): signal that bgRunPending has new items
+	busy       atomic.Bool   // true while chatProcessLoop is processing a turn
+	deliveryMu sync.Mutex    // serializes busy state transitions with structuredQueue push/flush
 
 	// activeTurnID is the TurnID of the currently-processing turn. Set by
 	// chatProcessLoop when it generates a new TurnID; read by sendMessage to
@@ -595,6 +596,10 @@ type Agent struct {
 	// On turn end, the entry is deleted.
 	iterationHistories sync.Map
 
+	// activeTurnCompactions stores inline mid-turn compactions per active chat
+	// so live progress snapshots and reconnect reloads retain them until commit.
+	activeTurnCompactions sync.Map
+
 	// progressSeq stores **per-session** structured-progress seq counters.
 	//
 	// ⛔ 2026-10-17：此前每个 Run 在 buildMainRunConfig 里新建 `var progressSeq
@@ -653,8 +658,10 @@ type Agent struct {
 	// maskBaseDir is the disk base directory for per-tenant mask stores.
 	maskBaseDir string
 
-	// lifecycleStopCh and lifecycleWG own the Agent's long-lived goroutines.
+	// lifecycleStopCh, lifecycleMu, and lifecycleWG own the Agent's long-lived goroutines.
 	lifecycleStopCh chan struct{}
+	lifecycleMu     sync.Mutex
+	lifecycleClosed bool
 	lifecycleWG     sync.WaitGroup
 	closeOnce       sync.Once
 
@@ -732,8 +739,9 @@ type Agent struct {
 	// agentCtx is the Agent-level context, set when Run() starts and cancelled when Run() exits.
 	// Background interactive subagents derive their context from this (not from per-request ctx)
 	// so they survive across multiple requests and only stop when the parent Agent process exits.
-	agentCtx    context.Context
-	agentCancel context.CancelFunc
+	agentCancelMu sync.Mutex
+	agentCtx      context.Context
+	agentCancel   context.CancelFunc
 }
 
 type pendingAskUserEntry struct {
@@ -1064,6 +1072,7 @@ func (a *Agent) RewindHistory(channel, chatID string, historyID int64) (protocol
 	progressKey := qualifyChatID(channel, chatID)
 	a.lastProgressSnapshot.Delete(progressKey)
 	a.iterationHistories.Delete(progressKey)
+	a.activeTurnCompactions.Delete(progressKey)
 	a.clearStreamState(progressKey)
 	a.resolvePendingAskUser(channel, chatID, "rewound")
 	if channel == "agent" {
@@ -1723,10 +1732,9 @@ func (a *Agent) interceptCancel(msg bus.InboundMessage) {
 		// A prompt may have been stored just before the active Run returned.
 		// Clear it, but never replace the active cancellation with an early ack.
 		a.resolvePendingAskUser(msg.Channel, msg.ChatID, "cancelled")
-		// Persist ask_answer to invalidate the pending ask_question record.
-		// Without this, Replay() finds an unanswered ask_question on reload
-		// and restores the AskUser prompt. The wasCancelled path (line ~2927)
-		// can't do this because GetPendingAskUser returns nil after the clear above.
+		a.cancelStateMu.Unlock()
+		// Persist ask_answer OUTSIDE cancelStateMu so slow SQLite I/O never
+		// blocks /cancel or turn lifecycle across all sessions.
 		if a.multiSession != nil {
 			if sess, err := a.multiSession.GetOrCreateSession(msg.Channel, msg.ChatID); err == nil {
 				if _, err := sess.AppendAskAnswer("[cancelled]"); err != nil {
@@ -1734,7 +1742,6 @@ func (a *Agent) interceptCancel(msg bus.InboundMessage) {
 				}
 			}
 		}
-		a.cancelStateMu.Unlock()
 		if sent {
 			log.Info("Cancel signal sent to processing goroutine")
 			if existingID, ok := a.sessionMsgIDs.Load(qualifyChatID(msg.Channel, msg.ChatID)); ok {
@@ -1774,7 +1781,7 @@ func (a *Agent) interceptCancel(msg bus.InboundMessage) {
 		// SenderID: session owner —— 漏填时对 web 渠道走无过滤
 		// fan-out 分支（广播给所有用户，多用data署下暴露会话元数据）。取消者 = 会话 owner。
 		if state, ok := a.bgSessionStates.Load(cancelKey); ok {
-			state.(*bgSessionState).busy.Store(false)
+			a.markSessionIdleAndDrainQueue(state.(*bgSessionState), cancelKey, true)
 		}
 		a.emitSessionIdleIfNoActiveRun(cancelKey, msg.Channel, msg.ChatID, msg.SenderID)
 		a.sendPendingAskUserCancelAck(msg)
@@ -1958,7 +1965,7 @@ func (a *Agent) cleanupStaleCancelState(chatKey string, ss *bgSessionState, last
 		close(ch)
 	}
 	if ss != nil {
-		ss.busy.Store(false)
+		a.markSessionIdleAndDrainQueue(ss, chatKey, true)
 	}
 	if i := strings.Index(chatKey, ":"); i > 0 {
 		a.emitSessionIdleIfNoActiveRun(chatKey, chatKey[:i], chatKey[i+1:], lastSenderID)
@@ -2069,7 +2076,10 @@ type Config struct {
 	// catalog 中（LLM 不可见、不可激活）。
 	DisabledSkills []string
 	// DisabledTools 全局内置 tool 黑名单：这些 tool 跳过注册（不可见、不可执行）。
-	DisabledTools   []string
+	DisabledTools []string
+	// Vision 全局视觉开关（config.Vision.Enabled）。true 时注册 view_image 工具；
+	// 图片能否真正送达模型还取决于 LLM 客户端的 MultimodalConfig（cmd/agent 侧装）。
+	Vision          bool
 	WorkDir         string // 工作目录（所有文件相对此目录）
 	PromptFile      string // 系统提示词模板文件路径（空则使用内置默认值）
 	DirectWorkspace string `json:"-"` // 非空时直接作为 workspaceRoot（CLI 模式使用）
@@ -2166,6 +2176,8 @@ func initStores(cfg Config) (*SkillStore, *AgentStore, *tools.ChatHistoryStore, 
 	agentStore := NewAgentStore(cfg.WorkDir, agentsDir, cfg.Sandbox)
 
 	// 确定记忆模式
+	// 视觉开关必须在 DefaultRegistry 之前设置（它决定 view_image 是否注册）
+	tools.SetVisionEnabled(cfg.Vision)
 	registry := tools.DefaultRegistry(resolveMemoryProvider(cfg.MemoryProvider))
 
 	// 创建聊天历史存储
@@ -2366,11 +2378,12 @@ func initServices(a *Agent, cfg Config, multiSession *session.MultiTenantSession
 
 	// Start periodic cleanup for offload and mask data.
 	// Runs immediately at startup, then every 6 hours.
-	a.lifecycleWG.Add(1)
-	go func() {
-		defer a.lifecycleWG.Done()
-		a.periodicCleanup()
-	}()
+	if a.tryAddLifecycle() {
+		go func() {
+			defer a.lifecycleWG.Done()
+			a.periodicCleanup()
+		}()
+	}
 
 	// 注册 offload_recall 工具（需要 OffloadStore 依赖注入）
 	if a.offloadStore != nil {
@@ -2614,7 +2627,9 @@ func New(cfg Config) (*Agent, error) {
 			plugin.WirePluginCrons(agent.pluginMgr, agent.cronSvc)
 			plugin.WirePluginThemes(agent.pluginMgr, func(id string, data []byte) error {
 				themesDir := filepath.Join(agent.xbotHome, "themes")
-				os.MkdirAll(themesDir, 0755)
+				if err := os.MkdirAll(themesDir, 0755); err != nil {
+					return err
+				}
 				return os.WriteFile(filepath.Join(themesDir, id+".json"), data, 0644)
 			})
 		})
@@ -2661,11 +2676,12 @@ func New(cfg Config) (*Agent, error) {
 	}
 
 	// 6. 启动 bg task 通知路由 goroutine
-	agent.lifecycleWG.Add(1)
-	go func() {
-		defer agent.lifecycleWG.Done()
-		agent.bgNotifyLoop()
-	}()
+	if agent.tryAddLifecycle() {
+		go func() {
+			defer agent.lifecycleWG.Done()
+			agent.bgNotifyLoop()
+		}()
+	}
 
 	// 7. Runner wiring: execution routing lives in tools.SandboxRouter
 	// (session → machine bindings); there is no in-agent runner registry.
@@ -2867,12 +2883,45 @@ func (a *Agent) getUserSemaphore(senderID string) chan struct{} {
 	return sem.(chan struct{})
 }
 
+// tryAddLifecycle registers a background goroutine on lifecycleWG iff the Agent
+// has not started closing. Prevents sync.WaitGroup concurrent Add/Wait panics
+// during shutdown.
+func (a *Agent) tryAddLifecycle() bool {
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+	if a.lifecycleClosed {
+		return false
+	}
+	a.lifecycleWG.Add(1)
+	return true
+}
+
+// sendOutboundNonBlocking sends an outbound fallback message without risking
+// permanent deadlock when the bus is full or ctx is cancelled.
+func (a *Agent) sendOutboundWithTimeout(ctx context.Context, msg bus.OutboundMessage) {
+	if a.bus == nil {
+		return
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case a.bus.Outbound <- msg:
+	case <-ctx.Done():
+	case <-timer.C:
+		log.WithFields(log.Fields{"channel": msg.Channel, "chat_id": msg.ChatID}).
+			Warn("Outbound bus saturated; dropping fallback outbound message after timeout")
+	}
+}
+
 // Close 关闭 Agent 及其所有资源
 func (a *Agent) Close() error {
 	a.closeOnce.Do(func() {
 		// Cancel agent-level context to stop background subagents.
-		if a.agentCancel != nil {
-			a.agentCancel()
+		a.agentCancelMu.Lock()
+		cancel := a.agentCancel
+		a.agentCancelMu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 		// Stop producers before stopping the notification consumer.
 		if a.pluginMgr != nil {
@@ -2881,9 +2930,12 @@ func (a *Agent) Close() error {
 		if a.cronSch != nil {
 			a.cronSch.Stop()
 		}
+		a.lifecycleMu.Lock()
+		a.lifecycleClosed = true
 		if a.lifecycleStopCh != nil {
 			close(a.lifecycleStopCh)
 		}
+		a.lifecycleMu.Unlock()
 		a.lifecycleWG.Wait()
 
 		// Close the database only after Agent-owned background work has exited.
@@ -2904,7 +2956,9 @@ func (a *Agent) Close() error {
 // lifecycleWG so Close waits for in-flight tasks (same pattern as the
 // auto-memorize ConsolidateTurn goroutine).
 func (a *Agent) spawnBackgroundTask(name string, fn func(ctx context.Context)) {
-	a.lifecycleWG.Add(1)
+	if !a.tryAddLifecycle() {
+		return
+	}
 	clipanic.Go(name, func() {
 		defer a.lifecycleWG.Done()
 		bgCtx, cancel := context.WithCancel(context.Background())
@@ -3033,8 +3087,8 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 		return
 	}
 
-	// Only CLI sessions need checkpoint tracking (rewind is a CLI feature).
-	if channel != "cli" {
+	// Enable checkpoint tracking for CLI (rewind) and Web (full-context turn Review & rewind).
+	if channel != "cli" && channel != "web" {
 		return
 	}
 
@@ -3044,7 +3098,9 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 		if raw, ok := a.checkpointStores.Load(sessionKey); ok {
 			a.checkpointState.SetStore(raw.(*tools.CheckpointStore))
 		}
-		a.wireCheckpointStateToCLI()
+		if channel == "cli" {
+			a.wireCheckpointStateToCLI()
+		}
 		return
 	}
 
@@ -3058,7 +3114,9 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 
 	a.checkpointStores.Store(sessionKey, store)
 	a.checkpointState.SetStore(store)
-	a.wireCheckpointStateToCLI()
+	if channel == "cli" {
+		a.wireCheckpointStateToCLI()
+	}
 
 	log.Ctx(ctx).WithField("session", sessionKey).Debug("Created checkpoint store for session")
 }
@@ -3115,9 +3173,13 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	// Set up Agent-level context for background interactive subagents.
 	// Bg subagents derive from this ctx (not per-request ctx) so they survive across requests.
-	a.agentCtx, a.agentCancel = context.WithCancel(ctx)
+	agentCtx, agentCancel := context.WithCancel(ctx)
+	a.agentCancelMu.Lock()
+	a.agentCtx = agentCtx
+	a.agentCancel = agentCancel
+	a.agentCancelMu.Unlock()
 	defer func() {
-		a.agentCancel() // cancel all bg subagents when Agent exits
+		agentCancel() // cancel all bg subagents when Agent exits
 		if a.cronSch != nil {
 			a.cronSch.Stop()
 		}
@@ -3360,7 +3422,6 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 	ss := &bgSessionState{notifyCh: make(chan struct{}, 1)}
 	ss.msgCh = msgCh // reorder path re-projects the queue order onto this channel
 	a.bgSessionStates.Store(chatKey, ss)
-	defer a.bgSessionStates.Delete(chatKey)
 	// P2 2026-10-18：runGen 只在 worker 生命周期内有效；worker 退出必须清理，避免长驻
 	// server 上每会话残留一条。
 	defer func() {
@@ -3384,10 +3445,14 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 		a.chatProcessLoop(ctx, chatKey, msgCh, ss)
 	})
 
+	// LIFO defer ordering: Delete from bgSessionStates MUST run BEFORE closing
+	// msgCh, so ReorderQueue never observes a closed ss.msgCh while wg.Wait()
+	// drains chatProcessLoop.
 	defer func() {
 		close(msgCh)
 		wg.Wait()
 	}()
+	defer a.bgSessionStates.Delete(chatKey)
 
 	for {
 		select {
@@ -3444,23 +3509,23 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 							content := formatErrorForUser(err)
 							a.persistCommandRow(m.Channel, m.ChatID, "assistant", content)
 							if sendErr := a.sendCommandReply(m.Channel, m.ChatID, content, nil); sendErr != nil {
-								a.bus.Outbound <- bus.OutboundMessage{
+								a.sendOutboundWithTimeout(ctx, bus.OutboundMessage{
 									Channel: m.Channel,
 									ChatID:  m.ChatID,
 									Content: content,
-								}
+								})
 							}
 							return
 						}
 						if response != nil {
 							a.persistCommandRow(m.Channel, m.ChatID, "assistant", response.Content)
 							if sendErr := a.sendCommandReply(m.Channel, m.ChatID, response.Content, response.Metadata); sendErr != nil {
-								a.bus.Outbound <- bus.OutboundMessage{
+								a.sendOutboundWithTimeout(ctx, bus.OutboundMessage{
 									Channel: response.Channel,
 									ChatID:  response.ChatID,
 									Content: response.Content,
 									Media:   response.Media,
-								}
+								})
 							}
 						}
 					})
@@ -3673,7 +3738,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			defer opGate.unlock()
 
 			// Mark session busy so chatWorker skips notification drain
+			ss.deliveryMu.Lock()
 			ss.busy.Store(true)
+			ss.deliveryMu.Unlock()
 			// D-03：新 turn 开始**不再**意味着待答提问作废。
 			// 旧 invariant「busy ⇒ no pending」让用户插一句话就把刚问出来的问题静默
 			// cancel 掉（提问从收件箱消失、用户再也答不上）。现在这里只做一件事：
@@ -3763,7 +3830,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return false
 			}
 
@@ -3848,6 +3917,7 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 						key := qualifyChatID(msg.Channel, msg.ChatID)
 						a.lastProgressSnapshot.Delete(key)
 						a.iterationHistories.Delete(key)
+						a.activeTurnCompactions.Delete(key)
 					}
 					<-sem // 释放槽位（WaitingUser 也需要释放，让 answer 能获取）
 				}()
@@ -3894,7 +3964,9 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				// Do not post-turn drain here: handleCancelledRun records same-session
 				// pending bg notifications in the interrupted turn, without starting a
 				// fresh bg-notification turn after the cancel ack.
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return true
 			}
 
@@ -3914,18 +3986,20 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				content := formatErrorForUser(err)
 				if sendErr := a.sendMessage(msg.Channel, msg.ChatID, content); sendErr != nil {
 					log.Ctx(ctx).WithError(sendErr).Warn("Failed to send error via sendMessage, fallback to bus")
-					a.bus.Outbound <- bus.OutboundMessage{
+					a.sendOutboundWithTimeout(ctx, bus.OutboundMessage{
 						Channel: msg.Channel,
 						ChatID:  msg.ChatID,
 						Content: content,
 						// 兜底也要带回合身份（否则客户端无法把这条错误收尾到本轮）
 						TurnID: a.outboundTurnID(msg.Channel, msg.ChatID, msg.Metadata, 0),
-					}
+					})
 				}
 				// Synthetic notification pairs are acknowledged only after their DB
 				// append succeeds. Put any unacknowledged items back before retrying.
 				a.requeueDrainedBgNotifications(chatKey)
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				a.drainAndProcessNotifications(chatKey)
 				return true
 			}
@@ -3971,11 +4045,12 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			if a.sandboxIdleTimeout > 0 && lastSenderID != "" {
 				// Skip idle cleanup for remote sandbox — the runner connection should be persistent
 				if !a.isRemoteUser(sessionaddr.Key(msg.Channel, msg.ChatID)) {
+					senderToClose := lastSenderID
 					idleTimer = time.AfterFunc(a.sandboxIdleTimeout, func() {
-						if err := a.sandbox.CloseForUser(lastSenderID); err != nil {
-							log.WithError(err).Warnf("Idle sandbox cleanup failed for user %s", lastSenderID)
+						if err := a.sandbox.CloseForUser(senderToClose); err != nil {
+							log.WithError(err).Warnf("Idle sandbox cleanup failed for user %s", senderToClose)
 						} else {
-							log.Infof("Idle sandbox cleaned up for user %s (timeout: %s)", lastSenderID, a.sandboxIdleTimeout)
+							log.Infof("Idle sandbox cleaned up for user %s (timeout: %s)", senderToClose, a.sandboxIdleTimeout)
 						}
 					})
 				}
@@ -3997,11 +4072,15 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 				// applyWebRunningStatus, not from ss.busy). The anti-drain
 				// property is preserved by handleBgNotifySignal's pending check,
 				// not by busy.
+				ss.deliveryMu.Lock()
 				ss.busy.Store(false)
+				ss.deliveryMu.Unlock()
 				return true
 			}
 			ss.clearDrainedThisRun()
+			ss.deliveryMu.Lock()
 			ss.busy.Store(false)
+			ss.deliveryMu.Unlock()
 			a.drainAndProcessNotifications(chatKey)
 			return true
 		}()
@@ -4339,7 +4418,7 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		if cfg.Memory != nil {
 			memoryProvider = fmt.Sprintf("%T", cfg.Memory)
 		}
-		a.hookManager.Emit(ctx, &hooks.SessionStartEvent{
+		emitHookNotification(ctx, a.hookManager, &hooks.SessionStartEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: msg.ChatID, Channel: msg.Channel,
 				SenderID: msg.SenderID, ChatID: msg.ChatID,
@@ -4353,7 +4432,7 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 	// Emit SessionEnd event on processMessage exit (notification, non-blocking)
 	if a.hookManager != nil {
 		defer func() {
-			a.hookManager.Emit(ctx, &hooks.SessionEndEvent{
+			emitHookNotification(ctx, a.hookManager, &hooks.SessionEndEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: msg.ChatID, Channel: msg.Channel,
 					SenderID: msg.SenderID, ChatID: msg.ChatID,
@@ -4379,6 +4458,19 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		return a.handleCancelledRun(ctx, msg, &RunOutput{}, tenantSession)
 	}
 
+	// Capture a Git-shadow workspace snapshot before the turn starts so /rewind
+	// can restore changes made by Shell, ApplyPatch, or FileReplace alike
+	// without touching the repository's own .git directory.
+	if cfg.TurnID > 0 && cfg.WorkingDir != "" && (cfg.SandboxMode == "" || cfg.SandboxMode == "none") {
+		if raw, ok := a.checkpointStores.Load(key); ok {
+			if store, ok := raw.(*tools.CheckpointStore); ok && store != nil {
+				if err := store.CaptureTurn(int(cfg.TurnID), cfg.WorkingDir); err != nil {
+					log.Ctx(ctx).WithError(err).Debug("checkpoint: git-shadow CaptureTurn skipped")
+				}
+			}
+		}
+	}
+
 	out := Run(ctx, cfg)
 
 	// Auto-memorize: lightweight incremental consolidation after each turn.
@@ -4397,64 +4489,65 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 			"provider":          mem.Name(),
 			"last_consolidated": lastConsolidated,
 		}).Info("Auto-memorize: starting incremental consolidation")
-		a.lifecycleWG.Add(1)
-		go func(mem memory.MemoryProvider, messages []llm.ChatMessage, chatID string, llmClient llm.LLM, model string, lastCons int) {
-			defer a.lifecycleWG.Done()
+		if a.tryAddLifecycle() {
+			go func(mem memory.MemoryProvider, messages []llm.ChatMessage, chatID string, llmClient llm.LLM, model string, lastCons int) {
+				defer a.lifecycleWG.Done()
 
-			// Cancel when the Agent is closed (lifecycleStopCh is closed by
-			// Close()) so consolidation never touches a closed DB / released
-			// LLM client. NOT derived from agentCtx — that is cancelled at the
-			// end of every Run(), which would kill the consolidation before it
-			// starts. The watch goroutine exits when either side fires.
-			memCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if a.lifecycleStopCh != nil {
-				go func() {
-					select {
-					case <-a.lifecycleStopCh:
-						cancel()
-					case <-memCtx.Done():
-					}
-				}()
-			}
+				// Cancel when the Agent is closed (lifecycleStopCh is closed by
+				// Close()) so consolidation never touches a closed DB / released
+				// LLM client. NOT derived from agentCtx — that is cancelled at the
+				// end of every Run(), which would kill the consolidation before it
+				// starts. The watch goroutine exits when either side fires.
+				memCtx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if a.lifecycleStopCh != nil {
+					go func() {
+						select {
+						case <-a.lifecycleStopCh:
+							cancel()
+						case <-memCtx.Done():
+						}
+					}()
+				}
 
-			// Shallow-copy the slice: out.Messages' backing array is shared with
-			// the caller, and ConsolidateTurn may mutate elements in place.
-			messagesCopy := make([]llm.ChatMessage, len(messages))
-			copy(messagesCopy, messages)
+				// Shallow-copy the slice: out.Messages' backing array is shared with
+				// the caller, and ConsolidateTurn may mutate elements in place.
+				messagesCopy := make([]llm.ChatMessage, len(messages))
+				copy(messagesCopy, messages)
 
-			input := memory.MemorizeInput{
-				Messages:         messagesCopy,
-				LastConsolidated: lastCons,
-				LLMClient:        llmClient,
-				Model:            model,
-				ArchiveAll:       false, // incremental — never full archive per turn
-				// SessionID: auto-extracted memories carry the session's own
-				// source_session (scope='session') so they only ever inject into
-				// THIS session's Recall — never other sessions'.
-				SessionID: chatID,
-			}
+				input := memory.MemorizeInput{
+					Messages:         messagesCopy,
+					LastConsolidated: lastCons,
+					LLMClient:        llmClient,
+					Model:            model,
+					ArchiveAll:       false, // incremental — never full archive per turn
+					// SessionID: auto-extracted memories carry the session's own
+					// source_session (scope='session') so they only ever inject into
+					// THIS session's Recall — never other sessions'.
+					SessionID: chatID,
+				}
 
-			var result memory.MemorizeResult
-			var err error
-			if tc, ok := mem.(memory.TurnConsolidator); ok {
-				result, err = tc.ConsolidateTurn(memCtx, input)
-			} else {
-				// Legacy provider: full Memorize (ArchiveAll forced true so
-				// flat/letta actually do something — their Memorize no-ops when
-				// ArchiveAll=false).
-				input.ArchiveAll = true
-				result, err = mem.Memorize(memCtx, input)
-			}
-			if err != nil {
-				log.WithError(err).WithField("chat_id", chatID).Warn("Auto-memorize: consolidation failed")
-				return
-			}
-			log.WithFields(log.Fields{
-				"chat_id": chatID,
-				"ok":      result.OK,
-			}).Info("Auto-memorize: consolidation completed")
-		}(mem, out.Messages, msg.ChatID, cfg.LLMClient, cfg.Model, lastConsolidated)
+				var result memory.MemorizeResult
+				var err error
+				if tc, ok := mem.(memory.TurnConsolidator); ok {
+					result, err = tc.ConsolidateTurn(memCtx, input)
+				} else {
+					// Legacy provider: full Memorize (ArchiveAll forced true so
+					// flat/letta actually do something — their Memorize no-ops when
+					// ArchiveAll=false).
+					input.ArchiveAll = true
+					result, err = mem.Memorize(memCtx, input)
+				}
+				if err != nil {
+					log.WithError(err).WithField("chat_id", chatID).Warn("Auto-memorize: consolidation failed")
+					return
+				}
+				log.WithFields(log.Fields{
+					"chat_id": chatID,
+					"ok":      result.OK,
+				}).Info("Auto-memorize: consolidation completed")
+			}(mem, out.Messages, msg.ChatID, cfg.LLMClient, cfg.Model, lastConsolidated)
+		}
 	} else if mem != nil && len(out.Messages) == 0 {
 		log.Ctx(ctx).WithFields(log.Fields{
 			"provider":  mem.Name(),
@@ -4604,8 +4697,10 @@ func (a *Agent) buildPrompt(ctx context.Context, msg bus.InboundMessage, tenantS
 		msg.ChatID,
 	)
 
-	// Resume turn: skip user message synthesis (already in DB history)
-	if msg.Metadata != nil && (msg.Metadata["resume_turn"] == "true" || msg.Metadata["structured_delivery"] == "true") {
+	// Resume turn: skip user message synthesis (already in DB history).
+	// Note: when structured_delivery falls back to inline delivery after a DB
+	// persist failure, msg.Content is non-empty and must NOT be dropped.
+	if msg.Metadata != nil && (msg.Metadata["resume_turn"] == "true" || (msg.Metadata["structured_delivery"] == "true" && msg.Content == "")) {
 		mc.ResumeTurn = true
 	}
 
@@ -4853,6 +4948,7 @@ func (a *Agent) emitTurnStarted(msg bus.InboundMessage, turnID uint64) {
 	// state.
 	if msg.Metadata == nil || (msg.Metadata["resume_turn"] != "true" && msg.Metadata["structured_delivery"] != "true") {
 		a.iterationHistories.Delete(progressKey)
+		a.activeTurnCompactions.Delete(progressKey)
 	}
 
 	trigger := "user"
@@ -4864,6 +4960,9 @@ func (a *Agent) emitTurnStarted(msg bus.InboundMessage, turnID uint64) {
 	// ignores content for trigger=user (its user row is already displayed
 	// locally by sendMessage) — carrying it is harmless there.
 	content := msg.Content
+	if content == "" && msg.Metadata != nil && msg.Metadata["structured_delivery"] == "true" {
+		content = msg.Metadata[structuredDisplayContentKey]
+	}
 	if msg.Metadata != nil {
 		if msg.Metadata[bgNotificationMetadataKey] == "true" {
 			trigger = "notification"
@@ -5010,6 +5109,7 @@ func (a *Agent) emitBuiltinProgressDone(chName, chatID string, tokenUsage *proto
 	}
 
 	a.lastProgressSnapshot.Delete(progressKey)
+	a.activeTurnCompactions.Delete(progressKey)
 }
 
 // 首次发送创建新消息（如有入站 message_id 则回复该消息），后续发送 Patch 更新同一条消息。

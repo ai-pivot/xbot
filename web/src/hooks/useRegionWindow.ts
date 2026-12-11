@@ -176,6 +176,42 @@ export function useRegionWindow({
     run()
   }, [run])
 
+  // ── 滚动容器顶部的向上手势 re-arm（同一可见回合多页上拉历史不卡死）─────
+  useEffect(() => {
+    if (!enabled) return
+    const scroller = scrollRootRef?.current
+    if (!scroller) return
+    let touchStartY: number | null = null
+    const maybeTriggerUpward = () => {
+      if (!visibleRef.current) return
+      if (statusRef.current !== 'idle') return
+      if (failStreakRef.current >= MAX_AUTO_REGION_FAILURES) return
+      armedRef.current = false
+      run()
+    }
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) maybeTriggerUpward()
+    }
+    const handleTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? null
+    }
+    const handleTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY
+      if (touchStartY !== null && y !== undefined && y > touchStartY + 4) {
+        touchStartY = y
+        maybeTriggerUpward()
+      }
+    }
+    scroller.addEventListener('wheel', handleWheel, { passive: true })
+    scroller.addEventListener('touchstart', handleTouchStart, { passive: true })
+    scroller.addEventListener('touchmove', handleTouchMove, { passive: true })
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel)
+      scroller.removeEventListener('touchstart', handleTouchStart)
+      scroller.removeEventListener('touchmove', handleTouchMove)
+    }
+  }, [enabled, run, scrollRootRef])
+
   // ── 自动追赶（2026-10-02 P0：熄屏恢复 × 折叠窗口的洞）────────────────────────
   // 检测到洞（gapTop 有值）⇒ 立即自动取段填洞，**不等 IO 哨兵**——熄屏恢复场景洞的
   // 两侧 = 本地熄屏前的低号迭代 + 恢复 reload 的折叠窗口；contiguous 在洞处截断 ⇒

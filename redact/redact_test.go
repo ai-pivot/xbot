@@ -177,3 +177,74 @@ func TestSecretsMultipleKeysInOneLine(t *testing.T) {
 		t.Fatalf("同行多 key 有残留: %q", out)
 	}
 }
+
+func TestSecretsAuthSchemesNotReversed(t *testing.T) {
+	cases := []struct {
+		in     string
+		secret string
+		scheme string
+	}{
+		{"Authorization: Basic dXNlcjpwYXNzMTIzNA==", "dXNlcjpwYXNzMTIzNA==", "Basic"},
+		{"Authorization: Token my_secret_token_999", "my_secret_token_999", "Token"},
+		{"Authorization: ApiKey key_secret_987654", "key_secret_987654", "ApiKey"},
+		{`{"Authorization": "Basic dXNlcjpwYXNzMTIzNA=="}`, "dXNlcjpwYXNzMTIzNA==", "Basic"},
+	}
+	for _, tc := range cases {
+		out := Secrets(tc.in)
+		if strings.Contains(out, tc.secret) {
+			t.Errorf("secret leaked in %q -> %q", tc.in, out)
+		}
+		if !strings.Contains(out, tc.scheme) {
+			t.Errorf("scheme %q should be preserved (not reversed) in %q -> %q", tc.scheme, tc.in, out)
+		}
+		if Secrets(out) != out {
+			t.Errorf("not idempotent: %q -> %q", out, Secrets(out))
+		}
+	}
+}
+
+func TestSecretsQuotedNumericPasswordRedacted(t *testing.T) {
+	in := `{"password": "12345678", "count": 12345678, "token": 42}`
+	out := Secrets(in)
+	if strings.Contains(out, `"12345678"`) {
+		t.Fatalf("quoted numeric password was not redacted: %q", out)
+	}
+	if !strings.Contains(out, `"password": "***"`) {
+		t.Fatalf("expected redacted password in JSON, got: %q", out)
+	}
+	if !json.Valid([]byte(out)) {
+		t.Fatalf("result must remain valid JSON: %q", out)
+	}
+	if Secrets(out) != out {
+		t.Fatalf("not idempotent: %q -> %q", out, Secrets(out))
+	}
+}
+
+func TestSecretsPEMPrivateKeyAndURLPassword(t *testing.T) {
+	pem := "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----\nsuffix"
+	outPEM := Secrets(pem)
+	if strings.Contains(outPEM, "MIIEpAIBAAKCAQEA1234567890") {
+		t.Fatalf("PEM private key body leaked: %q", outPEM)
+	}
+	if Secrets(outPEM) != outPEM {
+		t.Fatalf("PEM redaction not idempotent: %q", outPEM)
+	}
+
+	urlIn := `{"dsn":"postgres://admin:SuperSecretPass@db.internal:5432/prod","pub":"https://example.com:8080/ok"}`
+	outURL := Secrets(urlIn)
+	if strings.Contains(outURL, "SuperSecretPass") {
+		t.Fatalf("URL password leaked: %q", outURL)
+	}
+	if !strings.Contains(outURL, "postgres://admin:***@db.internal:5432/prod") {
+		t.Fatalf("unexpected URL redaction output: %q", outURL)
+	}
+	if !strings.Contains(outURL, "https://example.com:8080/ok") {
+		t.Fatalf("benign URL should be untouched: %q", outURL)
+	}
+	if !json.Valid([]byte(outURL)) {
+		t.Fatalf("URL redaction broke JSON: %q", outURL)
+	}
+	if Secrets(outURL) != outURL {
+		t.Fatalf("URL redaction not idempotent: %q", outURL)
+	}
+}

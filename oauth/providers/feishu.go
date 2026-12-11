@@ -173,10 +173,14 @@ func (p *FeishuProvider) BuildAuthURL(state string, scopes []string) string {
 	params.Set("state", state)
 	authURL.RawQuery = params.Encode()
 
+	statePrefix := state
+	if len(statePrefix) > 8 {
+		statePrefix = statePrefix[:8] + "..."
+	}
 	log.WithFields(log.Fields{
 		"app_id":       p.appID,
 		"redirect_uri": p.redirectURI,
-		"state":        state,
+		"state":        statePrefix,
 		"scopes":       scopes,
 	}).Info("Feishu OAuth URL generated")
 

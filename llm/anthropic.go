@@ -61,7 +61,13 @@ func NewAnthropicLLM(cfg AnthropicConfig) *AnthropicLLM {
 		apiKey:    cfg.APIKey,
 		userAgent: cfg.UserAgent,
 		httpClient: &http.Client{
-			Timeout: 300 * time.Second,
+			// Do not set http.Client.Timeout: it caps total stream lifetime and
+			// kills active long-running generations after 300s. Connection/idle
+			// timeouts are enforced via Transport and stream idleTimeout.
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				ResponseHeaderTimeout: 300 * time.Second,
+			},
 		},
 		defaultModel: cfg.DefaultModel,
 		maxTokens:    cfg.MaxTokens,
@@ -121,10 +127,14 @@ type anthropicToolResultBlock struct {
 	Content   string `json:"content"`
 	IsError   bool   `json:"is_error,omitempty"`
 }
+type anthropicCacheControl struct {
+	Type string `json:"type"` // "ephemeral"
+}
 type anthropicTool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  any                    `json:"input_schema"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 type anthropicThinking struct {
 	Type         string `json:"type"`
@@ -151,14 +161,18 @@ type anthropicImageSource struct {
 	MediaType string `json:"media_type"` // "image/png" | "image/jpeg" | "image/gif" | "image/webp"
 	Data      string `json:"data"`       // base64 payload (no data: prefix)
 }
+type anthropicToolChoice struct {
+	Type string `json:"type"` // "auto" | "any" | "none" | "tool"
+}
 type anthropicReq struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	Messages  []anthropicMessage `json:"messages"`
-	System    any                `json:"system,omitempty"`
-	Tools     []anthropicTool    `json:"tools,omitempty"`
-	Stream    bool               `json:"stream,omitempty"`
-	Thinking  *anthropicThinking `json:"thinking,omitempty"`
+	Model      string               `json:"model"`
+	MaxTokens  int                  `json:"max_tokens"`
+	Messages   []anthropicMessage   `json:"messages"`
+	System     any                  `json:"system,omitempty"`
+	Tools      []anthropicTool      `json:"tools,omitempty"`
+	ToolChoice *anthropicToolChoice `json:"tool_choice,omitempty"`
+	Stream     bool                 `json:"stream,omitempty"`
+	Thinking   *anthropicThinking   `json:"thinking,omitempty"`
 }
 type anthropicUsage struct {
 	InputTokens              int `json:"input_tokens"`
@@ -173,7 +187,8 @@ type anthropicContentBlock struct {
 	Name  string          `json:"name,omitempty"`
 	Input json.RawMessage `json:"input,omitempty"`
 	// Thinking block fields
-	Thinking string `json:"thinking,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 type anthropicResp struct {
 	ID           string                  `json:"id"`
@@ -197,8 +212,17 @@ func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEn
 	var msgs []anthropicMessage
 	// anthropicThinkingBlock represents a thinking content block in assistant messages.
 	type anthropicThinkingBlock struct {
-		Type     string `json:"type"`
-		Thinking string `json:"thinking"`
+		Type      string `json:"type"`
+		Thinking  string `json:"thinking"`
+		Signature string `json:"signature,omitempty"`
+	}
+	anthropicThinkingSig := func(items []ReasoningItem) string {
+		for _, it := range items {
+			if it.ID == "anthropic:thinking" && it.EncryptedContent != "" {
+				return it.EncryptedContent
+			}
+		}
+		return ""
 	}
 	i := 0
 	for i < len(messages) {
@@ -251,16 +275,15 @@ func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEn
 		case "assistant":
 			if len(msg.ToolCalls) > 0 {
 				blocks := make([]any, 0, 2+len(msg.ToolCalls))
-				// Anthropic requires thinking block before tool_use blocks when thinking is enabled
-				if thinkingEnabled {
+				// Anthropic requires thinking block before tool_use blocks when thinking is enabled.
+				// Preserve signature from ReasoningItems when available; avoid fabricating an
+				// empty unsigned thinking block when ReasoningContent is empty.
+				sig := anthropicThinkingSig(msg.ReasoningItems)
+				if msg.ReasoningContent != "" || sig != "" {
 					blocks = append(blocks, anthropicThinkingBlock{
-						Type:     "thinking",
-						Thinking: msg.ReasoningContent,
-					})
-				} else if msg.ReasoningContent != "" {
-					blocks = append(blocks, anthropicThinkingBlock{
-						Type:     "thinking",
-						Thinking: msg.ReasoningContent,
+						Type:      "thinking",
+						Thinking:  msg.ReasoningContent,
+						Signature: sig,
 					})
 				}
 				if msg.Content != "" {
@@ -279,12 +302,13 @@ func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEn
 					})
 				}
 				msgs = append(msgs, anthropicMessage{Role: "assistant", Content: blocks})
-			} else if thinkingEnabled || msg.ReasoningContent != "" {
+			} else if msg.ReasoningContent != "" || anthropicThinkingSig(msg.ReasoningItems) != "" {
 				// Text-only assistant message: need blocks for thinking + text
 				blocks := make([]any, 0, 2)
 				blocks = append(blocks, anthropicThinkingBlock{
-					Type:     "thinking",
-					Thinking: msg.ReasoningContent,
+					Type:      "thinking",
+					Thinking:  msg.ReasoningContent,
+					Signature: anthropicThinkingSig(msg.ReasoningItems),
 				})
 				if msg.Content != "" {
 					blocks = append(blocks, anthropicTextBlock{Type: "text", Text: msg.Content})
@@ -346,6 +370,9 @@ func toAnthropicTools(tools []ToolDefinition) []anthropicTool {
 				"required":   required,
 			},
 		})
+	}
+	if len(out) > 0 {
+		out[len(out)-1].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
 	}
 	return out
 }
@@ -443,6 +470,9 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 	}
 	if len(tools) > 0 {
 		body.Tools = toAnthropicTools(tools)
+		if IsToolChoiceNone(ctx) {
+			body.ToolChoice = &anthropicToolChoice{Type: "none"}
+		}
 	}
 	body.Thinking = parseAnthropicThinking(thinkingMode)
 	reqBody, err := json.Marshal(body)
@@ -465,7 +495,7 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 	if err != nil {
 		return nil, fmt.Errorf("anthropic API request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("anthropic API error: status=%d, body=%s", resp.StatusCode, string(bodyBytes))
@@ -475,12 +505,13 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 		return nil, fmt.Errorf("anthropic: decode response: %w", err)
 	}
 	// Drain remaining body to allow connection reuse
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	totalPromptTokens := int64(apiResp.Usage.InputTokens + apiResp.Usage.CacheCreationInputTokens + apiResp.Usage.CacheReadInputTokens)
 	out := &LLMResponse{
 		Usage: TokenUsage{
-			PromptTokens:        int64(apiResp.Usage.InputTokens),
+			PromptTokens:        totalPromptTokens,
 			CompletionTokens:    int64(apiResp.Usage.OutputTokens),
-			TotalTokens:         int64(apiResp.Usage.InputTokens + apiResp.Usage.OutputTokens),
+			TotalTokens:         totalPromptTokens + int64(apiResp.Usage.OutputTokens),
 			CacheHitTokens:      int64(apiResp.Usage.CacheReadInputTokens),
 			CacheCreationTokens: int64(apiResp.Usage.CacheCreationInputTokens),
 		},
@@ -495,6 +526,13 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 		case "thinking":
 			// Anthropic extended thinking block
 			reasoningParts = append(reasoningParts, block.Thinking)
+			if block.Signature != "" {
+				out.ReasoningItems = append(out.ReasoningItems, ReasoningItem{
+					ID:               "anthropic:thinking",
+					EncryptedContent: block.Signature,
+					Content:          block.Thinking,
+				})
+			}
 		case "tool_use":
 			out.ToolCalls = append(out.ToolCalls, ToolCall{
 				ID:        block.ID,
@@ -558,6 +596,9 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 	}
 	if len(tools) > 0 {
 		body.Tools = toAnthropicTools(tools)
+		if IsToolChoiceNone(ctx) {
+			body.ToolChoice = &anthropicToolChoice{Type: "none"}
+		}
 	}
 	body.Thinking = parseAnthropicThinking(thinkingMode)
 	reqBody, err := json.Marshal(body)
@@ -582,7 +623,7 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("anthropic API error: status=%d, body=%s", resp.StatusCode, string(bodyBytes))
 	}
 	eventChan := make(chan StreamEvent, 100)
@@ -603,15 +644,12 @@ type anthropicStreamEvent struct {
 		Name  string          `json:"name,omitempty"`
 		Input json.RawMessage `json:"input,omitempty"`
 	} `json:"content_block,omitempty"`
-	Usage *struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-	} `json:"usage,omitempty"`
+	Usage *anthropicUsage `json:"usage,omitempty"`
 }
 
 func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, eventChan chan<- StreamEvent, startTime time.Time) {
 	defer close(eventChan)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Connect context cancellation to resp.Body.Close().
 	// reader.ReadString('\n') blocks waiting for HTTP response data; on the first
@@ -630,7 +668,7 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 		go func() {
 			select {
 			case <-ctxDone:
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			case <-watchDone:
 			}
 		}()
@@ -640,13 +678,15 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 	var currentIndex int
 	toolCallsByIndex := make(map[int]*ToolCall)
 	var lastUsage *TokenUsage
+	usageSent := false
 	lastFinishReason := FinishReasonStop
 	doneSent := false
 	hasContent := false // track whether any content/tool_call was received
+	var thinkingSig strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
-			eventChan <- StreamEvent{Type: EventError, Error: ctx.Err().Error()}
+			trySendStreamEvent(eventChan, StreamEvent{Type: EventError, Error: ctx.Err().Error()})
 			return
 		default:
 		}
@@ -657,14 +697,16 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 					if hasContent {
 						// Received content but never got message_stop event —
 						// stream was likely truncated by proxy/network.
-						eventChan <- StreamEvent{Type: EventError, Error: "stream ended without message_stop (possible truncation)"}
-					} else {
-						eventChan <- StreamEvent{Type: EventDone}
+						sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventError, Error: "stream ended without message_stop (possible truncation)"})
+					} else if ctx.Err() == nil {
+						// Empty stream without message_stop: treat as provider error
+						// so RetryLLM can retry instead of silently succeeding.
+						sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventError, Error: "anthropic stream ended empty without message_stop"})
 					}
 				}
 				return
 			}
-			eventChan <- StreamEvent{Type: EventError, Error: fmt.Sprintf("read stream: %v", err)}
+			sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventError, Error: fmt.Sprintf("read stream: %v", err)})
 			return
 		}
 		line = strings.TrimSpace(line)
@@ -674,11 +716,13 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 		data := strings.TrimPrefix(line, "data:")
 		data = strings.TrimPrefix(data, " ") // tolerate both "data:" and "data: "
 		if data == "[DONE]" || data == "" {
-			if lastUsage != nil {
-				eventChan <- StreamEvent{Type: EventUsage, Usage: lastUsage}
+			if lastUsage != nil && !usageSent {
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventUsage, Usage: lastUsage}) {
+					return
+				}
 			}
 			if !doneSent {
-				eventChan <- StreamEvent{Type: EventDone}
+				sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventDone})
 			}
 			return
 		}
@@ -692,23 +736,30 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 			if ev.Message != nil {
 				for _, block := range ev.Message.Content {
 					if block.Type == "text" && block.Text != "" {
-						eventChan <- StreamEvent{Type: EventContent, Content: block.Text}
+						hasContent = true
+						if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventContent, Content: block.Text}) {
+							return
+						}
 					}
 					if block.Type == "tool_use" {
+						hasContent = true
 						tc := &ToolCall{ID: block.ID, Name: block.Name, Arguments: string(block.Input)}
-						eventChan <- StreamEvent{
+						if !sendStreamEvent(ctx, eventChan, StreamEvent{
 							Type:     EventToolCall,
 							ToolCall: &ToolCallDelta{Index: currentIndex, ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments},
+						}) {
+							return
 						}
 						toolCallsByIndex[currentIndex] = tc
 						currentIndex++
 					}
 				}
-				if ev.Message.Usage.InputTokens+ev.Message.Usage.OutputTokens > 0 {
+				totalIn := ev.Message.Usage.InputTokens + ev.Message.Usage.CacheCreationInputTokens + ev.Message.Usage.CacheReadInputTokens
+				if totalIn+ev.Message.Usage.OutputTokens > 0 {
 					if lastUsage == nil {
 						lastUsage = &TokenUsage{}
 					}
-					lastUsage.PromptTokens = int64(ev.Message.Usage.InputTokens)
+					lastUsage.PromptTokens = int64(totalIn)
 					lastUsage.CompletionTokens = int64(ev.Message.Usage.OutputTokens)
 					lastUsage.TotalTokens = lastUsage.PromptTokens + lastUsage.CompletionTokens
 					lastUsage.CacheHitTokens = int64(ev.Message.Usage.CacheReadInputTokens)
@@ -726,7 +777,7 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 						Arguments: "", // input_json_delta events will build up the arguments
 					}
 					toolCallsByIndex[ev.Index] = tc
-					eventChan <- StreamEvent{
+					if !sendStreamEvent(ctx, eventChan, StreamEvent{
 						Type: EventToolCall,
 						ToolCall: &ToolCallDelta{
 							Index:     ev.Index,
@@ -734,10 +785,11 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 							Name:      tc.Name,
 							Arguments: tc.Arguments,
 						},
+					}) {
+						return
 					}
 				case "thinking":
-					// Anthropic extended thinking block - no action needed here
-					// The thinking content will be delivered via thinking_delta events
+					// Anthropic extended thinking block - delivered via thinking_delta / signature_delta
 				}
 			}
 		case "content_block_delta":
@@ -748,6 +800,7 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 				Type        string `json:"type"`
 				Text        string `json:"text,omitempty"`
 				Thinking    string `json:"thinking,omitempty"`
+				Signature   string `json:"signature,omitempty"`
 				PartialJSON string `json:"partial_json,omitempty"`
 			}
 			if err := json.Unmarshal(ev.Delta, &delta); err != nil {
@@ -755,19 +808,28 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 			}
 			if delta.Type == "text_delta" && delta.Text != "" {
 				hasContent = true
-				eventChan <- StreamEvent{Type: EventContent, Content: delta.Text}
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventContent, Content: delta.Text}) {
+					return
+				}
 			}
 			if delta.Type == "thinking_delta" && delta.Thinking != "" {
 				hasContent = true
-				eventChan <- StreamEvent{Type: EventReasoningContent, ReasoningContent: delta.Thinking}
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventReasoningContent, ReasoningContent: delta.Thinking}) {
+					return
+				}
+			}
+			if delta.Type == "signature_delta" && delta.Signature != "" {
+				thinkingSig.WriteString(delta.Signature)
 			}
 			if delta.Type == "input_json_delta" && delta.PartialJSON != "" {
 				hasContent = true
 				if tc, ok := toolCallsByIndex[ev.Index]; ok {
 					tc.Arguments += delta.PartialJSON
-					eventChan <- StreamEvent{
+					if !sendStreamEvent(ctx, eventChan, StreamEvent{
 						Type:     EventToolCall,
 						ToolCall: &ToolCallDelta{Index: ev.Index, Arguments: delta.PartialJSON},
+					}) {
+						return
 					}
 				}
 			}
@@ -776,14 +838,23 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 				if lastUsage == nil {
 					lastUsage = &TokenUsage{}
 				}
-				if ev.Usage.InputTokens > 0 {
-					lastUsage.PromptTokens = int64(ev.Usage.InputTokens)
+				if deltaIn := ev.Usage.InputTokens + ev.Usage.CacheCreationInputTokens + ev.Usage.CacheReadInputTokens; deltaIn > 0 {
+					lastUsage.PromptTokens = int64(deltaIn)
 				}
 				if ev.Usage.OutputTokens > 0 {
 					lastUsage.CompletionTokens = int64(ev.Usage.OutputTokens)
 				}
+				if ev.Usage.CacheReadInputTokens > 0 {
+					lastUsage.CacheHitTokens = int64(ev.Usage.CacheReadInputTokens)
+				}
+				if ev.Usage.CacheCreationInputTokens > 0 {
+					lastUsage.CacheCreationTokens = int64(ev.Usage.CacheCreationInputTokens)
+				}
 				lastUsage.TotalTokens = lastUsage.PromptTokens + lastUsage.CompletionTokens
-				eventChan <- StreamEvent{Type: EventUsage, Usage: lastUsage}
+				usageSent = true
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventUsage, Usage: lastUsage}) {
+					return
+				}
 			}
 			if len(ev.Delta) > 0 {
 				var delta struct {
@@ -794,8 +865,27 @@ func (a *AnthropicLLM) processStream(ctx context.Context, resp *http.Response, e
 				}
 			}
 		case "message_stop":
+			if thinkingSig.Len() > 0 {
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{
+					Type: EventReasoningItem,
+					ReasoningItem: &ReasoningItem{
+						ID:               "anthropic:thinking",
+						EncryptedContent: thinkingSig.String(),
+					},
+				}) {
+					return
+				}
+			}
+			if lastUsage != nil && !usageSent {
+				usageSent = true
+				if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventUsage, Usage: lastUsage}) {
+					return
+				}
+			}
 			doneSent = true
-			eventChan <- StreamEvent{Type: EventDone, FinishReason: lastFinishReason}
+			if !sendStreamEvent(ctx, eventChan, StreamEvent{Type: EventDone, FinishReason: lastFinishReason}) {
+				return
+			}
 		}
 	}
 }

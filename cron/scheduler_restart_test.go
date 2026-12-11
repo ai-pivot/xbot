@@ -15,7 +15,7 @@ func helperOpenDB(t *testing.T) *sqlite.DB {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 

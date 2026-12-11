@@ -30,7 +30,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
   const session = useSessionStore()
   const taskSession = useMemo(
     () => sessionForTaskRPC(tabManager, session.activeSession),
-    [tabManager?.activeTabId, tabManager?.tabs, session.activeSession],
+    [tabManager, session.activeSession],
   )
   const { cronTasks, bgTasks, loading, killBgTask, removeCronTask } = useTasks(ws, taskSession)
   const [expandedCronID, setExpandedCronID] = useState<string | null>(null)
@@ -54,7 +54,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
     const all = flattenSubAgentTree([{ ...activeNode, children }])
     const busy = (a: (typeof all)[number]) => isActiveSubAgent(a)
     return [...all].sort((a, b) => Number(busy(b)) - Number(busy(a)))
-  }, [session.sessions, tabManager?.activeTabId, tabManager?.tabs, session.activeSession])
+  }, [session.sessions, tabManager, session.activeSession])
 
   const hasCron = cronTasks.length > 0
   const hasBg = bgTasks.length > 0

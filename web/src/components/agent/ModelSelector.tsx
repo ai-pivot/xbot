@@ -21,7 +21,7 @@ interface ModelSelectorProps {
   thinkingMode: string
   busy: boolean
   saving?: boolean
-  onModelSelected: () => void | Promise<unknown>
+  onModelSelected: (() => void) | (() => Promise<unknown>)
   onThinkingModeChange: (mode: ThinkingModeValue) => Promise<boolean>
 }
 
@@ -89,7 +89,7 @@ export function ModelSelector({
           disabled={disabled}
           aria-label={t('agent.modelSelector')}
           title={busy ? t('agent.busy') : currentSubName || currentModel}
-          className="flex h-7 min-w-0 max-w-48 items-center gap-1 rounded-md px-2 text-xs text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-8 min-w-0 max-w-48 items-center gap-1.5 rounded-lg border border-transparent px-2 text-xs text-text-secondary transition-all duration-150 hover:border-border-subtle hover:bg-bg-tertiary/75 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
         >
           <span className="min-w-0 truncate font-mono">{currentModel || '—'}</span>
           <span className="shrink-0 font-mono text-xs text-text-muted md:text-[10px]">{thinkingModeLabelI18n(t, thinkingMode)}</span>

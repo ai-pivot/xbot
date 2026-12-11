@@ -42,6 +42,10 @@ type Storage interface {
 	Activity() ActivityStore
 	// Runners is the managed-runner registry (runners).
 	Runners() RunnerStore
+	// Mailbox is the durable priority mailbox for inter-agent & structured deliveries.
+	Mailbox() MailboxStore
+	// SessionCatalog is the lightweight cross-session catalog & FTS recall index.
+	SessionCatalog() SessionCatalogStore
 	// CopySessionFrom copies srcTenantID's conversation history (session_messages
 	// + iteration_history) into dstTenantID, returning the message count. This
 	// exists for session fork, which is a data copy — not an application-level
@@ -56,11 +60,11 @@ type Storage interface {
 // SQLite: bound to a per-session DB file (v71 one-session-one-DB).
 // PG: per-session database or shared connection with tenant_id filtering.
 type SessionStore interface {
-	// Structured messages (report / ask_user / answer / decision / inbox) and
-	// group messages are session-scoped rows; embedding keeps every backend
-	// honest and removes the old `.(*sqlite.SessionService)` capability probe.
+	// Structured messages (report / ask_user / answer / decision / inbox),
+	// group messages, and the unified timeline ledger are session-scoped.
 	StructuredStore
 	GroupMessageStore
+	TimelineStore
 
 	// Messages
 	AddMessage(tenantID int64, msg llm.ChatMessage) error
@@ -129,6 +133,7 @@ type SessionStore interface {
 	// Control / snapshot records (compression, prune, context edit, AskUser).
 	AppendControl(tenantID int64, recordType HistoryRecordType, targetHistoryID int64, data any) (int64, error)
 	AppendContextSnapshot(tenantID int64, recordType HistoryRecordType, messages []llm.ChatMessage) (int64, error)
+	AppendContextSnapshotAt(tenantID int64, recordType HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error)
 	AppendAskQuestion(tenantID int64, metadata map[string]string) (int64, error)
 	AppendAskAnswer(tenantID int64, answer string) (int64, error)
 	AppendAskAnswerWithUserMessage(tenantID int64, answer string, answerMsg llm.ChatMessage) (int64, error)
@@ -166,6 +171,10 @@ type SessionStore interface {
 	// Session DB lifecycle (v71)
 	HasLegacyRows(tenantID int64) (bool, error)
 	LatestPreview(tenantID int64) (string, error)
+
+	// Read-only full-history search & turn peek (Session Time Machine).
+	SearchMessages(ctx context.Context, tenantID int64, query string, limit int) ([]SessionMessageMatch, error)
+	PeekMessagesAroundTurn(ctx context.Context, tenantID int64, turnID uint64, radius int) ([]SessionPeekMessage, error)
 }
 
 // TenantStore manages the tenant registry: tenants, user_chats, pending_resumes,
@@ -366,6 +375,9 @@ type InteractiveAgentStore interface {
 	Upsert(rec InteractiveAgentRecord) error
 	// Get returns ErrInteractiveAgentNotFound when the key is absent.
 	Get(agentKey string) (*InteractiveAgentRecord, error)
+	// FindByRoleInstance returns all non-unloaded (or matching) registry rows
+	// matching (roleName, instance) across sessions, ordered by created_at ASC.
+	FindByRoleInstance(roleName, instance string) ([]InteractiveAgentRecord, error)
 	ListChildAgents(parentChannel, parentChatID string) ([]InteractiveAgentRecord, error)
 	MarkStatus(agentKey, status string, turnID uint64) error
 	// MarkAllRunningAsInterrupted flips every running row to interrupted and

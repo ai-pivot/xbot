@@ -25,16 +25,19 @@ func NewCronService(db *DB) *CronService {
 
 // AddJob inserts a new cron job
 func (s *CronService) AddJob(job *CronJob) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	var lastTriggerStr *string
 	if job.LastTrigger != nil {
-		s := job.LastTrigger.Format(time.RFC3339)
+		s := canonicalTimestamp(*job.LastTrigger)
 		lastTriggerStr = &s
 	}
 	_, err := conn.Exec(`
 		INSERT INTO cron_jobs (id, message, channel, chat_id, sender_id, cron_expr, every_seconds, delay_seconds, at, created_at, next_run, last_trigger, one_shot)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, job.ID, job.Message, job.Channel, job.ChatID, job.SenderID, job.CronExpr, job.EverySeconds, job.DelaySeconds, job.At, job.CreatedAt.Format(time.RFC3339), job.NextRun.Format(time.RFC3339), lastTriggerStr, job.OneShot)
+	`, job.ID, job.Message, job.Channel, job.ChatID, job.SenderID, job.CronExpr, job.EverySeconds, job.DelaySeconds, job.At, canonicalTimestamp(job.CreatedAt), canonicalTimestamp(job.NextRun), lastTriggerStr, job.OneShot)
 	if err != nil {
 		return fmt.Errorf("insert cron job: %w", err)
 	}
@@ -43,6 +46,9 @@ func (s *CronService) AddJob(job *CronJob) error {
 
 // RemoveJob deletes a cron job by ID
 func (s *CronService) RemoveJob(id string) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
 	_, err := conn.Exec(`DELETE FROM cron_jobs WHERE id = ?`, id)
 	if err != nil {
@@ -90,7 +96,7 @@ func (s *CronService) ListJobsBySender(senderID string) ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -126,7 +132,7 @@ func (s *CronService) ListJobs() ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs by user_id: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -159,7 +165,7 @@ func (s *CronService) ListJobsByChannelChatID(channel, chatID string) ([]*CronJo
 	if err != nil {
 		return nil, fmt.Errorf("query cron jobs by channel/chat: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -199,7 +205,7 @@ func (s *CronService) ListAllJobs() ([]*CronJob, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query all cron jobs: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var jobs []*CronJob
 	for rows.Next() {
@@ -226,8 +232,11 @@ func (s *CronService) ListAllJobs() ([]*CronJob, error) {
 
 // UpdateNextRun updates the next_run time for a job
 func (s *CronService) UpdateNextRun(id string, nextRun time.Time) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
-	_, err := conn.Exec(`UPDATE cron_jobs SET next_run = ? WHERE id = ?`, nextRun.Format(time.RFC3339), id)
+	_, err := conn.Exec(`UPDATE cron_jobs SET next_run = ? WHERE id = ?`, canonicalTimestamp(nextRun), id)
 	if err != nil {
 		return fmt.Errorf("update cron job next_run: %w", err)
 	}
@@ -236,8 +245,11 @@ func (s *CronService) UpdateNextRun(id string, nextRun time.Time) error {
 
 // UpdateLastTrigger updates the last_trigger time for a job
 func (s *CronService) UpdateLastTrigger(id string, lastTrigger time.Time) error {
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := s.db.Conn()
-	_, err := conn.Exec(`UPDATE cron_jobs SET last_trigger = ? WHERE id = ?`, lastTrigger.Format(time.RFC3339), id)
+	_, err := conn.Exec(`UPDATE cron_jobs SET last_trigger = ? WHERE id = ?`, canonicalTimestamp(lastTrigger), id)
 	if err != nil {
 		return fmt.Errorf("update cron job last_trigger: %w", err)
 	}

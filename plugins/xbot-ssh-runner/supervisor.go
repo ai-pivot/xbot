@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -512,6 +510,7 @@ func (s *supervisor) buildRemoteScript(serverArg string) string {
 	// 这里把 `--token <值>`（或 `--token=<值>`）整对剥掉，改由远端脚本从 **stdin**
 	// 读出并 export 给 runner —— stdin 是数据通道，不进任何进程的 argv。
 	arg = stripConnectCmdToken(arg)
+	quotedArgs := shellQuoteConnectArgs(arg, serverArg, s.spec.ConnMode == connModeTunnel)
 	quotedBin := shellQuote(bin)
 	preflight := fmt.Sprintf(
 		`if [ ! -x %s ]; then echo "xbot-runner not found at %s — run provision first" >&2; exit 1; fi`,
@@ -538,7 +537,52 @@ func (s *supervisor) buildRemoteScript(serverArg string) string {
 		preamble,
 		preflight,
 		strings.TrimSuffix(killRunnerScript(s.spec.Name), "; exit 0"),
-		quotedBin, arg)
+		quotedBin, quotedArgs)
+}
+
+// shellQuoteConnectArgs shell-quotes every argument token from connect_cmd to
+// prevent remote shell command injection. In tunnel mode, the single --server
+// value containing $<tunnelPortVar> keeps only the variable expansion unquoted
+// inside double quotes while single-quoting its prefix and suffix.
+func shellQuoteConnectArgs(arg, serverArg string, isTunnel bool) string {
+	fields := strings.Fields(arg)
+	if len(fields) == 0 {
+		return ""
+	}
+	varRef := "$" + tunnelPortVar
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if isTunnel && serverArg != "" {
+			if f == serverArg {
+				out = append(out, quoteWithTunnelPortVar(f, varRef))
+				continue
+			}
+			if strings.HasPrefix(f, "--server=") && strings.TrimPrefix(f, "--server=") == serverArg {
+				out = append(out, shellQuote("--server=")+quoteWithTunnelPortVar(serverArg, varRef))
+				continue
+			}
+		}
+		out = append(out, shellQuote(f))
+	}
+	return strings.Join(out, " ")
+}
+
+func quoteWithTunnelPortVar(val, varRef string) string {
+	idx := strings.Index(val, varRef)
+	if idx < 0 {
+		return shellQuote(val)
+	}
+	prefix := val[:idx]
+	suffix := val[idx+len(varRef):]
+	var sb strings.Builder
+	if prefix != "" {
+		sb.WriteString(shellQuote(prefix))
+	}
+	sb.WriteString(`"` + varRef + `"`)
+	if suffix != "" {
+		sb.WriteString(shellQuote(suffix))
+	}
+	return sb.String()
 }
 
 // stripLeadingProgram drops a leading program token (e.g. the `xbot-runner` prefix in
@@ -591,8 +635,12 @@ func (s *supervisor) pump(r io.Reader, stdin io.WriteCloser, portDone chan struc
 					s.mu.Lock()
 					s.remotePort = p
 					s.mu.Unlock()
-					s.markConnected()
-					fmt.Fprintf(stdin, "%d\n", p)
+					if _, werr := fmt.Fprintf(stdin, "%d\n", p); werr != nil {
+						s.appendLine("deliver tunnel port over stdin failed: " + werr.Error())
+						_ = stdin.Close()
+					} else {
+						s.markConnected()
+					}
 					done()
 				}
 			}
@@ -756,28 +804,4 @@ func replaceConnectCmdServer(connectCmd, serverArg string) string {
 	}
 	// No --server (should not happen: the server always produces one).
 	return strings.TrimSpace(connectCmd + " --server " + serverArg)
-}
-
-// hash32 gives a stable per-name port window (FNV-1a via sha256 prefix).
-func hash32(s string) uint32 {
-	sum := sha256.Sum256([]byte(s))
-	return binary.BigEndian.Uint32(sum[:4])
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		return s[:idx]
-	}
-	return s
-}
-
-// sortedRunnerNames is a small helper used by tests and diagnostics.
-func sortedRunnerNames(m map[string]*supervisor) []string {
-	names := make([]string, 0, len(m))
-	for n := range m {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
 }

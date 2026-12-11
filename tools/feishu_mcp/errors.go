@@ -2,6 +2,7 @@ package feishu_mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
@@ -35,8 +36,8 @@ func NewAPIErrorWithDetails(code int, msg, details string) *APIError {
 
 // IsAPIError checks if an error is an APIError.
 func IsAPIError(err error) bool {
-	_, ok := err.(*APIError)
-	return ok
+	var apiErr *APIError
+	return errors.As(err, &apiErr)
 }
 
 // Common Feishu API error codes
@@ -49,7 +50,8 @@ const (
 
 // IsTokenError checks if the error is related to authentication/authorization.
 func IsTokenError(err error) bool {
-	if apiErr, ok := err.(*APIError); ok {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
 		return apiErr.Code == ErrCodeInvalidToken || apiErr.Code == ErrCodeTokenExpired
 	}
 	return false
@@ -57,7 +59,8 @@ func IsTokenError(err error) bool {
 
 // IsPermissionError checks if the error is related to permissions.
 func IsPermissionError(err error) bool {
-	if apiErr, ok := err.(*APIError); ok {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
 		return apiErr.Code == ErrCodePermissionDenied
 	}
 	return false
@@ -65,7 +68,8 @@ func IsPermissionError(err error) bool {
 
 // IsNotFoundError checks if the error is related to a missing resource.
 func IsNotFoundError(err error) bool {
-	if apiErr, ok := err.(*APIError); ok {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
 		return apiErr.Code == ErrCodeResourceNotFound
 	}
 	return false

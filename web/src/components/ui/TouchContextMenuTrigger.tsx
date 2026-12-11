@@ -48,13 +48,16 @@ export function TouchContextMenuTrigger({ children, className, ...rest }: TouchC
     const fired = useRef(false)
     /** 按下起点：用位移是否超过容差来判断"抖动"还是"划动"。 */
     const origin = useRef<{ x: number; y: number } | null>(null)
-    /** 包裹层元素：长按触发时向它派发 synthetic contextmenu。 */
+    /** 包裹层元素：长按触发时向它（或原始按下目标）派发 synthetic contextmenu。 */
     const wrapRef = useRef<HTMLDivElement | null>(null)
+    /** 原始 pointerdown 目标：单例 ContextMenu 包裹整个列表时，必须把 contextmenu 派发到行内目标，行级 onContextMenuCapture 才能记录 contextTarget。 */
+    const targetRef = useRef<Element | null>(null)
 
     const clear = useCallback(() => {
       if (timer.current != null) window.clearTimeout(timer.current)
       timer.current = null
       origin.current = null
+      targetRef.current = null
     }, [])
 
     const onPointerDown = useCallback(
@@ -63,19 +66,22 @@ export function TouchContextMenuTrigger({ children, className, ...rest }: TouchC
         if (e.pointerType === 'mouse') return
         fired.current = false
         const { clientX, clientY } = e
-        clear() // clear() 会重置 origin，因此在其之后再记录起点
+        const downTarget = e.target instanceof Element ? e.target : null
+        clear() // clear() 会重置 origin 和 targetRef，因此在其之后再记录
         origin.current = { x: clientX, y: clientY }
+        targetRef.current = downTarget
         timer.current = window.setTimeout(() => {
           const el = wrapRef.current
           if (!el) return
+          const dispatchTarget =
+            targetRef.current && el.contains(targetRef.current) ? targetRef.current : el
           fired.current = true
           // ① 先杀 Radix 自己的 700ms 无容差计时器（pointerup → clearLongPress），
           //    防止它随后二次 handleOpen（菜单已开时重定位会造成视觉跳动）。
           el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
           // ② 走 Radix 的 contextmenu 路径开菜单（触点坐标 = 菜单落点）。
-          //    PointerEvent pointerType 默认 ''，Radix 的 whenTouchOrPen 不会
-          //    把它当鼠标过滤掉 —— 但 contextmenu handler 无类型过滤，直通。
-          el.dispatchEvent(
+          //    在原始目标上派发并冒泡，兼容单例 ContextMenu（如 SessionList）。
+          dispatchTarget.dispatchEvent(
             new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY }),
           )
         }, LONG_PRESS_MS)

@@ -93,8 +93,8 @@ func TestCommandRegistry_Commands(t *testing.T) {
 	registerBuiltinCommands(r)
 
 	cmds := r.Commands()
-	if len(cmds) != 23 {
-		t.Errorf("Commands() returned %d commands, want 23", len(cmds))
+	if len(cmds) != 24 {
+		t.Errorf("Commands() returned %d commands, want 24", len(cmds))
 	}
 
 	// Verify all expected commands are registered
@@ -102,7 +102,7 @@ func TestCommandRegistry_Commands(t *testing.T) {
 	for _, cmd := range cmds {
 		names[cmd.Name()] = true
 	}
-	expected := []string{"/new", "/version", "/help", "/prompt", "/set-llm", "/unset-llm", "/llm", "/llms", "/models", "/set-model", "/compress", "/continue", "/context", "!", "/settings", "/goal", "/goal status", "/goal clear", "/info", "/export"}
+	expected := []string{"/new", "/version", "/help", "/prompt", "/set-llm", "/unset-llm", "/llm", "/llms", "/models", "/set-model", "/compress", "/continue", "/context", "!", "/settings", "/goal", "/goal status", "/goal clear", "/info", "/export", "/diff"}
 	for _, name := range expected {
 		if !names[name] {
 			t.Errorf("Command %q not found in registry", name)
@@ -187,6 +187,7 @@ func TestCommandConcurrency(t *testing.T) {
 		"/my":          true,
 		"/menu":        false,
 		"/goal status": true,
+		"/diff":        true,
 	}
 
 	for _, cmd := range r.Commands() {

@@ -597,10 +597,20 @@ func (m *cliModel) handleSplashDone() []tea.Cmd {
 	return cmds
 }
 
-// handleApprovalRequest shows the approval dialog for a permission request.
+// handleApprovalRequest shows the approval dialog for a permission request,
+// or appends it to the FIFO queue if another approval dialog is already active.
 func (m *cliModel) handleApprovalRequest(msg approvalRequestMsg) (tea.Model, tea.Cmd) {
-	// Permission control: show approval dialog
-	m.panelState.misc.approvalReq = &msg.request
+	if m.panelState.misc.approvalReq != nil {
+		m.panelState.misc.approvalQueue = append(m.panelState.misc.approvalQueue, msg)
+		return m, nil
+	}
+	m.showApprovalRequest(msg)
+	return m, nil
+}
+
+func (m *cliModel) showApprovalRequest(msg approvalRequestMsg) {
+	reqCopy := msg.request
+	m.panelState.misc.approvalReq = &reqCopy
 	m.panelState.misc.approvalCh = msg.resultCh
 	m.panelState.misc.approvalCursor = 0 // default to Approve
 	m.panelState.misc.approvalDenyMode = false
@@ -610,7 +620,6 @@ func (m *cliModel) handleApprovalRequest(msg approvalRequestMsg) (tea.Model, tea
 	m.panelState.misc.approvalDenyTA.SetWidth(60)
 	m.panelState.mode = "approval"
 	m.rc.valid = false
-	return m, nil
 }
 
 // handleSearchKey processes key events when search mode is active.

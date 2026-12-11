@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"xbot/internal/ftsutil"
 	"xbot/llm"
 	log "xbot/logger"
 	"xbot/memory"
@@ -30,10 +31,8 @@ import (
 )
 
 const (
-	// coreSummaryFileName is the core summary file injected into system prompt.
+	// coreSummaryFileName is the legacy core summary file name.
 	coreSummaryFileName = "MEMORY.md"
-	// coreSummaryMaxChars limits the core summary size.
-	coreSummaryMaxChars = 2000
 	// recallMaxRunes is the hard cap on TOTAL injected memory content per
 	// Recall call (core summary + short-term + long-term). Without it, a
 	// growing MEMORY.md + many memories can inject several thousand runes of
@@ -131,8 +130,13 @@ func init() {
 // provider never receives a driver handle. baseDir holds the Markdown mirrors.
 func New(userID, tenantID int64, baseDir string, store storage.AgentMemoryStore) *XbotMemory {
 	if baseDir != "" {
-		os.MkdirAll(baseDir, 0o755)
-		os.MkdirAll(filepath.Join(baseDir, "notes"), 0o755)
+		if err := os.MkdirAll(baseDir, 0o755); err != nil {
+			log.WithError(err).WithField("dir", baseDir).Warn("xbot-memory: failed to create base dir")
+		}
+		notesDir := filepath.Join(baseDir, "notes")
+		if err := os.MkdirAll(notesDir, 0o755); err != nil {
+			log.WithError(err).WithField("dir", notesDir).Warn("xbot-memory: failed to create notes dir")
+		}
 	}
 	m := &XbotMemory{
 		userID:   userID,
@@ -402,162 +406,29 @@ func truncateRunes(s string, max int) string {
 // vs 索引 "frps"）零化整个结果集（用户报告："2008 机器 IP 地址 frpc 转发"
 // 搜不出含 "2008" 的记忆）。
 func fts5SafeQuery(raw string) string {
-	// Space-separate CJK runs so Chinese substrings become matchable tokens.
-	raw = cjkSpaceRuns(raw)
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return `""` // match nothing safely
-	}
-	// Cap the number of tokens: an extremely long user message (pasted code,
-	// log dump, document) could produce hundreds of AND terms — the MATCH
-	// expression would exceed SQLite limits or degrade to meaningless AND of
-	// every char. Keep the most distinctive tokens: skip common stopwords and
-	// cap at maxQueryTokens. This keeps recall relevant and the query bounded.
-	const maxQueryTokens = 24
-	var quoted []string
-	kept := 0
-	for _, f := range fields {
-		if kept >= maxQueryTokens {
-			break
-		}
-		if isStopToken(f) {
-			continue
-		}
-		// FTS5 string literal: double the double-quote to escape it.
-		f = strings.ReplaceAll(f, `"`, `""`)
-		quoted = append(quoted, `"`+f+`"`)
-		kept++
-	}
-	if len(quoted) == 0 {
-		// All tokens were stopwords — fall back to the first raw token so the
-		// query still has SOME anchor instead of matching nothing.
-		f := strings.ReplaceAll(fields[0], `"`, `""`)
-		return `"` + f + `"`
-	}
-	return strings.Join(quoted, " AND ")
+	return ftsutil.SafeAndQuery(raw)
 }
 
 // fts5OrQuery builds an FTS5 MATCH expression with OR semantics for SEARCH
-// (recall): any token hit recalls the row, bm25() ranks it. Multi-term BM25
-// search must not AND-combine tokens — one absent word (query "frpc" vs
-// indexed "frps") zeroes out the whole result set even when a high-IDF term
-// ("2008") matches exactly (user report). AND stays reserved for dedup
-// similarity (fts5SafeQuery) where strict full-token overlap is the point.
+// (recall): any token hit recalls the row, bm25() ranks it.
 func fts5OrQuery(raw string) string {
-	return strings.Join(fts5Tokens(raw), " OR ")
+	return ftsutil.OrQuery(raw)
 }
 
-// fts5Tokens applies the same sanitization pipeline as fts5SafeQuery (CJK
-// spacing, quoting/escaping, stopword filter, token cap) and returns the
-// quoted literal tokens; the caller picks the joiner.
-func fts5Tokens(raw string) []string {
-	raw = cjkSpaceRuns(raw)
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return []string{`""`}
-	}
-	const maxQueryTokens = 24
-	var quoted []string
-	kept := 0
-	for _, f := range fields {
-		if kept >= maxQueryTokens {
-			break
-		}
-		if isStopToken(f) {
-			continue
-		}
-		f = strings.ReplaceAll(f, `"`, `""`)
-		quoted = append(quoted, `"`+f+`"`)
-		kept++
-	}
-	if len(quoted) == 0 {
-		f := strings.ReplaceAll(fields[0], `"`, `""`)
-		return []string{`"` + f + `"`}
-	}
-	return quoted
-}
-
-// isStopToken reports whether a token is a common noise word that adds no
-// retrieval value. Chinese is space-separated into SINGLE chars by
-// cjkSpaceRuns, so a Chinese char like 会 is ambiguous (开会 vs 我会) — only
-// pure particles (的/了/吗/呢/吧/啊) are dropped. English multi-char
-// stopwords (the/a/is/to) are filtered normally. Skipping noise keeps long
-// queries bounded and relevant.
-func isStopToken(tok string) bool {
-	// Pure Chinese particles — safe to drop even as single chars.
-	switch tok {
-	case "的", "了", "吗", "呢", "吧", "啊", "么", "着", "过":
-		return true
-	}
-	// Any remaining CJK char is a real token (never a stopword).
-	for _, r := range tok {
-		if isCJKRune(r) {
-			return false
-		}
-	}
-	// ASCII multi-char stopwords.
-	switch tok {
-	case "the", "a", "an", "is", "are", "was", "were", "be", "been", "to", "of",
-		"in", "on", "at", "for", "with", "and", "or", "but", "this", "that",
-		"it", "you", "i", "we", "they", "he", "she", "can", "could", "would",
-		"should", "do", "does", "did", "have", "has", "had", "not", "no", "yes":
-		return true
-	}
-	return false
-}
-
-// cjkSpaceRuns inserts a space between adjacent CJK characters so the FTS5
-// unicode61 tokenizer treats each CJK char as an individual token. It also
-// inserts a space at CJK↔ASCII boundaries ("GLM模型" → "GLM 模 型") so an
-// ASCII word and a following CJK char do not fuse into one token. Non-CJK
-// characters (ASCII, digits, punctuation) keep their natural word boundaries.
 func cjkSpaceRuns(s string) string {
-	var sb strings.Builder
-	prevIsCJK := false
-	prevIsASCIIWord := false
-	for _, r := range s {
-		isCJK := isCJKRune(r)
-		isASCIIWord := isASCIIWordRune(r)
-		// Space between two CJK chars.
-		if isCJK && prevIsCJK {
-			sb.WriteByte(' ')
-		}
-		// Space at CJK↔ASCII-word boundary so tokens don't fuse.
-		if (isCJK && prevIsASCIIWord) || (isASCIIWord && prevIsCJK) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteRune(r)
-		prevIsCJK = isCJK
-		prevIsASCIIWord = isASCIIWord
-	}
-	return sb.String()
+	return ftsutil.SpaceCJKRuns(s)
 }
 
-// isASCIIWordRune reports whether r is an ASCII letter or digit (part of a
-// natural English/numeric word token).
+func isStopToken(s string) bool {
+	return ftsutil.IsStopToken(s)
+}
+
 func isASCIIWordRune(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+	return ftsutil.IsASCIIWordRune(r)
 }
 
-// isCJKRune reports whether r is a CJK ideograph (Han) — the primary script
-// used in Chinese. Covers CJK Unified Ideographs, Ext A, Compatibility,
-// and CJK Extension B/C/D planes.
 func isCJKRune(r rune) bool {
-	switch {
-	case r >= 0x4E00 && r <= 0x9FFF: // CJK Unified Ideographs
-		return true
-	case r >= 0x3400 && r <= 0x4DBF: // CJK Extension A
-		return true
-	case r >= 0xF900 && r <= 0xFAFF: // CJK Compatibility Ideographs
-		return true
-	case r >= 0x20000 && r <= 0x2A6DF: // CJK Extension B
-		return true
-	case r >= 0x2A700 && r <= 0x2B73F: // CJK Extension C
-		return true
-	case r >= 0x2B740 && r <= 0x2B81F: // CJK Extension D
-		return true
-	}
-	return false
+	return ftsutil.IsCJKRune(r)
 }
 
 // Memorize processes conversation messages and stores memories.
@@ -577,7 +448,9 @@ func (m *XbotMemory) Memorize(ctx context.Context, input memory.MemorizeInput) (
 	// 1. Generate session summary → short-term memory
 	summary, topics := m.generateSessionSummary(ctx, client, model, input.Messages)
 	if summary != "" {
-		m.addShortTermMemory(summary, topics, "")
+		if err := m.addShortTermMemory(summary, topics, ""); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 2. Extract atomic memories → long-term memory
@@ -846,6 +719,10 @@ func (m *XbotMemory) addShortTermMemory(summary, topics, sessionID string) error
 // user-level one). The dedup scope is global rows + this session's own rows —
 // otherwise session A's extraction would suppress session B's identical one.
 func (m *XbotMemory) addLongTermMemory(entry LongTermMemory) error {
+	if err := validateMemoryContent(entry.Content); err != nil {
+		return err
+	}
+	entry.Importance = clampImportance(entry.Importance)
 	entry.UserID = m.scopeArg()
 	entry.TenantID = m.tenantID
 
@@ -914,25 +791,8 @@ func (m *XbotMemory) touchMemory(id int64) {
 	}
 }
 
-func (m *XbotMemory) readCoreSummary() string {
-	path := filepath.Join(m.baseDir, coreSummaryFileName)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	text := strings.TrimSpace(string(content))
-	if text == "" {
-		return ""
-	}
-	if len([]rune(text)) > coreSummaryMaxChars {
-		runes := []rune(text)
-		return string(runes[:coreSummaryMaxChars]) + "\n...(truncated)"
-	}
-	return text
-}
-
-// Automatic core-summary rewriting was removed in November 2026. Do not
-// resurrect the unused write/update helpers: unvalidated LLM summaries corrupted
+// Automatic core-summary rewriting and reading were removed in November 2026.
+// Do not resurrect unused MEMORY.md helpers: unvalidated LLM summaries corrupted
 // MEMORY.md. Memory validation and two-phase writes remain the supported path.
 
 // --- Heat decay and eviction ---
@@ -1146,6 +1006,7 @@ Conversation:
 			if mem.Importance == 0 {
 				mem.Importance = 0.5
 			}
+			mem.Importance = clampImportance(mem.Importance)
 			entries = append(entries, LongTermMemory{
 				Type:       mem.Type,
 				Content:    mem.Content,
@@ -1411,7 +1272,7 @@ func (m *XbotMemory) UpdateMemory(ctx context.Context, id int64, content, keywor
 	content = redact.Secrets(content)
 	keywords = redact.Secrets(keywords)
 	tags = redact.Secrets(tags)
-	return m.store.UpdateAgentLongTermMemory(ctx, agentmem.LongTermMemory{
+	if err := m.store.UpdateAgentLongTermMemory(ctx, agentmem.LongTermMemory{
 		ID:         id,
 		UserID:     m.scopeArg(),
 		Content:    content,
@@ -1419,7 +1280,25 @@ func (m *XbotMemory) UpdateMemory(ctx context.Context, id int64, content, keywor
 		Tags:       tags,
 		Importance: importance,
 		SearchText: buildSearchText(content, keywords, tags),
-	})
+	}); err != nil {
+		return err
+	}
+	// Sync disk markdown mirror with updated content/metadata.
+	if updated, err := m.store.GetAgentLongTermMemory(ctx, m.scopeArg(), m.tenantID, id); err == nil {
+		m.writeMemoryFile(id, LongTermMemory{
+			ID:            updated.ID,
+			UserID:        updated.UserID,
+			TenantID:      updated.TenantID,
+			Type:          updated.Type,
+			Content:       updated.Content,
+			Keywords:      updated.Keywords,
+			Tags:          updated.Tags,
+			SourceSession: updated.SourceSession,
+			Importance:    updated.Importance,
+			Scope:         updated.Scope,
+		})
+	}
+	return nil
 }
 
 // --- CompressionAware interface implementation ---
@@ -1448,7 +1327,9 @@ func (m *XbotMemory) PreCompress(ctx context.Context, input memory.PreCompressIn
 	// 2. Generate session summary → short-term memory
 	summary, topics := m.generateSessionSummary(ctx, client, model, input.MessagesToCompress)
 	if summary != "" {
-		m.addShortTermMemory(summary, topics, input.SessionID)
+		if err := m.addShortTermMemory(summary, topics, input.SessionID); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 3. Generate PreserveHints — high-importance memories that the
@@ -1486,7 +1367,9 @@ func (m *XbotMemory) PreCompress(ctx context.Context, input memory.PreCompressIn
 func (m *XbotMemory) PostCompress(ctx context.Context, input memory.PostCompressInput) error {
 	// 1. Save compaction summary as a short-term memory entry
 	if input.CompactionSummary != "" {
-		m.addShortTermMemory(input.CompactionSummary, "compaction_summary", input.SessionID)
+		if err := m.addShortTermMemory(input.CompactionSummary, "compaction_summary", input.SessionID); err != nil {
+			log.WithError(err).Debug("xbot-memory: failed to add short-term memory")
+		}
 	}
 
 	// 2. Update core summary
@@ -1511,18 +1394,10 @@ func (m *XbotMemory) PostCompress(ctx context.Context, input memory.PostCompress
 func (m *XbotMemory) CompressContext(ctx context.Context) (string, error) {
 	var sb strings.Builder
 
-	// Return current core summary
-	coreSummary := m.readCoreSummary()
-	if coreSummary != "" {
-		sb.WriteString("Already saved in long-term memory (safe to compress away):\n")
-		sb.WriteString(coreSummary)
-		sb.WriteString("\n")
-	}
-
 	// List high-importance memories so the compression LLM knows these are backed up
 	mems, err := m.recentLongTerm(10)
 	if err == nil && len(mems) > 0 {
-		sb.WriteString("\nHigh-importance memories already saved:\n")
+		sb.WriteString("High-importance memories already saved:\n")
 		for _, mem := range mems {
 			if mem.Importance >= 0.7 {
 				fmt.Fprintf(&sb, "- [%s] %s\n", mem.Type, mem.Content)

@@ -322,6 +322,10 @@ func (wc *WebChannel) cancelWaitDuration() time.Duration {
 }
 
 func (wc *WebChannel) handleCancel(w http.ResponseWriter, r *http.Request) {
+	// Cancel blocks until the active run finishes; clear the server's default
+	// WriteTimeout so a slow tool teardown doesn't prematurely cut the HTTP response.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+
 	var request sessionBody
 	if err := decodeJSONBody(r, &request, true); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
@@ -449,7 +453,7 @@ func (wc *WebChannel) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, json.RawMessage(result))
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (wc *WebChannel) rpcIdentityFromRequest(r *http.Request) RPCIdentity {
@@ -573,7 +577,7 @@ func (wc *WebChannel) handleSettingsPOST(w http.ResponseWriter, r *http.Request)
 			jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"settings": json.RawMessage(result)})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": result})
 		return
 	}
 	for key, value := range body.Settings {
@@ -989,6 +993,8 @@ func (wc *WebChannel) sessionTokenUsage(identity RPCIdentity, sel SessionSelecto
 		"completion_tokens":  usage.CompletionTokens,
 		"max_context_tokens": usage.MaxContextTokens,
 		"usage_percent":      usage.UsagePercent,
+		"breakdown":          usage.Breakdown,
+		"updated_at":         usage.UpdatedAt,
 		"model":              usage.Model,
 		"subscription_id":    usage.SubscriptionID,
 		"subscription_name":  usage.SubscriptionName,
@@ -997,4 +1003,201 @@ func (wc *WebChannel) sessionTokenUsage(identity RPCIdentity, sel SessionSelecto
 		"usage_pct":  legacyUsagePercent,
 		"source":     source,
 	}, nil
+}
+
+func (wc *WebChannel) handleSessionsListPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req SessionsListRequest
+	if err := decodeJSONBody(r, &req, true); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if wc.callbacks.SessionsCatalogList == nil {
+		writeJSON(w, http.StatusOK, SessionsListResponse{Sessions: []SessionTreeNode{}})
+		return
+	}
+	res, err := wc.callbacks.SessionsCatalogList(senderID, wc.GetCurrentSession(senderID), req)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if res.Sessions == nil {
+		res.Sessions = []SessionTreeNode{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (wc *WebChannel) handleSessionsSearchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req SessionsSearchRequest
+	if err := decodeJSONBody(r, &req, true); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if wc.callbacks.SessionsCatalogSearch == nil {
+		writeJSON(w, http.StatusOK, SessionsSearchResponse{Hits: []SessionSearchHit{}})
+		return
+	}
+	res, err := wc.callbacks.SessionsCatalogSearch(r.Context(), senderID, req)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if res.Hits == nil {
+		res.Hits = []SessionSearchHit{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (wc *WebChannel) handleSessionPeekPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req SessionPeekRequest
+	if err := decodeJSONBody(r, &req, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if strings.TrimSpace(req.ChatID) == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "chat_id is required")
+		return
+	}
+	if req.Channel == "" {
+		req.Channel = wc.inferAPISessionChannel(senderID, req.ChatID)
+		if req.Channel == "" {
+			req.Channel = "web"
+		}
+	}
+	if !wc.canAccessSession(r.Context(), userIDFromContext(r.Context()), senderID, req.Channel, req.ChatID) {
+		jsonErrorResponse(w, http.StatusForbidden, "not your chat")
+		return
+	}
+	if wc.callbacks.SessionCatalogPeek == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "session peek not available")
+		return
+	}
+	res, err := wc.callbacks.SessionCatalogPeek(r.Context(), senderID, req)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if res.Messages == nil {
+		res.Messages = []SessionPeekMessage{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (wc *WebChannel) handleChatPinPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	chatID := strings.TrimSpace(r.PathValue("chatID"))
+	if chatID == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "chat_id is required")
+		return
+	}
+	var body struct {
+		Channel string `json:"channel,omitempty"`
+		Pinned  bool   `json:"pinned"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	channelName := strings.TrimSpace(body.Channel)
+	if channelName == "" {
+		channelName = wc.inferAPISessionChannel(senderID, chatID)
+		if channelName == "" {
+			channelName = "web"
+		}
+	}
+	if !wc.canAccessSession(r.Context(), userIDFromContext(r.Context()), senderID, channelName, chatID) {
+		jsonErrorResponse(w, http.StatusForbidden, "not your chat")
+		return
+	}
+	if wc.callbacks.ChatSetPinned == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "chat pin not available")
+		return
+	}
+	if err := wc.callbacks.ChatSetPinned(senderID, channelName, chatID, body.Pinned); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"chat_id": chatID, "channel": channelName, "pinned": body.Pinned})
+}
+
+func (wc *WebChannel) handleChatArchivePOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	chatID := strings.TrimSpace(r.PathValue("chatID"))
+	if chatID == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "chat_id is required")
+		return
+	}
+	var body struct {
+		Channel  string `json:"channel,omitempty"`
+		Archived bool   `json:"archived"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	channelName := strings.TrimSpace(body.Channel)
+	if channelName == "" {
+		channelName = wc.inferAPISessionChannel(senderID, chatID)
+		if channelName == "" {
+			channelName = "web"
+		}
+	}
+	if !wc.canAccessSession(r.Context(), userIDFromContext(r.Context()), senderID, channelName, chatID) {
+		jsonErrorResponse(w, http.StatusForbidden, "not your chat")
+		return
+	}
+	if wc.callbacks.ChatSetArchived == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "chat archive not available")
+		return
+	}
+	if err := wc.callbacks.ChatSetArchived(senderID, channelName, chatID, body.Archived); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"chat_id": chatID, "channel": channelName, "archived": body.Archived})
+}
+
+func (wc *WebChannel) handleSessionsArchiveBatchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req SessionsArchiveBatchRequest
+	if err := decodeJSONBody(r, &req, true); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if wc.callbacks.SessionsArchiveBatch == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "batch archive not available")
+		return
+	}
+	n, err := wc.callbacks.SessionsArchiveBatch(senderID, req)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"archived_count": n})
 }

@@ -53,10 +53,12 @@ func TestGlobTool_SandboxPathConstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	// 创建测试文件
-	os.WriteFile(filepath.Join(ws, "test.txt"), []byte("test"), 0644)
+	if err := os.WriteFile(filepath.Join(ws, "test.txt"), []byte("test"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := &ToolContext{
 		Ctx:            context.Background(),
@@ -79,10 +81,12 @@ func TestReadTool_PathTranslation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	testFile := filepath.Join(ws, "hello.txt")
-	os.WriteFile(testFile, []byte("Hello World"), 0644)
+	if err := os.WriteFile(testFile, []byte("Hello World"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 测试非沙箱模式 - 应该能读取
 	ctx := &ToolContext{
@@ -108,10 +112,12 @@ func TestGrepTool_PathTranslation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	testFile := filepath.Join(ws, "test.go")
-	os.WriteFile(testFile, []byte("package main\n\nfunc main() {}"), 0644)
+	if err := os.WriteFile(testFile, []byte("package main\n\nfunc main() {}"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 测试非沙箱模式 - 应该能搜索
 	ctx := &ToolContext{
@@ -137,10 +143,12 @@ func TestFileReplaceTool_LocalMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	testFile := filepath.Join(ws, "hello.txt")
-	os.WriteFile(testFile, []byte("Hello World"), 0644)
+	if err := os.WriteFile(testFile, []byte("Hello World"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 测试非沙箱模式
 	ctx := &ToolContext{
@@ -179,8 +187,12 @@ func TestReadTool_SandboxCWD_Regression(t *testing.T) {
 	// 创建模拟工作区：ws/xbot/go.mod
 	ws := t.TempDir()
 	subDir := filepath.Join(ws, "xbot")
-	os.MkdirAll(subDir, 0o755)
-	os.WriteFile(filepath.Join(subDir, "go.mod"), []byte("module xbot"), 0o644)
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "go.mod"), []byte("module xbot"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := &ToolContext{
 		Ctx:            context.Background(),
@@ -373,10 +385,12 @@ func TestReadTool_OffsetParameter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	content := strings.Join([]string{"line1", "line2", "line3", "line4", "line5"}, "\n")
-	os.WriteFile(filepath.Join(ws, "test.txt"), []byte(content), 0644)
+	if err := os.WriteFile(filepath.Join(ws, "test.txt"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx := &ToolContext{
 		Ctx:            context.Background(),

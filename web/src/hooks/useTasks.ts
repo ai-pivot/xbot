@@ -91,7 +91,7 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
     } finally {
       if (seq === refreshSeqRef.current) setLoading(false)
     }
-  }, [ws])
+  }, [])
 
   const killBgTask = useCallback(async (taskID: string) => {
     if (!taskID) return

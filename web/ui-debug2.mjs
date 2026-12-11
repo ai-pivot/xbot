@@ -1,5 +1,4 @@
 import { chromium } from 'playwright';
-import { readFileSync } from 'fs';
 
 (async () => {
   const browser = await chromium.launch();

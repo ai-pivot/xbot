@@ -263,7 +263,7 @@ function BadgeRail({ zone, className }: { zone: 'top' | 'bottom'; className?: st
             </BadgeSlot>
           </button>
         </PopoverAnchor>
-        <PopoverContent align="start" sideOffset={6} className="w-auto p-2">
+        <PopoverContent side="bottom" align="start" sideOffset={6} className="w-auto p-2">
           <BadgeDetail def={def} tabManager={dock.tabManager} />
         </PopoverContent>
       </Popover>
@@ -291,7 +291,7 @@ function BadgeRail({ zone, className }: { zone: 'top' | 'bottom'; className?: st
                 {overflow.length}
               </button>
             </PopoverAnchor>
-            <PopoverContent align="end" sideOffset={6} className="w-56 p-1">
+            <PopoverContent side="bottom" align="end" sideOffset={6} className="w-56 p-1">
               {overflow.map((id) => {
                 const def = defOf(id)
                 if (!def) return null
@@ -308,7 +308,7 @@ function BadgeRail({ zone, className }: { zone: 'top' | 'bottom'; className?: st
                         <PanelBadgeView def={def} tabManager={dock.tabManager} />
                       </button>
                     </PopoverAnchor>
-                    <PopoverContent align="start" sideOffset={6} className="w-auto p-2">
+                    <PopoverContent side="bottom" align="start" sideOffset={6} className="w-auto p-2">
                       <BadgeDetail def={def} tabManager={dock.tabManager} />
                     </PopoverContent>
                   </Popover>
@@ -327,7 +327,7 @@ function BadgeRail({ zone, className }: { zone: 'top' | 'bottom'; className?: st
       data-panel-zone={zone}
       data-testid={`panel-rail-${zone}`}
       data-zone-active={zoneActive || undefined}
-      className={cn('flex h-8 min-w-0 shrink-0 items-center gap-1 overflow-hidden px-2', className)}
+      className={cn('flex h-8 min-w-0 shrink items-center gap-1 overflow-hidden px-1.5', className)}
       style={zoneHighlightStyle(zoneActive)}
     >
       {renderGroup('left', groups.center.length === 0 && groups.right.length === 0)}

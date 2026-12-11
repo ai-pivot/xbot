@@ -20,7 +20,7 @@ func newBindingTestFactory(t *testing.T) (*LLMFactory, storage.SubscriptionBacke
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	subSvc := storage.NewSQLiteConfigStore(db)
 	tenantSvc := storage.NewSQLiteTenantStore(db)
 	settingsSvc := NewSettingsService(storage.NewSQLiteConfigStore(db))

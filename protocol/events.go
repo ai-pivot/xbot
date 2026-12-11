@@ -35,15 +35,20 @@ const GoalStatusCleared = "cleared"
 
 // ToolProgress represents a single tool's execution progress.
 type ToolProgress struct {
-	Name      string    `json:"name,omitempty"`
-	Label     string    `json:"label,omitempty"`
-	Status    string    `json:"status,omitempty"`
-	Elapsed   int64     `json:"elapsed_ms,omitempty"`
-	Iteration int       `json:"iteration,omitempty"`
-	Summary   string    `json:"summary,omitempty"`
-	Detail    string    `json:"detail,omitempty"`
-	Args      string    `json:"args,omitempty"`
-	ToolHints string    `json:"tool_hints,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Label     string `json:"label,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Elapsed   int64  `json:"elapsed_ms,omitempty"`
+	Iteration int    `json:"iteration,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	Args      string `json:"args,omitempty"`
+	ToolHints string `json:"tool_hints,omitempty"`
+	// DiffAdds / DiffDels carry compact +A -R line counts for edit/patch tools so
+	// collapsed pills (including folded history turns where Detail/Args are stripped)
+	// can show inline +N -M badges before expanding.
+	DiffAdds  int       `json:"diff_adds,omitempty"`
+	DiffDels  int       `json:"diff_dels,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
 	// UIMode is the tool's UI capability mode (from UIDecl, e.g. "genui").
 	// Populated by the engine from the tool's metadata so the frontend renders
@@ -170,11 +175,12 @@ type ProgressEvent struct {
 	// Populated from Anthropic's message_delta usage events (OpenAI/DeepSeek only
 	// provide usage at stream end). When >0, TUI displays token count instead of
 	// char count for streaming progress.
-	StreamTokens     int64           `json:"stream_tokens,omitempty"`
-	StreamStats      *StreamStats    `json:"stream_stats,omitempty"`
-	IterationHistory []ProgressEvent `json:"iteration_history,omitempty"`
-	HistoryCompacted bool            `json:"history_compacted,omitempty"`
-	CWD              string          `json:"cwd,omitempty"`
+	StreamTokens     int64               `json:"stream_tokens,omitempty"`
+	StreamStats      *StreamStats        `json:"stream_stats,omitempty"`
+	IterationHistory []ProgressEvent     `json:"iteration_history,omitempty"`
+	Compactions      []HistoryCompaction `json:"compactions,omitempty"`
+	HistoryCompacted bool                `json:"history_compacted,omitempty"`
+	CWD              string              `json:"cwd,omitempty"`
 
 	// ResyncRequired signals the client to reload from DB instead of consuming
 	// a huge incremental iterationHistory. Set by GetActiveProgress when the
@@ -211,6 +217,17 @@ type ProgressEvent struct {
 	// 折叠必须带标记，前端才知道要按 (turn_id, iteration) 拉详情）。
 	// omitempty ⇒ 未折叠路径（CLI/SSE 的 live 元素）JSON 逐字节不变。
 	ToolsFolded bool `json:"tools_folded,omitempty"`
+}
+
+// HistoryTurnOutline is a lightweight summary of one user turn for the chat
+// scrubber / jump-to-turn outline (POST /api/history/outline).
+type HistoryTurnOutline struct {
+	Seq           int    `json:"seq"`
+	TurnID        uint64 `json:"turn_id"`
+	DBID          int64  `json:"db_id"`
+	UserText      string `json:"user_text"`
+	AssistantText string `json:"assistant_text,omitempty"`
+	Timestamp     string `json:"timestamp"`
 }
 
 // StreamStats holds timing statistics for a single LLM streaming response.
@@ -268,6 +285,15 @@ type HistoryToolCall struct {
 }
 
 // HistoryMessage represents a message in session history.
+// ChangedFileStat is a compact per-file diff summary (path + line counts, zero
+// diff body) carried on folded HistoryMessage responses so turn Review cards
+// survive session switches and page reloads without bloating history payloads.
+type ChangedFileStat struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+}
+
 type HistoryMessage struct {
 	ID               int64              `json:"id,omitempty"`         // DB auto-increment id (stable history node)
 	HistoryID        int64              `json:"history_id,omitempty"` // alias of ID for append-only rewind (kept for client compat)
@@ -292,7 +318,11 @@ type HistoryMessage struct {
 	// 区域 = 前端渲染块（与 mergeToolRuns 同构判定；折叠的工具组算 1 个）。
 	// 这是「可取回窗口」的显式声明，绝不构成 gap：前端经 POST /api/regions
 	// 向更旧方向整段取回（段边界对齐区域，永不劈开工具组）。
-	RegionsBefore   int                 `json:"regions_before,omitempty"`
+	RegionsBefore int `json:"regions_before,omitempty"`
+	// ChangedFiles = 折叠历史视图的轻量文件改动汇总（仅 path + added/removed，零 diff 正文），
+	// 让切会话/刷新后每轮底部的 "N files changed +A -R > [Review]" 卡片始终可见；
+	// 点击 Review 时再经 GET /api/turn-diff 按需拉取完整 diff 与上下文。
+	ChangedFiles    []ChangedFileStat   `json:"changed_files,omitempty"`
 	RecordType      string              `json:"record_type,omitempty"`
 	TargetHistoryID int64               `json:"target_history_id,omitempty"`
 	CompactedBy     int64               `json:"compacted_by,omitempty"`
@@ -386,18 +416,31 @@ type PerModelConfig struct {
 	VisionDetail string `json:"vision_detail,omitempty"`
 }
 
+// ContextBreakdown describes how the active context window is distributed across
+// semantic categories (normalized to the authoritative API prompt_tokens total).
+type ContextBreakdown struct {
+	System       int64 `json:"system"`
+	User         int64 `json:"user"`
+	Assistant    int64 `json:"assistant"`
+	Thinking     int64 `json:"thinking"`
+	Tools        int64 `json:"tools"`
+	MessageCount int   `json:"message_count"`
+}
+
 // ContextUsage is the authoritative context snapshot for one session.
 // UsagePercent is nil until the model API has returned an exact prompt token
 // count. It is intentionally not capped at 100.
 type ContextUsage struct {
-	Available        bool     `json:"available"`
-	PromptTokens     int64    `json:"prompt_tokens"`
-	CompletionTokens int64    `json:"completion_tokens"`
-	MaxContextTokens int      `json:"max_context_tokens"`
-	UsagePercent     *float64 `json:"usage_percent"`
-	Model            string   `json:"model"`
-	SubscriptionID   string   `json:"subscription_id"`
-	SubscriptionName string   `json:"subscription_name"`
+	Available        bool              `json:"available"`
+	PromptTokens     int64             `json:"prompt_tokens"`
+	CompletionTokens int64             `json:"completion_tokens"`
+	MaxContextTokens int               `json:"max_context_tokens"`
+	UsagePercent     *float64          `json:"usage_percent"`
+	Model            string            `json:"model"`
+	SubscriptionID   string            `json:"subscription_id"`
+	SubscriptionName string            `json:"subscription_name"`
+	Breakdown        *ContextBreakdown `json:"breakdown,omitempty"`
+	UpdatedAt        int64             `json:"updated_at,omitempty"`
 }
 
 // ModelEntry is a selectable model paired with the subscription that provides it.

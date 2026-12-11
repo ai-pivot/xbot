@@ -57,10 +57,13 @@ func TestPreviewTerminalWebSocketRevoke(t *testing.T) {
 				hdr.Set("Origin", srv.URL)
 			}
 			conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+path, hdr)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			if err != nil {
 				t.Fatalf("terminal dial: %v (response %v)", err, resp)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			select {
 			case <-returned:
 			case <-time.After(time.Second):

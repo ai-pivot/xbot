@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -140,6 +141,9 @@ func WriteFileAsUser(runAsUser, path string, data []byte, perm os.FileMode) erro
 	return nil
 }
 
+// maxReadFileAsUserBytes caps output read by ReadFileAsUser (20MB).
+const maxReadFileAsUserBytes = 20 * 1024 * 1024
+
 // ReadFileAsUser reads a file as the specified OS user via sudo.
 // If runAsUser is empty, falls back to os.ReadFile directly.
 func ReadFileAsUser(runAsUser, path string) ([]byte, error) {
@@ -147,18 +151,34 @@ func ReadFileAsUser(runAsUser, path string) ([]byte, error) {
 		return os.ReadFile(path)
 	}
 
-	// Pass the raw path as an argv element. Do NOT shell-escape here because
-	// exec.Command does not invoke a shell; quoting would become part of the filename.
-	cmd := exec.Command("sudo", "-n", "-H", "-u", runAsUser, "--", "cat", path)
+	// Pass the raw path as an argv element after `--` to prevent flag injection
+	// on `-`-prefixed filenames. Do NOT shell-escape because exec.Command does
+	// not invoke a shell.
+	cmd := exec.Command("sudo", "-n", "-H", "-u", runAsUser, "--", "cat", "--", path)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("read file as user %q: stdout pipe: %w", runAsUser, err)
+	}
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("read file as user %q failed: %w: %s", runAsUser, err, stderr.String())
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("read file as user %q failed: %w", runAsUser, err)
 	}
-	return stdout.Bytes(), nil
+
+	data, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxReadFileAsUserBytes+1))
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, fmt.Errorf("read file as user %q failed: %w", runAsUser, readErr)
+	}
+	if len(data) > maxReadFileAsUserBytes {
+		return nil, fmt.Errorf("read file as user %q failed: file exceeds maximum size (%d bytes)", runAsUser, maxReadFileAsUserBytes)
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("read file as user %q failed: %w: %s", runAsUser, waitErr, stderr.String())
+	}
+	return data, nil
 }
 
 // MkdirAllAsUser creates directories as the specified OS user via sudo.
@@ -221,22 +241,23 @@ func GenerateSudoersScript(defaultUser, privilegedUser string) string {
 set -e
 
 SUDOERS_FILE="/etc/sudoers.d/xbot"
+TMP_FILE="$(mktemp /tmp/xbot-sudoers.XXXXXX)"
+trap 'rm -f "$TMP_FILE"' EXIT
+chmod 0600 "$TMP_FILE"
 
 echo "Setting up sudoers for xbot permission control..."
 echo ""
 
-cat > /tmp/xbot-sudoers.$$ << 'EOF'
+cat > "$TMP_FILE" << 'EOF'
 %s
 EOF
 
 # Validate syntax before installing
-if visudo -c -f /tmp/xbot-sudoers.$$ >/dev/null 2>&1; then
-    install -m 0440 /tmp/xbot-sudoers.$$ "$SUDOERS_FILE"
-    rm -f /tmp/xbot-sudoers.$$
+if visudo -c -f "$TMP_FILE" >/dev/null 2>&1; then
+    install -m 0440 "$TMP_FILE" "$SUDOERS_FILE"
     echo "✓ sudoers configured at $SUDOERS_FILE"
 else
-    cat /tmp/xbot-sudoers.$$
-    rm -f /tmp/xbot-sudoers.$$
+    cat "$TMP_FILE"
     echo "✗ sudoers syntax check failed. Please fix manually."
     exit 1
 fi

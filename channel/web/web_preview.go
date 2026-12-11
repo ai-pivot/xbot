@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	log "xbot/logger"
 )
 
 type previewGrant struct {
@@ -300,7 +302,9 @@ func (wc *WebChannel) handlePreviewConsent(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		fmt.Fprint(w, previewConsentJS)
+		if _, err := fmt.Fprint(w, previewConsentJS); err != nil {
+			log.WithError(err).Debug("Failed to write preview consent JS")
+		}
 		return
 	}
 	origin := r.URL.Query().Get("origin")

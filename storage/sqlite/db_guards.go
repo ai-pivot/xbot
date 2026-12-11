@@ -30,7 +30,7 @@ func verifySQLiteHeader(path string) error {
 	if err != nil {
 		return fmt.Errorf("open for header check: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	buf := make([]byte, len(sqliteMagic))
 	n, err := f.Read(buf)
 	if err != nil {

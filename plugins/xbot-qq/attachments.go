@@ -158,7 +158,7 @@ func (s *AttachmentStore) download(ctx context.Context, url string) ([]byte, err
 	if err != nil {
 		return nil, fmt.Errorf("download failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// 官方 CDN 用 403 表示链接过期/无权限；把状态码原样写进注入文本，
 		// 便于排查（不静默丢消息）。

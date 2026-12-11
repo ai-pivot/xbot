@@ -93,7 +93,7 @@ test('熄屏恢复 × 双 turn（758 迭代折叠窗口 + live）× tool done �
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) =>
     r.fulfill({
       json: {
         ok: true,

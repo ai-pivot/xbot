@@ -26,7 +26,11 @@ import {
   rowSignature,
 } from './rowHeightMemory'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight, Loader2, Sparkles } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
+import { WelcomePromptDeck } from './WelcomePromptDeck'
+
+export { WelcomePromptDeck }
 
 import { MessageItem } from './MessageItem'
 import { MessageUserNav } from './MessageUserNav'
@@ -35,7 +39,6 @@ import { liveIterationInFlight } from './progressStore'
 import { PrependAnchorContext } from './PrependAnchorContext'
 import { bindTurnIDs, orderMessageRows } from './messageOrder'
 import { useI18n } from '@/providers/i18n'
-import { commands } from '@/lib/commandRouter'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
 
@@ -54,10 +57,18 @@ interface MessageListProps {
   loading: boolean
   /** True while loading older messages (scroll-up pagination). */
   loadingMore?: boolean
+  /** True while loading newer messages (scroll-down pagination in a historical jump window). */
+  loadingNewer?: boolean
   /** True if there are older messages available to load. */
   hasMore?: boolean
+  /** True if newer messages exist after a jumped historical window. */
+  hasNewer?: boolean
   /** Called when the user scrolls to the top — load older messages. */
   onLoadMore?: () => Promise<boolean>
+  /** Called when the user scrolls to the bottom of a historical jump window — load newer messages. */
+  onLoadNewer?: () => Promise<boolean>
+  /** Called to return from a jumped historical window back to the latest live messages. */
+  onReturnToLatest?: () => void
   error: string | null
   /** Rewind callback — receives the edited content string. */
   onRewind?: (editedContent: string, originalMessage: ChatMessage) => void
@@ -67,6 +78,14 @@ interface MessageListProps {
   onStartEdit?: (messageId: string) => void
   /** Callback to end editing (cancel or confirm). */
   onEndEdit?: () => void
+  /** Optional turn jump request from SessionTimeMachine or dot-rail scrubber. */
+  focusTurnRequest?: { turnID: number; dbID?: number; token: number } | null
+  /** Current session selector for full-session turn outline scrubber. */
+  session?: { channel: string; chatID: string } | null
+  /** Jump to an unloaded historical turn (triggers progressive load + scroll). */
+  onJumpToTurn?: (target: { turnID: number; dbID?: number }) => void
+  /** True when AgentPanel places the Floating Composer in the Centered Spotlight Stage. */
+  spotlightComposer?: boolean
   /** Optional footer rendered after the message list (e.g. AskUserPanel). */
   footer?: ReactNode
 }
@@ -461,6 +480,46 @@ export function measurePrependGrowth(
   return Math.max(now.content - prev.content, now.row - prev.row)
 }
 
+export function computeViewportAnchorRow(
+  items: readonly { index: number; start: number; end: number }[],
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  contentOrigin: number,
+): { start: number; end: number } | null {
+  if (items.length === 0) return null
+  const viewportTop = scrollTop - contentOrigin
+  const viewportBottom = viewportTop + clientHeight
+  const atBottom = clientHeight > 0 && scrollHeight > 0 && scrollHeight - scrollTop - clientHeight <= 8
+
+  let firstVisible = items[0].index
+  let lastVisible = items[items.length - 1].index
+  let foundVisible = false
+  for (const item of items) {
+    if (item.end > viewportTop && item.start < viewportBottom) {
+      if (!foundVisible) {
+        firstVisible = item.index
+        foundVisible = true
+      }
+      lastVisible = item.index
+    }
+  }
+
+  if (atBottom) {
+    return { start: lastVisible, end: lastVisible }
+  }
+
+  const anchorY = viewportTop + Math.min(clientHeight * 0.25, 160)
+  let anchorRow = firstVisible
+  for (const item of items) {
+    if (item.end > anchorY) {
+      anchorRow = item.index
+      break
+    }
+  }
+  return { start: anchorRow, end: lastVisible }
+}
+
 export const MessageList = memo(function MessageList({
   chatKey,
   followResetToken = 0,
@@ -469,13 +528,21 @@ export const MessageList = memo(function MessageList({
   busy = false,
   loading,
   loadingMore = false,
+  loadingNewer = false,
   hasMore = false,
+  hasNewer = false,
   onLoadMore,
+  onLoadNewer,
+  onReturnToLatest,
   error,
   onRewind,
   editingMessageId,
   onStartEdit,
   onEndEdit,
+  focusTurnRequest = null,
+  session = null,
+  onJumpToTurn,
+  spotlightComposer = false,
   footer,
 }: MessageListProps) {
   // PERF（Trace-20260912T100816）：行级回调必须引用稳定。inline 箭头
@@ -520,6 +587,19 @@ export const MessageList = memo(function MessageList({
   // React state mirrors for re-rendering UI elements (bubble, nav buttons)
   const [hasNewContent, setHasNewContent] = useState(false)
   const [visibleRange, setVisibleRange] = useState({ start: 0, end: 0 })
+  // Viewport Runway Cushion: activated once a live reply starts in this chatKey
+  // so the latest assistant row reserves ~42vh of downward growth space (0px
+  // scrollTop jump while typing the first ~18 lines), and stays stable after
+  // completion until switching chats (zero collapse jump on finish).
+  const [runwayChatKey, setRunwayChatKey] = useState<string | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  useEffect(() => {
+    if (busy || liveProgress !== null) {
+      setRunwayChatKey(chatKey ?? '__default__')
+    }
+  }, [busy, liveProgress, chatKey])
+  const runwayActive = runwayChatKey !== null && runwayChatKey === (chatKey ?? '__default__')
 
   const { t } = useI18n()
 
@@ -630,7 +710,7 @@ export const MessageList = memo(function MessageList({
           return v?.itemSizeCache?.get(item.key) ?? item.size ?? 0
         },
       }) as unknown as typeof defaultMeasureElement,
-    [],
+    [scheduleMeasureFlush],
   )
   rowsRef.current = rows
   // ── loadMore 触发状态机（2026-09-13「一次手势 11 次请求」请求风暴根治）─────
@@ -660,9 +740,15 @@ export const MessageList = memo(function MessageList({
     stable: number
     /** 安全上限（只用于清理，绝不参与"补多少"）。 */
     expiresAt: number
-    /** 锚所在的**虚拟行**（key 稳定、prepend 不卸载）—— 其高度增量 = 本轮插入的真实高度。 */
+    /** 锚所在的**虚拟行**（key 稳定、prepend 不卸载）—— 其高度增量 = 本轮行内插入的真实高度。 */
     rowEl: HTMLElement
     rowHeight: number
+    /** 整批前插（onLoadMore）的稳定行锚：按 row.id + 视口内 top 偏移一次定位，
+     *  避免虚拟列表卸载旧 DOM 或 ResizeObserver 与 shouldAdjustScrollPositionOnItemSizeChange 双重补偿导致视角飘移。 */
+    anchorRowId: string | null
+    origIndex: number
+    offsetFromViewportTop: number
+    rowPinned: boolean
   } | null>(null)
   // 供 observer effect 现读（observer 只按 hasMore 建一次，绝不因回调身份变化重建）。
   const beginPrependAnchorRef = useRef<() => void>(() => {})
@@ -676,8 +762,21 @@ export const MessageList = memo(function MessageList({
   hasMoreRef.current = hasMore ?? false
   const loadingMoreRef = useRef(false)
   loadingMoreRef.current = loadingMore ?? false
+  const loadMorePendingRef = useRef(false)
+  const loadMoreCooldownUntilRef = useRef(0)
   const onLoadMoreRef = useRef<MessageListProps['onLoadMore']>(undefined)
   onLoadMoreRef.current = onLoadMore
+  const hasNewerRef = useRef(false)
+  hasNewerRef.current = hasNewer ?? false
+  const loadingNewerRef = useRef(false)
+  loadingNewerRef.current = loadingNewer ?? false
+  const loadNewerPendingRef = useRef(false)
+  const loadNewerCooldownUntilRef = useRef(0)
+  const onLoadNewerRef = useRef<MessageListProps['onLoadNewer']>(undefined)
+  onLoadNewerRef.current = onLoadNewer
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
+  const loadNewerArmedRef = useRef(false)
+  const bottomSentinelVisibleRef = useRef<boolean | null>(null)
   // Invariant guard: the "thinking…" busy placeholder must never render below
   // a FINISHED assistant (copy button shown — turn complete). A finished turn
   // followed by "thinking…" would imply the completed turn is still running.
@@ -1212,9 +1311,32 @@ export const MessageList = memo(function MessageList({
           // Increase from 15 to 30 attempts (~500ms at 60fps) — TanStack
           // Virtual's lazy measurement (measureElement via ResizeObserver) can
           // take >250ms for large lists with markdown/code highlighting.
-          if (!stickToBottomRef.current || gen !== followGenRef.current || ++attempts > 30) return
+          if (!stickToBottomRef.current || gen !== followGenRef.current || ++attempts > 45) return
           programmaticScrollRef.current = true
           const prev = el.scrollHeight
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+          const delta = maxScroll - el.scrollTop
+          // Incremental streaming growth beyond the runway cushion: smoothly
+          // damp scrollTop over ~120ms instead of teleporting 23px in 1 frame
+          // (eliminates line-wrap LCD ghosting / vertical snap).
+          if (
+            import.meta.env.MODE !== 'test' &&
+            busyRef.current &&
+            el.clientHeight > 0 &&
+            el.scrollTop > 0 &&
+            delta > 1 &&
+            delta <= 200
+          ) {
+            const step = Math.max(1.5, delta * 0.22)
+            el.scrollTop = Math.min(maxScroll, el.scrollTop + step)
+            queueMicrotask(() => { programmaticScrollRef.current = false })
+            requestAnimationFrame(() => {
+              if (!stickToBottomRef.current || gen !== followGenRef.current) return
+              const nextMax = Math.max(0, el.scrollHeight - el.clientHeight)
+              if (nextMax - el.scrollTop > 1 || el.scrollHeight > prev) tryScroll()
+            })
+            return
+          }
           el.scrollTop = el.scrollHeight
           queueMicrotask(() => { programmaticScrollRef.current = false })
           requestAnimationFrame(() => {
@@ -1264,19 +1386,35 @@ export const MessageList = memo(function MessageList({
       const target = velocity > 2 ? 14 : velocity > 0.5 ? 8 : 5
       pendingOverscanRef.current = target
     }
-    // prepend 锚记的是「不许动的那一行」：用户一旦**自己**滚动，这个锚就失效（他有意换了
-    // 位置）⇒ 当场销账。程序化滚动（我们自己的钉回）不算。
+    // prepend 锚记的是「不许动的那一行」：
+    // - 若前插已落地并施加过钉回（applied > 0 || rowPinned），用户再自己滚动 ⇒ 当场销账；
+    // - 若异步请求（onLoadMore / loadRegionSegment）还在途中（applied === 0 && !rowPinned），
+    //   用户滚轮惯性（例如 scrollTop 20 → 0）绝不能把锚销毁（否则请求返回时无锚可钉，视角直接跳到最上方），
+    //   而是同步刷新锚到用户此刻真正看到的最新位置！
     if (el.scrollTop !== lastScrollTopRef.current && !programmaticScrollRef.current) {
-      prependAnchorRef.current = null
+      const snap = prependAnchorRef.current
+      if (snap) {
+        if (snap.applied > 0 || snap.rowPinned) {
+          prependAnchorRef.current = null
+        } else {
+          beginPrependAnchorRef.current()
+        }
+      }
     }
     lastScrollTopRef.current = el.scrollTop
     lastScrollTimeRef.current = now
-    // 导航的可见范围：必须【无条件】更新（master 修复：程序化滚动期间
-    // programmaticScrollRef 频繁置位，旧守卫会让 visibleRange 停留在初始
-    // {0,0} → 导航 disabled / activeSeq 不更新）。程序化滚动时更新同样正确。
+    // 导航的可见范围：按视口真实像素坐标（scrollTop - contentOrigin）计算阅读锚点行，
+    // 彻底剥离 virtualizer overscan（5~14 行），避免滚动时右侧 active 点提前偏离数轮。
     const items = virtualizer.getVirtualItems()
-    if (items.length > 0) {
-      pendingRangeRef.current = { start: items[0].index, end: items[items.length - 1].index }
+    const computedRange = computeViewportAnchorRow(
+      items,
+      el.scrollTop,
+      el.clientHeight,
+      el.scrollHeight,
+      contentOriginRef.current,
+    )
+    if (computedRange) {
+      pendingRangeRef.current = computedRange
     }
 
     // ── Schedule ONE RAF for all setStates (max 1 React render per frame) ───
@@ -1297,7 +1435,30 @@ export const MessageList = memo(function MessageList({
         )
       }
     })
-  }, [virtualizer, cancelPendingFollow])
+  }, [virtualizer])
+
+  // Sync visibleRange on initial mount / rows change (e.g. session load or jumpToHistory)
+  // so the right-edge active dot immediately matches the viewport before any scroll event.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || rows.length === 0) return
+    const raf = requestAnimationFrame(() => {
+      const items = virtualizer.getVirtualItems()
+      const range = computeViewportAnchorRow(
+        items,
+        el.scrollTop,
+        el.clientHeight,
+        el.scrollHeight,
+        contentOriginRef.current,
+      )
+      if (range) {
+        setVisibleRange((prev) =>
+          prev && prev.start === range.start && prev.end === range.end ? prev : range,
+        )
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [rows.length, virtualizer])
 
   // Scroll-to-top sentinel ref — used by IntersectionObserver to detect
   // when the user scrolls to the top and trigger loadMore.
@@ -1341,21 +1502,129 @@ export const MessageList = memo(function MessageList({
         // ② 由不可见变为可见 ⇒ 一次真实"到达顶部"手势
         if (wasVisible !== true) loadMoreArmedRef.current = true
         if (!loadMoreArmedRef.current) return // 本轮「可见回合」已触发过 ⇒ 不再发请求
-        if (!hasMoreRef.current || loadingMoreRef.current) return
+        if (!hasMoreRef.current || loadingMoreRef.current || loadMorePendingRef.current) return
+        if (performance.now() < loadMoreCooldownUntilRef.current) return
         const cb = onLoadMoreRef.current
         const scroller = scrollRef.current
         if (!cb || !scroller) return
         loadMoreArmedRef.current = false // 触发即 disarm
+        loadMorePendingRef.current = true
         // 锚必须在 onLoadMore **之前**拍下（DOM 真相 = 视口里最上方那行）。prepend 落地后
         // settlePrependAnchor 把它的视口内 top 钉回原值 ⇒ 用户视角一动不动。
         beginPrependAnchorRef.current()
-        void cb()
+        void Promise.resolve(cb()).finally(() => {
+          loadMorePendingRef.current = false
+          loadMoreCooldownUntilRef.current = performance.now() + 450
+        })
       },
       { root: scrollRef.current, threshold: 0 },
     )
     observer.observe(el)
     return () => observer.disconnect()
   }, [hasMore])
+
+  // ── 向上手势 re-arm（哨兵始终留在视口顶部时的连续多页上滚加载）─────────
+  useEffect(() => {
+    if (!hasMore) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    let touchStartY: number | null = null
+    const maybeTriggerUpwardLoadMore = () => {
+      if (!sentinelVisibleRef.current || !hasMoreRef.current || loadingMoreRef.current || loadMorePendingRef.current) return
+      if (performance.now() < loadMoreCooldownUntilRef.current) return
+      if (loadMoreArmedRef.current) return
+      const cb = onLoadMoreRef.current
+      if (!cb) return
+      loadMoreArmedRef.current = false
+      loadMorePendingRef.current = true
+      beginPrependAnchorRef.current()
+      void Promise.resolve(cb()).finally(() => {
+        loadMorePendingRef.current = false
+        loadMoreCooldownUntilRef.current = performance.now() + 450
+      })
+    }
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) maybeTriggerUpwardLoadMore()
+    }
+    const handleTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? null
+    }
+    const handleTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY
+      if (touchStartY !== null && y !== undefined && y > touchStartY + 4) {
+        touchStartY = y
+        maybeTriggerUpwardLoadMore()
+      }
+    }
+    scroller.addEventListener('wheel', handleWheel, { passive: true })
+    scroller.addEventListener('touchstart', handleTouchStart, { passive: true })
+    scroller.addEventListener('touchmove', handleTouchMove, { passive: true })
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel)
+      scroller.removeEventListener('touchstart', handleTouchStart)
+      scroller.removeEventListener('touchmove', handleTouchMove)
+    }
+  }, [hasMore])
+
+  // ── 底部哨兵（历史跳转窗口向下自动加载更新历史）────────────────────────
+  useEffect(() => {
+    loadNewerArmedRef.current = false
+    bottomSentinelVisibleRef.current = null
+    if (!hasNewer) return
+    const el = bottomSentinelRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        const visible = entry.isIntersecting
+        const wasVisible = bottomSentinelVisibleRef.current
+        bottomSentinelVisibleRef.current = visible
+        if (!visible) {
+          loadNewerArmedRef.current = true
+          return
+        }
+        if (wasVisible !== true) loadNewerArmedRef.current = true
+        if (!loadNewerArmedRef.current) return
+        if (!hasNewerRef.current || loadingNewerRef.current || loadNewerPendingRef.current) return
+        if (performance.now() < loadNewerCooldownUntilRef.current) return
+        const cb = onLoadNewerRef.current
+        if (!cb) return
+        loadNewerArmedRef.current = false
+        loadNewerPendingRef.current = true
+        void Promise.resolve(cb()).finally(() => {
+          loadNewerPendingRef.current = false
+          loadNewerCooldownUntilRef.current = performance.now() + 450
+        })
+      },
+      { root: scrollRef.current, threshold: 0 },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasNewer])
+
+  useEffect(() => {
+    if (!hasNewer) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const handleWheel = (e: WheelEvent) => {
+      if (e.deltaY <= 0) return
+      if (!bottomSentinelVisibleRef.current || !hasNewerRef.current || loadingNewerRef.current || loadNewerPendingRef.current) return
+      if (performance.now() < loadNewerCooldownUntilRef.current) return
+      if (loadNewerArmedRef.current) return
+      const cb = onLoadNewerRef.current
+      if (!cb) return
+      loadNewerArmedRef.current = false
+      loadNewerPendingRef.current = true
+      void Promise.resolve(cb()).finally(() => {
+        loadNewerPendingRef.current = false
+        loadNewerCooldownUntilRef.current = performance.now() + 450
+      })
+    }
+    scroller.addEventListener('wheel', handleWheel, { passive: true })
+    return () => scroller.removeEventListener('wheel', handleWheel)
+  }, [hasNewer])
 
   // ── prepend 锚：把「用户当前看到的那一行」钉住（两条 prepend 路径共用）────────
   // 触发源两处：a) `rows` 的 useLayoutEffect（prepend 落地那一帧、paint 之前）；
@@ -1403,9 +1672,28 @@ export const MessageList = memo(function MessageList({
       // （实测踩过：锚拍到 `h-full overflow-y-auto …` 的滚动容器 ⇒ δ 恒 0、什么都不补）；
       // ② 绝对定位、`translateY(item.start)` 的虚拟行本身（段在行**内部**插入时它的 start 不变）。
       if (!row || deep === row) continue
+      // ⛔ 若命中落在消息外层包装（如 v4-turn-timeline 的顶部间距/边线）而非具体迭代内，
+      // 段插入发生在包装**内部**时它的 top 同样不变（δ=0）；必须继续向下探测到
+      // 真正的迭代或叶子内容元素。
+      if (!deep.hasAttribute('data-iter-id') && deep.querySelector('[data-iter-id]')) continue
       anchorEl = deep
       anchorRow = row as HTMLElement
       break
+    }
+    if (!anchorEl) {
+      // Fallback: if elementFromPoint at center-X missed (e.g. narrow right-aligned
+      // user bubble or top padding/sentinel), pick the first visible [data-index] row's
+      // inner element so onLoadMore NEVER loses its scroll anchor.
+      const rowEls = el.querySelectorAll<HTMLElement>('[data-index]')
+      for (const r of rowEls) {
+        if (r.getBoundingClientRect().bottom > rect.top + 1) {
+          anchorRow = r
+          const visibleIter = Array.from(r.querySelectorAll<HTMLElement>('[data-iter-id]'))
+            .find((it) => it.getBoundingClientRect().bottom > rect.top + 1)
+          anchorEl = visibleIter ?? (r.firstElementChild as HTMLElement | null) ?? r
+          break
+        }
+      }
     }
     if (!anchorEl) {
       prependAnchorRef.current = null
@@ -1427,14 +1715,17 @@ export const MessageList = memo(function MessageList({
       devAnchorDebug({ begun: 0, miss: 'no-row' })
       return
     }
+    const origIdxRaw = rowEl.getAttribute('data-index')
+    const origIndex = origIdxRaw !== null ? Number(origIdxRaw) : -1
     prependAnchorRef.current = {
       el: anchorEl,
       top: anchorEl.getBoundingClientRect().top,
-      // 行元素（虚拟行，key 稳定、prepend 不会卸载它）：它的**高度增量**是「这轮段插入让
-      // 内容长高了多少」的 DOM 真相 —— 不能用滚动容器的 scrollHeight（它由虚拟列表的
-      // **总高估算**驱动、滞后于行内真实插入 ⇒ 首帧为 0，会把合法的 417px 误判成越界）。
       rowEl,
       rowHeight: rowEl.getBoundingClientRect().height,
+      anchorRowId: rowEl.getAttribute('data-message-id'),
+      origIndex: Number.isFinite(origIndex) ? origIndex : -1,
+      offsetFromViewportTop: rowEl.getBoundingClientRect().top - rect.top,
+      rowPinned: false,
       applied: 0,
       stable: 0,
       // 安全上限：请求失败（段永不到达）也不能让锚永久粘住视口。它只负责**清理**，
@@ -1457,18 +1748,66 @@ export const MessageList = memo(function MessageList({
     const snap = prependAnchorRef.current
     if (!snap) return
     const el = scrollRef.current
-    if (!el || !snap.el.isConnected || performance.now() > snap.expiresAt) {
+    if (!el || performance.now() > snap.expiresAt) {
       prependAnchorRef.current = null
       return
     }
-    const growth = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height - snap.rowHeight : 0
-    // 锚还活着 ⇒ 用它（精确）；锚被 React 重新分组/卸载（tool-only run 的 head 变化会让旧块
-    // 消失）⇒ 回退到 `growth`：段恒在**视口上方**、**在该行内部**插入 ⇒「这一行长高了多少」
-    // 就是「视口下方的内容被推下去多少」，等价且免疫重挂载。
-    const moved = snap.el.isConnected ? snap.el.getBoundingClientRect().top - snap.top : null
-    const delta = moved ?? growth
+    // ── Case A: Whole-row prepend (`onLoadMore`) ────────────────────────────
+    // The anchor row shifted to a higher index (`newIndex !== snap.origIndex`).
+    // Jump `scrollTop` ONCE directly to `newIndex`'s virtual offset minus the
+    // original viewport offset, then disarm immediately so TanStack Virtual's
+    // `shouldAdjustScrollPositionOnItemSizeChange` owns subsequent offscreen
+    // row measurements with ZERO double-adjustment or drift.
+    if (snap.anchorRowId && snap.origIndex >= 0) {
+      const newIndex = rowsRef.current.findIndex((r) => r.id === snap.anchorRowId)
+      if (newIndex >= 0 && newIndex !== snap.origIndex) {
+        if (!snap.rowPinned) {
+          const offsetTuple = virtualizer.getOffsetForIndex(newIndex, 'start')
+          if (offsetTuple) {
+            snap.rowPinned = true
+            const targetScrollTop = Math.max(0, offsetTuple[0] + contentOriginRef.current - snap.offsetFromViewportTop)
+            programmaticScrollRef.current = true
+            el.scrollTop = targetScrollTop
+            lastScrollTopRef.current = el.scrollTop
+            const pinnedId = snap.anchorRowId
+            const targetOffset = snap.offsetFromViewportTop
+            queueMicrotask(() => { programmaticScrollRef.current = false })
+            // One-shot next-frame fine-tune once TanStack mounts `newIndex`, then disarm.
+            requestAnimationFrame(() => {
+              const scroller = scrollRef.current
+              if (!scroller) {
+                prependAnchorRef.current = null
+                return
+              }
+              const mounted = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(pinnedId)}"]`)
+              if (mounted) {
+                const desiredTop = scroller.getBoundingClientRect().top + targetOffset
+                const drift = mounted.getBoundingClientRect().top - desiredTop
+                if (Math.abs(drift) > 1 && Math.abs(drift) < scroller.scrollHeight) {
+                  programmaticScrollRef.current = true
+                  scroller.scrollTop = Math.max(0, scroller.scrollTop + drift)
+                  lastScrollTopRef.current = scroller.scrollTop
+                  queueMicrotask(() => { programmaticScrollRef.current = false })
+                }
+              }
+              prependAnchorRef.current = null
+            })
+          }
+        }
+        return
+      }
+    }
+
+    // ── Case B: In-row region prepend (`loadRegionSegment`) ─────────────────
+    if (!snap.el.isConnected) {
+      prependAnchorRef.current = null
+      return
+    }
+    const nowRowHeight = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height : snap.rowHeight
+    const growth = nowRowHeight - snap.rowHeight
+    const delta = snap.el.getBoundingClientRect().top - snap.top
     devAnchorDebugSettle(delta, isSanePrependDelta(delta, growth), growth)
-    snap.rowHeight = snap.rowEl.isConnected ? snap.rowEl.getBoundingClientRect().height : snap.rowHeight
+    snap.rowHeight = nowRowHeight
     if (delta === 0) {
       // ⚠️ **只有确实动过一次之后**才允许按"收敛"销账：段响应可能延迟几百 ms，若在它还
       // 没落地时就判"连续两帧零偏移 = 已收敛"而解除锚，段一到照样跳（E2E 实测 417px）。
@@ -1487,8 +1826,9 @@ export const MessageList = memo(function MessageList({
     snap.applied += 1
     programmaticScrollRef.current = true
     el.scrollTop += delta
+    lastScrollTopRef.current = el.scrollTop
     queueMicrotask(() => { programmaticScrollRef.current = false })
-  }, [])
+  }, [virtualizer])
 
   useLayoutEffect(() => {
     settlePrependAnchor()
@@ -1648,7 +1988,7 @@ export const MessageList = memo(function MessageList({
     if (newMessagesAdded) {
       // User sent a message (optimistic, not yet persisted) — always resume
       // following and scroll to bottom, even if the user had scrolled up.
-      const lastRow = rows[rows.length - 1]
+      const lastRow = rowsRef.current[rowsRef.current.length - 1]
       if (lastRow?.role === 'user' && lastRow?.persisted === false) {
         resumeFollowing()
         scheduleFollow()
@@ -1657,9 +1997,20 @@ export const MessageList = memo(function MessageList({
       // Assistant/streaming or DB messages: only follow if already sticky
       if (!stickToBottomRef.current) return
     }
+    // Never auto-scroll to bottom when opening a jumped historical window (`hasNewer`)
+    // or while a `focusTurnRequest` jump is pending — otherwise `initialLoad` (0 → N
+    // after resetAgentChat) fires `scheduleFollow()` and yanks the viewport away from
+    // the target turn (and triggers `bottomSentinelRef` loadNewer!).
+    if (
+      hasNewer ||
+      (focusTurnRequest && handledFocusTokenRef.current !== focusTurnRequest.token)
+    ) {
+      pauseFollowing()
+      return
+    }
     resumeFollowing()
     scheduleFollow()
-  }, [chatKey, followResetToken, rows.length, resumeFollowing, scheduleFollow, virtualizer, loading])
+  }, [chatKey, followResetToken, rows.length, resumeFollowing, pauseFollowing, scheduleFollow, virtualizer, loading, hasNewer, focusTurnRequest])
 
   // ── Loading→false: scroll to bottom after history is fully loaded ──────────
   // (Removed polling — was not effective. Investigating root cause.)
@@ -1675,13 +2026,86 @@ export const MessageList = memo(function MessageList({
     [pauseFollowing, virtualizer],
   )
 
+  // SessionTimeMachine / dot-rail jump-to-turn handler with progressive older-page fetch + 2.4s glow ring.
+  const handledFocusTokenRef = useRef<number | null>(null)
+  const focusLoadAttemptsRef = useRef<{ token: number; count: number }>({ token: 0, count: 0 })
+  const [highlightedTurnID, setHighlightedTurnID] = useState<number | null>(null)
+  const [jumpingToHistory, setJumpingToHistory] = useState(false)
+
+  useEffect(() => {
+    if (!focusTurnRequest || (focusTurnRequest.turnID <= 0 && !(focusTurnRequest.dbID && focusTurnRequest.dbID > 0))) return
+    if (handledFocusTokenRef.current === focusTurnRequest.token) return
+    if (loading || rows.length === 0) return
+
+    // Prefer the user message row of the target turn (or match by dbID for legacy turnID=0 rows).
+    let idx = -1
+    if (focusTurnRequest.turnID > 0) {
+      idx = rows.findIndex((r) => r.role === 'user' && r.turnID === focusTurnRequest.turnID)
+      if (idx < 0) idx = rows.findIndex((r) => r.turnID === focusTurnRequest.turnID)
+    }
+    if (idx < 0 && focusTurnRequest.dbID && focusTurnRequest.dbID > 0) {
+      idx = rows.findIndex((r) => r.dbID === focusTurnRequest.dbID)
+    }
+
+    if (idx >= 0) {
+      handledFocusTokenRef.current = focusTurnRequest.token
+      setJumpingToHistory(false)
+      navigateToRow(idx)
+      // Re-align on next animation frame in case a recent prepend scroll-preservation adjusted scrollTop.
+      const raf = requestAnimationFrame(() => navigateToRow(idx))
+      const hlTurn = focusTurnRequest.turnID > 0 ? focusTurnRequest.turnID : (rows[idx]?.turnID ?? 0)
+      if (hlTurn > 0) setHighlightedTurnID(hlTurn)
+      const timer = setTimeout(() => setHighlightedTurnID(null), 2400)
+      return () => {
+        cancelAnimationFrame(raf)
+        clearTimeout(timer)
+      }
+    }
+
+    // Critical: while an older page fetch is in flight, wait for it to finish
+    // instead of prematurely marking this jump token as handled!
+    if (loadingMore) {
+      setJumpingToHistory(true)
+      return
+    }
+
+    if (hasMore && onLoadMore) {
+      if (focusLoadAttemptsRef.current.token !== focusTurnRequest.token) {
+        focusLoadAttemptsRef.current = { token: focusTurnRequest.token, count: 0 }
+      }
+      if (focusLoadAttemptsRef.current.count < 25) {
+        focusLoadAttemptsRef.current.count += 1
+        setJumpingToHistory(true)
+        void onLoadMore()
+        return
+      }
+    }
+    setJumpingToHistory(false)
+    handledFocusTokenRef.current = focusTurnRequest.token
+  }, [focusTurnRequest, loading, rows, hasMore, loadingMore, onLoadMore, navigateToRow])
+
   const scrollToBottomClick = useCallback(() => {
     resumeFollowing()
     scheduleFollow()
   }, [resumeFollowing, scheduleFollow])
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden">
+    <div
+      className={
+        spotlightComposer && rows.length === 0 && !loading && !error
+          ? 'relative min-h-[176px] flex-[0.82] overflow-hidden'
+          : 'relative min-h-0 flex-1 overflow-hidden'
+      }
+    >
+      {loadingMore && (
+        <div
+          data-testid="pagination-horizon-beam"
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] overflow-hidden bg-accent/15"
+        >
+          <div className="h-full w-1/3 animate-[horizon-scan_1.15s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-accent to-transparent" />
+        </div>
+      )}
       <div
         ref={scrollRef}
         onScroll={onScroll}
@@ -1723,7 +2147,7 @@ export const MessageList = memo(function MessageList({
         onKeyDown={onKeyDown}
         tabIndex={0}
         style={{ overflowAnchor: 'none' }}
-        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content md:px-3 md:py-4"
+        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content md:px-6 md:py-5"
       >
         {loading && rows.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-3">
@@ -1753,46 +2177,48 @@ export const MessageList = memo(function MessageList({
           </div>
         )}
         {rows.length === 0 && !loading && !error && (
-          <div className="flex min-h-full items-center justify-center px-6 py-16">
-            <div className="max-w-md text-center">
-              <Sparkles className="mx-auto mb-3 size-7 text-accent" />
-              <div className="mb-1 text-sm font-medium text-text-primary">{t('agent.welcomeTitle')}</div>
-              <div className="mb-4 text-xs text-text-muted">{t('agent.welcomeHint')}</div>
-              {/* 每一步都是可点击的 —— 直接唤起对应面板（commandRouter）。 */}
-              <div className="mx-auto flex max-w-sm flex-col gap-2 text-left text-xs text-text-secondary">
-                <button
-                  type="button"
-                  data-testid="welcome-step-configure"
-                  onClick={() => void commands.execute('settings.open', { section: 'llm' })}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep1')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="welcome-step-session"
-                  onClick={() => void commands.execute('session.new')}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep2')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="welcome-step-chat"
-                  onClick={() => void commands.execute('input.focus')}
-                  className="group flex items-center gap-2 rounded-md bg-bg-secondary/50 px-3 py-2 text-left transition-colors hover:bg-bg-tertiary"
-                >
-                  <span className="min-w-0 flex-1">{t('agent.welcomeStep3')}</span>
-                  <ChevronRight className="size-3.5 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5" />
-                </button>
+          <div
+            className={
+              spotlightComposer
+                ? 'relative flex min-h-full items-end justify-center overflow-hidden px-4 pt-6 pb-2 sm:px-6'
+                : 'relative flex min-h-full items-center justify-center overflow-hidden px-4 py-10 sm:px-6 sm:py-14'
+            }
+          >
+            {/* Coordinate dot grid & Ambient radial glow — pure CSS, compositor-only */}
+            <div aria-hidden="true" className="xbot-dot-grid pointer-events-none absolute inset-0" />
+            <div
+              aria-hidden
+              className="welcome-ambient-glow pointer-events-none absolute -top-24 left-1/2 h-[340px] w-[620px] max-w-[95vw] -translate-x-1/2 rounded-full blur-3xl"
+            />
+            <div className="relative z-10 w-full max-w-2xl text-center">
+              {/* Zero-G Antigravity Brand Emblem Pedestal */}
+              <div
+                className="mx-auto mb-3.5 flex size-15 items-center justify-center rounded-2xl border border-border-strong/70 bg-bg-elevated/85 shadow-[var(--shadow-elevated)] backdrop-blur-xl"
+                style={{
+                  boxShadow:
+                    'inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-elevated)',
+                }}
+              >
+                <AntigravityGlyph size="lg" animated />
               </div>
+              <div className="mb-2 flex justify-center">
+                <span className="rounded-full border border-accent/25 bg-accent/8 px-2.5 py-0.5 font-mono text-[10px] tracking-[0.16em] text-accent">
+                  {t('palette.heroBadge')}
+                </span>
+              </div>
+              <h2 className="text-xl font-semibold tracking-[-0.025em] text-text-primary sm:text-2xl">
+                {t('agent.welcomeTitle')}
+              </h2>
+              <p className="mt-1 text-xs text-text-muted sm:text-[13px]">
+                {t('agent.welcomeHint')}
+              </p>
+
+              {!spotlightComposer && <WelcomePromptDeck className="mt-5" />}
             </div>
           </div>
         )}
 
-        <div ref={contentRef} data-message-list-content className="w-full">
+        <div ref={contentRef} data-message-list-content className="mx-auto w-full max-w-[780px]">
           {/* Scroll-to-top sentinel: triggers loadMore via IntersectionObserver */}
           {hasMore && (
             <div ref={sentinelRef} data-loadmore-sentinel className="flex justify-center py-2">
@@ -1839,8 +2265,12 @@ export const MessageList = memo(function MessageList({
                       left: 0,
                       width: '100%',
                       transform: `translateY(${item.start}px)`,
+                      minHeight:
+                        runwayActive && item.index === rows.length - 1 && row.role === 'assistant'
+                          ? '42vh'
+                          : undefined,
                     }}
-                    className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}`}
+                    className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}${highlightedTurnID !== null && row.turnID === highlightedTurnID ? ' rounded-xl bg-accent/8 ring-1 ring-accent/45 transition-colors duration-500' : ''}`}
                     data-turn-id={row.turnID || undefined}
                     data-message-id={row.id}
                     data-role={row.role}
@@ -1853,6 +2283,17 @@ export const MessageList = memo(function MessageList({
                       message={row}
                       liveProgress={row.id === liveId ? liveProgress : null}
                       heightScope={heightScope}
+                      promptText={
+                        row.role === 'assistant'
+                          ? (() => {
+                              for (let pi = item.index - 1; pi >= 0; pi--) {
+                                const prev = rows[pi]
+                                if (prev?.role === 'user') return prev.content
+                              }
+                              return undefined
+                            })()
+                          : undefined
+                      }
                       onRewind={onRewind ? handleRewindRow : undefined}
                       isEditing={isEditing}
                       onStartEdit={onStartEdit ? handleStartEditRow : undefined}
@@ -1863,6 +2304,16 @@ export const MessageList = memo(function MessageList({
                 )
               })}
               </PrependAnchorContext.Provider>
+            </div>
+          )}
+          {/* Scroll-to-bottom sentinel: auto-loads newer history when viewing a jumped historical window */}
+          {hasNewer && (
+            <div ref={bottomSentinelRef} data-loadnewer-sentinel className="flex justify-center py-3">
+              {loadingNewer ? (
+                <Loader2 className="size-4 animate-spin text-text-muted" />
+              ) : (
+                <span className="text-xs text-text-muted">向下滚动加载更新历史…</span>
+              )}
             </div>
           )}
           {/* Busy placeholder: when agent is thinking but no streaming
@@ -1896,6 +2347,18 @@ export const MessageList = memo(function MessageList({
         </div>
       </div>
 
+      {/* ── Return to latest live messages (when viewing a jumped historical window) ── */}
+      {hasNewer && onReturnToLatest && (
+        <button
+          type="button"
+          data-testid="return-to-latest-history"
+          onClick={onReturnToLatest}
+          className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 cursor-pointer rounded-lg border border-border-subtle bg-bg-elevated/95 px-3.5 py-1.5 text-[12px] font-medium text-text-primary shadow-[var(--shadow-elevated)] transition-colors hover:bg-bg-elevated"
+        >
+          回到最新消息 ↓
+        </button>
+      )}
+
       {/* ── Bottom new-content bubble ─────────────────────────────────────────── */}
       <AnimatePresence>
         {hasNewContent && (
@@ -1912,13 +2375,24 @@ export const MessageList = memo(function MessageList({
         )}
       </AnimatePresence>
 
-      {/* ── 用户消息导航（右上角悬浮按钮 + hover/click 展开列表 + 点击跳转）。
-          替换原 4 按钮导航组与 ChatMinimap 竖条。 ─────────────────────────── */}
+      {/* ── Jumping to unloaded historical turn indicator ───────────────────── */}
+      {jumpingToHistory && (
+        <div
+          data-testid="history-jump-loading"
+          className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-lg border border-border-subtle bg-bg-elevated/95 px-3 py-1 text-[11.5px] font-medium text-text-secondary shadow-[var(--shadow-sm)]"
+        >
+          正在加载更早历史消息…
+        </div>
+      )}
+
+      {/* ── Antigravity 风格竖排圆点导览 + 智能日期折叠 + 全历史跳转 ─────────── */}
       <MessageUserNav
         rows={rows}
         userRowIndexes={userMessageIndices}
         visibleStart={visibleRange.start}
         onNavigate={navigateToRow}
+        onJumpToTurn={onJumpToTurn}
+        session={session}
       />
     </div>
   )

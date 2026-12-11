@@ -403,8 +403,14 @@ func firstNonEmptyLine(s string) string {
 func (a *Agent) drainAndProcessNotifications(sessionKey string) {
 	// 会话已 idle：先把插队队列的残留转成普通 user 消息（否则要等下一次 busy 才投递）。
 	if st, ok := a.bgSessionStates.Load(sessionKey); ok {
-		if ss, ok := st.(*bgSessionState); ok && ss != nil && !ss.busy.Load() {
-			a.flushStructuredQueueAsUserMessage(sessionKey)
+		if ss, ok := st.(*bgSessionState); ok && ss != nil {
+			ss.deliveryMu.Lock()
+			isBusy := ss.busy.Load()
+			hasQueued := !isBusy && a.peekStructuredQueueLen(sessionKey) > 0
+			ss.deliveryMu.Unlock()
+			if hasQueued {
+				a.flushStructuredQueueAsUserMessage(sessionKey)
+			}
 		}
 	} else {
 		// 没有 bgSessionState 记录（例如从未跑过 chatWorker 的会话）：同样按 idle 处理。
@@ -807,12 +813,14 @@ func (a *Agent) handleRunOutput(ctx context.Context, msg bus.InboundMessage, out
 		//   旧实现无 TurnID ⇒ 前端只能靠"无 turn 的 text"猜归属（原生侧 2026-10-22
 		//   才补的兜底），且 CLI 之外的渠道无法把它挂回该轮。
 		if ch, ok := a.channelFinder(msg.Channel); ok {
-			ch.Send(channel.OutboundMsg{
+			if _, err := ch.Send(channel.OutboundMsg{
 				Channel: msg.Channel,
 				ChatID:  msg.ChatID,
 				Content: "",
 				TurnID:  a.outboundTurnID(msg.Channel, msg.ChatID, msg.Metadata, 0),
-			})
+			}); err != nil {
+				log.Ctx(ctx).WithError(err).Warn("Failed to send optional empty completion signal")
+			}
 		}
 		return nil, nil
 	}

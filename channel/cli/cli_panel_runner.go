@@ -204,7 +204,7 @@ func (m *cliModel) viewRunnerPanel() string {
 	case RunnerConnected:
 		stats := m.runnerBridge.Stats()
 		elapsed := time.Since(stats.ConnectedAt).Round(time.Minute)
-		elapsedStr := formatElapsed(int64(elapsed.Milliseconds()))
+		elapsedStr := formatElapsed(elapsed.Milliseconds())
 
 		sb.WriteString("\n")
 		fmt.Fprintf(&sb, "  %s %s (%s)\n",

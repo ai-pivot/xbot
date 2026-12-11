@@ -217,7 +217,7 @@ func boundRunnerCounts(db *sql.DB) (map[string]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read session→runner bindings: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var name string
 		var n int

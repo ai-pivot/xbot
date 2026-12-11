@@ -40,7 +40,7 @@ export const manifest = {
   ],
 } satisfies PluginManifest
 
-export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | void {
+export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | undefined {
   // 视图由宿主静态注册（builtinViews），无需运行时资源。
   return () => {}
 }

@@ -249,6 +249,9 @@ func (wc *WebChannel) handleInboxDelete(w http.ResponseWriter, r *http.Request) 
 		writeStructuredError(w, err)
 		return
 	}
+	if deleted > 0 {
+		wc.BroadcastStructuredDeleted(sel.Channel, sel.ChatID, input.IDs)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
 
@@ -284,6 +287,28 @@ func (wc *WebChannel) handleStructuredMessages(w http.ResponseWriter, r *http.Re
 		"items":       items,
 		"has_more":    hasMore,
 		"next_cursor": next,
+	})
+}
+
+// BroadcastStructured broadcasts a structured message to all connections of the target session.
+func (wc *WebChannel) BroadcastStructured(channel, chatID string, msg *protocol.StructuredMessage) {
+	if wc == nil || wc.hub == nil || msg == nil {
+		return
+	}
+	wc.broadcastStructured(SessionSelector{Channel: channel, ChatID: chatID}, msg)
+}
+
+// BroadcastStructuredDeleted notifies all connections of the target session that
+// structured message IDs were removed.
+func (wc *WebChannel) BroadcastStructuredDeleted(channel, chatID string, ids []int64) {
+	if wc == nil || wc.hub == nil || len(ids) == 0 {
+		return
+	}
+	wc.hub.sendToSession(channel, chatID, protocol.WSMessage{
+		Type:                 protocol.MsgTypeStructuredDeleted,
+		Channel:              channel,
+		ChatID:               chatID,
+		StructuredDeletedIDs: ids,
 	})
 }
 

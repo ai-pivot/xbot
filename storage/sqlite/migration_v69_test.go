@@ -41,7 +41,7 @@ func TestMigrateV69ToV70RepairsMissingReasoningItems(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate fixture: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	var version int
 	if err := db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

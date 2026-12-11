@@ -8,7 +8,14 @@ import type { SessionInfo } from '@/types/shared'
 export function selectableSessionRows(sessions: SessionInfo[], store: Pick<SessionStore, 'category' | 'starredIds' | 'collapsedGroups'>, search: string): SessionInfo[] {
   const main = sessions.filter(s => !isSubAgentSession(s) && !s.synthetic)
   const query = search.trim().toLowerCase()
-  if (query) return sortSessions(main.filter(s => matchesSelfOrDescendant(s, candidate => candidate.label.toLowerCase().includes(query) || candidate.preview.toLowerCase().includes(query))), store.starredIds)
+  if (query) {
+    const matchesQuery = (candidate: SessionInfo) =>
+      candidate.label.toLowerCase().includes(query) ||
+      candidate.preview.toLowerCase().includes(query) ||
+      (candidate.firstPrompt || '').toLowerCase().includes(query) ||
+      (candidate.workDir || '').toLowerCase().includes(query)
+    return sortSessions(main.filter(s => matchesSelfOrDescendant(s, matchesQuery)), store.starredIds)
+  }
   return groupSessions(main, store.category, store.starredIds)
     .filter(g => !store.collapsedGroups.has(collapseKey(store.category, g.key)))
     .flatMap(g => g.sessions)
@@ -19,7 +26,11 @@ export function useSessionSelection(sessions: SessionInfo[], store: SessionStore
   const [mode, setMode] = useState(false)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState({ scope, ids: new Set<string>(), anchor: null as string | null })
-  const rows = useMemo(() => selectableSessionRows(sessions, store, search), [sessions, store.category, store.starredIds, store.collapsedGroups, search])
+  const { category, starredIds, collapsedGroups } = store
+  const rows = useMemo(
+    () => selectableSessionRows(sessions, { category, starredIds, collapsedGroups }, search),
+    [sessions, category, starredIds, collapsedGroups, search],
+  )
   const keys = useMemo(() => rows.map(sessionKey), [rows])
   const ids = useMemo(() => new Set(state.scope === scope ? keys.filter(k => state.ids.has(k)) : []), [state, scope, keys])
   const currentScope = useRef(scope)

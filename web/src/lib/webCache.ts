@@ -83,6 +83,7 @@ class ProgressSnapshotCache extends BoundedSessionCache<ProgressEvent> {
  * 在会话切换 / 序号回滚时清空。
  */
 export const lastSeqCache = new Map<string, number>()
+export const serverEpochCache = new Map<string, string>()
 /** Last progress_structured iteration seen for each channel-qualified session.
  *  Used to detect "gap crosses an iteration boundary" — if a seq gap spans a
  *  change in iteration id, an iteration's completion delta may have been lost
@@ -148,6 +149,19 @@ export function resetLastSeq(cacheKey: string): void {
   resetLastTurnID(cacheKey)
 }
 
+export function getServerEpoch(cacheKey: string): string {
+  return serverEpochCache.get(cacheKey) ?? ''
+}
+
+export function setServerEpoch(cacheKey: string, epoch: string): void {
+  if (!epoch) return
+  serverEpochCache.set(cacheKey, epoch)
+}
+
+export function clearServerEpoch(cacheKey: string): void {
+  serverEpochCache.delete(cacheKey)
+}
+
 /** Last progress_structured iteration seen for a session (for cross-iteration
  *  gap detection). 0 = none seen yet. */
 /** Last known TurnID for a session. Unlike progressSnapshotCache (cleared by
@@ -195,6 +209,7 @@ export function clearProgressSnapshot(cacheKey: string): void {
 /** Remove every in-memory cache entry owned by one channel-qualified session. */
 export function clearSessionCaches(cacheKey: string): void {
   lastSeqCache.delete(cacheKey)
+  serverEpochCache.delete(cacheKey)
   lastIterationCache.delete(cacheKey)
   progressSnapshotCache.delete(cacheKey)
   progressGenerationCache.delete(cacheKey)
@@ -217,6 +232,7 @@ export function clearWebCaches(): void {
     // Memory caches still need to be cleared when storage is unavailable.
   }
   lastSeqCache.clear()
+  serverEpochCache.clear()
   lastIterationCache.clear()
   progressSnapshotCache.clear()
   progressGenerationCache.clear()

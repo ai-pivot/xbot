@@ -31,7 +31,7 @@ func TestCompressionMiddlewareJavaScriptMIMETypes(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				handler.ServeHTTP(recorder, request)
 				response := recorder.Result()
-				defer response.Body.Close()
+				defer func() { _ = response.Body.Close() }()
 				if response.StatusCode != http.StatusOK {
 					t.Fatalf("status = %d, want 200", response.StatusCode)
 				}
@@ -70,7 +70,7 @@ func TestCompressionMiddlewareJavaScriptMIMETypes(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					defer reader.Close()
+					defer func() { _ = reader.Close() }()
 					decoded = reader
 				}
 				body, err := io.ReadAll(decoded)

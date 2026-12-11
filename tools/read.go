@@ -67,11 +67,14 @@ func (t *ReadTool) Execute(ctx *ToolContext, input string) (*ToolResult, error) 
 		return nil, fmt.Errorf("path is required")
 	}
 
-	// 沙箱模式：在容器内执行 cat 命令
+	// 沙箱模式：在容器内执行读取（支持 Stat 大小保护与分页拉取）
 	if shouldUseSandbox(ctx) {
-		result, err := t.executeInSandbox(ctx, params.Path)
+		result, prePaginated, err := t.executeInSandbox(ctx, params.Path, params.Offset, params.MaxLines)
 		if err != nil {
 			return nil, err
+		}
+		if prePaginated {
+			return result, nil
 		}
 		return applyLineLimit(result, params.MaxLines, params.Offset), nil
 	}
@@ -137,8 +140,9 @@ func applyLineLimit(result *ToolResult, maxLines, offset int) *ToolResult {
 	return result
 }
 
-// executeInSandbox 在沙箱容器内执行 cat 命令
-func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string) (*ToolResult, error) {
+// executeInSandbox 在沙箱容器内读取文件，先检查文件大小避免大文件 cat OOM。
+// 当文件超限且传入 offset/max_lines 时在沙箱侧使用 sed 分页拉取，返回 prePaginated=true。
+func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, maxLines int) (*ToolResult, bool, error) {
 	sandboxBase := sandboxBaseDir(ctx)
 
 	// 将用户输入的路径转换为容器内路径
@@ -162,20 +166,72 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string) (*ToolRes
 		}
 	}
 
+	// Pre-check file size via Sandbox.Stat to prevent OOM from `cat` on huge files.
+	userID := ctx.OriginUserID
+	if userID == "" {
+		userID = ctx.SenderID
+	}
+	parentCtx := context.Background()
+	if ctx != nil && ctx.Ctx != nil {
+		parentCtx = ctx.Ctx
+	}
+	statCtx, statCancel := context.WithTimeout(parentCtx, ReadLocalTimeout)
+	info, statErr := ctx.Sandbox.Stat(statCtx, sandboxPath, userID)
+	statCancel()
+	if statErr == nil && info != nil {
+		if info.IsDir {
+			return nil, false, fmt.Errorf("path is a directory: %s", filePath)
+		}
+		if info.Size > MaxReadFileSize {
+			if offset <= 0 && maxLines <= 0 {
+				return nil, false, fmt.Errorf("file too large (%d bytes, max %d bytes): %s — specify offset and max_lines to read a slice, or use Shell with head/tail", info.Size, MaxReadFileSize, sandboxPath)
+			}
+			startLine := offset
+			if startLine <= 0 {
+				startLine = 1
+			}
+			limit := maxLines
+			if limit <= 0 {
+				limit = 500
+			}
+			endLine := startLine + limit - 1
+			cmd := fmt.Sprintf("sed -n '%d,%dp' '%s'", startLine, endLine, shellEscape(sandboxPath))
+			output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
+			if err != nil {
+				return nil, false, fmt.Errorf("failed to read file in sandbox: %w, output: %s", err, output)
+			}
+			if reason := detectBinary(output); reason != "" {
+				return nil, false, binaryFileError(filePath, reason)
+			}
+			if output == "" {
+				return NewResultWithTips(fmt.Sprintf("(offset %d exceeds file length — file has no content from this line)", startLine), "如需修改此文件，优先使用 Edit 工具。"), true, nil
+			}
+			lines := strings.Split(output, "\n")
+			maxLineNum := startLine + len(lines) - 1
+			width := len(fmt.Sprintf("%d", maxLineNum))
+			numbered := make([]string, len(lines))
+			for i, line := range lines {
+				numbered[i] = fmt.Sprintf("%*d\t%s", width, startLine+i, line)
+			}
+			summary := strings.Join(numbered, "\n") + fmt.Sprintf("\n\n... [paginated from large file (%d bytes): lines %d-%d]", info.Size, startLine, maxLineNum)
+			return NewResultWithTips(summary, "如需修改此文件，优先使用 Edit 工具。"), true, nil
+		}
+	}
+
 	// 在容器内执行 cat
 	cmd := fmt.Sprintf("cat '%s'", shellEscape(sandboxPath))
 	output, err := RunInSandboxWithShellTimeout(ctx, cmd, ReadLocalTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read file in sandbox: %v, output: %s", err, output)
+		return nil, false, fmt.Errorf("failed to read file in sandbox: %w, output: %s", err, output)
 	}
 
 	// Same binary gate as the local path: `cat` on an ELF/PNG returns raw bytes
 	// whose NULs would otherwise poison the context and the PG write.
 	if reason := detectBinary(output); reason != "" {
-		return nil, binaryFileError(filePath, reason)
+		return nil, false, binaryFileError(filePath, reason)
 	}
 
-	return NewResultWithTips(output, "如需修改此文件，优先使用 Edit 工具。"), nil
+	return NewResultWithTips(output, "如需修改此文件，优先使用 Edit 工具。"), false, nil
 }
 
 // executeLocal 在本地读取文件
@@ -220,6 +276,16 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 		return nil, fmt.Errorf("file too large (>%d bytes): %s — use Shell with head/tail to read portions", MaxReadFileSize, resolvedPath)
 	}
 
+	// 图片文件不走文本通道：显式分流到 view_image（vision 开）或明确告知未开启视觉。
+	if f, ferr := os.Open(resolvedPath); ferr == nil {
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		_ = f.Close()
+		if ext := sniffImageExt(head[:n]); ext != "" {
+			return imageReadHint(resolvedPath, ext, info.Size()), nil
+		}
+	}
+
 	// Read file with context-aware cancellation.
 	// os.Open + io.ReadAll allows closing the fd on context cancel,
 	// which interrupts the blocking read (unlike os.ReadFile).
@@ -234,7 +300,7 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 			ch <- readResult{nil, err}
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		data, err := io.ReadAll(f)
 		ch <- readResult{data, err}
 	}()
@@ -310,4 +376,27 @@ func detectBinary(content string) string {
 // how to inspect it instead of retrying Read or assuming the tool is broken.
 func binaryFileError(path, reason string) error {
 	return fmt.Errorf("binary or non-UTF-8 file (%s): %s — Read returns UTF-8 text only; use Shell (iconv / xxd / head -c / base64) to inspect or convert it", reason, path)
+}
+
+// imageReadHint 是 Read 遇到图片文件时的分流提示。
+func imageReadHint(path, ext string, size int64) *ToolResult {
+	var sizeStr string
+	if size < 1024 {
+		sizeStr = fmt.Sprintf("%dB", size)
+	} else {
+		sizeStr = fmt.Sprintf("%dKB", (size+1023)>>10)
+	}
+	if VisionEnabled() {
+		return NewResult(fmt.Sprintf(
+			"%s 是图片文件（%s，%s）。Read 只返回文本，读不出像素 —— 请用 "+
+				"view_image({\"path\": %q}) 把图片加载进上下文，然后再做视觉分析。",
+			path, ext, sizeStr, path))
+	}
+	return NewResult(fmt.Sprintf(
+		"%s 是图片文件（%s，%s），但**当前没有开启视觉输入**（vision 开关关闭），"+
+			"Read 无法把它变成文本。两条路：① 让运行者打开视觉开关（config.json 的 "+
+			"vision.enabled=true 或环境变量 XBOT_VISION=1）后用 view_image；"+
+			"② 在本轮用程序化分析（Shell + python 的 cv2 / PIL / tesseract 读像素、OCR 文字）。"+
+			"注意：不要把图片当文本读，会得到二进制乱码。",
+		path, ext, sizeStr))
 }

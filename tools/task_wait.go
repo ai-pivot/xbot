@@ -24,34 +24,26 @@ type TaskWaitTool struct{}
 func (t *TaskWaitTool) Name() string   { return "task_wait" }
 func (t *TaskWaitTool) Required() bool { return false }
 func (t *TaskWaitTool) Description() string {
-	return `⚠️ AVOID THIS TOOL. Background work reports its result to you AUTOMATICALLY as a
-	notification — you do NOT need to wait for it, and blocking here burns a whole
-	iteration doing nothing.
+	return `Wait for one or more asynchronous tasks to finish (or until the timeout expires).
+Supports all async task IDs uniformly in ONE call:
+  - Shell background tasks (raw hex, e.g. "3f8f492a")
+  - Background sub-agents (e.g. "sub-1eefac7a")
+  - Structured user questions / cards (e.g. "ask-..." or "card-..." returned by SendMessage)
 
-	Call task_wait ONLY when:
-  - you have nothing else useful to do (no other tool work, no reply to compose), OR
-  - the user explicitly asks you to wait for a task to finish.
+When to use task_wait vs continuing in parallel:
+  - If you have other independent work to do, start or finish that work first so tasks run concurrently (results also arrive automatically as notifications).
+  - When your next step depends on the result of background task(s), sub-agent(s), or a user's answer to an ask_user / report card, call task_wait directly to wait cleanly in a single call.
+  - Never poll in a loop with "sleep N" or repeated task_status calls.
 
-	Do NOT call it right after starting a task ("to see how it goes"), and do NOT use it
-	as a status poll — that is task_status, which returns immediately.
+task_id is an ARRAY of task ID strings — pass all IDs you want to wait on in ONE call:
+  - Single task:  task_id: ["3f8f492a"] or ["ask-..."]
+  - Multiple:     task_id: ["3f8f492a", "sub-1eefac7a", "ask-..."]  (mode "any" returns on the first completion, "all" waits for every task)
 
-	Block until background task(s) finish, or the timeout expires. Returns the final status and output preview for each task.
-
-	task_id is an ARRAY of task ID strings — pass all IDs you are waiting on in ONE call:
-  - Single task:  task_id: ["bg-abc123"]
-  - Multiple:     task_id: ["bg-abc123", "sub-def456"]  (mode "any" returns on the first completion, "all" waits for every task)
-
-	NOTE: pass the IDs EXACTLY as shown in the tool result, without any prefix —
-	e.g. "3f8f492a" for Shell background tasks (raw hex), "sub-1eefac7a" for
-	sub-agents. Never add a "bg:" or "bg-" prefix.
-
-	If the task is already completed, returns immediately (no blocking).
-	Waiting is a LAST RESORT, not a way to poll: never use it in a loop and never
-	run "sleep N" in a foreground Shell instead — start the work in the background
-	and keep doing something useful.
+NOTE: pass IDs EXACTLY as shown in the tool result, without adding extra prefixes.
+If a task is already completed (or already answered), task_wait returns its result immediately without blocking.
 
 Parameters (JSON):
-  - task_id: array of strings — the background task ID(s) to wait for
+  - task_id: array of strings — the task / sub-agent / structured question ID(s) to wait for
   - mode: string (optional) — "all" (default, wait for all) or "any" (return on first completion; for multiple IDs)
   - timeout: number (optional), max seconds to wait (default: 60 = 1 min, max: 300)`
 }
@@ -64,14 +56,14 @@ func (t *TaskWaitTool) Parameters() []llm.ToolParam {
 		// now the single source of truth — ALWAYS an array. The Execute side
 		// (parseTaskIDs) still tolerates a bare string for backward
 		// compatibility with older tool-call history.
-		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: "Array of background task IDs to wait for. Single task: [\"3f8f492a\"]. Pass IDs EXACTLY as shown in the tool result — Shell background task IDs are raw hex like \"3f8f492a\" (no prefix), sub-agent IDs start with 'sub-'. Do NOT add any 'bg:' or 'bg-' prefix.", Required: true},
+		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: "Array of async task IDs to wait for. Supports Shell tasks (raw hex like \"3f8f492a\"), sub-agents (\"sub-...\"), and structured user questions/cards (\"ask-...\", \"card-...\"). Pass IDs EXACTLY as shown in the tool result.", Required: true},
 		{Name: "mode", Type: "string", Description: "Wait mode: 'all' (default — wait for every task to finish) or 'any' (return as soon as the first task finishes). For multiple IDs.", Required: false},
 		{Name: "timeout", Type: "number", Description: "Max seconds to wait (default: 60, max: 300)", Required: false},
 	}
 }
 
 func (t *TaskWaitTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, error) {
-	if toolCtx == nil || toolCtx.BgTaskManager == nil {
+	if toolCtx == nil {
 		return nil, fmt.Errorf("background tasks not supported")
 	}
 
@@ -135,43 +127,74 @@ func parseTaskIDs(raw json.RawMessage) ([]string, error) {
 	return nil, fmt.Errorf("task_id must be a string or array of strings")
 }
 
-// waitSingleTask waits for one task (Shell bg or sub-agent), returning its
-// formatted status.
+// waitSingleTask waits for one task (Shell bg, sub-agent, or structured interaction),
+// returning its formatted status/result.
 func waitSingleTask(toolCtx *ToolContext, taskID string, timeoutSec int) (*ToolResult, error) {
-	// Fast path 1: Shell background task.
-	task, err := toolCtx.BgTaskManager.Status(taskID)
-	if err == nil {
-		if task.Status != BgTaskRunning {
-			return NewResult(formatTask(task)), nil
+	var shellErr error
+	if toolCtx.BgTaskManager != nil {
+		// Fast path 1: Shell background task.
+		task, err := toolCtx.BgTaskManager.Status(taskID)
+		shellErr = err
+		if err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+			if task.Status != BgTaskRunning {
+				return NewResult(formatTask(task)), nil
+			}
+			return waitBgTaskDone(toolCtx, taskID, timeoutSec, func() (string, error) {
+				t, err := toolCtx.BgTaskManager.Status(taskID)
+				if err != nil {
+					return "", err
+				}
+				return formatTask(t), nil
+			}, func() (<-chan struct{}, error) {
+				return toolCtx.BgTaskManager.WaitDone(taskID)
+			})
+		}
+
+		// Fast path 2: background sub-agent task.
+		subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(taskID)
+		if serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+			if subTask.Status != BgTaskRunning {
+				return NewResult(formatSubAgentTask(subTask)), nil
+			}
+			return waitBgTaskDone(toolCtx, taskID, timeoutSec, func() (string, error) {
+				t, err := toolCtx.BgTaskManager.SubAgentStatus(taskID)
+				if err != nil {
+					return "", err
+				}
+				return formatSubAgentTask(t), nil
+			}, func() (<-chan struct{}, error) {
+				return toolCtx.BgTaskManager.SubAgentWaitDone(taskID)
+			})
+		}
+	}
+
+	// Fast path 3: structured user interaction (ask_user / report card).
+	if it, ok := GetInteractionTask(taskID); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
+		if it.Status != InteractionTaskStatusWaiting {
+			return NewResult(formatInteractionTask(it)), nil
 		}
 		return waitBgTaskDone(toolCtx, taskID, timeoutSec, func() (string, error) {
-			t, err := toolCtx.BgTaskManager.Status(taskID)
-			if err != nil {
-				return "", err
+			cur, ok := GetInteractionTask(taskID)
+			if !ok {
+				return "", fmt.Errorf("task %s not found", taskID)
 			}
-			return formatTask(t), nil
+			return formatInteractionTask(cur), nil
 		}, func() (<-chan struct{}, error) {
-			return toolCtx.BgTaskManager.WaitDone(taskID)
+			ch, ok := InteractionTaskWaitDone(taskID)
+			if !ok {
+				return nil, fmt.Errorf("task %s not found", taskID)
+			}
+			return ch, nil
 		})
 	}
 
-	// Fast path 2: background sub-agent task.
-	subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(taskID)
-	if serr != nil {
-		return nil, err // "task not found" (shell lookup error is the canonical one)
+	if toolCtx.BgTaskManager == nil {
+		return nil, fmt.Errorf("task %s not found", taskID)
 	}
-	if subTask.Status != BgTaskRunning {
-		return NewResult(formatSubAgentTask(subTask)), nil
+	if shellErr == nil {
+		return nil, fmt.Errorf("task %s not found", taskID)
 	}
-	return waitBgTaskDone(toolCtx, taskID, timeoutSec, func() (string, error) {
-		t, err := toolCtx.BgTaskManager.SubAgentStatus(taskID)
-		if err != nil {
-			return "", err
-		}
-		return formatSubAgentTask(t), nil
-	}, func() (<-chan struct{}, error) {
-		return toolCtx.BgTaskManager.SubAgentWaitDone(taskID)
-	})
+	return nil, shellErr
 }
 
 // taskWaitResult holds the formatted output for one task.
@@ -181,11 +204,19 @@ type taskWaitResult struct {
 	done bool
 }
 
+type taskChanKind int
+
+const (
+	taskKindShell taskChanKind = iota
+	taskKindSubAgent
+	taskKindInteraction
+)
+
 // taskChan is one pending task's done channel within waitMultipleTasks.
 type taskChan struct {
 	id     string
 	doneCh <-chan struct{}
-	isSub  bool
+	kind   taskChanKind
 }
 
 // waitMultipleTasks waits for multiple tasks concurrently. In "all" mode it
@@ -201,37 +232,53 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 	var alreadyDone []taskWaitResult
 
 	for _, id := range taskIDs {
-		// Try Shell bg task first.
-		task, err := toolCtx.BgTaskManager.Status(id)
-		if err == nil {
-			if task.Status != BgTaskRunning {
-				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatTask(task), done: true})
+		if toolCtx.BgTaskManager != nil {
+			// Try Shell bg task first.
+			task, err := toolCtx.BgTaskManager.Status(id)
+			if err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
+				if task.Status != BgTaskRunning {
+					alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatTask(task), done: true})
+					continue
+				}
+				ch, err := toolCtx.BgTaskManager.WaitDone(id)
+				if err != nil {
+					alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: fmt.Sprintf("Error: %v", err), done: true})
+				} else {
+					chans = append(chans, taskChan{id: id, doneCh: ch, kind: taskKindShell})
+				}
 				continue
 			}
-			ch, err := toolCtx.BgTaskManager.WaitDone(id)
-			if err != nil {
-				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: fmt.Sprintf("Error: %v", err), done: true})
+			// Try sub-agent task.
+			subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id)
+			if serr == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
+				if subTask.Status != BgTaskRunning {
+					alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatSubAgentTask(subTask), done: true})
+					continue
+				}
+				ch, err := toolCtx.BgTaskManager.SubAgentWaitDone(id)
+				if err != nil {
+					alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: fmt.Sprintf("Error: %v", err), done: true})
+				} else {
+					chans = append(chans, taskChan{id: id, doneCh: ch, kind: taskKindSubAgent})
+				}
+				continue
+			}
+		}
+		// Try structured interaction task (ask_user / report card).
+		if it, ok := GetInteractionTask(id); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
+			if it.Status != InteractionTaskStatusWaiting {
+				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatInteractionTask(it), done: true})
+				continue
+			}
+			ch, ok := InteractionTaskWaitDone(id)
+			if !ok {
+				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: "Error: task not found", done: true})
 			} else {
-				chans = append(chans, taskChan{id: id, doneCh: ch, isSub: false})
+				chans = append(chans, taskChan{id: id, doneCh: ch, kind: taskKindInteraction})
 			}
 			continue
 		}
-		// Try sub-agent task.
-		subTask, serr := toolCtx.BgTaskManager.SubAgentStatus(id)
-		if serr != nil {
-			alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: "Error: task not found", done: true})
-			continue
-		}
-		if subTask.Status != BgTaskRunning {
-			alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatSubAgentTask(subTask), done: true})
-			continue
-		}
-		ch, err := toolCtx.BgTaskManager.SubAgentWaitDone(id)
-		if err != nil {
-			alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: fmt.Sprintf("Error: %v", err), done: true})
-		} else {
-			chans = append(chans, taskChan{id: id, doneCh: ch, isSub: true})
-		}
+		alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: "Error: task not found", done: true})
 	}
 
 	// "any" mode: if any task is already done, return immediately — but the
@@ -293,10 +340,15 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 		// A task completed.
 		tc := caseIdx[chosen]
 		var text string
-		if tc.isSub {
+		switch tc.kind {
+		case taskKindSubAgent:
 			t, _ := toolCtx.BgTaskManager.SubAgentStatus(tc.id)
 			text = formatSubAgentTask(t)
-		} else {
+		case taskKindInteraction:
+			if it, ok := GetInteractionTask(tc.id); ok {
+				text = formatInteractionTask(it)
+			}
+		default:
 			t, _ := toolCtx.BgTaskManager.Status(tc.id)
 			text = formatTask(t)
 		}
@@ -324,10 +376,15 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 func collectPendingStatus(toolCtx *ToolContext, results []taskWaitResult, chans []taskChan) []taskWaitResult {
 	for _, tc := range chans {
 		var text string
-		if tc.isSub {
+		switch tc.kind {
+		case taskKindSubAgent:
 			t, _ := toolCtx.BgTaskManager.SubAgentStatus(tc.id)
 			text = formatSubAgentTask(t)
-		} else {
+		case taskKindInteraction:
+			if it, ok := GetInteractionTask(tc.id); ok {
+				text = formatInteractionTask(it)
+			}
+		default:
 			t, _ := toolCtx.BgTaskManager.Status(tc.id)
 			text = formatTask(t)
 		}

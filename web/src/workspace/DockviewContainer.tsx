@@ -27,6 +27,7 @@ import {
   type GroupPanelPartInitParameters,
   type IContentRenderer,
   type ITabRenderer,
+  type PanelUpdateEvent,
   type TabPartInitParameters,
 } from 'dockview'
 import { createRoot, type Root } from 'react-dom/client'
@@ -43,6 +44,8 @@ const TerminalPanel = lazy(() =>
   import('@/workspace/panels/TerminalPanel').then(m => ({ default: m.TerminalPanel })))
 const DiffPanel = lazy(() =>
   import('@/workspace/panels/DiffPanel').then(m => ({ default: m.DiffPanel })))
+const ReviewPanel = lazy(() =>
+  import('@/workspace/panels/ReviewPanel').then(m => ({ default: m.ReviewPanel })))
 const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import { TabHeader } from '@/workspace/TabHeader'
@@ -65,6 +68,7 @@ import { CwdContext } from '@/providers/CwdProvider'
 import { AuthContext } from '@/providers/AuthProvider'
 import { SessionStoreContext } from '@/hooks/useSessionStore'
 import { useOptionalPluginRuntime, PluginRuntimeContext } from '@/plugin-runtime'
+import { WorkspaceActionsContext, workspaceActions, useWorkspaceActions } from '@/workspace/workspaceActions'
 import { PluginView } from '@/plugin-runtime/PluginView'
 import { RightSidebarControlContext, useRightSidebarControl } from '@/components/sidebar/RightSidebarControl'
 import { useDockviewContext } from '@/workspace/types'
@@ -92,6 +96,7 @@ const CONTENT_COMPONENTS = {
   terminal: TerminalPanel,
   background: BackgroundPanel,
   diff: DiffPanel,
+  review: ReviewPanel,
   panel: PanelTabHost,
 } as const
 
@@ -136,6 +141,8 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
   const seededRef = useRef(false)
   const tabManagerRef = useRef(tabManager)
   tabManagerRef.current = tabManager
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   // Collect live context values from the outer tree.
   const themeValue = useTheme()
@@ -155,6 +162,7 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
   // null inside panels, so plugin views (e.g. iteration-stats) only rendered
   // on mobile (which stays inside the PluginRuntimeProvider tree).
   const pluginRuntimeValue = useOptionalPluginRuntime()
+  const workspaceActionsValue = useWorkspaceActions()
 
   // Single aggregated value — new reference when any sub-value changes.
   const ctxValue = useMemo<DockviewContextValue>(
@@ -169,8 +177,9 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
       tabManager,
       pluginRuntime: pluginRuntimeValue,
       openTab: tabManager.openTab,
+      workspaceActions: workspaceActionsValue,
     }),
-    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager.openTab],
+    [themeValue, i18nValue, wsValue, cwdValue, authValue, sessionStoreValue, rightSidebarValue, pluginRuntimeValue, tabManager, workspaceActionsValue],
   )
 
   // Keep ctxRef in sync so isolated panel roots read the latest values.
@@ -254,7 +263,7 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
           closable: true,
         })
       }
-      onReady?.()
+      onReadyRef.current?.()
     }
 
     return () => {
@@ -288,15 +297,17 @@ export function withDockviewProviders(node: ReactElement, ctx: DockviewContextVa
   return createElement(
     DockviewContext.Provider,
     { value: ctx },
-    createElement(ThemeContext.Provider, { value: ctx.theme },
-      createElement(I18nContext.Provider, { value: ctx.i18n },
-        createElement(WSContext.Provider, { value: ctx.ws },
-          createElement(CwdContext.Provider, { value: ctx.cwd },
-            createElement(AuthContext.Provider, { value: ctx.auth },
-              createElement(SessionStoreContext.Provider, { value: ctx.sessionStore },
-                createElement(RightSidebarControlContext.Provider, { value: ctx.rightSidebar },
-                  createElement(PluginRuntimeContext.Provider, { value: ctx.pluginRuntime },
-                    createElement(TooltipProvider, { delayDuration: 200, children: node }),
+    createElement(WorkspaceActionsContext.Provider, { value: ctx.workspaceActions ?? workspaceActions },
+      createElement(ThemeContext.Provider, { value: ctx.theme },
+        createElement(I18nContext.Provider, { value: ctx.i18n },
+          createElement(WSContext.Provider, { value: ctx.ws },
+            createElement(CwdContext.Provider, { value: ctx.cwd },
+              createElement(AuthContext.Provider, { value: ctx.auth },
+                createElement(SessionStoreContext.Provider, { value: ctx.sessionStore },
+                  createElement(RightSidebarControlContext.Provider, { value: ctx.rightSidebar },
+                    createElement(PluginRuntimeContext.Provider, { value: ctx.pluginRuntime },
+                      createElement(TooltipProvider, { delayDuration: 200, children: node }),
+                    ),
                   ),
                 ),
               ),
@@ -332,8 +343,14 @@ export class ReactContentRenderer implements IContentRenderer {
     this.render()
   }
 
-  /** Re-render on params update (dockview calls update() → we re-render). */
-  update(): void {
+  /** Re-render on params update (dockview creates a new params object on update()). */
+  update(event: PanelUpdateEvent): void {
+    if (this.params && event?.params) {
+      this.params = {
+        ...this.params,
+        params: event.params as GroupPanelPartInitParameters['params'],
+      }
+    }
     this.render()
   }
 
@@ -432,7 +449,13 @@ class ReactTabRenderer implements ITabRenderer {
     this.render(this.isActive())
   }
 
-  update(): void {
+  update(event: PanelUpdateEvent): void {
+    if (this.params && event?.params) {
+      this.params = {
+        ...this.params,
+        params: event.params as TabPartInitParameters['params'],
+      }
+    }
     this.render(this.isActive())
   }
 

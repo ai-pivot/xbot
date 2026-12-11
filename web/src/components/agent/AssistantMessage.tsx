@@ -16,6 +16,7 @@ import { HumanErrorNotice, classifyError } from './HumanError'
 import { CopyTarget } from './MessageActions'
 import { RegionsDivider } from './RegionsDivider'
 import { TurnBody } from './TurnBody'
+import { TurnFooter } from './TurnFooter'
 import { TurnIDContext } from './RegionActionsContext'
 import { useRegionWindow } from '@/hooks/useRegionWindow'
 import { useI18n } from '@/providers/i18n'
@@ -27,9 +28,11 @@ interface AssistantMessageProps {
   progress?: LiveProgress | null
   /** 迭代块高度/冻结裁决的作用域（会话身份 + 布局宽度）—— 透传给 TurnBody。 */
   heightScope?: string
+  /** Preceding user prompt text for TurnFooter ("For Turn ..." pill & DPO feedback). */
+  promptText?: string
 }
 
-function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessageProps) {
+function AssistantMessageImpl({ message, progress, heightScope, promptText }: AssistantMessageProps) {
   const { t } = useI18n()
   // ── Single source of truth ──────────────────────────────────────────
   // When a LIVE progress snapshot exists (phase != "done"), the snapshot is
@@ -123,7 +126,14 @@ function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessa
   // Action bar shown for completed (non-streaming) messages with content.
 
   return (
-    <CopyTarget kind="message" message={message} className="group/msg px-1"
+    <CopyTarget
+      kind="message"
+      message={message}
+      className={
+        isStreaming
+          ? 'group/msg v4-turn-timeline v4-turn-timeline--live relative pl-5 pr-1'
+          : 'group/msg v4-turn-timeline relative pl-5 pr-1'
+      }
       annotationSource={!isStreaming && finalContent && !message.displayOnly ? { turnID: message.turnID || undefined, messageID: message.dbID } : undefined}>
       {/* turn 身份供组件树深处消费（浮层详情的 (turnID, iteration) 寻址）——
           不逐层透传 props（会击穿 TurnBody/CommittedTurn 的 memo）。 */}
@@ -138,7 +148,11 @@ function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessa
         )}
         <TurnBody
           iterations={iterations}
-          compactions={message.compactions}
+          compactions={
+            hasLiveProgress && (progress.compactions?.length ?? 0) > 0
+              ? progress.compactions
+              : message.compactions
+          }
           liveProgress={liveProgress}
           turnID={message.turnID}
           heightScope={heightScope}
@@ -168,6 +182,9 @@ function AssistantMessageImpl({ message, progress, heightScope }: AssistantMessa
             <Loader2 className="size-3.5 animate-spin" />
             <span>{t('agent.compressing')}</span>
           </div>
+        )}
+        {!isStreaming && !message.displayOnly && (finalContent || iterations.length > 0) && (
+          <TurnFooter message={message} promptText={promptText} />
         )}
       </TurnIDContext.Provider>
     </CopyTarget>

@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -96,7 +97,7 @@ func main() {
 		addrs = append(addrs, m.addr)
 	}
 	g, err := groupSvc.GetGroup(ctx, demoGroupID)
-	if err == sqlite.ErrGroupNotFound {
+	if errors.Is(err, sqlite.ErrGroupNotFound) {
 		g, err = groupSvc.CreateGroup(ctx, demoGroupID, demoGroupName, demoOwner, addrs)
 		if err != nil {
 			fail("create demo group: %v", err)

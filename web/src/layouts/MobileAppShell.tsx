@@ -13,16 +13,19 @@
  * 切回会话时重建空 store → 依赖 fetchHistory + hydration 恢复，API 竞态下
  * 迭代可能少。保持挂载则流式状态持续更新，切回立即显示完整历史。
  */
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Search, Settings, SquareTerminal, Wrench } from 'lucide-react'
 
 import { AgentPanel } from '@/workspace/panels/AgentPanel'
+import { MobileReviewSheet } from '@/workspace/panels/MobileReviewSheet'
 const TerminalPanel = lazy(() =>
   import('@/workspace/panels/TerminalPanel').then(m => ({ default: m.TerminalPanel })))
 const FilePanel = lazy(() =>
   import('@/workspace/panels/FilePanel').then(m => ({ default: m.FilePanel })))
 const DiffPanel = lazy(() =>
   import('@/workspace/panels/DiffPanel').then(m => ({ default: m.DiffPanel })))
+const ReviewPanel = lazy(() =>
+  import('@/workspace/panels/ReviewPanel').then(m => ({ default: m.ReviewPanel })))
 const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import type { SessionInfo as SessionInfoType } from '@/types/shared'
@@ -41,7 +44,6 @@ import { BUILTIN_LAYOUT_ITEMS, type LayoutItem } from '@/plugin-runtime/layoutTy
 const SettingsDialog = lazy(() =>
   import('@/components/settings/SettingsDialog').then(m => ({ default: m.SettingsDialog })))
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { DockviewContext, type DockviewContextValue } from '@/workspace/types'
 import { RightSidebarControlContext } from '@/components/sidebar/RightSidebarControl'
 import { useAuth } from '@/hooks/useAuth'
@@ -54,6 +56,7 @@ import { useTheme } from '@/hooks/useTheme'
 import { useWSConnection } from '@/providers/WSProvider'
 import { useTerminal } from '@/hooks/useTerminal'
 import { closeMobileWorkView, pushMobileWorkView, useMobileWorkView, type MobileWorkView } from '@/workspace/mobileWorkView'
+import { WorkspaceActionsContext, createTabWorkspaceActionHandler } from '@/workspace/workspaceActions'
 // 宿主深链：`?xbot_panel=<id>` ⇒ 直达内置面板（原生壳「终端/文件/任务」入口用；纯解析在 panelRequest）
 import { mobileViewForPanel, parsePanelQuery } from '@/workspace/panelRequest'
 // 面板**本体**渲染（与宿主嵌入模式 `EmbedPanelShell` 共用同一份实现，⛔ 别在此另写 switch）
@@ -104,6 +107,37 @@ export function MobileAppShell() {
   // 实测的键盘高度把内容区垫上去。桌面无软键盘 ⇒ 恒 0，零副作用。
   const keyboardInset = useKeyboardInset()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // Keep SessionSidebar permanently mounted after first open (or idle warm-up)
+  // so opening/closing the mobile drawer is a pure GPU translate3d transition
+  // with ZERO React mount/unmount or virtualizer rebuild on the animation frame.
+  const [drawerMounted, setDrawerMounted] = useState(false)
+  useEffect(() => {
+    if (drawerOpen) {
+      setDrawerMounted(true)
+      return
+    }
+    if (drawerMounted) return
+    const timer = window.setTimeout(() => setDrawerMounted(true), 600)
+    return () => window.clearTimeout(timer)
+  }, [drawerOpen, drawerMounted])
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Don't close the mobile session drawer if a nested modal/menu (e.g. Rename
+      // dialog, Delete alertdialog, ContextMenu) is open on top of it.
+      if (
+        document.querySelector(
+          '[role="dialog"]:not([data-testid="mobile-session-drawer"]):not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"])',
+        )
+      ) {
+        return
+      }
+      setDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [drawerOpen])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [view, setView] = useState<MobileView>('agent')
   const [activePanel, setActivePanel] = useState<SidebarPanel>('info')
@@ -124,10 +158,16 @@ export function MobileAppShell() {
   })
 
   // 全屏工作视图（文件预览 / 插件动态视图）：手机端没有 Dockview，
-  // openTab 的目标在这里以全屏页呈现。push 发生时自动切到 'work' 视图。
+  // openTab 的目标在这里以全屏页呈现（review 改为从下向上弹出的抽屉，不覆盖主视图）。
   const workView = useMobileWorkView()
+  const workReturnViewRef = useRef<MobileView>('agent')
   useEffect(() => {
-    if (workView) setView('work')
+    if (workView && workView.kind !== 'review') {
+      setView((prev) => {
+        if (prev !== 'work') workReturnViewRef.current = prev
+        return 'work'
+      })
+    }
   }, [workView])
 
   // 宿主深链：`?xbot_panel=<id>` ⇒ 直接落该内置面板（原生壳的「终端/文件/任务」入口用）。
@@ -238,6 +278,18 @@ export function MobileAppShell() {
   }), [])
 
   const pluginRuntime = useOptionalPluginRuntime()
+  const cwdRef = useRef(cwd.cwd)
+  cwdRef.current = cwd.cwd
+  const workspaceActionsValue = useMemo(
+    () =>
+      createTabWorkspaceActionHandler({
+        openTab: mobileTabManager.openTab,
+        splitRight: mobileTabManager.splitRight,
+        getCwd: () => cwdRef.current,
+        isMobile: true,
+      }),
+    [mobileTabManager.openTab, mobileTabManager.splitRight],
+  )
 
   const ctxValue = useMemo<DockviewContextValue>(() => ({
     theme,
@@ -248,7 +300,8 @@ export function MobileAppShell() {
     sessionStore,
     rightSidebar,
     pluginRuntime,
-  }), [auth, cwd, i18n, pluginRuntime, rightSidebar, sessionStore, theme, ws])
+    workspaceActions: workspaceActionsValue,
+  }), [auth, cwd, i18n, pluginRuntime, rightSidebar, sessionStore, theme, ws, workspaceActionsValue])
 
   const agentTitle = subAgentView
     ? (subAgentView.subAgentRole ?? 'SubAgent')
@@ -334,9 +387,9 @@ export function MobileAppShell() {
   // agent 视图 → ☰ 打开会话抽屉。
   const handleHeaderNav = () => {
     if (view === 'work') {
-      // 工作视图 → 关闭并回到工具页（大多数工作视图从工具页/插件面板打开）。
+      // 工作视图 → 关闭并回到打开前的视图（从聊天点开则一步回聊天，从工具页点开则回工具页）。
       closeMobileWorkView()
-      setView('detail')
+      setView(workReturnViewRef.current)
     } else if (view === 'terminal') {
       setView('detail')
     } else if (view === 'detail') {
@@ -350,6 +403,7 @@ export function MobileAppShell() {
   const headerNavLabel = view === 'agent' && !subAgentView ? t('sidebar.sessions') : t('common.back')
 
   return (
+    <WorkspaceActionsContext.Provider value={workspaceActionsValue}>
     <DockviewContext.Provider value={ctxValue}>
       <RightSidebarControlContext.Provider value={rightSidebar}>
         {/* fixed inset-0 (NOT h-dvh / h-full): iOS PWA standalone stops BOTH
@@ -368,11 +422,11 @@ export function MobileAppShell() {
           {/* relative（定位元素）必须保留在 header/main/nav 上：壁纸层是
               absolute z-0 定位元素，CSS 层叠规则下 z-0 定位元素画在普通流
               元素之上——无 relative 的内容会被壁纸完全遮挡。 */}
-          <header className="relative flex shrink-0 items-center gap-0.5 border-b border-border bg-bg-secondary pr-1" style={{ paddingTop: 'var(--safe-area-top)', height: 'calc(3rem + var(--safe-area-top))' }}>
+          <header className="relative flex shrink-0 items-center gap-0.5 border-b border-border-subtle pr-1.5 backdrop-blur-md" style={{ background: 'var(--surface-glass)', paddingTop: 'var(--safe-area-top)', height: 'calc(3rem + var(--safe-area-top))' }}>
             <Button type="button" variant="ghost" size="icon" aria-label={headerNavLabel} onClick={handleHeaderNav}>
               {view === 'agent' && !subAgentView ? <Menu className="size-5" /> : <ArrowLeft className="size-5" />}
             </Button>
-            <div className="min-w-0 flex-1 truncate px-1 text-base font-semibold">{headerTitle}</div>
+            <div className="min-w-0 flex-1 truncate px-1 text-[15px] font-semibold tracking-tight">{headerTitle}</div>
             <PluginPanelContainer container="status_bar_right" />
             {topBarItems.map((item) => renderTopBarItem(item, {
               view,
@@ -434,7 +488,31 @@ export function MobileAppShell() {
                       containerApi={{} as PanelProps['containerApi']}
                     />
                   </Suspense>
-                ) : workView.kind === 'background' ? (
+                ) : workView.kind === 'review' ? (
+                  <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+                    <ReviewPanel
+                      params={{
+                        tabId: 'mobile-review',
+                        type: 'review',
+                        title: workView.title,
+                        icon: 'file-diff',
+                        closable: true,
+                        active: true,
+                        reviewTurnLabel: workView.turnLabel,
+                        reviewChannel: workView.channel,
+                        reviewChatID: workView.chatID,
+                        reviewTurnID: workView.turnID,
+                        reviewFiles: workView.files,
+                        reviewTotalAdded: workView.totalAdded,
+                        reviewTotalRemoved: workView.totalRemoved,
+                        reviewFocusPath: workView.focusPath,
+                        revealNonce: workView.revealNonce,
+                      }}
+                      api={{} as PanelProps['api']}
+                      containerApi={{} as PanelProps['containerApi']}
+                    />
+                  </Suspense>
+               ) : workView.kind === 'background' ? (
                   <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
                     <BackgroundPanel
                       params={{
@@ -494,14 +572,57 @@ export function MobileAppShell() {
             </nav>
           )}
 
-          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
-            <SheetContent side="left" className="w-[86vw] max-w-none p-0" showCloseButton={false}>
-              <SheetHeader className="sr-only">
-                <SheetTitle>{t('sidebar.sessions')}</SheetTitle>
-              </SheetHeader>
-              <SessionSidebar tabManager={tabManager} onSessionSelected={() => setDrawerOpen(false)} onSubAgentSelect={handleSubAgentSelect} />
-            </SheetContent>
-          </Sheet>
+          {/* Mobile slide-up bottom sheet for Turn Review (animated + drag-to-dismiss) */}
+          {workView?.kind === 'review' && (
+            <MobileReviewSheet
+              title={workView.title}
+              turnLabel={workView.turnLabel}
+              channel={workView.channel}
+              chatID={workView.chatID}
+              turnID={workView.turnID}
+              files={workView.files}
+              totalAdded={workView.totalAdded}
+              totalRemoved={workView.totalRemoved}
+              focusPath={workView.focusPath}
+              revealNonce={workView.revealNonce}
+              closeLabel={t('common.close')}
+              onClose={closeMobileWorkView}
+            />
+          )}
+
+          {/* Persistent GPU-composited mobile session drawer: pure translate3d + opacity, zero mount/unmount jank */}
+          <div
+            aria-hidden={!drawerOpen}
+            className={cn(
+              'fixed inset-0 z-50 transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              drawerOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
+            )}
+          >
+            <div
+              onClick={() => setDrawerOpen(false)}
+              className="absolute inset-0 bg-black/40"
+            />
+            <aside
+              role="dialog"
+              aria-modal={drawerOpen}
+              aria-label={drawerOpen ? t('sidebar.sessions') : undefined}
+              data-testid="mobile-session-drawer"
+              data-open={drawerOpen ? 'true' : 'false'}
+              style={{
+                paddingTop: 'var(--safe-area-top)',
+                transform: drawerOpen ? 'translate3d(0, 0, 0)' : 'translate3d(-100%, 0, 0)',
+              }}
+              className="absolute inset-y-0 left-0 flex h-full w-[86vw] max-w-[360px] flex-col border-r border-border bg-bg-secondary shadow-xl will-change-transform [contain:layout_style_paint] transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            >
+              {drawerMounted && (
+                <SessionSidebar
+                  tabManager={tabManager}
+                  onSessionSelected={() => setDrawerOpen(false)}
+                  onSubAgentSelect={handleSubAgentSelect}
+                />
+              )}
+            </aside>
+          </div>
 
           <Suspense fallback={null}>
             <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
@@ -509,6 +630,7 @@ export function MobileAppShell() {
         </div>
       </RightSidebarControlContext.Provider>
     </DockviewContext.Provider>
+    </WorkspaceActionsContext.Provider>
   )
 }
 
@@ -712,7 +834,7 @@ function MobileDetail({
               aria-selected={active}
               onClick={() => onPanelChange(panel)}
               className={cn(
-                'flex h-9 shrink-0 select-none items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-all active:scale-95',
+                'flex h-9 shrink-0 select-none items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-colors active:scale-95',
                 active
                   ? 'bg-accent/15 text-accent'
                   : 'text-text-secondary active:bg-bg-tertiary',

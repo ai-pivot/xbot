@@ -141,7 +141,9 @@ func TestResolveGlobalSkillsDirs(t *testing.T) {
 
 	t.Run("non-empty skillsDir, no ~/.agents/skills → single entry", func(t *testing.T) {
 		fakeSkillsDir := homePath("xbot-skills")
-		os.MkdirAll(fakeSkillsDir, 0755)
+		if err := os.MkdirAll(fakeSkillsDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
 		got := resolveGlobalSkillsDirs(fakeSkillsDir)
 		if len(got) != 1 {
 			t.Fatalf("expected 1 entry, got %d: %v", len(got), got)
@@ -154,8 +156,10 @@ func TestResolveGlobalSkillsDirs(t *testing.T) {
 
 	t.Run("~/.agents/skills exists without skillsDir → auto-detected", func(t *testing.T) {
 		agentsDir := homePath(".agents", "skills")
-		os.MkdirAll(agentsDir, 0755)
-		defer os.RemoveAll(agentsDir)
+		if err := os.MkdirAll(agentsDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(agentsDir) }()
 		got := resolveGlobalSkillsDirs("")
 		if len(got) != 1 {
 			t.Fatalf("expected 1 entry (auto-detected), got %d: %v", len(got), got)
@@ -168,10 +172,14 @@ func TestResolveGlobalSkillsDirs(t *testing.T) {
 
 	t.Run("both dirs exist → two entries", func(t *testing.T) {
 		agentsDir := homePath(".agents", "skills")
-		os.MkdirAll(agentsDir, 0755)
-		defer os.RemoveAll(agentsDir)
+		if err := os.MkdirAll(agentsDir, 0755); err != nil {
+			t.Fatalf("MkdirAll agentsDir: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(agentsDir) }()
 		fakeSkillsDir := homePath("xbot-skills-2")
-		os.MkdirAll(fakeSkillsDir, 0755)
+		if err := os.MkdirAll(fakeSkillsDir, 0755); err != nil {
+			t.Fatalf("MkdirAll fakeSkillsDir: %v", err)
+		}
 		got := resolveGlobalSkillsDirs(fakeSkillsDir)
 		if len(got) != 2 {
 			t.Fatalf("expected 2 entries, got %d: %v", len(got), got)
@@ -190,14 +198,16 @@ func TestResolveGlobalSkillsDirs(t *testing.T) {
 
 	t.Run("symlink deduplication: skillsDir symlinks to ~/.agents/skills", func(t *testing.T) {
 		agentsDir := homePath(".agents", "skills")
-		os.MkdirAll(agentsDir, 0755)
-		defer os.RemoveAll(agentsDir)
+		if err := os.MkdirAll(agentsDir, 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(agentsDir) }()
 		// Create a symlink that points to agentsDir
 		symlinkPath := homePath("skills-link")
 		if err := os.Symlink(agentsDir, symlinkPath); err != nil {
 			t.Skipf("symlink not supported on this platform: %v", err)
 		}
-		defer os.Remove(symlinkPath)
+		defer func() { _ = os.Remove(symlinkPath) }()
 		got := resolveGlobalSkillsDirs(symlinkPath)
 		// Should deduplicate to a single entry because symlink resolves to the same real path
 		if len(got) != 1 {

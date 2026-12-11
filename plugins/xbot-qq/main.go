@@ -161,7 +161,7 @@ func (a *app) logf(format string, args ...any) {
 	}
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
-	fmt.Fprintf(a.logw, "qq-plugin: "+format+"\n", args...)
+	_, _ = fmt.Fprintf(a.logw, "qq-plugin: "+format+"\n", args...)
 }
 
 // write 序列化写一帧到 stdout。

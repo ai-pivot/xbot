@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"xbot/internal/sessionaddr"
@@ -365,7 +366,7 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 			} else {
 				log.WithField("provider", provName).Info("OSS provider configured")
 			}
-			webCh.SetCallbacks(buildWebCallbacks(cfg, ag, pushSvc))
+			webCh.SetCallbacks(buildWebCallbacksWithWeb(cfg, ag, pushSvc, webCh))
 			// Wire BgTaskManager real-time output push → WebChannel bg_task_output
 			// WS events. BackgroundPanel subscribes to these for live xterm updates
 			// (replaces 2s polling). sessionKey format is "channel:chatID".
@@ -650,37 +651,38 @@ func Run(args []string) error {
 	// Register the gRPC channel provider factory: creates stdioChannelPluginProvider
 	// from ChannelProviderDecl. The provider spawns a dedicated process for the channel
 	// and uses bidirectional JSON-RPC over stdin/stdout.
-	// rpcTablePtr is set later after InitServer, but the factory is called during
-	// InitServer (plugin activation). The dispatch function resolves lazily.
-	var rpcTablePtr *RPCTable
-	var registryPtr *tools.Registry // resolved after InitServer (same pattern as rpcTablePtr)
-	var ag *agent.Agent             // resolved after InitServer; used by channel plugin prompt registration
+	// rpcTablePtr/registryPtr/agPtr are populated after initServerWithLifecycle returns,
+	// while the factory may be invoked concurrently during plugin activation.
+	// atomic.Pointer eliminates startup data races between writer and plugin closures.
+	var rpcTablePtr atomic.Pointer[RPCTable]
+	var registryPtr atomic.Pointer[tools.Registry]
+	var agPtr atomic.Pointer[agent.Agent]
 	plugin.SetChannelProviderFactory(func(decl *plugin.ChannelProviderDecl, _ *plugin.StdioPluginProcess) (any, error) {
 		return &stdioChannelPluginProvider{
 			decl:     decl,
 			xbotHome: xbotDir,
 			rpcDisp: func(ctx context.Context, method string, payload json.RawMessage) (json.RawMessage, error) {
-				if rpcTablePtr == nil {
+				tbl := rpcTablePtr.Load()
+				if tbl == nil {
 					return nil, fmt.Errorf("rpc table not available")
 				}
-				return rpcTablePtr.Dispatch(ctx, method, payload)
+				return tbl.Dispatch(ctx, method, payload)
 			},
-			getRegistry: func() *tools.Registry { return registryPtr },
-			agentGetter: func() *agent.Agent { return ag },
+			getRegistry: func() *tools.Registry { return registryPtr.Load() },
+			agentGetter: func() *agent.Agent { return agPtr.Load() },
 		}, nil
 	})
 
-	// Pre-declare so the channelReconfigureFn closure can reference them by pointer.
-	// The closure is only invoked at runtime (never during InitServer), so the
-	// nil→non-nil transition after InitServer returns is safe.
+	// Pre-declare atomic pointers so channelReconfigureFn can read them race-free.
 	var (
-		rpcTable RPCTable
-		disp     *channel.Dispatcher
-		msgBus   *bus.MessageBus
+		dispPtr   atomic.Pointer[channel.Dispatcher]
+		msgBusPtr atomic.Pointer[bus.MessageBus]
 	)
 
 	// channelReconfigureFn is called after a channel config change (server-side only).
 	channelReconfigureFn := func(name string) {
+		disp := dispPtr.Load()
+		msgBus := msgBusPtr.Load()
 		if disp == nil || msgBus == nil {
 			return
 		}
@@ -711,9 +713,22 @@ func Run(args []string) error {
 		}
 	}
 
-	ag, rpcTable, disp, msgBus, err = InitServer(cfg, llmClient, dbPath, workDir, xbotDir, cfg.Web.PersonaIsolation, channelReconfigureFn, nil)
+	// Main server lifecycle context: created BEFORE InitServer so cancelling on
+	// SIGINT/SIGTERM actually cancels ag.Run(ctx) as well as OAuth cleanup.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ag, rpcTable, disp, msgBus, agentRunDone, err := initServerWithLifecycle(ctx, cfg, llmClient, dbPath, workDir, xbotDir, cfg.Web.PersonaIsolation, channelReconfigureFn, nil)
 	if err != nil {
 		log.WithError(err).Fatal("Failed to init server")
+	}
+	agPtr.Store(ag)
+	dispPtr.Store(disp)
+	msgBusPtr.Store(msgBus)
+	rpcTableCopy := rpcTable
+	rpcTablePtr.Store(&rpcTableCopy)
+	if ag != nil {
+		registryPtr.Store(ag.Tools())
 	}
 
 	// OAuth 现在可以创建了：token 存储来自存储后端（SQLite 主库 / PG 的 oauth_tokens
@@ -747,11 +762,7 @@ func Run(args []string) error {
 	// config agent.admins (Agent.isAdminSender); identity data collapsed to
 	// a single operator (user_id=1).
 
-	// Set the rpcTablePtr for the channel provider factory.
-	// Plugin activation happens during InitServer, so the factory was already called
-	// with the lazy dispatch function. Now the RPCTable is available.
-	rpcTablePtr = &rpcTable
-	registryPtr = ag.Tools() // resolve lazy registry getter for channel providers
+	// rpcTablePtr/registryPtr/agPtr were already published atomically right after initServerWithLifecycle.
 
 	// Migrate config.json subscriptions[] into DB user subscriptions (one-time).
 	// Since v62 (system subscription removed), the global fallback LLM is the
@@ -1011,13 +1022,9 @@ func Run(args []string) error {
 		ag.SetChannelPromptProviders(&feishuPromptAdapter{ch: feishuCh})
 	}
 
-	// 设置优雅退出（提前声明 ctx，供 OAuth Manager cleanup goroutine 使用）
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	// 设置 OAuth 服务器的回调函数，使其能在授权完成后发送消息
 	if oauthServer != nil {
-		// 启动 OAuth flow 定期清理 goroutine
+		// 启动 OAuth flow 定期清理 goroutine（共用主生命周期 ctx）
 		oauthManager.Start(ctx)
 
 		oauthServer.SetSendFunc(func(chName, chatID, content string) error {
@@ -1128,21 +1135,35 @@ func Run(args []string) error {
 	log.WithField("signal", sig.String()).Warn("Received shutdown signal")
 	fmt.Println("\nShutting down...")
 
-	// 收集正在运行的 agent loop，记录到 pending_resumes 以便重启后恢复。
+	// 1. 收集正在运行的 agent loop，记录到 pending_resumes 以便重启后恢复。
 	// 必须在 cancel() 之前执行：cancel() 会终止所有 agent loop，
 	// cancel 之后再遍历 chatCancelCh 就取不到任何 key 了。
 	collectPendingResumes(ag, store)
 
-	// 先取消 context，让 agent.Run() 退出（其 defer 会清理 cron 和 cleanup routine）
-	cancel()
+	// 2. 先停止外部 HTTP 入站接入（webhook / OAuth），防止停机期间继续推入新消息。
+	if webhookServer != nil {
+		webhookServer.Stop()
+	}
+	if oauthServer != nil {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := oauthServer.Shutdown(shutdownCtx); err != nil {
+			log.WithError(err).Warn("OAuth server shutdown error")
+		}
+		shutdownCancel()
+	}
 
-	// 把 WAL 里已提交的数据 checkpoint 进主库。
-	// 位置很关键：① 在 collectPendingResumes 之后 —— 恢复标记本身也必须落进主库，
-	// 否则"记录已写入"仍然只是一个 WAL 事实；② 在下面那些可能卡住的收尾（webhook /
-	// dispatcher / 插件 deactivate）之前 —— 2026-09-17 的停机就是在插件阶段被卡住，
-	// 10 秒后被 supervisor SIGKILL，丢掉了约 2 分钟的已提交迭代与 2 条恢复标记。
-	// TRUNCATE 会把全部 WAL 帧写回主库并重置 WAL；它受 busy_timeout(10s) 约束、
-	// 失败只 WARN，绝不阻塞停机。主库句柄来自 MultiSession（PG 后端为 nil ⇒ 跳过）。
+	// 3. 取消主生命周期 context，让 ag.Run(ctx) 退出并停止新的写库操作。
+	cancel()
+	if agentRunDone != nil {
+		select {
+		case <-agentRunDone:
+		case <-time.After(5 * time.Second):
+			log.Warn("Timed out waiting for agent loop to exit during shutdown; continuing")
+		}
+	}
+
+	// 4. 在 ag.Close() 关闭 DB（以及可能卡住的插件 deactivate）之前做主库 WAL checkpoint：
+	// 此时入站已停、pending_resumes 已落库、ag.Run() 已取消并排空，数据已安全落入主库文件。
 	if ag != nil && ag.MultiSession() != nil {
 		if db := ag.MultiSession().DB(); db != nil {
 			if err := db.CheckpointForShutdown(); err != nil {
@@ -1151,29 +1172,20 @@ func Run(args []string) error {
 		}
 	}
 
-	// 关闭 Webhook 事件服务器
-	if webhookServer != nil {
-		webhookServer.Stop()
-	}
-
-	// 等待 agent loop 退出后再继续关闭
+	// 5. 关闭 Agent（取消后台子代理、停插件、停 cron、等 lifecycleWG、关闭 multiSession 及所有 DB）。
 	if ag != nil {
-		ag.Close()
+		if err := ag.Close(); err != nil {
+			log.WithError(err).Warn("Agent close error")
+		}
 	}
 
-	// 关闭沙箱（释放 runner 连接等资源）。
+	// 6. 关闭沙箱（释放 runner 连接等资源）。
 	if sandbox := tools.GetSandbox(); sandbox != nil {
 		if err := sandbox.Close(); err != nil {
 			log.WithError(err).Warn("Sandbox close error")
 		}
 	}
 
-	// 停止 OAuth 服务器
-	if oauthServer != nil {
-		if err := oauthServer.Shutdown(context.Background()); err != nil {
-			log.WithError(err).Warn("OAuth server shutdown error")
-		}
-	}
 	// 停止 OAuth Manager 的定期清理 goroutine
 	if oauthManager != nil {
 		oauthManager.Close()
@@ -1278,7 +1290,9 @@ func resumePendingTurns(ag *agent.Agent, store storage.Storage, sigCh chan os.Si
 		}
 		if hasReply {
 			log.WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Info("Turn already completed, skipping resume")
-			store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID)
+			if err := store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID); err != nil {
+				log.WithError(err).WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Warn("Failed to clear completed pending resume record")
+			}
 			continue
 		}
 		log.WithFields(log.Fields{

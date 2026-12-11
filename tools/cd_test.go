@@ -182,10 +182,16 @@ func TestCdTool_EmptyPath(t *testing.T) {
 
 func TestDetectProjectContext_GoProject(t *testing.T) {
 	tmpDir := t.TempDir()
-	os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module example\n"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "go.sum"), []byte(""), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte("package main\n"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte("# Test\n"), 0o644)
+	for name, content := range map[string]string{
+		"go.mod":    "module example\n",
+		"go.sum":    "",
+		"main.go":   "package main\n",
+		"README.md": "# Test\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	result := detectProjectContext(tmpDir)
 	if result == "" {
@@ -201,8 +207,12 @@ func TestDetectProjectContext_GoProject(t *testing.T) {
 
 func TestDetectProjectContext_NodeProject(t *testing.T) {
 	tmpDir := t.TempDir()
-	os.WriteFile(filepath.Join(tmpDir, "package.json"), []byte("{}\n"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "tsconfig.json"), []byte("{}\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(tmpDir, "package.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "tsconfig.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	result := detectProjectContext(tmpDir)
 	if result == "" {
@@ -226,14 +236,21 @@ func TestDetectProjectContext_Empty(t *testing.T) {
 
 func TestBuildDirectoryTree(t *testing.T) {
 	tmpDir := t.TempDir()
-	os.Mkdir(filepath.Join(tmpDir, "src"), 0o755)
-	os.Mkdir(filepath.Join(tmpDir, "cmd"), 0o755)
-	os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte("package main\n"), 0o644)
-	os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module test\n"), 0o644)
-	// Hidden file that should be shown
-	os.WriteFile(filepath.Join(tmpDir, ".gitignore"), []byte("*.o\n"), 0o644)
-	// Hidden file that should be hidden
-	os.WriteFile(filepath.Join(tmpDir, ".hidden_secret"), []byte("secret\n"), 0o644)
+	for _, dir := range []string{"src", "cmd"} {
+		if err := os.Mkdir(filepath.Join(tmpDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{
+		"main.go":        "package main\n",
+		"go.mod":         "module test\n",
+		".gitignore":     "*.o\n",
+		".hidden_secret": "secret\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	result := buildDirectoryTree(tmpDir)
 	if result == "" {
@@ -262,10 +279,18 @@ func TestBuildDirectoryTree(t *testing.T) {
 func TestCdTool_EnhancedResult(t *testing.T) {
 	tmpDir := t.TempDir()
 	subDir := filepath.Join(tmpDir, "myproject")
-	os.Mkdir(subDir, 0o755)
-	os.WriteFile(filepath.Join(subDir, "go.mod"), []byte("module example\n"), 0o644)
-	os.Mkdir(filepath.Join(subDir, "cmd"), 0o755)
-	os.WriteFile(filepath.Join(subDir, "main.go"), []byte("package main\n"), 0o644)
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "go.mod"), []byte("module example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(subDir, "cmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	var savedDir string
 	ctx := &ToolContext{
@@ -322,10 +347,14 @@ func TestBuildDirectoryTree_ExceedsLimit(t *testing.T) {
 	tmpDir := t.TempDir()
 	// Create 40 files + 5 directories = 45 items
 	for i := 0; i < 40; i++ {
-		os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf("file%02d.txt", i)), []byte("x"), 0o644)
+		if err := os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf("file%02d.txt", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := 0; i < 5; i++ {
-		os.Mkdir(filepath.Join(tmpDir, fmt.Sprintf("dir%02d", i)), 0o755)
+		if err := os.Mkdir(filepath.Join(tmpDir, fmt.Sprintf("dir%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	result := buildDirectoryTree(tmpDir)
@@ -354,7 +383,9 @@ func TestDetectProjectContext_ExceedsFileLimit(t *testing.T) {
 		"build.gradle.kts", "Gemfile", "composer.json",
 	}
 	for _, m := range markers {
-		os.WriteFile(filepath.Join(tmpDir, m), []byte(""), 0o644)
+		if err := os.WriteFile(filepath.Join(tmpDir, m), []byte(""), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	result := detectProjectContext(tmpDir)

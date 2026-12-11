@@ -24,6 +24,7 @@
  */
 
 import {
+  normalizeWebCompactions,
   normalizeWebIteration,
   parseWebIterations,
 } from '@/components/agent/normalize'
@@ -155,6 +156,8 @@ export function normalizeEvent(raw: unknown, chatID: string): readonly DomainEve
       return normalizeStream(env)
     case 'text':
       return normalizeText(env)
+    case 'compaction':
+      return normalizeCompaction(env)
     case 'session':
       return normalizeSession(env)
     case 'user_echo':
@@ -340,6 +343,7 @@ function normalizeProgress(env: Record<string, unknown>): readonly DomainEvent[]
     iterationsDelta: dedupeIterationsByNumber(
       rawDelta.map(normalizeWebIteration).filter((x): x is NonNullable<typeof x> => x !== null),
     ),
+    compactions: Array.isArray(p.compactions) ? normalizeWebCompactions(p.compactions) : undefined,
     todos: optTodos(p.todos),
     goal: optGoal(p.goal),
     subAgents: Array.isArray(p.sub_agents)
@@ -352,6 +356,34 @@ function normalizeProgress(env: Record<string, unknown>): readonly DomainEvent[]
   // 并存 → [stream, iteration]（stream 先应用；iteration 的 content 存在时
   // 覆盖 stream 文本 —— 旧 DUPLICATE PREVENTION 语义）。
   return streamPayload ? [streamEventFrom(p, turn, seq), iter] : [iter]
+}
+
+// ─── compaction → turn_compacted ──
+
+function normalizeCompaction(env: Record<string, unknown>): readonly DomainEvent[] | null {
+  const c = asRecord(env.compaction)
+  if (!c || typeof c.after_iteration !== 'number' || !Number.isFinite(c.after_iteration)) return null
+  const turn = optTurnID(c.turn_id ?? env.turn_id)
+  const seq = typeof env.seq === 'number' ? eventSeq(env.seq) : null
+  const rawTs =
+    typeof c.timestamp === 'number' && Number.isFinite(c.timestamp) && c.timestamp > 0
+      ? c.timestamp
+      : typeof env.ts === 'number' && Number.isFinite(env.ts) && env.ts > 0
+        ? env.ts
+        : 0
+  const timestamp = rawTs > 0 ? new Date(rawTs < 1e12 ? rawTs * 1000 : rawTs).toISOString() : undefined
+  return [
+    {
+      type: 'turn_compacted',
+      seq,
+      turnID: turn !== null ? turnID(turn) : null,
+      compaction: {
+        afterIteration: c.after_iteration,
+        content: optStr(c.content),
+        timestamp,
+      },
+    },
+  ]
 }
 
 // ─── stream_content → stream ──

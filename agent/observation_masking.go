@@ -350,8 +350,12 @@ func (s *ObservationMaskStore) Clear() {
 	s.totalChars = 0
 	// 删除磁盘文件
 	if s.storeDir != "" {
-		os.RemoveAll(s.storeDir)
-		os.MkdirAll(s.storeDir, 0o755)
+		if err := os.RemoveAll(s.storeDir); err != nil {
+			log.WithError(err).WithField("dir", s.storeDir).Warn("ObservationMaskStore: failed to remove store directory")
+		}
+		if err := os.MkdirAll(s.storeDir, 0o755); err != nil {
+			log.WithError(err).WithField("dir", s.storeDir).Warn("ObservationMaskStore: failed to recreate store directory")
+		}
 	}
 }
 
@@ -466,8 +470,11 @@ func (s *ObservationMaskStore) CleanStale(maxAgeDays int) {
 				continue
 			}
 			if info.ModTime().Before(cutoff) {
-				os.Remove(filepath.Join(dir, entry.Name()))
-				removed++
+				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
+					log.WithError(err).WithField("file", entry.Name()).Warn("ObservationMaskStore: failed to remove stale entry")
+				} else {
+					removed++
+				}
 			}
 		}
 	}

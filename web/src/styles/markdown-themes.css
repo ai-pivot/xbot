@@ -16,42 +16,51 @@
  *   3. Add i18n labels in en.ts / zh-CN.ts
  */
 
-/* ── VSCode Dark+ (matches index.css .dark defaults) ──────────────────── */
+/* ── Default Obsidian Dark (matches refined index.css .dark defaults) ─── */
 :root[data-md-theme="vscode-dark"] {
-  --syntax-text: #d4d4d4;
-  --syntax-keyword: #569cd6;
-  --syntax-string: #ce9178;
+  --syntax-text: #dce3ee;
+  --syntax-keyword: #6cb6ff;
+  --syntax-string: #e2a478;
   --syntax-number: #b5cea8;
-  --syntax-comment: #6a9955;
+  --syntax-comment: #6e7f96;
   --syntax-attr: #9cdcfe;
-  --syntax-title: #dcdcaa;
-  --syntax-builtin: #4ec9b0;
-  --syntax-type: #4ec9b0;
-  --syntax-meta: #808080;
-  --syntax-regex: #d16969;
+  --syntax-title: #e5d8a1;
+  --syntax-builtin: #56d4c0;
+  --syntax-type: #56d4c0;
+  --syntax-meta: #7a889e;
+  --syntax-regex: #e07b7b;
 
-  --md-text: #d4d4d4;
-  --md-heading: #e1e1e1;
-  --md-link: #569cd6;
-  --md-border: #3c3c3c;
-  --md-blockquote-text: #858585;
-  --md-blockquote-border: #569cd6;
-  --md-blockquote-bg: #252526;
-  --md-table-header-bg: #252526;
-  --md-table-border: #3c3c3c;
-  --md-inline-code-bg: #2d2d2d;
-  --md-inline-code-text: #ce9178;
-  --md-code-bg: #1e1e1e;
-  --md-code-border: #3c3c3c;
-  --md-code-lang-text: #6b6b6b;
+  --md-text: #eceff4;
+  --md-heading: #f5f7fa;
+  --md-link: var(--accent);
+  --md-border: rgba(255, 255, 255, 0.085);
+  --md-blockquote-text: #94a0b8;
+  --md-blockquote-border: var(--accent);
+  --md-blockquote-bg: #131720;
+  --md-table-header-bg: #131720;
+  --md-table-border: rgba(255, 255, 255, 0.085);
+  --md-inline-code-bg: #1b212e;
+  --md-inline-code-text: #e2b896;
+  --md-code-bg: #0f131a;
+  --md-code-border: rgba(255, 255, 255, 0.09);
+  --md-code-lang-text: #7b88a1;
 
-  --bg-primary: #1e1e1e;
-  --bg-secondary: #252526;
-  --bg-tertiary: #2d2d2d;
-  --border: #3c3c3c;
-  --text-primary: #cccccc;
-  --text-secondary: #858585;
-  --text-muted: #6b6b6b;
+  --bg-primary-src: #090a0f;
+  --bg-secondary-src: #0d0f16;
+  --bg-tertiary-src: #151924;
+  --bg-primary: var(--bg-primary-src);
+  --bg-secondary: var(--bg-secondary-src);
+  --bg-tertiary: var(--bg-tertiary-src);
+  --bg-elevated: #11141e;
+  --editor-bg: #0b0d13;
+  --editor-gutter: #0b0d13;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.048);
+  --border-strong: rgba(255, 255, 255, 0.135);
+  --text-primary: #f1f3f9;
+  --text-secondary: #9aa3b8;
+  --text-muted: #626b82;
+  --foreground-3: #424a5e;
 }
 
 /* ── GitHub Dark ─────────────────────────────────────────────────────── */
@@ -744,46 +753,54 @@
  *   · 代码块比页面底更暗（发光感），行内码用高亮色做"电子脉冲"点缀。
  * ═══════════════════════════════════════════════════════════════════════ */
 
-/* ── Xbot Aurora（极光）：极夜底 + 极光青绿/蓝紫 ─────────────────────────── */
+/* ── Xbot Aurora（Antigravity Obsidian Aurora）：真深曜石 + 冷静极光青 ──── */
 :root[data-md-theme="xbot-aurora"] {
-  --syntax-text: #d7e6f5;
+  --syntax-text: #dce6f5;
   --syntax-keyword: #7aa2f7;
   --syntax-string: #9fe8b8;
   --syntax-number: #ffd28a;
-  --syntax-comment: #587a9c;
+  --syntax-comment: #587290;
   --syntax-attr: #7fe3ff;
   --syntax-title: #ffd9a8;
-  --syntax-builtin: #63e6c8;
-  --syntax-type: #63e6c8;
-  --syntax-meta: #6b8ba8;
+  --syntax-builtin: #5eead4;
+  --syntax-type: #5eead4;
+  --syntax-meta: #6b819b;
   --syntax-regex: #ff9ec4;
 
-  --md-text: #d7e6f5;
-  --md-heading: #eef7ff;
-  --md-link: #63e6c8;
-  --md-border: #1d2f47;
-  --md-blockquote-text: #9fb6cc;
-  --md-blockquote-border: #63e6c8;
-  --md-blockquote-bg: #0b1524;
-  --md-table-header-bg: #0d1a2c;
-  --md-table-border: #1d2f47;
-  --md-inline-code-bg: #101f33;
-  --md-inline-code-text: #7ff0d8;
-  --md-code-bg: #050a13;
-  --md-code-border: #1a2a40;
-  --md-code-lang-text: #5c7a96;
+  --md-text: #eef2f8;
+  --md-heading: #f8fafc;
+  --md-link: var(--accent);
+  --md-border: rgba(255, 255, 255, 0.075);
+  --md-blockquote-text: #98a4ba;
+  --md-blockquote-border: var(--accent);
+  --md-blockquote-bg: #0c0f17;
+  --md-table-header-bg: #0c0f17;
+  --md-table-border: rgba(255, 255, 255, 0.075);
+  --md-inline-code-bg: #131926;
+  --md-inline-code-text: #7dd3fc;
+  --md-code-bg: #0a0c12;
+  --md-code-border: rgba(255, 255, 255, 0.08);
+  --md-code-lang-text: #606c84;
 
-  --bg-primary: #070c16;
-  --bg-secondary: #0b1424;
-  --bg-tertiary: #111d31;
-  --border: #1d2f47;
-  --border-strong: #2b4368;
-  --text-primary: #d7e6f5;
-  --text-secondary: #9fb6cc;
-  --text-muted: #6b8399;
-  --accent: #34d3b4;
-  --accent-hover: #45e2c4;
-  --accent-foreground: #04150f;
+  --bg-primary-src: #08090e;
+  --bg-secondary-src: #0c0f17;
+  --bg-tertiary-src: #131824;
+  --bg-primary: var(--bg-primary-src);
+  --bg-secondary: var(--bg-secondary-src);
+  --bg-tertiary: var(--bg-tertiary-src);
+  --bg-elevated: #10141f;
+  --editor-bg: #0a0c12;
+  --editor-gutter: #0a0c12;
+  --border: rgba(255, 255, 255, 0.075);
+  --border-subtle: rgba(255, 255, 255, 0.048);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #eef2f8;
+  --text-secondary: #98a4ba;
+  --text-muted: #606c84;
+  --foreground-3: #414b60;
+  --accent: #38bdf8;
+  --accent-hover: #67d4ff;
+  --accent-foreground: #04131d;
 }
 
 /* ── Xbot Nebula（星云）：紫黑深空 + 霓虹紫/品红 ─────────────────────────── */
@@ -815,10 +832,17 @@
   --md-code-border: #291b4a;
   --md-code-lang-text: #7f6ea3;
 
-  --bg-primary: #08060f;
-  --bg-secondary: #0f0a1e;
-  --bg-tertiary: #171030;
+  --bg-primary-src: #08060f;
+  --bg-secondary-src: #0f0a1e;
+  --bg-tertiary-src: #171030;
+  --bg-primary: var(--bg-primary-src);
+  --bg-secondary: var(--bg-secondary-src);
+  --bg-tertiary: var(--bg-tertiary-src);
+  --bg-elevated: #130d27;
+  --editor-bg: #0a0714;
+  --editor-gutter: #0a0714;
   --border: #2c1f4d;
+  --border-subtle: rgba(167, 139, 250, 0.14);
   --border-strong: #3f2d6b;
   --text-primary: #ece4ff;
   --text-secondary: #b9a8d9;

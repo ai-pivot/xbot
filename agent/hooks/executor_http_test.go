@@ -62,11 +62,13 @@ func TestHTTPExecutor_Success2xx(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"decision": "deny",
 			"reason":   "tool not allowed",
 			"context":  "please use a different tool",
-		})
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -95,7 +97,9 @@ func TestHTTPExecutor_Success2xx(t *testing.T) {
 func TestHTTPExecutor_Non2xx(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, "access denied")
+		if _, err := fmt.Fprint(w, "access denied"); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -149,7 +153,9 @@ func TestHTTPExecutor_CustomHeaders(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedHeaders = r.Header.Clone()
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"decision":"allow"}`)
+		if _, err := fmt.Fprint(w, `{"decision":"allow"}`); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -197,7 +203,9 @@ func TestHTTPExecutor_SSRF_PrivateIP(t *testing.T) {
 func TestHTTPExecutor_SSRF_AllowedNet(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"decision":"allow"}`)
+		if _, err := fmt.Fprint(w, `{"decision":"allow"}`); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -224,7 +232,9 @@ func TestHTTPExecutor_DefaultTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(50 * time.Millisecond) // short delay, should succeed
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"decision":"allow"}`)
+		if _, err := fmt.Fprint(w, `{"decision":"allow"}`); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -251,7 +261,9 @@ func TestHTTPExecutor_EnvVarHeaders(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuth = r.Header.Get("Authorization")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"decision":"allow"}`)
+		if _, err := fmt.Fprint(w, `{"decision":"allow"}`); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -282,7 +294,9 @@ func TestHTTPExecutor_AllowedEnvVars(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedKey = r.Header.Get("X-Hook-Env-MY_API_KEY")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, `{"decision":"allow"}`)
+		if _, err := fmt.Fprint(w, `{"decision":"allow"}`); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -307,10 +321,12 @@ func TestHTTPExecutor_AllowedEnvVars(t *testing.T) {
 func TestHTTPExecutor_UpdatedInput(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]any{
+		if err := json.NewEncoder(w).Encode(map[string]any{
 			"decision":     "allow",
 			"updatedInput": map[string]any{"command": "ls -la"},
-		})
+		}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
 	}))
 	defer srv.Close()
 

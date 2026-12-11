@@ -119,9 +119,6 @@ type cliModel struct {
 	agentMessagesFn func(roleName, instance string) []ch.SessionChatMessage        // callback to get agent conversation messages
 	sessionsListFn  func() []SessionPanelEntry                                     // callback to list all sessions for Sessions panel
 
-	// --- Usage query ---
-	usageQueryFn func(senderID string, days int) (cumulative *UserTokenUsage, daily []ch.DailyTokenUsage, err error)
-
 	// --- Plugin management ---
 	pluginMgrFn       func() *plugin.PluginManager
 	widgetRegistry    *plugin.WidgetRegistry // UI widget registry from plugin system
@@ -844,6 +841,7 @@ type runnerPanelState struct {
 type miscPanelState struct {
 	approvalReq       *protocol.ApprovalRequest
 	approvalCh        chan<- protocol.ApprovalResult
+	approvalQueue     []approvalRequestMsg
 	approvalCursor    int
 	approvalDenyTA    textinput.Model
 	approvalDenyMode  bool

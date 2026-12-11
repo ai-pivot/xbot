@@ -77,17 +77,20 @@ export function StructuredMessageStream({
     enabled: virtual,
   })
 
+  const virtualizerRef = useRef(virtualizer)
+  virtualizerRef.current = virtualizer
+
   useEffect(() => {
     if (messages.length === 0) return
     const el = parentRef.current
     if (!el) return
     // 消息流默认看最新：加载完成后滚到底部（虚拟列表用 scrollToIndex）。
     if (virtual) {
-      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' })
+      virtualizerRef.current.scrollToIndex(messages.length - 1, { align: 'end' })
     } else {
       el.scrollTop = el.scrollHeight
     }
-  }, [messages.length, virtual]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [messages.length, virtual])
 
   const body =
     messages.length === 0 ? (

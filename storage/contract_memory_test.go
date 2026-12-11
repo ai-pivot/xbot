@@ -20,7 +20,7 @@ import (
 // between suites.
 func testMemoryStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	tenantID := createTestTenant(t, s, uniqueChatID(t))
 	ctx := context.Background()
 	mem := s.Memory()

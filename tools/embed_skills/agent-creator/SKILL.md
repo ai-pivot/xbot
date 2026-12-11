@@ -106,7 +106,7 @@ Structured output based on task type.
 ### Step 3: Choose Tools
 
 Common tools for agents:
-- **Code**: Read, Grep, Glob, Shell, FileReplace, FileCreate
+- **Code**: Read, Grep, Glob, Shell, Terminal, ApplyPatch
 - **Research**: WebSearch, Fetch, Grep, Glob
 - **Testing**: Shell, Read, Glob
 - **Communication**: feishu_send_message, feishu_docx_*

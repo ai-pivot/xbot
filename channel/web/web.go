@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -104,6 +105,20 @@ type MemoryItem struct {
 	CreatedAt  string  `json:"created_at"`
 }
 
+// TimelineQuery specifies range pagination parameters for /api/timeline.
+type TimelineQuery struct {
+	BeforeSeq int64 `json:"before_seq"`
+	AfterSeq  int64 `json:"after_seq"`
+	Limit     int   `json:"limit"`
+}
+
+// TimelinePage is a paginated timeline slice and high-water sequence.
+type TimelinePage struct {
+	Blocks  []storage.TimelineBlock `json:"blocks"`
+	HasMore bool                    `json:"has_more"`
+	HeadSeq int64                   `json:"head_seq"`
+}
+
 type WebCallbacks struct {
 	// RunnerList lists every managed machine (no credentials).
 	RunnerList func() ([]tools.RunnerInfo, error)
@@ -171,6 +186,12 @@ type WebCallbacks struct {
 	// limit = max user turns to return (0 = return all).
 	// beforeID = return messages with id < beforeID (0 = most recent).
 	HistorySnapshot func(senderID string, sel SessionSelector, limit int, beforeID int64) (HistorySnapshot, error)
+	// HistoryAround returns a localized history window centered around a distant
+	// target message/turn without loading intermediate pages from the tail.
+	HistoryAround func(senderID string, sel SessionSelector, limit int, aroundID int64, aroundTurnID uint64) (HistorySnapshot, error)
+	// HistoryAfter loads a newer page of messages after `afterID` when scrolling
+	// down from a historical jump window.
+	HistoryAfter func(senderID string, sel SessionSelector, limit int, afterID int64) (HistorySnapshot, error)
 	// HistoryRegions returns the next OLDER segment of a turn's display regions
 	// (POST /api/regions, docs/plan-history-fold-windowing.md §3.2).
 	// beforeIter = the caller's earliest loaded iteration (strictly older records
@@ -180,9 +201,17 @@ type WebCallbacks struct {
 	// Segment boundaries always align with display regions (region atomic — a
 	// folded tool group is never split).
 	HistoryRegions func(senderID string, sel SessionSelector, turnID uint64, beforeIter, regionLimit int) ([]protocol.HistoryIteration, int, error)
+	// HistoryOutline returns a lightweight paginated list of user turns across
+	// the session for the Antigravity-style dot-rail scrubber (POST /api/history/outline).
+	HistoryOutline func(senderID string, sel SessionSelector, beforeID int64, limit int) ([]protocol.HistoryTurnOutline, int, bool, error)
 	// IterationDetail returns ONE iteration with full tool details
 	// (POST /api/iteration_detail) — the fold-view's on-demand detail path.
 	// found=false ⇒ (zero, false, nil): "not there" is a normal business result
+	// that handles cleanly as 404.
+	// Timeline returns paginated timeline blocks for a session (/api/timeline).
+	Timeline func(sel SessionSelector, q TimelineQuery) (TimelinePage, error)
+	// TimelineDetail returns a single timeline block with full detail_json (/api/timeline/{seq}).
+	TimelineDetail func(sel SessionSelector, seq int64) (*storage.TimelineBlock, bool, error)
 	// (the handler answers 404 — the same answer as an ownership failure, so ids
 	// cannot be probed).
 	IterationDetail func(senderID string, sel SessionSelector, turnID uint64, iteration int) (protocol.HistoryIteration, bool, error)
@@ -279,6 +308,21 @@ type WebCallbacks struct {
 	// new chatID. The new session inherits the source's active message history
 	// (post-Replay state) + iteration_history, and can continue independently.
 	ChatFork func(senderID, sourceChannel, sourceChatID, label string) (newChatID string, err error)
+	// SessionsCatalogList returns keyset-paginated sessions from session_catalog
+	// with live/pinned headers, scoped SubAgent children, and project counters.
+	SessionsCatalogList func(senderID string, current SessionSelector, req SessionsListRequest) (SessionsListResponse, error)
+	// SessionsCatalogSearch executes Layer 1 FTS5 catalog search and optional
+	// Layer 2 bounded message-body recall across per-session databases.
+	SessionsCatalogSearch func(ctx context.Context, senderID string, req SessionsSearchRequest) (SessionsSearchResponse, error)
+	// SessionCatalogPeek reads a bounded chronological turn window for read-only
+	// preview without mutating session activity timestamps or materializing new tenants.
+	SessionCatalogPeek func(ctx context.Context, senderID string, req SessionPeekRequest) (SessionPeekResponse, error)
+	// ChatSetPinned toggles pinned status for a session.
+	ChatSetPinned func(senderID, channel, chatID string, pinned bool) error
+	// ChatSetArchived archives or unarchives a single session.
+	ChatSetArchived func(senderID, channel, chatID string, archived bool) error
+	// SessionsArchiveBatch archives or unarchives sessions by idle threshold or explicit list.
+	SessionsArchiveBatch func(senderID string, req SessionsArchiveBatchRequest) (int64, error)
 	// LocalSessionExists reports whether a local session exists outside the database.
 	LocalSessionExists func(channel, chatID string) bool
 	// SessionExists reports whether (channel, chatID) is a KNOWN session — an
@@ -432,12 +476,19 @@ type UserChatWithPreview struct {
 	ChatID        string `json:"chat_id"`
 	Channel       string `json:"channel,omitempty"` // channel name (e.g. "web", "cli", "feishu")
 	Label         string `json:"label"`
+	FirstPrompt   string `json:"first_prompt,omitempty"`
 	WorkDir       string `json:"work_dir,omitempty"`
+	Model         string `json:"model,omitempty"`
 	LastActive    string `json:"last_active"` // RFC3339
+	LastActiveNs  int64  `json:"last_active_ns,omitempty"`
 	Preview       string `json:"preview"`
 	IsCurrent     bool   `json:"is_current"`
 	CreatedAt     string `json:"created_at,omitempty"` // RFC3339
+	CreatedAtNs   int64  `json:"created_at_ns,omitempty"`
 	SortOrder     int    `json:"sort_order,omitempty"`
+	Pinned        bool   `json:"pinned,omitempty"`
+	ArchivedAt    int64  `json:"archived_at,omitempty"`
+	MessageCount  int    `json:"message_count,omitempty"`
 	Type          string `json:"type,omitempty"` // "agent" for historical SubAgent tenant rows
 	FullKey       string `json:"full_key,omitempty"`
 	Role          string `json:"role,omitempty"`
@@ -452,6 +503,102 @@ type UserChatWithPreview struct {
 	Status    string                `json:"status,omitempty"`
 	Synthetic bool                  `json:"synthetic,omitempty"`
 	Children  []UserChatWithPreview `json:"children,omitempty"`
+}
+
+// SessionsListCursor is the composite keyset pagination cursor for /api/sessions/list.
+type SessionsListCursor struct {
+	LastActiveNs int64  `json:"last_active_ns"`
+	ChatID       string `json:"chat_id"`
+	Channel      string `json:"channel,omitempty"`
+}
+
+// SessionsListRequest specifies filters and keyset cursor for POST /api/sessions/list.
+type SessionsListRequest struct {
+	Cursor   *SessionsListCursor `json:"cursor,omitempty"`
+	Limit    int                 `json:"limit,omitempty"`
+	Channel  string              `json:"channel,omitempty"`
+	WorkDir  string              `json:"work_dir,omitempty"`
+	Archived string              `json:"archived,omitempty"` // "exclude" (default) | "only" | "all"
+}
+
+// SessionProjectStat reports unarchived session count for a workspace directory.
+type SessionProjectStat struct {
+	WorkDir string `json:"work_dir"`
+	Count   int    `json:"count"`
+}
+
+// SessionsListResponse is the payload returned by POST /api/sessions/list.
+type SessionsListResponse struct {
+	ActiveLive      []SessionTreeNode     `json:"active_live,omitempty"`
+	Pinned          []SessionTreeNode     `json:"pinned,omitempty"`
+	Sessions        []SessionTreeNode     `json:"sessions"`
+	OrphanSubAgents []UserChatWithPreview `json:"orphan_subagents,omitempty"`
+	HasMore         bool                  `json:"has_more"`
+	NextCursor      *SessionsListCursor   `json:"next_cursor,omitempty"`
+	ArchivedCount   int                   `json:"archived_count"`
+	Projects        []SessionProjectStat  `json:"projects,omitempty"`
+}
+
+// SessionsSearchRequest specifies full-history recall parameters for POST /api/sessions/search.
+type SessionsSearchRequest struct {
+	Query           string `json:"query"`
+	Channel         string `json:"channel,omitempty"`
+	WorkDir         string `json:"work_dir,omitempty"`
+	IncludeArchived bool   `json:"include_archived,omitempty"`
+	ArchivedOnly    bool   `json:"archived_only,omitempty"`
+	SinceDays       int    `json:"since_days,omitempty"`
+	Deep            bool   `json:"deep,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+}
+
+// SessionSearchHit represents a single matched session (and optional turn anchor) from /api/sessions/search.
+type SessionSearchHit struct {
+	Session   UserChatWithPreview `json:"session"`
+	MatchedIn string              `json:"matched_in"` // "label" | "first_prompt" | "preview" | "work_dir" | "message"
+	Snippet   string              `json:"snippet,omitempty"`
+	TurnID    uint64              `json:"turn_id,omitempty"`
+	MessageID int64               `json:"message_id,omitempty"`
+	Score     float64             `json:"score,omitempty"`
+}
+
+// SessionsSearchResponse is the payload returned by POST /api/sessions/search.
+type SessionsSearchResponse struct {
+	Hits        []SessionSearchHit `json:"hits"`
+	DeepScanned int                `json:"deep_scanned,omitempty"`
+}
+
+// SessionPeekRequest asks for read-only conversation excerpts around a turn.
+type SessionPeekRequest struct {
+	Channel string `json:"channel,omitempty"`
+	ChatID  string `json:"chat_id"`
+	TurnID  uint64 `json:"turn_id,omitempty"`
+	Radius  int    `json:"radius,omitempty"`
+}
+
+// SessionPeekMessage is a lightweight message excerpt for SessionTimeMachine preview.
+type SessionPeekMessage struct {
+	ID        int64  `json:"id"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	TurnID    uint64 `json:"turn_id,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Matched   bool   `json:"matched,omitempty"`
+}
+
+// SessionPeekResponse is returned by POST /api/sessions/peek.
+type SessionPeekResponse struct {
+	Session  UserChatWithPreview  `json:"session"`
+	Messages []SessionPeekMessage `json:"messages"`
+	TurnID   uint64               `json:"turn_id,omitempty"`
+}
+
+// SessionsArchiveBatchRequest specifies batch archive/unarchive criteria.
+type SessionsArchiveBatchRequest struct {
+	IdleDays  int               `json:"idle_days,omitempty"`
+	Channel   string            `json:"channel,omitempty"`
+	WorkDir   string            `json:"work_dir,omitempty"`
+	Unarchive bool              `json:"unarchive,omitempty"`
+	Chats     []SessionSelector `json:"chats,omitempty"`
 }
 
 // SessionTreeNode is a Web-only sidebar row. Children are SubAgent rows
@@ -484,6 +631,7 @@ type HistorySnapshot struct {
 	ChatID         string                    `json:"chat_id,omitempty"`
 	Channel        string                    `json:"channel,omitempty"`
 	HasMore        bool                      `json:"has_more,omitempty"`
+	HasNewer       bool                      `json:"has_newer,omitempty"`
 	OldestID       int64                     `json:"oldest_id,omitempty"`
 }
 
@@ -541,6 +689,12 @@ type WebChannel struct {
 	sessionsMu    sync.RWMutex
 	previewMu     sync.Mutex
 	previewGrants map[string]*previewGrant
+	loginRateMu   sync.Mutex
+	loginFailures map[string][]time.Time
+
+	// Per-session SSE heartbeat live broadcast deduplication
+	heartbeatLiveMu   sync.Mutex
+	heartbeatLiveLast map[string]time.Time
 
 	// store is the backend-agnostic storage layer (SQLite adapter or PG) — the
 	// single handle for user settings, tenants, sessions and web-user auth.
@@ -1062,11 +1216,11 @@ func (wc *WebChannel) Start() error {
 	wc.listener = ln
 
 	wc.server = &http.Server{
-		Addr:         addr,
-		Handler:      CompressionMiddleware(wc.requestTimingMiddleware(wc.securityHeadersMiddleware(mux))),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Addr:              addr,
+		Handler:           CompressionMiddleware(wc.requestTimingMiddleware(wc.securityHeadersMiddleware(mux))),
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	log.WithFields(log.Fields{
@@ -1088,7 +1242,7 @@ func (wc *WebChannel) Start() error {
 	wc.ptyMgr.Start()
 
 	err = wc.server.Serve(wc.listener)
-	if err == http.ErrServerClosed {
+	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
@@ -1130,6 +1284,8 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/activity", wc.authMiddleware(wc.handleActivity))
 	mux.HandleFunc("/api/agents", wc.authMiddleware(wc.handleAgentActivity))
 	mux.HandleFunc("/api/messages", wc.authMiddleware(wc.handleStructuredMessages))
+	mux.HandleFunc("/api/feedback", wc.authMiddleware(wc.handleFeedback))
+	mux.HandleFunc("/api/turn-diff", wc.authMiddleware(wc.handleTurnDiff))
 	mux.HandleFunc("/api/rpc", wc.authenticatedPOST(wc.handleRPC))
 	// Per-method /api/rpc latency snapshot (n / p50 / p95 / p99), see web_rpc_stats.go.
 	mux.HandleFunc("/api/rpc-stats", wc.authMiddleware(wc.handleRPCStats))
@@ -1154,11 +1310,15 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/share/", wc.handleShareGet)
 
 	mux.HandleFunc("/api/history", wc.authenticatedPOST(wc.handleHistory))
+	mux.HandleFunc("/api/history/outline", wc.authenticatedPOST(wc.handleHistoryOutline))
 	mux.HandleFunc("/api/history/rewind", wc.authenticatedPOST(wc.handleHistoryRewind))
 	// Fold view（docs/plan-history-fold-windowing.md §3.2/§3.3）：内层区域分页取回 +
 	// 按需工具详情。与 /api/history 同鉴权/属主校验（resolveAPISession）。
 	mux.HandleFunc("/api/regions", wc.authenticatedPOST(wc.handleRegions))
 	mux.HandleFunc("/api/iteration_detail", wc.authenticatedPOST(wc.handleIterationDetail))
+	mux.HandleFunc("/api/timeline", wc.authMiddleware(wc.handleTimeline))
+	mux.HandleFunc("/api/timeline/detail", wc.authenticatedPOST(wc.handleTimelineDetail))
+	mux.HandleFunc("/api/timeline/{seq}", wc.authMiddleware(wc.handleTimelineDetail))
 	mux.HandleFunc("/api/search", wc.authenticatedPOST(wc.handleSearchPOST))
 
 	mux.HandleFunc("/api/settings", wc.authenticatedPOST(wc.handleSettingsPOST))
@@ -1200,7 +1360,13 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/chats/{chatID}/switch", wc.authenticatedPOST(wc.handleChatSwitchPOST))
 	mux.HandleFunc("/api/chats/{chatID}/rename", wc.authenticatedPOST(wc.handleChatRename))
 	mux.HandleFunc("/api/chats/{chatID}/delete", wc.authenticatedPOST(wc.handleChatDeletePOST))
+	mux.HandleFunc("/api/chats/{chatID}/pin", wc.authenticatedPOST(wc.handleChatPinPOST))
+	mux.HandleFunc("/api/chats/{chatID}/archive", wc.authenticatedPOST(wc.handleChatArchivePOST))
 	mux.HandleFunc("/api/session-tree", wc.authenticatedPOST(wc.handleSessionTreePOST))
+	mux.HandleFunc("/api/sessions/list", wc.authenticatedPOST(wc.handleSessionsListPOST))
+	mux.HandleFunc("/api/sessions/search", wc.authenticatedPOST(wc.handleSessionsSearchPOST))
+	mux.HandleFunc("/api/sessions/peek", wc.authenticatedPOST(wc.handleSessionPeekPOST))
+	mux.HandleFunc("/api/sessions/archive-batch", wc.authenticatedPOST(wc.handleSessionsArchiveBatchPOST))
 
 	// Agent 通信指挥室（群组可视化）：真实 REST + group.message 事件。
 	wc.registerGroupRoutes(mux)
@@ -1733,6 +1899,7 @@ func (wc *WebChannel) subscribeAndReplay(client *Client, sel SessionSelector, ac
 		replay = []protocol.WSMessage{{
 			Type:         protocol.MsgTypeResyncRequired,
 			Seq:          streamLastSeq,
+			Epoch:        ServerEpoch(),
 			Channel:      accessChannel,
 			ChatID:       sel.ChatID,
 			RouteChannel: sel.Channel,
@@ -1863,7 +2030,7 @@ func (wc *WebChannel) enqueueAskUserResolved(client *Client, route SessionSelect
 }
 
 func (wc *WebChannel) writePump(c *Client) {
-	defer c.wsConn.Close()
+	defer func() { _ = c.wsConn.Close() }()
 
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -1873,7 +2040,10 @@ func (wc *WebChannel) writePump(c *Client) {
 		case <-c.statelessSig:
 			// Drain all accumulated stateless messages (one per type — latest only).
 			for _, msg := range c.drainStateless() {
-				c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if err := c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+					log.WithError(err).Debug("WS SetWriteDeadline error (stateless)")
+					return
+				}
 				if err := c.wsConn.WriteJSON(*msg); err != nil {
 					log.WithError(err).Debug("WS write error (stateless)")
 					return
@@ -1881,16 +2051,23 @@ func (wc *WebChannel) writePump(c *Client) {
 			}
 		case msg, ok := <-c.sendCh:
 			if !ok {
-				c.wsConn.WriteMessage(websocket.CloseMessage, []byte{})
+				if err := c.wsConn.WriteMessage(websocket.CloseMessage, []byte{}); err != nil {
+					log.WithError(err).Debug("WS write close message error")
+				}
 				return
 			}
 			// Internal pong — reply to client ping via single-writer goroutine.
 			if msg.Type == protocol.MsgTypePong {
-				c.wsConn.WriteControl(websocket.PongMessage, []byte(msg.Content), time.Now().Add(5*time.Second))
+				if err := c.wsConn.WriteControl(websocket.PongMessage, []byte(msg.Content), time.Now().Add(5*time.Second)); err != nil {
+					log.WithError(err).Debug("WS write pong error")
+					return
+				}
 				continue
 			}
 			_, err := wc.writeCurrentWSMessage(c, msg, func(current protocol.WSMessage) error {
-				c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				if err := c.wsConn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+					return err
+				}
 				return c.wsConn.WriteJSON(current)
 			})
 			if err != nil {
@@ -1903,8 +2080,10 @@ func (wc *WebChannel) writePump(c *Client) {
 			}
 		case <-c.done:
 			// Server shutdown — send close frame with GoingAway status
-			c.wsConn.WriteMessage(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutdown"))
+			if err := c.wsConn.WriteMessage(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutdown")); err != nil {
+				log.WithError(err).Debug("WS write shutdown close error")
+			}
 			return
 		}
 	}
@@ -1912,7 +2091,7 @@ func (wc *WebChannel) writePump(c *Client) {
 
 func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 	defer func() {
-		c.wsConn.Close()
+		_ = c.wsConn.Close()
 		c.closeDone()
 		wc.hub.removeClient(c.id)
 		// Note: do NOT removeRoutes here — multiple clients may share the same
@@ -1921,15 +2100,19 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 	}()
 
 	c.wsConn.SetReadLimit(10 << 20) // 10MB max message (agent replies with code blocks can be large)
-	c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
+	if err := c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+		log.WithError(err).Debug("WS SetReadDeadline error")
+		return
+	}
 	c.wsConn.SetPongHandler(func(string) error {
-		c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
-		return nil
+		return c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
 	})
 	// Route client pings through sendCh so writePump handles the pong.
 	// This avoids any direct write from readPump (no mutex needed).
 	c.wsConn.SetPingHandler(func(appData string) error {
-		c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second))
+		if err := c.wsConn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+			return err
+		}
 		select {
 		case c.sendCh <- protocol.WSMessage{Type: protocol.MsgTypePong, Content: appData}:
 		default:
@@ -2028,7 +2211,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 			}
 			cancelMeta := map[string]string{bus.MetadataReplyPolicy: bus.ReplyPolicyOptional}
 			withPhysicalChannel(cancelMeta, c.isCLI)
-			wc.msgBus.Inbound <- bus.InboundMessage{
+			wc.sendWSInbound(c, bus.InboundMessage{
 				Channel:    msgChannel,
 				SenderID:   msgSenderID,
 				SenderName: msgSenderName,
@@ -2039,7 +2222,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 				From:       bus.NewIMAddress(msgChannel, msgSenderID),
 				Metadata:   cancelMeta,
-			}
+			})
 			continue
 		case protocol.MsgTypeRPC:
 			// CLI RemoteBackend RPC request — dispatch to server-side handler.
@@ -2220,7 +2403,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 
 			// History persistence is Agent-owned after session operation-gate
 			// admission. A transport must not pre-write queued messages.
-			wc.msgBus.Inbound <- bus.InboundMessage{
+			wc.sendWSInbound(c, bus.InboundMessage{
 				Channel:    msgChannel,
 				SenderID:   msgSenderID,
 				SenderName: msgSenderName,
@@ -2232,7 +2415,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 				From:       bus.NewIMAddress(msgChannel, msgSenderID),
 				Metadata:   metadata,
-			}
+			})
 		case protocol.MsgTypeAskUserResponse:
 			var resp protocol.AskUserResponse
 			if err := json.Unmarshal(raw, &resp); err != nil {
@@ -2261,7 +2444,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				// user's NEXT message.
 				cancelMeta := map[string]string{"ask_user_cancel": "true"}
 				withPhysicalChannel(cancelMeta, c.isCLI)
-				wc.msgBus.Inbound <- bus.InboundMessage{
+				wc.sendWSInbound(c, bus.InboundMessage{
 					Channel:    respChannel,
 					SenderID:   c.userID,
 					SenderName: username,
@@ -2272,7 +2455,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 					RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 					From:       bus.NewIMAddress(respChannel, c.userID),
 					Metadata:   cancelMeta,
-				}
+				})
 			} else {
 				// Format answers as indexed Q/A pairs
 				var parts []string
@@ -2282,7 +2465,7 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 				content := strings.Join(parts, "\n\n")
 				answerMeta := map[string]string{"ask_user_answered": "true"}
 				withPhysicalChannel(answerMeta, c.isCLI)
-				wc.msgBus.Inbound <- bus.InboundMessage{
+				wc.sendWSInbound(c, bus.InboundMessage{
 					Channel:    respChannel,
 					SenderID:   c.userID,
 					SenderName: username,
@@ -2293,13 +2476,42 @@ func (wc *WebChannel) readPump(c *Client, si *sessionInfo) {
 					RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
 					From:       bus.NewIMAddress(respChannel, c.userID),
 					Metadata:   answerMeta,
-				}
+				})
 			}
 		default:
 			log.WithField("type", msg.Type).Debug("WS unknown message type")
 		}
 	}
 
+}
+
+const wsInboundSendTimeout = 5 * time.Second
+
+// sendWSInbound pushes a WebSocket-originated inbound message onto msgBus.Inbound
+// with client-disconnect, server-stop, and timeout guards so a full inbound bus
+// never wedges a WS readPump goroutine indefinitely.
+func (wc *WebChannel) sendWSInbound(c *Client, msg bus.InboundMessage) bool {
+	if wc.msgBus == nil {
+		return false
+	}
+	var clientDone <-chan struct{}
+	if c != nil {
+		clientDone = c.done
+	}
+	timer := time.NewTimer(wsInboundSendTimeout)
+	defer timer.Stop()
+	select {
+	case wc.msgBus.Inbound <- msg:
+		return true
+	case <-clientDone:
+		return false
+	case <-wc.stopCh:
+		return false
+	case <-timer.C:
+		log.WithFields(log.Fields{"channel": msg.Channel, "chat_id": msg.ChatID}).
+			Warn("Web WS: dropped inbound message (inbound bus full, timed out)")
+		return false
+	}
 }
 
 // clientRouteAccessChannel maps the remote CLI transport route back to the

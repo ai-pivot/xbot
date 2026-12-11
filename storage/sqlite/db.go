@@ -81,7 +81,7 @@ type DB struct {
 	lockFile *os.File
 }
 
-const schemaVersion = 80
+const schemaVersion = 82
 const historyLockStripes = 64
 
 // dbLockEntry 是进程内对某个数据库文件持有的 flock，带引用计数。
@@ -101,6 +101,29 @@ var dbLocks = struct {
 	m  map[string]*dbLockEntry
 }{m: make(map[string]*dbLockEntry)}
 
+// normalizeDBPath canonicalizes a SQLite file path for process-wide registry keys
+// (flock table, shared connection pool table) so relative/uncleaned variants of
+// the same file share one lock, one pool, and one writeMu.
+func normalizeDBPath(path string) string {
+	if path == "" || path == ":memory:" {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
+}
+
+// writeMutex returns the process-wide write mutex for this DB's underlying file.
+// All *DB handles opened for the same file share holder.writeMu; :memory: DBs
+// (no shared holder) use their own local writeMu.
+func (db *DB) writeMutex() *sync.Mutex {
+	if db.holder != nil {
+		return &db.holder.writeMu
+	}
+	return &db.writeMu
+}
+
 // acquireDBLock 取得（必要时创建）该路径的进程级独占锁。
 //
 // 为什么不用 SQLite 自己的锁：SQLite 的多进程锁只在**所有参与者都通过 SQLite
@@ -109,15 +132,16 @@ var dbLocks = struct {
 // 全部 malformed，只能从 pre-v75 备份恢复）。flock 是内核级的「同一时刻只有
 // 一个进程持有」，第二个进程在打开数据库之前就被拦住，生产实例不受影响。
 func acquireDBLock(path string) (*os.File, error) {
+	key := normalizeDBPath(path)
 	dbLocks.mu.Lock()
 	defer dbLocks.mu.Unlock()
 
-	if e, ok := dbLocks.m[path]; ok {
+	if e, ok := dbLocks.m[key]; ok {
 		e.refs++
 		return e.f, nil
 	}
 
-	lockPath := path + ".lock"
+	lockPath := key + ".lock"
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open database lock file %s: %w", lockPath, err)
@@ -126,24 +150,25 @@ func acquireDBLock(path string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("database %s is already in use by another xbot process (flock %s: %w) "+
 			"— refusing to open it: two processes sharing one WAL database can corrupt it",
-			path, lockPath, err)
+			key, lockPath, err)
 	}
 	// 记录持锁者 PID，便于排查「谁占着这个库」。
 	_ = f.Truncate(0)
 	if _, werr := f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); werr != nil {
 		log.WithError(werr).WithField("path", lockPath).Warn("Failed to record database lock owner pid")
 	}
-	dbLocks.m[path] = &dbLockEntry{f: f, refs: 1}
+	dbLocks.m[key] = &dbLockEntry{f: f, refs: 1}
 	return f, nil
 }
 
 // releaseDBLock 减少引用计数，归零时才真正释放 flock 并关闭锁文件（幂等）。
 // 进程崩溃时 OS 也会释放锁。
 func releaseDBLock(path string) {
+	key := normalizeDBPath(path)
 	dbLocks.mu.Lock()
 	defer dbLocks.mu.Unlock()
 
-	e, ok := dbLocks.m[path]
+	e, ok := dbLocks.m[key]
 	if !ok {
 		return
 	}
@@ -151,7 +176,7 @@ func releaseDBLock(path string) {
 	if e.refs > 0 {
 		return
 	}
-	delete(dbLocks.m, path)
+	delete(dbLocks.m, key)
 	_ = funlock(e.f)
 	_ = e.f.Close()
 }
@@ -688,9 +713,45 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     PRIMARY KEY (provider, channel, chat_id)
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_expires_at ON oauth_tokens(expires_at);
-`
+CREATE TABLE IF NOT EXISTS agent_mailbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    correlation_id TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    deliver_after INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_target_status ON agent_mailbox(channel, chat_id, status, deliver_after, priority DESC, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mailbox_target_idem ON agent_mailbox(channel, chat_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+CREATE TABLE IF NOT EXISTS session_timeline (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id INTEGER NOT NULL,
+    turn_id INTEGER NOT NULL DEFAULT 0,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    block_kind TEXT NOT NULL,
+    history_id INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    detail_json TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+` + sessionCatalogTableDDL
 	if _, err := db.Conn().Exec(additive); err != nil {
 		return fmt.Errorf("ensure additive tables: %w", err)
+	}
+	if err := ensureSessionCatalogIndexes(db.Conn()); err != nil {
+		log.WithError(err).Warn("ensure session_catalog indexes/fts failed; catalog search/list may degrade")
+	}
+	if err := ensureV81LookupIndexes(db.Conn()); err != nil {
+		log.WithError(err).Warn("ensure v81 lookup indexes failed; routing/timeline reads may stay slow")
 	}
 	// user_chats 的查询索引同样属于「同版本漂移」：老库可能有、新库缺，
 	// 只在 createSchema 里声明覆盖不到已在运行的库。幂等 DDL，见 migrations.go。
@@ -709,6 +770,9 @@ CREATE INDEX IF NOT EXISTS oauth_tokens_expires_at ON oauth_tokens(expires_at);
 	// （只读库/无 DDL 权限）不阻断启动，这里每次 Open 幂等重试，同样只告警。
 	if err := ensureSessionMessagesLookupIndexes(db.Conn()); err != nil {
 		log.WithError(err).Warn("ensure session_messages lookup indexes failed; history reads may stay slow")
+	}
+	if _, err := db.Conn().Exec(messageFeedbackTableDDL); err != nil {
+		log.WithError(err).Warn("ensure message_feedback table failed; continuing without it")
 	}
 	return nil
 }

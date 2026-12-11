@@ -48,6 +48,8 @@ type HistoryRecord struct {
 	HistoryID       int64
 	Type            HistoryRecordType
 	TargetHistoryID int64
+	TurnID          uint64
+	Iteration       int
 	Message         llm.ChatMessage
 	Data            json.RawMessage
 	CreatedAt       time.Time

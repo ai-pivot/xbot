@@ -59,6 +59,7 @@ export interface HistMsg {
    * 显式声明，**不是洞**。omitempty ⇒ 缺省/0 = 该 turn 已完整下发。
    */
   regions_before?: number
+  changed_files?: { path: string; added: number; removed: number }[]
   /** SSE sequence number (present when the message was delivered via SSE
    *  before being persisted to DB). Used as a stable dedup key — no string
    *  matching needed. */
@@ -82,10 +83,68 @@ export interface HistoryResponse {
   processing?: boolean
   active_progress?: HistProgress | null
   last_seq?: number
+  server_epoch?: string
   chat_id?: string
   channel?: string
   has_more?: boolean
+  has_newer?: boolean
   oldest_id?: number
+}
+
+/** Canonical timeline block returned by POST /api/timeline and /api/timeline/detail. */
+export interface TimelineBlock {
+  seq: number
+  turn_id?: number
+  iteration?: number
+  block_kind: string
+  history_id?: number
+  summary_json: string
+  detail_json?: string
+  created_at: string
+}
+
+export interface TimelinePageResponse {
+  blocks: TimelineBlock[]
+  has_more: boolean
+  head_seq: number
+  server_epoch?: string
+}
+
+export interface TimelineDetailResponse {
+  block: TimelineBlock
+  server_epoch?: string
+}
+
+export async function fetchTimeline(
+  channel: string,
+  chatID: string,
+  opts?: { beforeSeq?: number; afterSeq?: number; limit?: number },
+): Promise<TimelinePageResponse> {
+  const data = await postAPI<Partial<TimelinePageResponse>>('/api/timeline', {
+    channel,
+    chat_id: chatID,
+    ...(opts?.beforeSeq !== undefined ? { before_seq: opts.beforeSeq } : {}),
+    ...(opts?.afterSeq !== undefined ? { after_seq: opts.afterSeq } : {}),
+    ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+  })
+  return {
+    blocks: Array.isArray(data?.blocks) ? data.blocks : [],
+    has_more: Boolean(data?.has_more),
+    head_seq: typeof data?.head_seq === 'number' ? data.head_seq : 0,
+    server_epoch: typeof data?.server_epoch === 'string' ? data.server_epoch : undefined,
+  }
+}
+
+export async function fetchTimelineDetail(
+  channel: string,
+  chatID: string,
+  seq: number,
+): Promise<TimelineDetailResponse> {
+  return postAPI<TimelineDetailResponse>('/api/timeline/detail', {
+    channel,
+    chat_id: chatID,
+    seq,
+  })
 }
 
 /** Upload response (channel/web/web_file.go handleCloudUpload). */
@@ -99,11 +158,18 @@ export interface UploadResponse {
 /** Fetch conversation history through the Web-only snapshot API.
  *  limit: max user turns (default 30, server-side default).
  *  beforeId: pagination cursor — return messages older than this id. */
-export async function fetchHistory(_ws: WSConnection, session?: SessionSelector | null, opts?: { limit?: number; beforeId?: number }): Promise<HistoryResponse> {
+export async function fetchHistory(
+  _ws: WSConnection,
+  session?: SessionSelector | null,
+  opts?: { limit?: number; beforeId?: number; afterId?: number; aroundId?: number; aroundTurnId?: number },
+): Promise<HistoryResponse> {
   return postAPI<HistoryResponse>('/api/history', {
     ...sessionBody(session),
     ...(opts?.limit ? { limit: opts.limit } : {}),
     ...(opts?.beforeId ? { before_id: opts.beforeId } : {}),
+    ...(opts?.afterId ? { after_id: opts.afterId } : {}),
+    ...(opts?.aroundId ? { around_id: opts.aroundId } : {}),
+    ...(opts?.aroundTurnId ? { around_turn_id: opts.aroundTurnId } : {}),
   })
 }
 
@@ -124,6 +190,7 @@ export async function fetchCwd(session?: SessionSelector | null): Promise<{ dir?
 interface RegionsData {
   iterations?: unknown[]
   regions_before?: number
+  changed_files?: { path: string; added: number; removed: number }[]
 }
 
 /** 向**更旧**方向取一个展示区域段（段边界对齐 `mergeToolRuns` 区域 ⇒ 永不劈开工具组）。
@@ -177,6 +244,33 @@ export async function fetchIterationDetail(
       ? (data as Record<string, unknown>).iteration
       : data
   return normalizeWebIteration(rec)
+}
+
+export interface HistoryTurnOutline {
+  seq: number
+  turn_id: number
+  db_id: number
+  user_text: string
+  assistant_text?: string
+  timestamp: string
+}
+
+/** Fetch lightweight paginated user-turn outline across the session (supports dynamic older-page loading via beforeID). */
+export async function fetchHistoryOutline(
+  session: SessionSelector,
+  opts: { limit?: number; beforeID?: number } = {},
+): Promise<{ turns: HistoryTurnOutline[]; total: number; hasMore: boolean }> {
+  const data = await postAPI<{ turns?: HistoryTurnOutline[]; total?: number; has_more?: boolean }>('/api/history/outline', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    limit: opts.limit ?? 60,
+    ...(opts.beforeID && opts.beforeID > 0 ? { before_id: opts.beforeID } : {}),
+  })
+  return {
+    turns: Array.isArray(data?.turns) ? data.turns : [],
+    total: typeof data?.total === 'number' ? data.total : 0,
+    hasMore: data?.has_more === true,
+  }
 }
 
 export async function setCwd(session: SessionSelector, dir: string): Promise<{ dir?: string }> {
@@ -604,6 +698,14 @@ export async function downloadSession(session: SessionSelector, format: ExportFo
   downloadBlob(new Blob([file.content], { type: `${file.mime};charset=utf-8` }), file.filename)
 }
 
+function sanitizeArchiveLabel(raw: string): string {
+  let out = ''
+  for (const ch of raw) {
+    out += ch.charCodeAt(0) < 0x20 || '\\/:*?"<>|'.includes(ch) ? '_' : ch
+  }
+  return out.replace(/^\.+/, '_').slice(0, 80) || 'session'
+}
+
 /** Channel-qualified exports, one file per session, one ZIP download. Failures stay available for retry. */
 export async function downloadSessionsArchive(sessions: Array<SessionSelector & { label?: string }>, format: ExportFormat): Promise<{ succeeded: string[]; failed: string[] }> {
   const files: ZipFile[] = []
@@ -612,8 +714,7 @@ export async function downloadSessionsArchive(sessions: Array<SessionSelector & 
     const key = sessionKey(session)
     try {
       const file = await exportSessionFile(session, format)
-      // eslint-disable-next-line no-control-regex -- Remove control bytes from downloaded filenames.
-      const label = (session.label || session.chatID).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '_').slice(0, 80) || 'session'
+      const label = sanitizeArchiveLabel(session.label || session.chatID)
       const channel = session.channel.replace(/[^a-zA-Z0-9_-]/g, '_') || 'web'
       const extension = file.filename.split('.').pop()
       files.push({ name: `${String(index + 1).padStart(4, '0')}-${channel}-${label}.${extension}`, bytes: new TextEncoder().encode(file.content) })

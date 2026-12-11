@@ -16,8 +16,10 @@ package serverapp
 //     收不到任何投递。
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"xbot/agent"
 	"xbot/channel/web"
@@ -193,5 +195,51 @@ func TestStructuredAnswer_ReroutesToOriginatingSubAgent(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("sub-agent session has no feedback row mentioning the card and the chosen option (msgs=%d)", len(msgs))
+	}
+}
+
+func TestStructuredAnswer_WakesTaskWaitAndCarriesOptionDescription(t *testing.T) {
+	tools.ResetInteractionTasksForTest()
+	t.Cleanup(tools.ResetInteractionTasksForTest)
+
+	ag, bs := newNoticeAgent(t)
+	cb := buildWebCallbacks(&config.Config{}, ag, nil)
+	sel := web.SessionSelector{Channel: "web", ChatID: "web-4"}
+	richPayload := `{"questions":[{"id":"q1","question":"如何处理实验副本？","allow_other":true,"options":[{"id":"clean","label":"立即清理","description":"释放 77 GB 根盘空间"},{"id":"later","label":"今晚再清","description":"02:00 低峰执行"}]}]}`
+	corr, _ := askUserCard(t, ag, richPayload, "b300-9 根盘达到 97%")
+	drainInbound(bs)
+
+	waitCtx := userBoardCtx()
+	waitCtx.Ctx = context.Background()
+	waitCtx.BgTaskManager = tools.NewBackgroundTaskManager()
+
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_, _, _ = cb.StructuredAnswer("web-4", sel, protocol.StructuredAnswerInput{
+			CorrelationID: corr,
+			Answers: []protocol.StructuredAnswer{{
+				QuestionID: "q1",
+				OptionIDs:  []string{"clean"},
+				Text:       "清完把 df -h 发我",
+			}},
+		})
+	}()
+
+	wres, err := (&tools.TaskWaitTool{}).Execute(waitCtx, `{"task_id":["`+corr+`"],"timeout":5}`)
+	if err != nil {
+		t.Fatalf("task_wait(%s) failed: %v", corr, err)
+	}
+	for _, want := range []string{
+		"Status: answered",
+		"task_id=" + corr,
+		"- 如何处理实验副本？",
+		"立即清理",
+		"释放 77 GB 根盘空间",
+		"清完把 df -h 发我",
+		"b300-9 根盘达到 97%",
+	} {
+		if !strings.Contains(wres.Summary, want) {
+			t.Errorf("task_wait structured reply missing %q:\n%s", want, wres.Summary)
+		}
 	}
 }

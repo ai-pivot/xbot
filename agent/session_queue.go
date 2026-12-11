@@ -84,14 +84,6 @@ func queuedEntrySource(msg bus.InboundMessage) string {
 }
 
 // queueAppend records an admitted message. Call AFTER the msg landed in msgCh.
-//
-//nolint:unused // 基线死代码（2026-11-12 预提交 lint 发现）：当前无调用点，保留待排障用。
-func (ss *bgSessionState) queueLen() int {
-	ss.queueMu.Lock()
-	defer ss.queueMu.Unlock()
-	return len(ss.queue)
-}
-
 func (ss *bgSessionState) queueAppend(e queuedEntry) {
 	ss.queueMu.Lock()
 	ss.queue = append(ss.queue, e)
@@ -264,14 +256,24 @@ func reorderChannel(ch chan bus.InboundMessage, order []string) int {
 	}
 
 	var drained []bus.InboundMessage
+	closed := false
 drain:
 	for {
 		select {
-		case m := <-ch:
+		case m, ok := <-ch:
+			if !ok {
+				closed = true
+				break drain
+			}
 			drained = append(drained, m)
 		default:
 			break drain
 		}
+	}
+	if closed {
+		// Channel is closed during worker shutdown: never spin or send back on
+		// a closed channel (both cause infinite loop OOM or panic).
+		return len(drained)
 	}
 	sort.SliceStable(drained, func(i, j int) bool {
 		ri, oki := rank[drained[i].RequestID]

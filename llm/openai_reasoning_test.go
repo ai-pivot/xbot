@@ -128,7 +128,9 @@ func TestToOpenAIMessages_AssistantWithoutReasoningContent(t *testing.T) {
 	t.Logf("Non-thinking assistant JSON: %s", string(jsonBytes))
 
 	var parsed map[string]any
-	json.Unmarshal(jsonBytes, &parsed)
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	// reasoning_content should NOT be present
 	if _, ok := parsed["reasoning_content"]; ok {
 		t.Error("non-thinking assistant message should not have reasoning_content")
@@ -167,7 +169,9 @@ func TestToOpenAIMessages_ThinkingModeEmptyReasoning(t *testing.T) {
 	t.Logf("Thinking mode, empty reasoning JSON: %s", string(jsonBytes1))
 
 	var parsed1 map[string]any
-	json.Unmarshal(jsonBytes1, &parsed1)
+	if err := json.Unmarshal(jsonBytes1, &parsed1); err != nil {
+		t.Fatalf("unmarshal parsed1: %v", err)
+	}
 	if rc, ok := parsed1["reasoning_content"]; !ok {
 		t.Error("thinking mode: assistant message MUST have reasoning_content field")
 	} else if rcStr, ok := rc.(string); !ok || rcStr != "" {
@@ -184,7 +188,9 @@ func TestToOpenAIMessages_ThinkingModeEmptyReasoning(t *testing.T) {
 	t.Logf("Thinking mode, with reasoning JSON: %s", string(jsonBytes2))
 
 	var parsed2 map[string]any
-	json.Unmarshal(jsonBytes2, &parsed2)
+	if err := json.Unmarshal(jsonBytes2, &parsed2); err != nil {
+		t.Fatalf("unmarshal parsed2: %v", err)
+	}
 	if rc, ok := parsed2["reasoning_content"]; !ok {
 		t.Error("thinking mode: assistant message MUST have reasoning_content field")
 	} else if rcStr, ok := rc.(string); !ok || rcStr != "Simple addition." {
@@ -217,7 +223,9 @@ func TestToOpenAIMessages_AutoModeWithReasoningHistoryKeepsEmptyReasoningField(t
 
 	jsonBytes1, _ := json.Marshal(result[1].OfAssistant)
 	var parsed1 map[string]any
-	json.Unmarshal(jsonBytes1, &parsed1)
+	if err := json.Unmarshal(jsonBytes1, &parsed1); err != nil {
+		t.Fatalf("unmarshal parsed1: %v", err)
+	}
 	if rc, ok := parsed1["reasoning_content"]; !ok {
 		t.Error("auto mode with reasoning history: assistant message MUST have reasoning_content field")
 	} else if rcStr, ok := rc.(string); !ok || rcStr != "" {
@@ -226,7 +234,9 @@ func TestToOpenAIMessages_AutoModeWithReasoningHistoryKeepsEmptyReasoningField(t
 
 	jsonBytes2, _ := json.Marshal(result[3].OfAssistant)
 	var parsed2 map[string]any
-	json.Unmarshal(jsonBytes2, &parsed2)
+	if err := json.Unmarshal(jsonBytes2, &parsed2); err != nil {
+		t.Fatalf("unmarshal parsed2: %v", err)
+	}
 	if rc, ok := parsed2["reasoning_content"]; !ok {
 		t.Error("auto mode with reasoning history: final assistant message MUST have reasoning_content field")
 	} else if rcStr, ok := rc.(string); !ok || rcStr != "Simple addition." {
@@ -266,7 +276,9 @@ func TestToOpenAIMessages_ToolCallsArgumentsRemainJSONString(t *testing.T) {
 	t.Logf("Tool calls with reasoning JSON: %s", jsonStr)
 
 	var parsed map[string]any
-	json.Unmarshal(jsonBytes, &parsed)
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 
 	toolCalls, ok := parsed["tool_calls"].([]any)
 	if !ok || len(toolCalls) == 0 {
@@ -303,7 +315,9 @@ func TestToOpenAIMessages_ThinkingDisabledNoReasoning(t *testing.T) {
 
 	jsonBytes, _ := json.Marshal(result[1].OfAssistant)
 	var parsed map[string]any
-	json.Unmarshal(jsonBytes, &parsed)
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if _, ok := parsed["reasoning_content"]; ok {
 		t.Error("disabled thinking mode should not include reasoning_content field")
 	}

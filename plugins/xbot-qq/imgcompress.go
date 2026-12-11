@@ -35,13 +35,12 @@ func compressToLimit(data []byte, limit int) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("zero-size image")
 	}
 
-	cur := img
 	for scale := 1.0; scale >= 0.10; scale *= 0.75 {
 		tw, th := int(float64(w)*scale), int(float64(h)*scale)
 		if tw < 32 || th < 32 {
 			break
 		}
-		cur = resizeNearest(img, tw, th)
+		cur := resizeNearest(img, tw, th)
 		for _, q := range []int{88, 80, 72, 64, 56, 48, 40} {
 			var buf bytes.Buffer
 			if err := jpeg.Encode(&buf, cur, &jpeg.Options{Quality: q}); err != nil {

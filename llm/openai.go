@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
@@ -38,6 +40,11 @@ type OpenAILLM struct {
 	onModelsLoadError func(error)       // callback after models load fails
 	modelsLoaded      bool              // true after first ListModels() triggers async fetch
 	mm                *MultimodalConfig // per-model vision config (manual switch; nil = off)
+	// logprobs/topLogprobs：逐 token 对数概率采集开关（2026-12-02，GRPO/RL 用）
+	logprobs    bool
+	topLogprobs int
+	// returnRoutedExperts 开启后请求带 return_routed_experts（R3 / Rollout Routing Replay）
+	returnRoutedExperts bool
 
 	// maxTokensUpgrade tracks models that reject the legacy max_tokens param
 	// and need the newer max_completion_tokens. Learned at runtime via 400 errors.
@@ -78,7 +85,22 @@ type OpenAIConfig struct {
 	// built-in model-name whitelist). nil = vision off + no resolver: image
 	// references in user messages degrade to text placeholders.
 	Multimodal *MultimodalConfig
+
+	// Logprobs 开启逐 token 对数概率采集（2026-12-02，GRPO/RL 训练用）。
+	// 默认 false —— 关闭时请求不带宽 logprobs 字段、session.json 也不多任何内容，
+	// 对现有评测/前端零影响。
+	Logprobs bool
+	// TopLogprobs 是每个位置额外返回的候选数量（0 = 只要所选 token 的 logprob）。
+	// 仅在 Logprobs=true 时生效。
+	// ⚠️ OpenAI 规范上限是 20，但 SGLang 实测支持 ≥32（训练做 KL/熵估计需要更深的
+	// top-K，20 个候选不足以覆盖长尾）。因此这里**不按 OpenAI 规范裁剪**，
+	// 只用一个防荒谬值的安全上界 maxTopLogprobs。
+	TopLogprobs int
 }
+
+// maxTopLogprobs 是 top_logprobs 的安全上界（防止把荒谬值直接发给服务端）。
+// 取 64：覆盖 SGLang 实测能力，同时远离"内存爆炸"的量级。
+const maxTopLogprobs = 64
 
 // defaultMaxTokens 默认最大生成 token 数
 // Keep in sync with config.DefaultMaxOutputTokens.
@@ -110,6 +132,37 @@ func NewOpenAILLM(cfg OpenAIConfig) *OpenAILLM {
 		onModelsLoaded:    cfg.OnModelsLoaded,
 		onModelsLoadError: cfg.OnModelsLoadError,
 		mm:                cfg.Multimodal,
+		logprobs:          cfg.Logprobs,
+		topLogprobs:       cfg.TopLogprobs,
+	}
+
+	// 2026-12-02：环境变量开关（供 bench / RL rollout 场景使用，不需改 config.json）。
+	//   XBOT_LLM_LOGPROBS=1       → 采集逐 token logprob
+	//   XBOT_LLM_TOP_LOGPROBS=K   → 额外返回 top-K 候选（0/未设 = 不要）
+	// 显式配置（cfg.Logprobs）与 env 是"或"关系：任一为真即开启。
+	// 开启后请求会带宽 logprobs 字段；关闭时请求与响应均完全不变。
+	// 2026-12-02：R3（Rollout Routing Replay）开关。
+	//   XBOT_LLM_ROUTED_EXPERTS=1 → 请求带 return_routed_experts，
+	//   响应里的 base64 int32 路由快照存进 LLMResponse.RoutedExperts。
+	// 需要服务端启动时带 --enable-return-routed-experts，否则服务端忽略该字段。
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LLM_ROUTED_EXPERTS"))); v == "1" || v == "true" {
+		o.returnRoutedExperts = true
+		log.Info("[LLM] routed-experts capture ENABLED (R3, via env XBOT_LLM_ROUTED_EXPERTS)")
+	}
+
+	if !o.logprobs {
+		if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_LLM_LOGPROBS"))); v == "1" || v == "true" {
+			o.logprobs = true
+			if k := strings.TrimSpace(os.Getenv("XBOT_LLM_TOP_LOGPROBS")); k != "" {
+				if n, err := strconv.Atoi(k); err == nil {
+					o.topLogprobs = n
+				}
+			}
+			log.WithFields(log.Fields{
+				"logprobs":     o.logprobs,
+				"top_logprobs": o.topLogprobs,
+			}).Info("[LLM] token logprob collection ENABLED (via env XBOT_LLM_LOGPROBS)")
+		}
 	}
 
 	// When both BaseURL and APIKey are empty, the client is a placeholder
@@ -131,6 +184,9 @@ func NewOpenAILLM(cfg OpenAIConfig) *OpenAILLM {
 			},
 		}),
 	}
+	// 2026-12-02：R3——`return_routed_experts` **不用 client 级 WithJSONSet**：
+	// 实测 client 级与请求级同时设置会让 SDK 的响应解析丢字段（chunk.ExtraFields
+	// 恒空）。改为在每次请求的 opts 里显式注入（见 GenerateStream / Generate）。
 
 	// Strip Go SDK fingerprint headers — TypeScript clients (opencode, cursor)
 	// never send these. Options run AFTER requestconfig sets defaults, so
@@ -633,6 +689,24 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 
 	if len(tools) > 0 {
 		p.Tools = toOpenAITools(tools)
+		if IsToolChoiceNone(ctx) {
+			p.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{
+				OfAuto: param.NewOpt("none"),
+			}
+		}
+	}
+	// 2026-12-02：逐 token logprob 采集（GRPO/RL 训练用）。
+	// 默认关闭；开启后服务端会为每个生成 token 返回 logprob（+top-K 候选）。
+	// ⚠️ 只用 chat_completions 路径；Responses API 走另一条实现（未接）。
+	if o.logprobs {
+		p.Logprobs = param.NewOpt(true)
+		if o.topLogprobs > 0 {
+			k := o.topLogprobs
+			if k > maxTopLogprobs {
+				k = maxTopLogprobs // 安全上界，防止荒谬值发给服务端
+			}
+			p.TopLogprobs = param.NewOpt(int64(k))
+		}
 	}
 	// Only set StreamOptions for streaming requests — some providers
 	// (e.g. DeepSeek) reject stream_options when stream=false.
@@ -642,6 +716,34 @@ func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []Ch
 		}
 	}
 	return p
+}
+
+// extractRoutedExperts 从响应对象的未知字段里取出 SGLang 扩展的
+// `sglext.routed_experts`（R3 / Rollout Routing Replay 用）。
+//
+// 2026-12-02 新增。
+//
+// 为什么要走 ExtraFields：`sglext` 是 SGLang 的私有扩展，openai-go SDK 不认识，
+// 它会把这层未知字段原样收进 `ExtraFields map[string]respjson.Field`。
+//
+// 返回 base64 字符串（SGLang 约定：base64(int32 little-endian array)）；
+// 未开启/无数据时返回空串。
+func extractRoutedExperts(extra map[string]respjson.Field) string {
+	f, ok := extra["sglext"]
+	if !ok {
+		return ""
+	}
+	raw := f.Raw()
+	if raw == "" || raw == "null" {
+		return ""
+	}
+	var ext struct {
+		RoutedExperts string `json:"routed_experts"`
+	}
+	if err := json.Unmarshal([]byte(raw), &ext); err != nil {
+		return ""
+	}
+	return ext.RoutedExperts
 }
 
 // isMaxTokensParamError checks if a 400 error is caused by the wrong
@@ -862,6 +964,10 @@ func (o *OpenAILLM) Generate(ctx context.Context, model string, messages []ChatM
 
 	// 构建 thinking mode 相关的 request options
 	opts := o.buildThinkingOptions(thinkingMode, model)
+	// 2026-12-02：R3 字段逐请求注入（client 级 WithJSONSet 不会自动带到调用上）
+	if o.returnRoutedExperts {
+		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
+	}
 	if len(opts) > 0 {
 		log.Ctx(ctx).Debugf("[LLM] Thinking mode options: %v", thinkingMode)
 	}
@@ -907,6 +1013,12 @@ func (o *OpenAILLM) Generate(ctx context.Context, model string, messages []ChatM
 		choice := completion.Choices[0]
 		resp.Content = choice.Message.Content
 		resp.FinishReason = FinishReason(choice.FinishReason)
+		// 2026-12-02：R3——取服务端回传的 expert 路由快照（base64 int32）。
+		// 注意：SGLang 的 `sglext` 挂在**响应顶层**（ChatCompletionResponse.sglext，
+		// 见 serving_chat.py 的 `sglext=response_sglext`），不在 choice 里。
+		if o.returnRoutedExperts {
+			resp.RoutedExperts = extractRoutedExperts(completion.JSON.ExtraFields)
+		}
 
 		// 提取 reasoning_content（DeepSeek/OpenAI reasoning 模型）
 		resp.ReasoningContent = extractReasoningContent(choice.Message)
@@ -1049,8 +1161,10 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 	// 连接上、限制整个流的时长）；用手动 cancel + timer，首帧到达由 processStream 解除。
 	firstCtx, cancelFirstChunk := context.WithCancel(ctx)
 	var firstChunkArrived atomic.Bool
+	var firstChunkTimedOut atomic.Bool
 	firstTimer := time.AfterFunc(firstChunkTimeout, func() {
 		if !firstChunkArrived.Load() {
+			firstChunkTimedOut.Store(true)
 			log.Ctx(ctx).WithFields(log.Fields{
 				"provider": "openai",
 				"timeout":  firstChunkTimeout.String(),
@@ -1062,7 +1176,13 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 
 	stream, err := o.newStreamingWithRetry(firstCtx, model, messages, tools, thinkingMode, opts)
 	if err != nil {
-		guard.firstChunkArrived() // 停 timer；cancelFirstChunk 释放 ctx 资源
+		guard.firstChunkArrived() // 停 timer
+		guard.cancel()            // 释放 child ctx 注册，避免泄漏
+		if firstChunkTimedOut.Load() && ctx.Err() == nil {
+			// 首帧超时由内部 cancelFirstChunk 触发，不能把 context.Canceled 冒泡给
+			// RetryLLM（IsRetryableError 会把 Canceled 当用户取消而跳过重试）。
+			return nil, fmt.Errorf("openai stream first chunk timeout after %s: %w", firstChunkTimeout, context.DeadlineExceeded)
+		}
 		return nil, fmt.Errorf("openai stream completion: %w", err)
 	}
 
@@ -1077,6 +1197,23 @@ func (o *OpenAILLM) GenerateStream(ctx context.Context, model string, messages [
 
 func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string, opts []option.RequestOption) (*ssestream.Stream[openai.ChatCompletionChunk], error) {
 	params := o.buildParams(ctx, model, messages, tools, thinkingMode, true)
+	// 2026-12-02：R3 字段必须**逐请求**注入。client 级别的 WithJSONSet 不会
+	// 自动带到 NewStreaming 的每次调用上（实测请求体里缺失 → 服务端不返回
+	// sglext，chunk.ExtraFields 恒空）。
+	if o.returnRoutedExperts {
+		opts = append(opts, option.WithJSONSet("return_routed_experts", true))
+	}
+	// 2026-12-04：请求引擎返回 prompt 的**真实 token id**（引擎侧 tokenize 结果）。
+	// 仅在启用 RL 采集（logprobs / routed_experts / 显式开关）时发送，避免向
+	// 严格校验未知字段的 OpenAI / Azure / 代理端点发私有字段导致 HTTP 400。
+	if o.logprobs || o.returnRoutedExperts || strings.TrimSpace(os.Getenv("XBOT_LLM_PROMPT_TOKEN_IDS")) == "1" {
+		opts = append(opts, option.WithJSONSet("return_prompt_token_ids", true))
+	}
+	// 2026-12-02：SSE 必须禁用传输压缩。Go 的 http.Client 默认发
+	// `Accept-Encoding: gzip` 并**自动解压**，对 SSE 会引入缓冲/截断
+	// （实测：同一请求体，curl 收到 21 个 chunk 且末尾有 sglext，
+	//  xbot 只收到 5 个 chunk 且无 sglext）。强制 identity 关闭压缩。
+	opts = append(opts, option.WithHeader("Accept-Encoding", "identity"))
 	stream := o.client.Chat.Completions.NewStreaming(ctx, params, opts...)
 	if err := stream.Err(); err != nil {
 		if verdict := isMaxTokensParamError(err); verdict != "" {
@@ -1087,16 +1224,16 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 				o.maxTokensUpgrade.Delete(model)
 				log.Ctx(ctx).WithField("model", model).Info("[LLM] Stream: model requires legacy max_tokens, retrying")
 			}
-			stream.Close()
+			_ = stream.Close()
 			params = o.buildParams(ctx, model, messages, tools, thinkingMode, true)
 			stream = o.client.Chat.Completions.NewStreaming(ctx, params, opts...)
 			if retryErr := stream.Err(); retryErr != nil {
-				stream.Close()
+				_ = stream.Close()
 				return nil, retryErr
 			}
 			return stream, nil
 		}
-		stream.Close()
+		_ = stream.Close()
 		return nil, err
 	}
 	return stream, nil
@@ -1105,7 +1242,7 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 // processStream 处理流式响应
 func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[openai.ChatCompletionChunk], eventChan chan<- StreamEvent, startTime time.Time, messages []ChatMessage, model string, tools []ToolDefinition, thinkingMode string, guard *firstChunkGuard) {
 	defer close(eventChan)
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	// 首帧超时的资源收尾（首帧已 Stop timer；cancel 释放 WithCancel 的 ctx 引用——首帧后
 	// cancelFirstChunk 对连接无影响，因为 firstCtx 只在「未收到首帧」的超时窗口里有意义）。
 	defer guard.cancel()
@@ -1128,7 +1265,7 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 		go func() {
 			select {
 			case <-ctxDone:
-				stream.Close()
+				_ = stream.Close()
 			case <-watchDone:
 			}
 		}()
@@ -1140,6 +1277,7 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 	var lastUsage *TokenUsage
 	var lastFinishReason FinishReason
 	var hasToolCalls bool // track if any tool call deltas were seen
+	toolCallArgs := make(map[int]*strings.Builder)
 	// hasContent / hasReasoning track whether the provider delivered anything
 	// USEFUL. A stream that yields zero chunks — or only empty deltas — is
 	// indistinguishable from a clean finish once the loop exits (issue #282:
@@ -1183,6 +1321,41 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 			}).Debug("[LLM] First chunk received")
 		}
 
+		// 2026-12-02：R3——服务端回传的 expert 路由快照（base64 int32）。
+		// ⚠️ 必须在 **chunk 级**提取，不能放进 `for _, choice := range
+		// chunk.Choices` 里：SGLang 把 sglext 放在 **choices 为空**的独立
+		// chunk 中（实测序列：`#19 choices=1 finish=stop` → `#20 choices=0
+		// sglext=...` → `#21 choices=0 usage`）。放进循环内会永远取不到。
+		// 流式下服务端可能在多个 chunk 重复给出累计值，消费方取最后一个非空。
+		if o.returnRoutedExperts {
+			if re := extractRoutedExperts(chunk.JSON.ExtraFields); re != "" {
+				select {
+				case eventChan <- StreamEvent{Type: EventRoutedExperts, RoutedExperts: re}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+
+		// 2026-12-04：prompt 的真实 token id（`return_prompt_token_ids=true`）。
+		// ⚠️ 必须在 **chunk 级**提取：引擎把它放在 `choices=[]` 的独立 chunk 里
+		// （与 sglext 同一个坑），放进 choice 循环会永远取不到。
+		// RL/GRPO 拼 prompt 必须用它 —— 拿 messages 重新 tokenize 会因模板/特殊
+		// token 不一致而整条错位。
+		if f, ok := chunk.JSON.ExtraFields["prompt_token_ids"]; ok {
+			var pids []int64
+			if json.Unmarshal([]byte(f.Raw()), &pids) == nil && len(pids) > 0 {
+				select {
+				case eventChan <- StreamEvent{
+					Type:           EventPromptTokenIDs,
+					PromptTokenIDs: pids,
+				}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+
 		for _, choice := range chunk.Choices {
 			// 处理 reasoning_content（DeepSeek/OpenAI reasoning 模型）
 			if reasoningDelta := extractReasoningContentFromDelta(choice.Delta); reasoningDelta != "" {
@@ -1210,6 +1383,64 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 				}
 			}
 
+			// 2026-12-02：逐 token logprob（GRPO/RL 训练需要 old_logprobs）。
+			// 只在 llm.logprobs=true 时服务端才会下发；关闭时 Content 为空，
+			// 本分支不执行，行为与改动前完全一致。
+			// 注意：SDK 里 choice.Logprobs 是值类型（非指针），不能与 nil 比较。
+			if o.logprobs && len(choice.Logprobs.Content) > 0 {
+				for _, tl := range choice.Logprobs.Content {
+					// 2026-12-04 OOM 根因修复：`strings.Clone` 强制复制。
+					//
+					// openai-go 的 Token 字段是 gjson 解出来的，而 gjson 是**零拷贝**的
+					// （`Result.String()` 对 String 类型返回 `t.Str`，即原始 JSON 字节的
+					// 子串）。⇒ 一个几字节的 Token string 会让**整个 chunk 的原始 JSON**
+					// （单轮 logprobs top32 ≈ 200–320MB）无法释放。80 轮累计 ⇒ 24GB+，
+					// 撞容器 48GB 上限被 OOM kill（dmesg: anon-rss 50GB）。
+					// heap profile 实证：69.6% 落在 gjson.ParseBytes。
+					// Clone 之后每个 string 独立持有自己的副本，chunk raw 可正常回收。
+					ev := &TokenLogprob{
+						Token:   strings.Clone(tl.Token),
+						Bytes:   tl.Bytes,
+						Logprob: tl.Logprob,
+					}
+					// 2026-12-04：token_id 由引擎直发（SGLang 扩展字段，OpenAI
+					// schema 无）。**不做任何反推** —— 同一显示文本可对应多个
+					// vocab id，从 token/bytes 还原会静默给出错误序列。
+					// 注意：ExtraFields 里的 Field.Valid() 恒为 false（SDK 只把它当
+					// "未在 schema 中声明的字段"容器），但 Raw() 有真实值 ⇒ 直接解析。
+					if f, ok := tl.JSON.ExtraFields["token_id"]; ok {
+						if id, err := strconv.ParseInt(strings.TrimSpace(f.Raw()), 10, 64); err == nil {
+							ev.TokenID = id
+						}
+					}
+					if n := len(tl.TopLogprobs); n > 0 {
+						ev.TopLogprobs = make([]TokenCand, 0, n)
+						for _, c := range tl.TopLogprobs {
+							// 同上：top_logprobs 的 Token 也是 gjson 子串引用，
+							// 必须 Clone，否则 32 个候选各钉住整个 chunk raw。
+							cand := TokenCand{
+								Token:   strings.Clone(c.Token),
+								Logprob: c.Logprob,
+							}
+							if f, ok := c.JSON.ExtraFields["token_id"]; ok {
+								if id, err := strconv.ParseInt(strings.TrimSpace(f.Raw()), 10, 64); err == nil {
+									cand.TokenID = id
+								}
+							}
+							ev.TopLogprobs = append(ev.TopLogprobs, cand)
+						}
+					}
+					select {
+					case eventChan <- StreamEvent{
+						Type:         EventTokenLogprob,
+						TokenLogprob: ev,
+					}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+
 			// 处理工具调用 — 跳过全空 delta（BUG 4 fix）
 			for _, tc := range choice.Delta.ToolCalls {
 				if tc.ID == "" && tc.Function.Name == "" && tc.Function.Arguments == "" {
@@ -1224,6 +1455,15 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 					}).Debug("[LLM] Tool call started")
 				}
 				hasToolCalls = true
+				if tc.Function.Arguments != "" {
+					idx := int(tc.Index)
+					b := toolCallArgs[idx]
+					if b == nil {
+						b = &strings.Builder{}
+						toolCallArgs[idx] = b
+					}
+					b.WriteString(tc.Function.Arguments)
+				}
 				select {
 				case eventChan <- StreamEvent{
 					Type: EventToolCall,
@@ -1316,12 +1556,20 @@ func (o *OpenAILLM) processStream(ctx context.Context, stream *ssestream.Stream[
 	}
 
 	// Detect stream truncation: the HTTP connection was closed cleanly
-	// (stream.Err() == nil) but no finish_reason was ever received and no
-	// tool calls were seen. This happens when a proxy (xray, Cloudflare, etc.)
-	// silently closes the SSE connection mid-stream. Without this check, the
-	// truncated content is returned as a "successful" response, causing the
-	// caller to treat partial output as complete.
-	if lastFinishReason == "" && !hasToolCalls && chunkCount > 0 {
+	// (stream.Err() == nil) but no finish_reason was ever received.
+	// Also treat incomplete/invalid JSON tool call arguments as truncated when
+	// finish_reason is missing, so mid-tool-call disconnects trigger retry instead
+	// of delivering broken JSON to tool executors.
+	hasTruncatedToolCall := false
+	if hasToolCalls {
+		for _, b := range toolCallArgs {
+			if args := strings.TrimSpace(b.String()); args != "" && !json.Valid([]byte(args)) {
+				hasTruncatedToolCall = true
+				break
+			}
+		}
+	}
+	if lastFinishReason == "" && (!hasToolCalls || hasTruncatedToolCall) && chunkCount > 0 {
 		l.WithFields(log.Fields{
 			"provider":    "openai",
 			"model":       model,

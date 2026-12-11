@@ -274,7 +274,7 @@ func TestLegacySyntheticPairRepair_RestoresLegacyPairAndDedups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := sqlite.NewSessionService(db)
 	// session_messages.tenant_id 有外键 —— 独立测试库必须先建租户行
 	//（与 storage 包 newHistoryTestService 同法）。

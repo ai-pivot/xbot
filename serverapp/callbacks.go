@@ -205,8 +205,18 @@ func llmCallbacks(ag *agent.Agent) channel.LLMCallbacks {
 	}
 }
 
+type structuredBroadcaster interface {
+	BroadcastStructured(channel, chatID string, msg *protocol.StructuredMessage)
+	BroadcastStructuredDeleted(channel, chatID string, ids []int64)
+}
+
 // buildWebCallbacks creates WebCallbacks using shared callback builders.
 func buildWebCallbacks(cfg *config.Config, ag *agent.Agent, pushSvc *push.Service) web.WebCallbacks {
+	return buildWebCallbacksWithWeb(cfg, ag, pushSvc, nil)
+}
+
+// buildWebCallbacksWithWeb creates WebCallbacks wired with optional real-time WebChannel broadcaster.
+func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push.Service, broadcaster structuredBroadcaster) web.WebCallbacks {
 	rc := runnerCallbacks(cfg)
 	llmc := llmCallbacks(ag)
 
@@ -652,6 +662,147 @@ func buildWebCallbacks(cfg *config.Config, ag *agent.Agent, pushSvc *push.Servic
 			return protocol.HistoryIteration{}, false, err
 		}
 		return channel.MapIterationRecord(recs[0], false), true, nil
+	}
+	callbacks.HistoryOutline = func(senderID string, sel web.SessionSelector, beforeID int64, limit int) ([]protocol.HistoryTurnOutline, int, bool, error) {
+		if ag.MultiSession() == nil {
+			return nil, 0, false, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		tenantID := sess.TenantID()
+		if tenantID <= 0 {
+			return nil, 0, false, nil
+		}
+		svc, err := ag.MultiSession().SessionServiceFor(tenantID)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		type turnOutlinePagedReader interface {
+			GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error)
+		}
+		reader, ok := svc.(turnOutlinePagedReader)
+		if !ok {
+			return nil, 0, false, nil
+		}
+		entries, total, hasMore, err := reader.GetTurnOutlineBefore(tenantID, beforeID, limit)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		out := make([]protocol.HistoryTurnOutline, len(entries))
+		for i, e := range entries {
+			out[i] = protocol.HistoryTurnOutline{
+				Seq:           e.Seq,
+				TurnID:        e.TurnID,
+				DBID:          e.DBID,
+				UserText:      e.UserText,
+				AssistantText: e.AssistantText,
+				Timestamp:     e.Timestamp,
+			}
+		}
+		return out, total, hasMore, nil
+	}
+	callbacks.HistoryAround = func(senderID string, sel web.SessionSelector, limit int, aroundID int64, aroundTurnID uint64) (web.HistorySnapshot, error) {
+		if ag.MultiSession() == nil {
+			return web.HistorySnapshot{}, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		tenantID := sess.TenantID()
+		var beforeID int64
+		var hasNewer bool
+		if tenantID > 0 {
+			if svc, sErr := ag.MultiSession().SessionServiceFor(tenantID); sErr == nil {
+				type windowBoundResolver interface {
+					ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error)
+				}
+				if resolver, ok := svc.(windowBoundResolver); ok {
+					afterCount := limit / 2
+					if afterCount < 10 {
+						afterCount = 10
+					}
+					if b, hn, rErr := resolver.ResolveDisplayWindowBoundAfter(tenantID, aroundID, aroundTurnID, afterCount); rErr == nil {
+						beforeID = b
+						hasNewer = hn
+					}
+				}
+			}
+		}
+		snap, err := callbacks.HistorySnapshot(senderID, sel, limit, beforeID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		snap.HasNewer = hasNewer
+		return snap, nil
+	}
+	callbacks.HistoryAfter = func(senderID string, sel web.SessionSelector, limit int, afterID int64) (web.HistorySnapshot, error) {
+		if ag.MultiSession() == nil {
+			return web.HistorySnapshot{}, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		tenantID := sess.TenantID()
+		var beforeID int64
+		var hasNewer bool
+		if tenantID > 0 {
+			if svc, sErr := ag.MultiSession().SessionServiceFor(tenantID); sErr == nil {
+				type windowBoundResolver interface {
+					ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error)
+				}
+				if resolver, ok := svc.(windowBoundResolver); ok {
+					if b, hn, rErr := resolver.ResolveDisplayWindowBoundAfter(tenantID, afterID, 0, limit); rErr == nil {
+						beforeID = b
+						hasNewer = hn
+					}
+				}
+			}
+		}
+		snap, err := callbacks.HistorySnapshot(senderID, sel, limit, beforeID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		snap.HasNewer = hasNewer
+		return snap, nil
+	}
+	callbacks.Timeline = func(sel web.SessionSelector, q web.TimelineQuery) (web.TimelinePage, error) {
+		if ag.MultiSession() == nil {
+			return web.TimelinePage{}, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return web.TimelinePage{}, err
+		}
+		limit := q.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		if q.AfterSeq > 0 {
+			blocks, hasMore, headSeq, err := sess.GetTimelineAfter(q.AfterSeq, limit)
+			if err != nil {
+				return web.TimelinePage{}, err
+			}
+			return web.TimelinePage{Blocks: blocks, HasMore: hasMore, HeadSeq: headSeq}, nil
+		}
+		blocks, hasMore, headSeq, err := sess.GetTimelineBefore(q.BeforeSeq, limit)
+		if err != nil {
+			return web.TimelinePage{}, err
+		}
+		return web.TimelinePage{Blocks: blocks, HasMore: hasMore, HeadSeq: headSeq}, nil
+	}
+	callbacks.TimelineDetail = func(sel web.SessionSelector, seq int64) (*storage.TimelineBlock, bool, error) {
+		if ag.MultiSession() == nil {
+			return nil, false, fmt.Errorf("multi-session not available")
+		}
+		sess, err := ag.MultiSession().GetOrCreateSession(sel.Channel, sel.ChatID)
+		if err != nil {
+			return nil, false, err
+		}
+		return sess.GetTimelineDetail(seq)
 	}
 	callbacks.RewindHistory = func(senderID string, sel web.SessionSelector, historyID int64) (web.RewindHistoryResult, error) {
 		return rewindWebHistory(ag, sel.Channel, sel.ChatID, historyID)
@@ -1125,8 +1276,26 @@ func buildWebCallbacks(cfg *config.Config, ag *agent.Agent, pushSvc *push.Servic
 			_ = tenantStore.DeleteChat("web", senderID, newChatID)
 			return "", fmt.Errorf("fork failed: %w", err)
 		}
+		if cat := store.SessionCatalog(); cat != nil {
+			if srcEntry, srcErr := cat.Get(sourceChannel, sourceChatID); srcErr == nil && srcEntry != nil {
+				nowNs := time.Now().UnixNano()
+				_ = cat.Upsert(common.SessionCatalogEntry{
+					Channel:      "web",
+					ChatID:       newChatID,
+					SenderID:     senderID,
+					Label:        label,
+					FirstPrompt:  srcEntry.FirstPrompt,
+					LastPreview:  srcEntry.LastPreview,
+					WorkDir:      srcEntry.WorkDir,
+					MessageCount: srcEntry.MessageCount,
+					CreatedAtNs:  nowNs,
+					LastActiveNs: nowNs,
+				})
+			}
+		}
 		return newChatID, nil
 	}
+	wireSessionCatalogCallbacks(&callbacks, store, webSQL, ag)
 	callbacks.LocalSessionExists = func(channel, chatID string) bool {
 		return channel == "cli" && cli.StoredSessionExists(chatID)
 	}
@@ -1206,14 +1375,14 @@ func buildWebCallbacks(cfg *config.Config, ag *agent.Agent, pushSvc *push.Servic
 	}
 
 	// ─── 结构化消息（sendmessage-structured）───
-	structuredAppend, structuredAnswer, structuredInbox, structuredCount, structuredList, structuredResolve, structuredDelete := structuredCallbacks(ag)
-	callbacks.StructuredAppend = structuredAppend
-	callbacks.StructuredAnswer = structuredAnswer
-	callbacks.StructuredInbox = structuredInbox
-	callbacks.StructuredCount = structuredCount
-	callbacks.StructuredMessages = structuredList
-	callbacks.StructuredResolve = structuredResolve
-	callbacks.StructuredDelete = structuredDelete
+	sh := structuredCallbacksWithBroadcaster(ag, broadcaster)
+	callbacks.StructuredAppend = sh.Append
+	callbacks.StructuredAnswer = sh.Answer
+	callbacks.StructuredInbox = sh.Inbox
+	callbacks.StructuredCount = sh.Count
+	callbacks.StructuredMessages = sh.List
+	callbacks.StructuredResolve = sh.Resolve
+	callbacks.StructuredDelete = sh.Delete
 
 	// ─── 跨会话活动流（通信视图性能重构）───
 	// 只绑主库连接（webSQL）。PG 后端没有 activity_index/interactive_agents 的
@@ -1426,7 +1595,7 @@ func applyWebRunningStatusesFast(ag *agent.Agent, rows []web.UserChatWithPreview
 			chatID = row.FullKey
 		}
 		if ch != "agent" && row.Type != "agent" {
-			row.WorkDir = webSessionCWD(ag, ch, chatID)
+			row.WorkDir = webSessionCWDWithPersisted(ag, ch, chatID, row.WorkDir)
 		}
 		key := sessionaddr.Key(ch, chatID)
 		if ch == "agent" || row.Type == "agent" {
@@ -1455,6 +1624,10 @@ func applyWebRunningStatusesFast(ag *agent.Agent, rows []web.UserChatWithPreview
 }
 
 func webSessionCWD(ag *agent.Agent, channelName, chatID string) string {
+	return webSessionCWDWithPersisted(ag, channelName, chatID, "")
+}
+
+func webSessionCWDWithPersisted(ag *agent.Agent, channelName, chatID, persistedDir string) string {
 	// CWD is restored from the DB (tenants.cwd) when the session is created
 	// (GetOrCreateSession → loadPersistedCWD reads the DB). Read it from the
 	// session directly — no file access (session_cwd files are retired).
@@ -1463,6 +1636,9 @@ func webSessionCWD(ag *agent.Agent, channelName, chatID string) string {
 		if sess, ok := ag.MultiSession().GetSession(channelName, chatID); ok && sess != nil {
 			dir = sess.GetCurrentDir()
 		}
+	}
+	if dir == "" && persistedDir != "" {
+		dir = persistedDir
 	}
 	if dir == "" && channelName == "cli" {
 		if workDir, _ := parseCLIChatID(chatID); workDir != "" {
@@ -1534,7 +1710,7 @@ func listWebChatIDsForSender(db *sql.DB, senderID string) (map[string]bool, erro
 	if err != nil {
 		return nil, fmt.Errorf("list web chat ids: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var chatID string
 		if err := rows.Scan(&chatID); err != nil {
@@ -1637,7 +1813,7 @@ func listTenantsByChannel(db *sql.DB, channel, currentChatID string) ([]web.User
 	if err != nil {
 		return nil, fmt.Errorf("list tenants by channel: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []web.UserChatWithPreview
 	for rows.Next() {
@@ -1703,7 +1879,7 @@ func listTenantsByChannels(db *sql.DB, channels []string) ([]web.UserChatWithPre
 	if err != nil {
 		return nil, fmt.Errorf("list tenants by channels: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []web.UserChatWithPreview
 	for rows.Next() {
@@ -1752,7 +1928,7 @@ func listDistinctChannels(db *sql.DB) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list distinct channels: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var channels []string
 	for rows.Next() {
 		var ch string
@@ -1787,7 +1963,7 @@ func listTenantsForSender(db *sql.DB, senderID, currentChatID string) ([]web.Use
 	if err != nil {
 		return nil, fmt.Errorf("list tenants for sender: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var result []web.UserChatWithPreview
 	for rows.Next() {
 		var tenantID int64

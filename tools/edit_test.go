@@ -188,17 +188,17 @@ func TestDoReplace_ExactMatchOnly(t *testing.T) {
 
 func TestDoReplace_ReplaceAll(t *testing.T) {
 	content := "foo bar foo baz foo"
-	t.Run("single match (default)", func(t *testing.T) {
+	t.Run("ambiguous match without replace_all returns error", func(t *testing.T) {
 		params := FileReplaceParams{OldString: "foo", NewString: "FOO", ReplaceAll: false}
-		result, summary, err := doReplace(content, params, "/test/file.txt")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		_, _, err := doReplace(content, params, "/test/file.txt")
+		if err == nil {
+			t.Fatal("expected error when old_string matches multiple times without replace_all=true")
 		}
-		if result != "FOO bar foo baz foo" {
-			t.Errorf("got %q, want %q", result, "FOO bar foo baz foo")
+		if !strings.Contains(err.Error(), "3 times") || !strings.Contains(err.Error(), "replace_all=true") {
+			t.Errorf("error should mention match count and replace_all=true, got: %v", err)
 		}
-		if !strings.Contains(summary, "1 of 3") {
-			t.Errorf("summary should mention partial replacement, got: %s", summary)
+		if !strings.Contains(err.Error(), "lines 1") {
+			t.Errorf("error should list line numbers, got: %v", err)
 		}
 	})
 
@@ -641,7 +641,7 @@ func TestFileCreateTool_LocalMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(ws)
+	defer func() { _ = os.RemoveAll(ws) }()
 
 	ctx := &ToolContext{
 		Ctx:            t.Context(),

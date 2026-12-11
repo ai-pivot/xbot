@@ -31,6 +31,20 @@ import (
 // The Dispatcher's Run() goroutine is started inside InitServer for all modes.
 func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbotHome string, personaIsolation bool, reconfigureFn func(string), eventCh chan protocol.WSMessage) (
 	ag *agent.Agent, rpcTable RPCTable, disp *channel.Dispatcher, msgBus *bus.MessageBus, err error) {
+	return initServerWithContext(context.Background(), cfg, llmClient, dbPath, workDir, xbotHome, personaIsolation, reconfigureFn, eventCh)
+}
+
+func initServerWithContext(runCtx context.Context, cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbotHome string, personaIsolation bool, reconfigureFn func(string), eventCh chan protocol.WSMessage) (
+	ag *agent.Agent, rpcTable RPCTable, disp *channel.Dispatcher, msgBus *bus.MessageBus, err error) {
+	ag, rpcTable, disp, msgBus, _, err = initServerWithLifecycle(runCtx, cfg, llmClient, dbPath, workDir, xbotHome, personaIsolation, reconfigureFn, eventCh)
+	return ag, rpcTable, disp, msgBus, err
+}
+
+func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbotHome string, personaIsolation bool, reconfigureFn func(string), eventCh chan protocol.WSMessage) (
+	ag *agent.Agent, rpcTable RPCTable, disp *channel.Dispatcher, msgBus *bus.MessageBus, runDone <-chan struct{}, err error) {
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
 
 	// 1. Create MessageBus and Dispatcher.
 	msgBus = bus.NewMessageBus()
@@ -50,7 +64,7 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 	pgBackend := cfg.Storage.Type == "pg"
 	if !pgBackend && dbPath != ":memory:" {
 		if err := storage.MigrateIfNeeded(context.Background(), workDir, dbPath); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("migrate data: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("migrate data: %w", err)
 		}
 	}
 
@@ -84,6 +98,7 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 		AgentsDir:              filepath.Join(xbotHome, "agents"),
 		DisabledSkills:         cfg.DisabledSkills,
 		DisabledTools:          cfg.DisabledTools,
+		Vision:                 cfg.Vision.Enabled,
 		WorkDir:                workDir,
 		XbotHome:               xbotHome,
 		PromptFile:             cfg.Agent.PromptFile,
@@ -117,7 +132,7 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 		Admins:                 cfg.Agent.Admins,
 	})
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("create agent: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("create agent: %w", err)
 	}
 
 	// Concurrency (max_concurrency) has exactly ONE persisted source: the
@@ -186,6 +201,16 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 
 	// 5. Configure LLM.
 	ag.LLMFactory().SetModelContexts(cfg.Agent.ModelContexts)
+	if cfg.Vision.Enabled {
+		var roots []string
+		if workDir != "" {
+			roots = append(roots, workDir)
+		}
+		resolver := NewImageResolver(nil, xbotHome, roots...)
+		SetImageResolver(resolver)
+		ag.LLMFactory().SetImageResolver(resolver)
+		ag.LLMFactory().SetGlobalVision(true, cfg.Vision.Detail, cfg.Vision.MaxImages)
+	}
 	ag.LLMFactory().SetRetryConfig(llm_pkg.RetryConfig{
 		Attempts: uint(cfg.Agent.LLMRetryAttempts),
 		Delay:    time.Duration(cfg.Agent.LLMRetryDelay),
@@ -214,9 +239,11 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 	// (including plugin channels) without hardcoding names.
 	ag.SetChannelRange(disp.RangeChannels)
 
-	// 7. Start agent loop.
-	ctx, cancel := context.WithCancel(context.Background())
+	// 7. Start agent loop bound to runCtx so graceful shutdown cancels ag.Run().
+	ctx, cancel := context.WithCancel(runCtx)
+	doneCh := make(chan struct{})
 	go func() {
+		defer close(doneCh)
 		defer cancel()
 		if err := ag.Run(ctx); err != nil && ctx.Err() == nil {
 			log.WithError(err).Error("Agent loop exited with error")
@@ -227,7 +254,7 @@ func InitServer(cfg *config.Config, llmClient llm_pkg.LLM, dbPath, workDir, xbot
 	// dispatches to registered channels — including ChannelCliChannel in local mode).
 	go disp.Run()
 
-	return ag, rpcTable, disp, msgBus, nil
+	return ag, rpcTable, disp, msgBus, doneCh, nil
 }
 
 // DispatchRPC dispatches an RPC request to the given RPCTable.

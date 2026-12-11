@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,6 +89,69 @@ func applyUserContextLimits(base *ContextManagerConfig, userMaxCtx, userMaxOut i
 // buildBaseRunConfig 构建主 Agent（main/cron）共用的基础 RunConfig。
 // 包含 LLM、身份、工作区、工具执行器、循环控制、HookManager 等公共字段。
 // 返回 (RunConfig, userMaxContext) — userMaxContext 为用户在 Settings 中设置的值，0 表示未设置。
+func (a *Agent) buildInteractiveSendReviveFn() func(ctx context.Context, req tools.InteractiveSendRequest) (bool, string, error) {
+	return func(ctx context.Context, req tools.InteractiveSendRequest) (bool, string, error) {
+		if a == nil {
+			return false, "", nil
+		}
+		callerCh := strings.TrimSpace(req.Caller.Channel)
+		callerChat := strings.TrimSpace(req.Caller.ChatID)
+		if (callerCh == "" || callerChat == "") && strings.TrimSpace(req.Caller.SessionKey) != "" {
+			if parsedCaller, ok := sessionaddr.Parse(req.Caller.SessionKey); ok {
+				if callerCh == "" {
+					callerCh = parsedCaller.Channel
+				}
+				if callerChat == "" {
+					callerChat = parsedCaller.ChatID
+				}
+			}
+		}
+
+		targetChat := strings.TrimSpace(req.TargetAddr)
+		if parsed, ok := sessionaddr.Parse(targetChat); ok {
+			if parsed.Channel != "agent" {
+				return false, "", nil
+			}
+			targetChat = parsed.ChatID
+		} else if strings.Contains(targetChat, ":") && !isPhysicalInteractiveKey(targetChat) {
+			return false, "", nil
+		}
+
+		resolve := func(target string) (string, error) {
+			return a.ResolveStructuredTarget(callerCh, callerChat, "agent", target)
+		}
+		resolvedKey, err := resolve(targetChat)
+		if err != nil {
+			if errors.Is(err, ErrInvalidAgentAddress) && !strings.Contains(targetChat, "/") {
+				return false, "", nil
+			}
+			if !errors.Is(err, ErrSubAgentNotRegistered) {
+				return true, "", err
+			}
+			if !isPhysicalInteractiveKey(targetChat) {
+				if r, inst, ok := strings.Cut(targetChat, "/"); ok && r != "" && inst != "" && !strings.Contains(inst, "/") {
+					swapped := inst + "/" + r
+					resolvedKey2, err2 := resolve(swapped)
+					if err2 == nil {
+						resolvedKey, err = resolvedKey2, nil
+					} else if !errors.Is(err2, ErrSubAgentNotRegistered) {
+						return true, "", err2
+					}
+				}
+			}
+			if err != nil {
+				return false, "", nil
+			}
+		}
+
+		if _, ok := a.ensureInteractiveSession(ctx, resolvedKey, req.SenderID); !ok {
+			return false, "", nil
+		}
+		reply, sendErr := a.DeliverToInteractive(ctx, resolvedKey, req)
+		return true, reply, sendErr
+	}
+}
+
 func (a *Agent) buildBaseRunConfig(
 	ctx context.Context,
 	channel, chatID, senderID string,
@@ -175,8 +239,9 @@ func (a *Agent) buildBaseRunConfig(
 		SessionKey: sessionKey,
 
 		// 发送
-		SendFunc:      a.sendMessage,
-		InjectInbound: a.injectInbound,
+		SendFunc:                a.sendMessage,
+		InjectInbound:           a.injectInbound,
+		InteractiveSendReviveFn: a.buildInteractiveSendReviveFn(),
 
 		// 工具执行
 		ToolExecutor: a.buildToolExecutor(ctx, channel, chatID, senderID, senderName, sandboxUserID, ""),
@@ -310,6 +375,9 @@ func (a *Agent) buildMainRunConfig(
 	}
 	cfg.OnIterationDone = func(block protocol.IterationBlock) {
 		a.emitIterationDone(channel, chatID, block)
+	}
+	cfg.OnCompaction = func(ev protocol.CompactionEvent) {
+		a.emitCompaction(channel, chatID, ev)
 	}
 
 	// 可观测性：把 session / user / turn 标识传给 Run，使每次 LLM HTTP 请求
@@ -787,8 +855,10 @@ func (a *Agent) buildSubAgentRunConfig(
 		}
 	}
 
+	sysMsg := llm.NewSystemMessage(sysPrompt)
+	sysMsg.CacheHint = "static"
 	messages := []llm.ChatMessage{
-		llm.NewSystemMessage(sysPrompt),
+		sysMsg,
 		llm.NewUserMessage(task),
 	}
 
@@ -1060,6 +1130,7 @@ func (a *Agent) buildSubAgentRunConfig(
 	cfg.RemoteTUICtrlFn = a.buildRemoteTUICtrlFn(parentCtx.Channel, parentCtx.ChatID)
 	cfg.ChatRenameFn = a.renameSession
 	cfg.MessageSender = a.messageSender
+	cfg.InteractiveSendReviveFn = a.buildInteractiveSendReviveFn()
 	cfg.RegisterAgentChannel = a.registerAgentChannel
 	cfg.UnregisterAgentChannel = a.unregisterAgentChannel
 
@@ -1153,25 +1224,26 @@ func (a *Agent) buildToolExecutor(ctx context.Context, channel, chatID, senderID
 		// CLI-created session → todos never appear in the progress stream.
 		SessionKey: sessionKey,
 
-		WorkingDir:             workingDir,
-		WorkspaceRoot:          workspaceRoot,
-		ReadOnlyRoots:          a.globalSkillDirs,
-		SkillsDirs:             a.globalSkillDirs,
-		AgentsDir:              a.agentsDir,
-		MCPConfigPath:          tools.UserMCPConfigPath(a.workDir, sandboxUserID),
-		GlobalMCPConfig:        filepath.Join(a.xbotHome, "mcp.json"),
-		DataDir:                a.workDir,
-		SandboxEnabled:         a.sandboxMode != "none",
-		PreferredSandbox:       a.sandboxMode,
-		Sandbox:                resolveSandbox(a.sandbox, sandboxUserID),
-		SandboxRouter:          a.sandbox, // raw router for per-tool-call re-resolution
-		SandboxMode:            a.sandboxMode,
-		InjectInbound:          a.injectInbound,
-		Tools:                  a.tools,
-		BgTaskManager:          a.bgTaskMgr.Load(),
-		MessageSender:          a.messageSender,
-		RegisterAgentChannel:   a.registerAgentChannel,
-		UnregisterAgentChannel: a.unregisterAgentChannel,
+		WorkingDir:              workingDir,
+		WorkspaceRoot:           workspaceRoot,
+		ReadOnlyRoots:           a.globalSkillDirs,
+		SkillsDirs:              a.globalSkillDirs,
+		AgentsDir:               a.agentsDir,
+		MCPConfigPath:           tools.UserMCPConfigPath(a.workDir, sandboxUserID),
+		GlobalMCPConfig:         filepath.Join(a.xbotHome, "mcp.json"),
+		DataDir:                 a.workDir,
+		SandboxEnabled:          a.sandboxMode != "none",
+		PreferredSandbox:        a.sandboxMode,
+		Sandbox:                 resolveSandbox(a.sandbox, sandboxUserID),
+		SandboxRouter:           a.sandbox, // raw router for per-tool-call re-resolution
+		SandboxMode:             a.sandboxMode,
+		InjectInbound:           a.injectInbound,
+		Tools:                   a.tools,
+		BgTaskManager:           a.bgTaskMgr.Load(),
+		MessageSender:           a.messageSender,
+		InteractiveSendReviveFn: a.buildInteractiveSendReviveFn(),
+		RegisterAgentChannel:    a.registerAgentChannel,
+		UnregisterAgentChannel:  a.unregisterAgentChannel,
 	}
 
 	cfg.SpawnAgent = func(spawnCtx context.Context, inMsg bus.InboundMessage) (*channelpkg.OutboundMsg, error) {
@@ -1749,7 +1821,7 @@ func (a *Agent) spawnSubAgent(ctx context.Context, msg bus.InboundMessage) (*cha
 
 	// Emit SubAgentStart event (notification, non-blocking)
 	if a.hookManager != nil {
-		a.hookManager.Emit(ctx, &hooks.SubAgentStartEvent{
+		emitHookNotification(ctx, a.hookManager, &hooks.SubAgentStartEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: originChatID, Channel: originChannel,
 				SenderID: originSender, ChatID: originChatID,
@@ -1877,7 +1949,7 @@ func (a *Agent) spawnSubAgent(ctx context.Context, msg bus.InboundMessage) (*cha
 
 		// Emit SubAgentStop event (notification, non-blocking)
 		if a.hookManager != nil {
-			a.hookManager.Emit(runCtx, &hooks.SubAgentStopEvent{
+			emitHookNotification(runCtx, a.hookManager, &hooks.SubAgentStopEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: originChatID, Channel: originChannel,
 					SenderID: originSender, ChatID: originChatID,
@@ -2148,6 +2220,7 @@ func (a *Agent) buildProgressEventHandler(chatID, originatingChannel string) fun
 			}
 		}
 		a.attachIterationDelta(progressKey, payload.Iteration, payload)
+		a.attachActiveCompactions(progressKey, payload)
 		// Iteration checkpoint: push the FULL cumulative stream text as a
 		// stream_content event BEFORE clearStreamState wipes it. This realigns
 		// the frontend's delta-accumulated streamContent (bandwidth

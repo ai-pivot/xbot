@@ -15,15 +15,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,7 +119,31 @@ func saveLayoutToConfig(vals map[string]string) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, data, 0644)
+	// Atomic write with 0600 permissions so config.json (which may hold API keys
+	// / secrets) is never downgraded to world-readable 0644 or truncated mid-write.
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config-layout-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func configLayoutValue(key string) string {
@@ -265,7 +292,9 @@ func (app *cliApp) refreshRemoteValuesCache(subscriptionID string) {
 
 	// Sync model contexts via RPC.
 	if app.client != nil {
-		app.client.SetModelContexts(app.cfg.Agent.ModelContexts)
+		if err := app.client.SetModelContexts(app.cfg.Agent.ModelContexts); err != nil {
+			log.WithError(err).Warn("Failed to sync model contexts")
+		}
 	}
 }
 
@@ -740,7 +769,7 @@ func (a *cliApp) buildPaletteExternalCommands() []cli.PaletteExternalCommand {
 	return cmds
 }
 
-func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOutputTokens int, ephemeral bool, thinkingModeOverride string) *cliApp {
+func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOutputTokens int, ephemeral bool, thinkingModeOverride, modelOverride string) *cliApp {
 	cfg := config.Load()
 
 	// If --server was not specified on the command line, fall back to config.
@@ -793,8 +822,12 @@ func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOu
 		cfg.LLM.ThinkingMode = thinkingModeOverride
 		log.WithField("thinking_mode", thinkingModeOverride).Info("CLI --thinking-mode override applied")
 	}
+	if modelOverride != "" {
+		cfg.LLM.Model = modelOverride
+		log.WithField("model", modelOverride).Info("CLI --model override applied")
+	}
 
-	llmClient, err := createLLM(cfg.LLM, llm.RetryConfig{
+	llmClient, err := createLLM(cfg.LLM, cfg.Vision, cfg.Agent.WorkDir, llm.RetryConfig{
 		Attempts: uint(cfg.Agent.LLMRetryAttempts),
 		Delay:    time.Duration(cfg.Agent.LLMRetryDelay),
 		MaxDelay: time.Duration(cfg.Agent.LLMRetryMaxDelay),
@@ -967,12 +1000,13 @@ func writeCLIUsageTo(w io.Writer) {
 		"  --export-session <file>  Export current session (full history) to JSON and exit",
 		"  --import-session <file>  Import session JSON before running (combine with --ephemeral for bench)",
 		"  --export-after <file>    Export session JSON after task completes (bench: no re-run needed)",
+		"  --export-rl <file>       Export RL/GRPO training data (per-token logprobs) after task completes",
 		"  --token <token>     Token for remote server",
 		"  --workspace <path>  Override workspace",
 		"  --sidebar-width N   Set sidebar width (16-40, default 20)",
 		"  --no-sidebar       Disable sidebar",
 	} {
-		fmt.Fprintln(w, line)
+		_, _ = fmt.Fprintln(w, line)
 	}
 }
 
@@ -998,7 +1032,7 @@ func cliEarlyExitFlag(args []string, stdout io.Writer) (handled bool, code int) 
 		}
 		switch a {
 		case "--version", "-v", "-V":
-			fmt.Fprintln(stdout, version.Version)
+			_, _ = fmt.Fprintln(stdout, version.Version)
 			return true, 0
 		case "--help", "-h":
 			writeCLIUsageTo(stdout)
@@ -1007,6 +1041,12 @@ func cliEarlyExitFlag(args []string, stdout io.Writer) (handled bool, code int) 
 	}
 	return false, 0
 }
+
+// cliExportRLPath 是 --export-rl 的目标路径（包级：由参数解析写入，
+// 在 executeNonInteractive 的收尾阶段读取）。
+//
+// 2026-12-02 新增，供 GRPO/RL 训练数据导出。
+var cliExportRLPath string
 
 func main() {
 	// CJK width: ensureCJKWidth is now a no-op (see comment above).
@@ -1132,6 +1172,8 @@ func main() {
 		flagMaxContext   int           // --max-context N (override max context tokens)
 		flagMaxTokens    int           // --max-tokens N (override max output tokens)
 		flagThinkingMode string        // --thinking-mode <json> (override LLM thinking_mode, e.g. {"thinking":{"type":"enabled"},"reasoning_effort":"max"})
+		flagModel        string        // --model <name> (override LLM model for this run)
+		flagOutputFormat string        // --output-format text|json|stream-json (non-interactive stdout format)
 		flagExportFile   string        // --export-session <file> export session JSON and exit
 		flagImportFile   string        // --import-session <file> import session JSON before running
 		flagExportAfter  string        // --export-after <file> export session JSON after task completes (bench)
@@ -1159,14 +1201,33 @@ func main() {
 				flagExportAfter = os.Args[i+1]
 				i++
 			}
+		case "--export-rl":
+			// 2026-12-02：RL/GRPO 训练数据导出（含逐 token logprob）。
+			// 与 --export-after 的区别：那个走 ExportedSession（镜像 DB 表，不含 logprob），
+			// 这个直接从 agent 的内存迭代快照导出，是唯一能拿到完整 token 级概率的路径。
+			if len(os.Args) > i+1 {
+				cliExportRLPath = os.Args[i+1]
+				i++
+			}
 		case "--thinking-mode":
 			if len(os.Args) > i+1 {
 				flagThinkingMode = os.Args[i+1]
 				i++
 			}
+		case "--model":
+			if len(os.Args) > i+1 {
+				flagModel = os.Args[i+1]
+				i++
+			}
+		case "--output-format":
+			if len(os.Args) > i+1 {
+				flagOutputFormat = os.Args[i+1]
+				i++
+			}
 		case "-p":
 			if len(os.Args) > i+1 {
 				prompt = os.Args[i+1]
+				i++
 			}
 		case "--server":
 			if len(os.Args) > i+1 {
@@ -1270,7 +1331,7 @@ func main() {
 	// 导出模式：--export-session <file> 导出当前会话后退出。
 	// 与 prompt / TUI 互斥，单独处理。
 	if flagExportFile != "" {
-		app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode)
+		app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode, flagModel)
 		defer app.Close()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1289,9 +1350,42 @@ func main() {
 		return
 	}
 
+	// 2026-12-04 修复：pprof 必须在**任何模式分支之前**启动。
+	// 原实现只把 pprof 启动放在 main 后半段（约 1831 行），而 `-p` 非交互模式在
+	// 1309 行就 executeNonInteractive + return ⇒ **-p 模式下 pprof server 从不启动**，
+	// 导致内存泄漏诊断抓不到 heap（实测：RSS 涨到 50GB 被 OOM，但 6061 端口无监听）。
+	if flagPProf {
+		pprofPort := 6060
+		if flagPProfPort > 0 {
+			pprofPort = flagPProfPort
+		}
+		pprofHost := strings.TrimSpace(os.Getenv("XBOT_PPROF_HOST"))
+		if pprofHost == "" {
+			pprofHost = "127.0.0.1"
+		}
+		pprofServer = pprof.NewServer(pprof.Config{
+			Enable: true,
+			Host:   pprofHost,
+			Port:   pprofPort,
+		})
+		if err := pprofServer.Start(); err != nil {
+			log.WithError(err).Warn("Failed to start pprof server")
+		} else {
+			log.WithFields(log.Fields{"host": pprofHost, "port": pprofPort}).Info("[pprof] listening")
+		}
+	}
+
 	// 非交互模式
 	if prompt != "" {
-		executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, flagThinkingMode)
+		outFmt, fmtErr := parseOutputFormat(flagOutputFormat)
+		if fmtErr != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", fmtErr)
+			os.Exit(2)
+		}
+		code := executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode, flagModel, outFmt)
+		if code != 0 {
+			os.Exit(code)
+		}
 		return
 	}
 
@@ -1307,7 +1401,7 @@ func main() {
 	if flagLocal {
 		flagServer = ""
 	}
-	app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode)
+	app := newCLIApp(flagServer, flagToken, flagLocal, flagMaxContext, flagMaxTokens, ephemeral, flagThinkingMode, flagModel)
 	if flagLocal {
 		fmt.Println("Backend: in-process (channel transport)")
 	} else if app.client != nil && app.client.IsRemote() {
@@ -1319,7 +1413,11 @@ func main() {
 
 	// Shutdown pprof server on exit
 	if pprofServer != nil {
-		defer pprofServer.Shutdown(context.Background())
+		defer func() {
+			if err := pprofServer.Shutdown(context.Background()); err != nil {
+				log.WithError(err).Debug("Failed to shut down pprof server")
+			}
+		}()
 	}
 
 	// 用工作目录绝对路径作为 ChatID，不同目录有不同的会话
@@ -1453,10 +1551,18 @@ func main() {
 
 			// ── LLM config changes applied via RPC (unified local/remote path) ──
 			if llmFieldChanged {
-				app.client.SetDefaultThinkingMode(app.cfg.LLM.ThinkingMode)
-				app.client.SetModelContexts(app.cfg.Agent.ModelContexts)
-				app.client.SetGlobalMaxTokens(app.cfg.LLM.MaxOutputTokens)
-				app.client.SetRetryConfig(llm.DefaultRetryConfig())
+				if err := app.client.SetDefaultThinkingMode(app.cfg.LLM.ThinkingMode); err != nil {
+					log.WithError(err).Warn("Failed to update default thinking mode")
+				}
+				if err := app.client.SetModelContexts(app.cfg.Agent.ModelContexts); err != nil {
+					log.WithError(err).Warn("Failed to update model contexts")
+				}
+				if err := app.client.SetGlobalMaxTokens(app.cfg.LLM.MaxOutputTokens); err != nil {
+					log.WithError(err).Warn("Failed to update global max tokens")
+				}
+				if err := app.client.SetRetryConfig(llm.DefaultRetryConfig()); err != nil {
+					log.WithError(err).Warn("Failed to update retry config")
+				}
 			}
 
 			// NOTE: Do NOT call refreshRemoteValuesCache("") here.
@@ -1485,7 +1591,7 @@ func main() {
 				APIKey:   apiKey,
 				Model:    model,
 			}
-			client, err := createLLM(llmCfg, llm.DefaultRetryConfig())
+			client, err := createLLM(llmCfg, app.cfg.Vision, absWorkDir, llm.DefaultRetryConfig())
 			if err != nil {
 				return fmt.Errorf("create LLM: %w", err)
 			}
@@ -1811,22 +1917,7 @@ func main() {
 	cliCh := cli.NewCLIChannel(&cliCfg)
 	// NOTE: No disp.Register(cliCh) — localEventBridge (registered inside InitServer)
 	// handles server→CLI events via eventCh. Remote mode: events come via WS.
-
-	// Start pprof HTTP server if --pprof flag is set
-	if flagPProf {
-		pprofPort := 6060
-		if flagPProfPort > 0 {
-			pprofPort = flagPProfPort
-		}
-		pprofServer = pprof.NewServer(pprof.Config{
-			Enable: true,
-			Host:   "localhost",
-			Port:   pprofPort,
-		})
-		if err := pprofServer.Start(); err != nil {
-			log.WithError(err).Warn("Failed to start pprof server")
-		}
-	}
+	// NOTE: pprofServer (if --pprof) was already started before the mode branches above.
 
 	// Inject SettingsService for interactive /settings panel
 	if app.client != nil {
@@ -1849,12 +1940,14 @@ func main() {
 			if err := json.Unmarshal(env.Payload, &ev); err != nil {
 				return
 			}
-			cliCh.Send(channel.OutboundMsg{
+			if _, err := cliCh.Send(channel.OutboundMsg{
 				Channel:  ev.Channel,
 				ChatID:   ev.ChatID,
 				Content:  ev.Content,
 				Metadata: ev.Metadata,
-			})
+			}); err != nil {
+				log.WithError(err).Debug("Failed to deliver outbound event to CLI channel")
+			}
 		})
 		// Handle ask_user events separately (WaitingUser=true, Questions JSON in metadata)
 		app.client.Subscribe(protocol.EventPattern{Type: "ask_user"}, func(env protocol.EventEnvelope) {
@@ -1866,12 +1959,14 @@ func main() {
 			if ev.RequestID != "" {
 				meta["request_id"] = ev.RequestID
 			}
-			cliCh.Send(channel.OutboundMsg{
+			if _, err := cliCh.Send(channel.OutboundMsg{
 				Channel:     ev.Channel,
 				ChatID:      ev.ChatID,
 				WaitingUser: true,
 				Metadata:    meta,
-			})
+			}); err != nil {
+				log.WithError(err).Debug("Failed to deliver ask_user event to CLI channel")
+			}
 		})
 		// Handle ask_user_resolved broadcasts (answered/cancelled/rewound/
 		// cleared from any client): drop the disk cache so a resolved prompt
@@ -2063,7 +2158,9 @@ func main() {
 	}
 
 	// BindChat: subscribe to events for the initial chatID.
-	app.client.BindChat(chatID)
+	if err := app.client.BindChat(chatID); err != nil {
+		log.WithError(err).Warn("Failed to bind initial chat")
+	}
 
 	// Plugin widgets: subscribe to push events for widget zone content.
 	remoteCache := cli.NewRemotePluginCache(chatID, func(method string, params any) (json.RawMessage, error) {
@@ -2253,7 +2350,11 @@ func main() {
 		if shareWorkspace == "" {
 			shareWorkspace = app.workDir
 		}
-		cliCh.StartWithRunner(shareURL, shareToken, shareWorkspace)
+		if err := cliCh.StartWithRunner(shareURL, shareToken, shareWorkspace); err != nil {
+			log.WithError(err).Error("CLI channel error")
+			app.Close()
+			return
+		}
 	} else {
 		if err := cliCh.Start(); err != nil {
 			log.WithError(err).Error("CLI channel error")
@@ -2333,7 +2434,7 @@ func seedThinkingModeToSettings(app *cliApp) {
 		log.WithError(err).Warn("seed thinking_mode: open db failed")
 		return
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.Conn().Exec(`INSERT INTO user_settings (channel, sender_id, key, value, updated_at)
 		VALUES ('cli','cli_user','thinking_mode',?,?)
 		ON CONFLICT(channel, sender_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
@@ -2349,15 +2450,35 @@ func seedThinkingModeToSettings(app *cliApp) {
 // 用于 bench：加载既定上下文后跑单轮 prompt）。
 // exportAfter 非空时，任务完成后自动把会话历史导出到该文件（bench 跑完
 // 直接拿历史，无需重跑导出命令；ephemeral 内存 DB 在进程内导出即可）。
-func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, thinkingModeOverride string) {
-	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride) // non-interactive always uses local backend
+func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride, modelOverride string, outFmt HeadlessOutputFormat) int {
+	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride, modelOverride) // non-interactive always uses local backend
 	defer app.Close()
+
+	// 2026-12-04：`--export-rl` 在 -p 模式下靠 XBOT_RL_DUMP 落盘（iteration snapshot
+	// 是唯一持有逐 token logprob 的地方），跑完再包装成 GRPO 格式。
+	// 旧实现走 LatestIterationSnapshots（只认 SubAgent 的 oneshot-* 会话），
+	// 在 -p 模式下必然为空 ⇒ --export-rl 永远失败，故改为本条单数据源路径。
+	if exportRL != "" {
+		rlDump := exportRL + ".dump"
+		if err := removeRLDumpFiles(rlDump); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl: 清理旧 dump 失败: %v\n", err)
+			return 1
+		}
+		if err := os.Setenv("XBOT_RL_DUMP", rlDump); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl: 设置 XBOT_RL_DUMP 失败: %v\n", err)
+			return 1
+		}
+		defer func() { _ = removeRLDumpFiles(rlDump) }()
+	}
 
 	absWorkDir, _ := filepath.Abs(app.workDir)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = app.client.Start(ctx)
+	if err := app.client.Start(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "client start failed: %v\n", err)
+		return 1
+	}
 
 	// Seed thinking_mode (config.json / --thinking-mode flag) into user_settings
 	// so the agent loop's userThinkingMode() uses it. Fresh DB has empty
@@ -2369,32 +2490,37 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		n, err := doImportSession(app, importFile, "cli", absWorkDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "import_session failed: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		fmt.Fprintf(os.Stderr, "Imported %d messages from %s\n", n, importFile)
 	}
 
-	// Subscribe to outbound events to print to stdout
+	// Subscribe to outbound (and progress in stream-json mode) events to print to stdout
 	done := make(chan struct{})
 	var once sync.Once
-	var prevContent string
+	hw := newHeadlessWriter(os.Stdout, outFmt, absWorkDir, app.cfg.LLM.Model)
+	hw.EmitInit()
+	if outFmt == OutputFormatStreamJSON {
+		app.client.Subscribe(protocol.EventPattern{Type: "progress"}, func(env protocol.EventEnvelope) {
+			hw.EmitProgress(env.Payload)
+		})
+	}
 	app.client.Subscribe(protocol.EventPattern{Type: "outbound"}, func(env protocol.EventEnvelope) {
 		var ev protocol.OutboundEvent
 		if err := json.Unmarshal(env.Payload, &ev); err != nil {
 			return
 		}
-		content := ev.Content
-		// Output the full content; on subsequent events output the diff
-		if len(content) > len(prevContent) {
-			fmt.Print(content[len(prevContent):])
-		}
-		prevContent = content
+		hw.EmitOutbound(ev.Content)
 		// First complete (non-partial) outbound message signals done
 		once.Do(func() { close(done) })
 	})
 
 	// Send message through unified RPC path (same as interactive mode)
-	_ = app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil)
+	if err := app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil); err != nil {
+		hw.EmitResult(false, false, err.Error())
+		fmt.Fprintf(os.Stderr, "send inbound failed: %v\n", err)
+		return 1
+	}
 
 	// Graceful shutdown: on SIGINT/SIGTERM (bench timeout), export the session
 	// — including the in-flight iteration's partial stream content — before
@@ -2405,31 +2531,45 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
+	interrupted := false
 	select {
 	case <-done:
-		fmt.Println()
+		hw.EmitResult(true, false, "")
 	case <-sigCh:
+		interrupted = true
+		hw.EmitResult(false, true, "interrupted")
 		fmt.Fprintln(os.Stderr, "\nInterrupted — exporting partial result...")
-		if exportAfter != "" {
-			if err := doExportSession(app, exportAfter, "cli", absWorkDir); err != nil {
-				fmt.Fprintf(os.Stderr, "export_session failed: %v\n", err)
-				os.Exit(1)
-			}
-			fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
-		}
-		os.Exit(0)
 	}
 
-	// Auto-export session history after the task completes (bench mode).
+	// Auto-export session history after the task completes (or on interrupt).
 	// Runs while the in-memory DB is still alive — no need to re-run a
 	// separate export command.
 	if exportAfter != "" {
 		if err := doExportSession(app, exportAfter, "cli", absWorkDir); err != nil {
 			fmt.Fprintf(os.Stderr, "export_session failed: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		fmt.Fprintf(os.Stderr, "Exported session history to %s\n", exportAfter)
 	}
+
+	// 2026-12-02：RL/GRPO 数据导出（含逐 token logprob）。
+	// 2026-12-04 修复：改为从 XBOT_RL_DUMP 落盘的 dump 包装（-p 模式无 oneshot 会话）。
+	// 同样在内存 DB / agent 状态还活着时执行。
+	if exportRL != "" {
+		if err := doExportRL(app, exportRL, "cli", absWorkDir); err != nil {
+			fmt.Fprintf(os.Stderr, "export_rl failed: %v\n", err)
+			if !interrupted {
+				return 1
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "Exported RL data to %s\n", exportRL)
+		}
+	}
+
+	if interrupted {
+		return 130
+	}
+	return 0
 }
 
 // doImportSession reads a portable session JSON file and imports its messages
@@ -2453,19 +2593,372 @@ func doImportSession(app *cliApp, file, channel, chatID string) (int, error) {
 	return n, nil
 }
 
+// writeSessionJSON streams the session as indented JSON into w.
+//
+// ⚠️ 为什么不用 json.Encoder（2026-12-04 实测）：Go 的 json.Encoder.Encode 内部
+// 仍然是 `e.marshal(v)` 把整个值序列化成 []byte 再一次性 Write
+// （$GOROOT/src/encoding/json/stream.go），8MB 会话实测分配 59.3MB，
+// 比 json.MarshalIndent 的 46.6MB 还多 —— 它根本不是流式的。
+//
+// 这里手写外层结构，只对「单条 message / record / iteration」做 Marshal
+// （单条几 KB~几 MB），因此峰值只取决于**单条最大消息**，与会话总长度无关。
+// 实测：tykvkgm 的 4.50GB（bytes.growSlice 3GB）在这一步消失。
+// 输出与 json.MarshalIndent(s, "", "  ") 逐字节相同（由
+// TestWriteSessionJSONMatchesMarshalIndent 锁死，含末尾换行）。
+func writeSessionJSON(w io.Writer, s *protocol.ExportedSession) error {
+	bw := bufio.NewWriterSize(w, 64<<10)
+	if err := writeSessionBody(bw, s); err != nil {
+		return err
+	}
+	if err := bw.WriteByte('\n'); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+// writeSessionBody 按 protocol.ExportedSession 的 struct 字段顺序手写 JSON，
+// 大数组逐条 Marshal 后流式写出。
+func writeSessionBody(bw *bufio.Writer, s *protocol.ExportedSession) error {
+	// wrote 记录是否已输出过字段，用于决定逗号（不能靠字段名判断，
+	// 因为大量字段带 omitempty）。
+	wrote := false
+	if err := bw.WriteByte('{'); err != nil {
+		return err
+	}
+
+	// field 写出一个标量/对象字段。json.MarshalIndent 的 prefix="  " 让
+	// 多行值（嵌套对象）的后续行带上与外层一致的两空格缩进。
+	field := func(name string, v any) error {
+		b, err := json.MarshalIndent(v, "  ", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal %s: %w", name, err)
+		}
+		if wrote {
+			if err := bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		wrote = true
+		if _, err := bw.WriteString("\n  \"" + name + "\": "); err != nil {
+			return err
+		}
+		_, err = bw.Write(b)
+		return err
+	}
+
+	// array 逐条 Marshal 后写出，避免把整个数组拼成一份。
+	array := func(name string, n int, at func(int) any) error {
+		if wrote {
+			if err := bw.WriteByte(','); err != nil {
+				return err
+			}
+		}
+		wrote = true
+		if _, err := bw.WriteString("\n  \"" + name + "\": ["); err != nil {
+			return err
+		}
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				if err := bw.WriteByte(','); err != nil {
+					return err
+				}
+			}
+			b, err := json.MarshalIndent(at(i), "    ", "  ")
+			if err != nil {
+				return fmt.Errorf("marshal %s[%d]: %w", name, i, err)
+			}
+			if _, err := bw.WriteString("\n    "); err != nil {
+				return err
+			}
+			if _, err := bw.Write(b); err != nil {
+				return err
+			}
+		}
+		if n > 0 {
+			if _, err := bw.WriteString("\n  "); err != nil {
+				return err
+			}
+		}
+		_, err := bw.WriteString("]")
+		return err
+	}
+
+	// 字段顺序与 struct 定义保持一致（id/model/system_instructions/messages/
+	// usage/created_at/updated_at/records/iterations），保证逐字节等价。
+	if err := field("id", s.ID); err != nil {
+		return err
+	}
+	if s.Model != "" {
+		if err := field("model", s.Model); err != nil {
+			return err
+		}
+	}
+	if s.SystemInstructions != "" {
+		if err := field("system_instructions", s.SystemInstructions); err != nil {
+			return err
+		}
+	}
+	// messages 无 omitempty：nil 输出 null，非 nil 输出数组。
+	if s.Messages == nil {
+		if err := field("messages", nil); err != nil {
+			return err
+		}
+	} else {
+		if err := array("messages", len(s.Messages), func(i int) any { return s.Messages[i] }); err != nil {
+			return err
+		}
+	}
+	if s.Usage != nil {
+		if err := field("usage", s.Usage); err != nil {
+			return err
+		}
+	}
+	// created_at / updated_at 虽然标了 omitempty，但 encoding/json 对 struct
+	// （time.Time）的 omitempty 不生效 —— 零值仍会输出
+	// `"0001-01-01T00:00:00Z"`（标准库只在 Go 1.24 的 `omitzero` 里改这个语义，
+	// 而这两个字段用的是 omitempty）。因此这里无条件输出，与 MarshalIndent 一致。
+	if err := field("created_at", s.CreatedAt); err != nil {
+		return err
+	}
+	if err := field("updated_at", s.UpdatedAt); err != nil {
+		return err
+	}
+	// records / iterations 带 omitempty：空时不输出。
+	if len(s.Records) > 0 {
+		if err := array("records", len(s.Records), func(i int) any { return s.Records[i] }); err != nil {
+			return err
+		}
+	}
+	if len(s.Iterations) > 0 {
+		if err := array("iterations", len(s.Iterations), func(i int) any { return s.Iterations[i] }); err != nil {
+			return err
+		}
+	}
+	if wrote {
+		if err := bw.WriteByte('\n'); err != nil {
+			return err
+		}
+	}
+	return bw.WriteByte('}')
+}
+
 // doExportSession exports the given session (complete history + active messages)
 // to a portable JSON file.
 func doExportSession(app *cliApp, file, channel, chatID string) error {
+	// C（2026-12-04 OOM 修复）：导出前先把 GC 已回收但未归还 OS 的堆页还回去。
+	// 实测 memstats（yjntftd 任务收尾时）：HeapAlloc 4.04GB / HeapIdle 3.36GB /
+	// HeapReleased 仅 0.31GB ⇒ 约 3GB 已回收堆页仍挂在 anon-rss 上；
+	// tykvkgm 更极端：HeapIdle 9.40GB / HeapReleased 0.61GB ⇒ 8.8GB 白占。
+	// 导出本身又要新增 5~8GB 活对象（GetFullHistory + RPC 序列化），
+	// 不先归还就会撞 cgroup 上限 —— 这正是 grpo-foodstuff2/3 那两批
+	// `anon-rss:50133192kB` 被 OOM kill 的直接机制。
+	debug.FreeOSMemory()
+
 	session, err := app.client.ExportSession(channel, chatID)
 	if err != nil {
 		return fmt.Errorf("export session: %w", err)
 	}
-	data, err := json.MarshalIndent(session, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal session: %w", err)
+	// 2026-12-04：session.xbtp 的用途是"会话回放/人工排查"，不需要逐 token logprob
+	// —— RL/GRPO 训练数据已经在 rl-trace*.jsonl 里（且内容完整）。
+	// 历史消息（Records → Messages）可能仍带 TokenLogprobs，清掉避免写盘体积与内存翻倍。
+	for i := range session.Messages {
+		session.Messages[i].TokenLogprobs = nil
 	}
-	if err := os.WriteFile(file, data, 0o644); err != nil {
-		return fmt.Errorf("write export file %s: %w", file, err)
+	// A（2026-12-04 OOM 修复）：流式写盘，不再 Marshal 到内存（省 4.5GB）。
+	f, err := os.Create(file)
+	if err != nil {
+		return fmt.Errorf("create export file %s: %w", file, err)
+	}
+	encErr := writeSessionJSON(f, session)
+	closeErr := f.Close()
+	if encErr != nil {
+		return fmt.Errorf("marshal session: %w", encErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close export file %s: %w", file, closeErr)
+	}
+	// 导出完成后再次归还：RPC raw + struct 刚刚释放，即时还给 OS 而不是留在
+	// HeapIdle 里抬着 anon-rss（调用方随后就退出，但这条路径也被 /export 与
+	// --export-session 复用，长驻进程下同样受益）。
+	debug.FreeOSMemory()
+	return nil
+}
+
+// doExportRL exports RL/GRPO training data for the just-finished run.
+//
+// 2026-12-02 新增。
+//
+// 为什么不用 --export-after：
+//
+//	ExportedSession.Iterations 镜像自 iteration_history 表，而该表没有 token
+//	logprob 列 —— 一旦落库就丢。**内存里的 IterationSnapshot 才有完整数据**。
+//
+// 输出格式（JSONL，一行一个 run）：
+//
+//	{
+//	  "chat_id": "...",
+//	  "model": "...",
+//	  "created_at": "...",
+//	  "iterations": [
+//	    {"iteration":1, "content":"...", "reasoning":"...", "tools":"[...]",
+//	     "tokens":123, "ttft_ms":2580, "total_ms":3127,
+//	     "token_logprobs":[{"token":"We","bytes":[87,101],"logprob":-0.8147,
+//	                        "top_logprobs":[{"token":"</think>","logprob":-0.69}]}, ...]}
+//	  ],
+//	  "reward": null,        // 由 verifier 回填（harbor 侧 0/1）
+//	  "meta": {"task":"...", "groups":null}
+//	}
+//
+// 训练侧约定：
+//
+//	· prompt = 该轮之前累积的 messages（用同一 tokenizer 重建）
+//	· response = token_logprobs 的 token 序列（含 reasoning+content+tool_calls 的
+//	  全部生成 token，按生成顺序）
+//	· old_logprobs = token_logprobs[].logprob
+//	· reward 由外部（harbor verifier）按 trial 回填，实现轨迹级优势归一化。
+//
+// buildRLExport 把 RL dump（每行一个 IterationSnapshot JSON，由 XBOT_RL_DUMP 产出）
+// 包装成 GRPO 训练样本格式。
+//
+// 为什么改成从 dump 构造：`xbot-cli --local -p` 的执行路径是统一的 RPC/channel
+// 调用（executeNonInteractive → app.client.SendInbound），**不会创建 oneshot-* 会话**；
+// 而 oneshot-* 只存在于 SubAgent 路径（engine_wire.go）。因此旧实现
+// （LatestIterationSnapshots）在 -p 模式下必然返回 false —— `--export-rl` 永远失败。
+//
+// dump 是 iteration snapshot 落盘的唯一位置（DB 的 iteration_history 没有
+// token_logprobs 列），所以它是单一权威数据源。
+func buildRLExport(chatID string, dump []byte) ([]byte, error) {
+	var iterations []json.RawMessage
+	skipped := 0
+	for _, line := range strings.Split(string(dump), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !json.Valid([]byte(line)) {
+			skipped++
+			continue
+		}
+		iterations = append(iterations, json.RawMessage(line))
+	}
+	if len(iterations) == 0 {
+		return nil, fmt.Errorf("rl dump 中没有任何有效 iteration（skipped=%d）", skipped)
+	}
+
+	// 统计 token_logprobs 总数（供训练侧核对覆盖率）
+	// 同时兼容旧版 `token_logprobs` 数组格式与 2026-12-04 列式二进制 `token_ids_b64` / `logprobs_b64` 格式。
+	totalLP := 0
+	for _, raw := range iterations {
+		var s struct {
+			TokenLogprobs []json.RawMessage `json:"token_logprobs"`
+			TokenIDsB64   string            `json:"token_ids_b64"`
+			LogprobsB64   string            `json:"logprobs_b64"`
+		}
+		if err := json.Unmarshal(raw, &s); err == nil {
+			switch {
+			case len(s.TokenLogprobs) > 0:
+				totalLP += len(s.TokenLogprobs)
+			case s.TokenIDsB64 != "":
+				if dec, dErr := base64.StdEncoding.DecodeString(s.TokenIDsB64); dErr == nil {
+					totalLP += len(dec) / 4
+				}
+			case s.LogprobsB64 != "":
+				if dec, dErr := base64.StdEncoding.DecodeString(s.LogprobsB64); dErr == nil {
+					totalLP += len(dec) / 4
+				}
+			}
+		}
+	}
+
+	rec := map[string]any{
+		"chat_id":    chatID,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+		"iterations": iterations,
+		"reward":     nil, // 由 verifier 回填
+		"meta": map[string]any{
+			"task":             chatID,
+			"source":           "xbot-cli --export-rl",
+			"iterations":       len(iterations),
+			"token_logprobs_n": totalLP,
+			"skipped_lines":    skipped,
+		},
+	}
+	return json.Marshal(rec)
+}
+
+// rlDumpFiles returns all existing trace dump files matching basePath (the
+// per-trace `<stem>-traceN<ext>` files written by agent/engine_run_tools.go,
+// sorted by numeric trace index, plus legacy single-file basePath if present).
+func rlDumpFiles(basePath string) []string {
+	basePath = filepath.Clean(basePath)
+	ext := filepath.Ext(basePath)
+	stem := strings.TrimSuffix(basePath, ext)
+	prefix := stem + "-trace"
+	matches, _ := filepath.Glob(prefix + "*" + ext)
+	type traceFile struct {
+		idx  int
+		path string
+	}
+	var traced []traceFile
+	for _, p := range matches {
+		numStr := strings.TrimSuffix(strings.TrimPrefix(p, prefix), ext)
+		if idx, err := strconv.Atoi(numStr); err == nil && idx > 0 {
+			traced = append(traced, traceFile{idx: idx, path: p})
+		}
+	}
+	sort.Slice(traced, func(i, j int) bool { return traced[i].idx < traced[j].idx })
+	var out []string
+	if _, err := os.Stat(basePath); err == nil {
+		out = append(out, basePath)
+	}
+	for _, tf := range traced {
+		out = append(out, tf.path)
+	}
+	return out
+}
+
+func removeRLDumpFiles(basePath string) error {
+	for _, p := range rlDumpFiles(basePath) {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func readRLDumpMerged(basePath string) ([]byte, error) {
+	files := rlDumpFiles(basePath)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("read rl dump %s: %w (XBOT_RL_DUMP 未生效？)", basePath, os.ErrNotExist)
+	}
+	var merged []byte
+	for _, p := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("read rl dump %s: %w", p, err)
+		}
+		merged = append(merged, data...)
+		if len(merged) > 0 && merged[len(merged)-1] != '\n' {
+			merged = append(merged, '\n')
+		}
+	}
+	return merged, nil
+}
+
+func doExportRL(app *cliApp, file, channel, chatID string) error {
+	_ = channel
+	_ = app // dump 由 XBOT_RL_DUMP 落盘，无需从 agent 内存读取（见 buildRLExport 注释）
+	dumpPath := file + ".dump"
+	dump, err := readRLDumpMerged(dumpPath)
+	if err != nil {
+		return err
+	}
+	out, err := buildRLExport(chatID, dump)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, append(out, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write rl export %s: %w", file, err)
 	}
 	return nil
 }
@@ -2485,7 +2978,20 @@ func setupLogger(cfg config.LogConfig, xbotHome string) error {
 }
 
 // createLLM 根据配置创建 LLM 客户端（带重试、指数退避和随机抖动）。
-func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) {
+func createLLM(cfg config.LLMConfig, vision config.VisionConfig, workDir string, retryCfg llm.RetryConfig) (llm.LLM, error) {
+	var mm *llm.MultimodalConfig
+	if vision.Enabled {
+		var roots []string
+		if workDir != "" {
+			roots = append(roots, workDir)
+		}
+		mm = &llm.MultimodalConfig{
+			VisionEnabled: true,
+			VisionDetail:  vision.Detail,
+			MaxImages:     vision.MaxImages,
+			ImageResolver: serverapp.NewImageResolver(nil, config.XbotHome(), roots...),
+		}
+	}
 	modelsLoadErrCb := func(err error) {
 		select {
 		case cli.ModelsLoadErrorCh() <- err:
@@ -2501,6 +3007,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			DefaultModel:      cfg.Model,
 			MaxTokens:         cfg.MaxOutputTokens,
 			OnModelsLoadError: modelsLoadErrCb,
+			Multimodal:        mm,
 		})
 	case "anthropic":
 		inner = llm.NewAnthropicLLM(llm.AnthropicConfig{
@@ -2508,6 +3015,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			APIKey:       cfg.APIKey,
 			DefaultModel: cfg.Model,
 			MaxTokens:    cfg.MaxOutputTokens,
+			Multimodal:   mm,
 		})
 	default:
 		// All other providers (custom, openrouter, ollama, azure, google, deepseek, etc.)
@@ -2518,6 +3026,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			DefaultModel:      cfg.Model,
 			MaxTokens:         cfg.MaxOutputTokens,
 			OnModelsLoadError: modelsLoadErrCb,
+			Multimodal:        mm,
 		})
 	}
 	return llm.NewRetryLLM(inner, retryCfg), nil
@@ -2618,7 +3127,7 @@ func (m *backendSubscriptionManager) Update(id string, sub *channel.Subscription
 }
 
 func (m *backendSubscriptionManager) UpdatePerModelConfig(id, model string, pmc channel.PerModelConfig) error {
-	return m.client.UpdatePerModelConfig(id, model, protocol.PerModelConfig(pmc))
+	return m.client.UpdatePerModelConfig(id, model, pmc)
 }
 
 func (m *backendSubscriptionManager) SetModelEnabled(id, model string, enabled bool) error {

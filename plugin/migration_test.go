@@ -38,7 +38,9 @@ func TestPluginMigration_RegisterAndRun(t *testing.T) {
 	storage := newMapStorage()
 
 	// Pre-populate some data that the migration will transform
-	storage.Set("config", `{"theme":"dark"}`)
+	if err := storage.Set("config", `{"theme":"dark"}`); err != nil {
+		t.Fatalf("storage.Set failed: %v", err)
+	}
 
 	var migrated bool
 	RegisterMigration(pluginID, PluginMigration{
@@ -48,8 +50,7 @@ func TestPluginMigration_RegisterAndRun(t *testing.T) {
 			migrated = true
 			// Transform: wrap config in a versioned envelope
 			old, _ := s.Get("config")
-			s.Set("config", fmt.Sprintf(`{"version":"1.1.0","data":%s}`, old))
-			return nil
+			return s.Set("config", fmt.Sprintf(`{"version":"1.1.0","data":%s}`, old))
 		},
 	})
 
@@ -102,8 +103,7 @@ func TestPluginMigration_Ordering(t *testing.T) {
 		ToVersion:   "1.1.0",
 		Migrate: func(ctx context.Context, s StorageAccessor) error {
 			order = append(order, "1.0.0→1.1.0")
-			s.Set("v1.1", "done")
-			return nil
+			return s.Set("v1.1", "done")
 		},
 	})
 	RegisterMigration(pluginID, PluginMigration{
@@ -111,8 +111,7 @@ func TestPluginMigration_Ordering(t *testing.T) {
 		ToVersion:   "1.2.0",
 		Migrate: func(ctx context.Context, s StorageAccessor) error {
 			order = append(order, "1.1.0→1.2.0")
-			s.Set("v1.2", "done")
-			return nil
+			return s.Set("v1.2", "done")
 		},
 	})
 	RegisterMigration(pluginID, PluginMigration{
@@ -120,8 +119,7 @@ func TestPluginMigration_Ordering(t *testing.T) {
 		ToVersion:   "2.0.0",
 		Migrate: func(ctx context.Context, s StorageAccessor) error {
 			order = append(order, "1.2.0→2.0.0")
-			s.Set("v2.0", "done")
-			return nil
+			return s.Set("v2.0", "done")
 		},
 	})
 
@@ -143,7 +141,9 @@ func TestPluginMigration_Ordering(t *testing.T) {
 	// All intermediate versions should be recorded
 	raw, _ := storage.Get(migrationKey)
 	var rec migrationRecord
-	json.Unmarshal([]byte(raw), &rec)
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		t.Fatalf("parse migration record: %v", err)
+	}
 	if len(rec.Applied) != 3 {
 		t.Errorf("applied count = %d, want 3", len(rec.Applied))
 	}
@@ -161,16 +161,24 @@ func TestPluginMigration_RollbackOnFailure(t *testing.T) {
 	storage := newMapStorage()
 
 	// Pre-populate data
-	storage.Set("users", `["alice","bob"]`)
-	storage.Set("settings", `{"lang":"en"}`)
+	if err := storage.Set("users", `["alice","bob"]`); err != nil {
+		t.Fatalf("storage.Set users failed: %v", err)
+	}
+	if err := storage.Set("settings", `{"lang":"en"}`); err != nil {
+		t.Fatalf("storage.Set settings failed: %v", err)
+	}
 
 	RegisterMigration(pluginID, PluginMigration{
 		FromVersion: "1.0.0",
 		ToVersion:   "1.1.0",
 		Migrate: func(ctx context.Context, s StorageAccessor) error {
 			// Partially transform, then fail
-			s.Set("users", `["alice","bob","charlie"]`)
-			s.Delete("settings")
+			if err := s.Set("users", `["alice","bob","charlie"]`); err != nil {
+				return err
+			}
+			if err := s.Delete("settings"); err != nil {
+				return err
+			}
 			return fmt.Errorf("simulated migration error")
 		},
 	})

@@ -48,6 +48,6 @@ export const manifest = {
  * activate：内置插件无需初始化副作用（视图由贡献点渲染）。
  * 返回 no-op disposer 以符合生命周期契约。
  */
-export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | void {
+export function activate(_ctx: PluginContext<typeof manifest.permissions>): Disposable | undefined {
   return () => {}
 }

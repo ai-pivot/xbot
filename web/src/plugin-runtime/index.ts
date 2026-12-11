@@ -12,7 +12,7 @@
  */
 import type { ReactNode } from 'react'
 import { toManifest, type WebPluginDecl } from './usePluginRuntimeHost'
-import { createContext, createElement, useContext, useMemo, useRef } from 'react'
+import { createContext, createElement, useContext, useState } from 'react'
 
 import type { Contribution, Disposable, PluginManifest, PluginMeta } from '@/plugin-api'
 import type { ViewContainer, ViewContribution } from '@/plugin-api'
@@ -52,13 +52,13 @@ export interface PluginRuntimeHost {
   /** 后端插件清单（管理面板数据源）。 */
   getBackendPlugins: () => Promise<readonly { id: string; version: string; enabled: boolean }[]>
   /** 贡献点消费：宿主把 view 挂到布局位。 */
-  mountView: (view: ViewContribution) => Disposable | void
+  mountView: (view: ViewContribution) => Disposable | undefined
   /** 渲染器注册（宿主接到渲染器调度器）。 */
-  mountRenderer: (renderer: MessageRendererContribution) => Disposable | void
+  mountRenderer: (renderer: MessageRendererContribution) => Disposable | undefined
   /** 分享渲染器注册（宿主接到公开分享页的派发器）。 */
-  mountShareRenderer: (renderer: ShareRendererContribution) => Disposable | void
+  mountShareRenderer: (renderer: ShareRendererContribution) => Disposable | undefined
   /** 命令挂载（宿主把命令接入命令面板/快捷键）。 */
-  mountCommand: (id: string, handler: (args: unknown) => void) => Disposable | void
+  mountCommand: (id: string, handler: (args: unknown) => void) => Disposable | undefined
   /** 状态变化通知（管理面板）。 */
   onPluginStateChange?: (state: import('./registry').PluginRuntimeState) => void
 }
@@ -440,12 +440,8 @@ export function PluginRuntimeProvider({
   host: PluginRuntimeHost
   children: ReactNode
 }) {
-  const ref = useRef<PluginRuntime | null>(null)
-  const runtime = useMemo(() => {
-    if (!ref.current) ref.current = new PluginRuntime(host)
-    return ref.current
-    // host 是 bootstrap 时的稳定对象；ref 保证只构造一次（单例语义）。
-  }, [])
+  // host 是 bootstrap 时的稳定对象；useState 惰性初始化保证只构造一次（单例语义）。
+  const [runtime] = useState(() => new PluginRuntime(host))
   return createElement(PluginRuntimeContext.Provider, { value: runtime }, children)
 }
 

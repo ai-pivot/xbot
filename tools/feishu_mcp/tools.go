@@ -193,7 +193,7 @@ func (t *SearchWikiTool) searchWiki(ctx *tools.ToolContext, accessToken, query, 
 	if err != nil {
 		return nil, fmt.Errorf("call wiki search API: %w", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

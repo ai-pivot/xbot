@@ -79,7 +79,7 @@ func (s *ChatService) ListUserChats(channel, senderID, currentChatID string, off
 	if err != nil {
 		return nil, false, fmt.Errorf("list user chats: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type chatMeta struct {
 		label     string
@@ -139,7 +139,7 @@ func (s *ChatService) ListUserChats(channel, senderID, currentChatID string, off
 	if err != nil {
 		return nil, false, fmt.Errorf("query tenant metadata: %w", err)
 	}
-	defer rows2.Close()
+	defer func() { _ = rows2.Close() }()
 
 	tenantInfo := map[string]struct {
 		lastActive time.Time
@@ -156,6 +156,9 @@ func (s *ChatService) ListUserChats(channel, senderID, currentChatID string, off
 			lastActive time.Time
 			preview    string
 		}{lastActive: lastActive, preview: preview.String}
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate tenant metadata: %w", err)
 	}
 
 	// Build result preserving chatIDs order
@@ -248,16 +251,17 @@ func (s *ChatService) createChat(channel, senderID, label string) (string, error
 // UpdateChatSortOrders batch-updates sort_order for multiple chats.
 // orders is a map of chatID → sort_order. Only web-channel chats are updated.
 func (s *ChatService) UpdateChatSortOrders(channel, senderID string, orders map[string]int) error {
-	// Process-wide write gate — see db.writeMu.
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	// Process-wide write gate — see db.writeMutex.
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	conn := s.db.Conn()
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	for chatID, order := range orders {
 		if _, err := tx.Exec(
 			"UPDATE user_chats SET sort_order = ? WHERE channel = ? AND sender_id = ? AND chat_id = ?",
@@ -294,15 +298,16 @@ func (s *ChatService) DeleteChat(channel, senderID, chatID string) error {
 		channel, chatID,
 	).Scan(&tenantID)
 
-	// Process-wide write gate — see db.writeMu.
-	s.db.writeMu.Lock()
-	defer s.db.writeMu.Unlock()
+	// Process-wide write gate — see db.writeMutex.
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 
 	tx, err := conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	// Delete iteration_history (no FK cascade — see tenant id resolution above).
 	if _, err := tx.Exec("DELETE FROM iteration_history WHERE tenant_id = ?", tenantID); err != nil {

@@ -18,6 +18,7 @@ import type { SessionStore } from '@/hooks/useSessionStore'
 import type { RightSidebarControl } from '@/components/sidebar/RightSidebarControl'
 import type { TabManager } from '@/hooks/useTabManager'
 import type { PluginRuntime } from '@/plugin-runtime'
+import type { WorkspaceActions } from '@/workspace/workspaceActions'
 
 export interface DockviewContextValue {
   theme: ThemeContextValue
@@ -35,6 +36,7 @@ export interface DockviewContextValue {
    *  在电脑端返回 null —— 插件迭代指标只在手机端渲染。 */
   pluginRuntime: PluginRuntime | null
   openTab?: TabManager['openTab']
+  workspaceActions?: WorkspaceActions
 }
 
 export const DockviewContext = createContext<DockviewContextValue | null>(null)

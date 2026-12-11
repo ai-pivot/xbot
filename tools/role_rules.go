@@ -132,7 +132,20 @@ func resolveRoleRulePath(home, rel string) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("rule path is not a regular file: %s", rel)
 	}
-	return full, nil
+	// Resolve symlinks across intermediate directories and ensure the real path
+	// stays strictly inside real XBOT_HOME.
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	realFull, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", err
+	}
+	if !isWithinRoot(realFull, realRoot) {
+		return "", fmt.Errorf("rule path escapes XBOT_HOME via symlink: %s", rel)
+	}
+	return realFull, nil
 }
 
 // RolePromptForName 是"只有 role 名字、没有 role 结构"时的 rules 兜底注入。

@@ -143,7 +143,7 @@ describe('MessageInput', () => {
     expect(onSend).not.toHaveBeenCalled()
   })
   const annotation: MessageAnnotation = { id: 'test', source: { turnID: 7, iteration: 1 }, quote: '原文', comment: '推进一下' }
-  const renderAnnotated = (onSend: () => void | Promise<boolean>, busy = false) => {
+  const renderAnnotated = (onSend: (() => void) | (() => Promise<boolean>), busy = false) => {
     localStorage.setItem(annotationStorageKey('tester', 'web:annotations'), JSON.stringify([annotation]))
     return renderWithProviders(<MessageAnnotationsProvider username="tester" sessionKey="web:annotations" visible>
       <MessageInput busy={busy} onSend={onSend} onCancel={vi.fn()} onUpload={vi.fn()} sessionKey="web:annotations" />
@@ -893,5 +893,26 @@ describe('运行中的停止可达性（busy + 有内容 ⇒ 独立停止按钮�
     fireEvent.click(screen.getByLabelText('common.cancel'))
     expect(onCancel).toHaveBeenCalledTimes(1)
     expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('activates warm amber-gold Goal Mode aura and spotlight shell attribute cleanly', async () => {
+    renderWithProviders(
+      <MessageInput
+        busy={false}
+        spotlight
+        onSend={vi.fn()}
+        onCancel={vi.fn()}
+        onUpload={vi.fn()}
+      />,
+    )
+    await waitFor(() => expect(__getTestEditor()).not.toBeNull())
+    expect(screen.getByTestId('message-input-shell')).toHaveAttribute('data-spotlight', 'true')
+    const card = screen.getByTestId('floating-composer-card')
+    expect(card).not.toHaveAttribute('data-goal-aura')
+    expect(screen.queryByTestId('goal-aura-badge')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('goal-mode-toggle'))
+    expect(card).toHaveAttribute('data-goal-aura', 'true')
+    expect(screen.getByTestId('goal-aura-badge')).toBeInTheDocument()
   })
 })

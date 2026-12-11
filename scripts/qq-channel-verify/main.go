@@ -70,7 +70,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create temp xbot home: %w", err)
 	}
-	defer os.RemoveAll(home)
+	defer func() { _ = os.RemoveAll(home) }()
 	fmt.Printf("临时 XBOT_HOME: %s（跑完删除，不触碰 ~/.xbot）\n", home)
 
 	// 按**生产安装布局**摆一份插件：<home>/plugins/xbot.qq/{plugin.json,bin/qq-plugin}。

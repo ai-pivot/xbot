@@ -102,12 +102,14 @@ func callHost(client *http.Client, mac *auth.Credentials, host, method, path str
 		fatalf("build request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	mac.AddToken(auth.TokenQBox, req)
+	if err := mac.AddToken(auth.TokenQBox, req); err != nil {
+		fatalf("sign request: %v", err)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		fatalf("%s %s: %v", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var out map[string]any
 	_ = json.Unmarshal(data, &out)
@@ -202,12 +204,14 @@ func tryCall(client *http.Client, mac *auth.Credentials, host, method, path stri
 		return 0, err.Error()
 	}
 	req.Header.Set("Content-Type", "application/json")
-	mac.AddToken(auth.TokenQBox, req)
+	if err := mac.AddToken(auth.TokenQBox, req); err != nil {
+		return 0, err.Error()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
 	return resp.StatusCode, strings.TrimSpace(string(data))
 }
@@ -221,7 +225,7 @@ func verify(domain string) {
 		fmt.Printf("verify %s: TLS FAILED: %v\n", domain, err)
 		os.Exit(1)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	certs := conn.ConnectionState().PeerCertificates
 	if len(certs) == 0 {
 		fatalf("no peer certificates")

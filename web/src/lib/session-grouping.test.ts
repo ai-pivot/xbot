@@ -1,8 +1,5 @@
 /**
- * Unit tests for the pure session grouping/sort helpers (Spec 3 §3.2).
- *
- * Covers categories, starred-first + lastActive-desc ordering, and fixed
- * group ordering for status/time.
+ * Unit tests for Chrono-Stream grouping & sorting helpers.
  */
 import { describe, expect, it } from 'vitest'
 import {
@@ -13,6 +10,7 @@ import {
   isSessionCategory,
   isSubAgentSession,
   parseAgentChatID,
+  parseMonthBucketKey,
   sessionKey,
   sortSessions,
   type SessionGroup,
@@ -25,74 +23,100 @@ function mk(p: Partial<SessionInfo> & { chatID: string }): SessionInfo {
     channel: p.channel ?? 'web',
     label: p.label ?? p.chatID,
     lastActive: p.lastActive ?? '2026-06-26T10:00:00Z',
+    lastActiveNs: p.lastActiveNs,
     createdAt: p.createdAt,
     sortOrder: p.sortOrder,
+    pinned: p.pinned,
     preview: p.preview ?? '',
     status: p.status ?? 'idle',
     isCurrent: p.isCurrent ?? false,
     type: p.type,
+    running: p.running,
     parentChatID: p.parentChatID,
     parentChannel: p.parentChannel,
+    children: p.children,
   }
 }
 
 describe('sortSessions', () => {
-  it('puts starred first, then sorts by createdAt asc within each tier', () => {
+  it('puts starred/pinned first, then sorts by lastActive DESC (newest active first)', () => {
     const sessions = [
-      mk({ chatID: 'a', lastActive: '2026-06-26T08:00:00Z', createdAt: '2026-06-26T08:00:00Z' }),
-      mk({ chatID: 'b', lastActive: '2026-06-26T09:00:00Z', createdAt: '2026-06-26T09:00:00Z' }),
-      mk({ chatID: 'c', lastActive: '2026-06-26T07:00:00Z', createdAt: '2026-06-26T07:00:00Z' }),
+      mk({ chatID: 'older-starred', lastActive: '2026-06-26T08:00:00Z' }),
+      mk({ chatID: 'newest', lastActive: '2026-06-26T11:00:00Z' }),
+      mk({ chatID: 'oldest', lastActive: '2026-06-26T07:00:00Z' }),
+      mk({ chatID: 'server-pinned', lastActive: '2026-06-26T06:00:00Z', pinned: true }),
     ]
     const sorted = sortSessions(sessions, [sessionKey(sessions[0])])
-    // Starred 'a' first, then by createdAt asc: c (07:00) → b (09:00)
-    expect(sorted.map((s) => s.chatID)).toEqual(['a', 'c', 'b'])
+    expect(sorted.map((s) => s.chatID)).toEqual([
+      'older-starred',
+      'server-pinned',
+      'newest',
+      'oldest',
+    ])
   })
 
-  it('with no starred, sorts purely by createdAt asc', () => {
+  it('sorts purely by lastActive descending when unpinned and unstarred', () => {
     const sessions = [
-      mk({ chatID: 'a', lastActive: '2026-06-01T00:00:00Z', createdAt: '2026-06-01T00:00:00Z' }),
-      mk({ chatID: 'b', lastActive: '2026-06-02T00:00:00Z', createdAt: '2026-06-02T00:00:00Z' }),
-      mk({ chatID: 'c', lastActive: '2026-05-30T00:00:00Z', createdAt: '2026-05-30T00:00:00Z' }),
+      mk({ chatID: 'a', lastActive: '2026-06-01T00:00:00Z', createdAt: '2026-06-05T00:00:00Z' }),
+      mk({ chatID: 'b', lastActive: '2026-06-10T00:00:00Z', createdAt: '2026-05-01T00:00:00Z' }),
+      mk({ chatID: 'c', lastActive: '2026-05-30T00:00:00Z', createdAt: '2026-06-09T00:00:00Z' }),
     ]
     const sorted = sortSessions(sessions, [])
-    // createdAt asc: c (05-30) → a (06-01) → b (06-02)
-    expect(sorted.map((s) => s.chatID)).toEqual(['c', 'a', 'b'])
+    // An old session ('b') woken up recently MUST float to the top above newer-created idle sessions!
+    expect(sorted.map((s) => s.chatID)).toEqual(['b', 'a', 'c'])
   })
 
-  it('sortOrder (custom) takes priority over createdAt', () => {
+  it('sortOrder (custom) takes priority over lastActive', () => {
     const sessions = [
-      mk({ chatID: 'a', createdAt: '2026-06-01T00:00:00Z', sortOrder: 3 }),
-      mk({ chatID: 'b', createdAt: '2026-06-02T00:00:00Z', sortOrder: 1 }),
-      mk({ chatID: 'c', createdAt: '2026-06-03T00:00:00Z', sortOrder: 2 }),
+      mk({ chatID: 'a', lastActive: '2026-06-10T00:00:00Z', sortOrder: 3 }),
+      mk({ chatID: 'b', lastActive: '2026-06-01T00:00:00Z', sortOrder: 1 }),
+      mk({ chatID: 'c', lastActive: '2026-06-05T00:00:00Z', sortOrder: 2 }),
     ]
     const sorted = sortSessions(sessions, [])
-    // sortOrder asc: b (1) → c (2) → a (3)
     expect(sorted.map((s) => s.chatID)).toEqual(['b', 'c', 'a'])
   })
 
-  it('sortOrder=0 (unset) falls back to createdAt', () => {
+  it('sortOrder=0 (unset) falls back to lastActive descending', () => {
     const sessions = [
-      mk({ chatID: 'a', createdAt: '2026-06-02T00:00:00Z', sortOrder: 0 }),
-      mk({ chatID: 'b', createdAt: '2026-06-01T00:00:00Z', sortOrder: 0 }),
-      mk({ chatID: 'c', createdAt: '2026-06-03T00:00:00Z', sortOrder: 2 }),
+      mk({ chatID: 'a', lastActive: '2026-06-02T00:00:00Z', sortOrder: 0 }),
+      mk({ chatID: 'b', lastActive: '2026-06-09T00:00:00Z', sortOrder: 0 }),
+      mk({ chatID: 'c', lastActive: '2026-06-01T00:00:00Z', sortOrder: 2 }),
     ]
     const sorted = sortSessions(sessions, [])
-    // c has sortOrder=2, a/b have 0 → c first (only one with >0), then a/b by createdAt
-    // Actually: only c has sortOrder>0, so c goes first, then a/b by createdAt
     expect(sorted.map((s) => s.chatID)).toEqual(['c', 'b', 'a'])
   })
 })
 
-describe('groupSessions', () => {
-  it("'time' returns a single group when all sessions are in the same time bucket", () => {
+describe('groupSessions (Chrono-Stream)', () => {
+  it('orders Chrono-Stream horizons live → pinned → today → yesterday → last7d → last30d → month:YYYY-MM desc', () => {
+    const now = new Date('2026-12-06T15:00:00Z')
+    const startOfToday = new Date(now)
+    startOfToday.setHours(0, 0, 0, 0)
+
     const sessions = [
-      mk({ chatID: 'a', lastActive: '2026-06-26T08:00:00Z' }),
-      mk({ chatID: 'b', lastActive: '2026-06-26T09:00:00Z' }),
+      mk({ chatID: 'sep', lastActive: '2026-09-15T10:00:00Z' }),
+      mk({ chatID: 'oct', lastActive: '2026-10-20T10:00:00Z' }),
+      mk({ chatID: 'd20', lastActive: new Date(startOfToday.getTime() - 20 * 86_400_000).toISOString() }),
+      mk({ chatID: 'd4', lastActive: new Date(startOfToday.getTime() - 4 * 86_400_000).toISOString() }),
+      mk({ chatID: 'yest', lastActive: new Date(startOfToday.getTime() - 12 * 3_600_000).toISOString() }),
+      mk({ chatID: 'tod', lastActive: new Date(startOfToday.getTime() + 60_000).toISOString() }),
+      mk({ chatID: 'pin1', lastActive: '2026-08-01T00:00:00Z', pinned: true }),
+      mk({ chatID: 'run1', lastActive: '2026-07-01T00:00:00Z', status: 'running', running: true }),
     ]
-    const groups = groupSessions(sessions, 'time', [sessionKey(sessions[0])])
-    // Both sessions are in the 'earlier' bucket since the dates are in the past
-    expect(groups).toHaveLength(1)
-    expect(groups[0].sessions.map((s) => s.chatID)).toEqual(['a', 'b'])
+
+    const groups = groupSessions(sessions, 'time', [], now) as SessionGroup[]
+    expect(groups.map((g) => g.key)).toEqual([
+      'live',
+      'pinned',
+      'today',
+      'yesterday',
+      'last7d',
+      'last30d',
+      'month:2026-10',
+      'month:2026-09',
+    ])
+    expect(parseMonthBucketKey('month:2026-10')).toEqual({ year: '2026', month: '10' })
+    expect(parseMonthBucketKey('today')).toBeNull()
   })
 
   it("'status' groups in fixed order running→idle→error and skips empties", () => {
@@ -105,23 +129,7 @@ describe('groupSessions', () => {
     expect(groups.map((g) => g.key)).toEqual(['running', 'idle', 'error'])
   })
 
-  it("'time' groups today/yesterday/earlier", () => {
-    const startOfToday = new Date()
-    startOfToday.setHours(0, 0, 0, 0)
-    const yesterday = new Date(startOfToday)
-    yesterday.setDate(yesterday.getDate() - 1)
-    const earlier = new Date(startOfToday)
-    earlier.setDate(earlier.getDate() - 10)
-    const sessions = [
-      mk({ chatID: 'today', lastActive: new Date(startOfToday.getTime() + 60_000).toISOString() }),
-      mk({ chatID: 'yesterday', lastActive: new Date(yesterday.getTime() + 60_000).toISOString() }),
-      mk({ chatID: 'earlier', lastActive: earlier.toISOString() }),
-    ]
-    const groups = groupSessions(sessions, 'time', []) as SessionGroup[]
-    expect(groups.map((g) => g.key)).toEqual(['today', 'yesterday', 'earlier'])
-  })
-
-  it('starred items float to the top within their group too', () => {
+  it('starred items float to the top within status/path groups too', () => {
     const sessions = [
       mk({ chatID: 'a', lastActive: '2026-06-26T08:00:00Z', status: 'idle' }),
       mk({ chatID: 'b', lastActive: '2026-06-26T09:00:00Z', status: 'idle' }),
@@ -205,7 +213,7 @@ describe('groupSessions', () => {
 })
 
 describe('path grouping', () => {
-  it('groups CLI sessions by full workDir and uses the basename as title', () => {
+  it('groups CLI sessions by full workDir', () => {
     const sessions = [
       mk({ chatID: '/home/user/project1:session-a', channel: 'cli' }),
       mk({ chatID: '/home/user/project1:session-b', channel: 'cli' }),
@@ -213,12 +221,8 @@ describe('path grouping', () => {
     ]
     const groups = groupSessions(sessions, 'path', [])
     expect(groups).toHaveLength(2)
-    const project1Group = groups.find((g) => g.key === '/home/user/project1')
-    const project2Group = groups.find((g) => g.key === '/home/user/project2')
-    expect(project1Group).toBeDefined()
-    expect(project1Group!.sessions).toHaveLength(2)
-    expect(project2Group).toBeDefined()
-    expect(project2Group!.sessions).toHaveLength(1)
+    expect(groups.find((g) => g.key === '/home/user/project1')?.sessions).toHaveLength(2)
+    expect(groups.find((g) => g.key === '/home/user/project2')?.sessions).toHaveLength(1)
   })
 
   it('groups sessions without a persisted workDir into the unset bucket', () => {
@@ -241,23 +245,16 @@ describe('path grouping', () => {
       parentChatID: '/home/user/project1:session-a',
     })
     const groups = groupSessions([parent, child], 'path', [])
-    // SubAgents are filtered out of main groups
     expect(groups).toHaveLength(1)
     expect(groups[0].key).toBe('/home/user/project1')
-    expect(groups[0].sessions).toHaveLength(1)
-    expect(groups[0].sessions[0].chatID).toBe('/home/user/project1:session-a')
+    expect(groups[0].sessions.map((s) => s.chatID)).toEqual(['/home/user/project1:session-a'])
   })
 })
 
-// 需求（用户）：「会话列表按项目组织。项目会话列表可以折叠/展开」——
-// 项目 = 工作目录（`path` 分类），且它是**默认**组织方式；折叠状态按
-// (category, groupKey) 记账，所以项目维度天然"按项目记住"。
-describe('category & collapse helpers (project organisation)', () => {
-  it('exposes project (path) as the default category and lists it first', () => {
-    expect(DEFAULT_SESSION_CATEGORY).toBe('path')
-    // SESSION_CATEGORIES is the single source for the switcher order.
-    expect(SESSION_CATEGORIES[0]).toBe('path')
-    expect([...SESSION_CATEGORIES].sort()).toEqual(['path', 'status', 'time'])
+describe('category & collapse helpers (Chrono-Stream default)', () => {
+  it('exposes time (Chrono-Stream) as the default category and lists it first', () => {
+    expect(DEFAULT_SESSION_CATEGORY).toBe('time')
+    expect(SESSION_CATEGORIES).toEqual(['time', 'path', 'status'])
   })
 
   it('narrows stored values to known categories', () => {
@@ -271,9 +268,7 @@ describe('category & collapse helpers (project organisation)', () => {
 
   it('scopes the collapse key by category', () => {
     expect(collapseKey('path', '/home/user/repo')).toBe('path:/home/user/repo')
-    expect(collapseKey('time', 'today')).toBe('time:today')
-    // Same literal group key in another category must NOT share collapse state
-    // (time bucket 'today' vs a directory literally named today).
+    expect(collapseKey('time', 'month:2026-10')).toBe('time:month:2026-10')
     expect(collapseKey('path', 'today')).not.toBe(collapseKey('time', 'today'))
   })
 })

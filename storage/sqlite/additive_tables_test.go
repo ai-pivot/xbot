@@ -39,14 +39,16 @@ func TestOpen_ExistingDBGainsAdditiveTables(t *testing.T) {
 		t.Fatalf("setup failed: schema version = %d, want the current %d (this test is about same-version DBs)",
 			version, schemaVersion)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	// 3. 重新打开：走的是「已有库 + 版本相同」分支。
 	db2, err := Open(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	if ok, err := tableExists(db2.Conn(), "oauth_tokens"); err != nil {
 		t.Fatalf("check oauth_tokens: %v", err)
@@ -79,13 +81,15 @@ func TestOpen_MigrationPathAlsoAddsAdditiveTables(t *testing.T) {
 	if _, err := db.Conn().Exec("UPDATE schema_version SET version = 72"); err != nil {
 		t.Fatalf("lower schema_version: %v", err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
 
 	db2, err := Open(path)
 	if err != nil {
 		t.Fatalf("reopen (migration path): %v", err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 
 	var version int
 	if err := db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {

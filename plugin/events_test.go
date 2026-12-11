@@ -68,8 +68,12 @@ func TestPluginEventNotifier_MultipleCallbacks(t *testing.T) {
 	cb1 := func(e PluginEvent) { atomic.AddInt32(&count1, 1) }
 	cb2 := func(e PluginEvent) { atomic.AddInt32(&count2, 1) }
 
-	n.Subscribe(cb1)
-	n.Subscribe(cb2)
+	if err := n.Subscribe(cb1); err != nil {
+		t.Fatalf("Subscribe cb1 failed: %v", err)
+	}
+	if err := n.Subscribe(cb2); err != nil {
+		t.Fatalf("Subscribe cb2 failed: %v", err)
+	}
 
 	n.Notify(PluginEvent{Type: PluginEventActivated, PluginID: "p1"})
 	n.Notify(PluginEvent{Type: PluginEventDeactivated, PluginID: "p1"})
@@ -90,13 +94,19 @@ func TestPluginEventNotifier_NotifyAfterUnsubscribe(t *testing.T) {
 		callCount++
 	}
 
-	n.Subscribe(cb)
-	n.Unsubscribe(cb)
+	if err := n.Subscribe(cb); err != nil {
+		t.Fatalf("Subscribe cb failed: %v", err)
+	}
+	if err := n.Unsubscribe(cb); err != nil {
+		t.Fatalf("Unsubscribe cb failed: %v", err)
+	}
 
 	// Subscribe a different callback that should still work
 	var received PluginEvent
 	cb2 := func(e PluginEvent) { received = e }
-	n.Subscribe(cb2)
+	if err := n.Subscribe(cb2); err != nil {
+		t.Fatalf("Subscribe cb2 failed: %v", err)
+	}
 
 	n.Notify(PluginEvent{Type: PluginEventInstalled, PluginID: "p2"})
 
@@ -145,8 +155,12 @@ func TestPluginEventNotifier_PanicRecovery(t *testing.T) {
 	normalCb := func(e PluginEvent) {
 		normalCalled = true
 	}
-	n.Subscribe(panicCb)
-	n.Subscribe(normalCb)
+	if err := n.Subscribe(panicCb); err != nil {
+		t.Fatalf("Subscribe panicCb failed: %v", err)
+	}
+	if err := n.Subscribe(normalCb); err != nil {
+		t.Fatalf("Subscribe normalCb failed: %v", err)
+	}
 
 	// Should not panic — panic in first callback should not affect second
 	n.Notify(PluginEvent{Type: PluginEventActivated, PluginID: "test"})

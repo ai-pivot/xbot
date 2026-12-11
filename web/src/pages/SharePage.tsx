@@ -59,6 +59,15 @@ export function SharePage({ token }: { token: string }) {
         if (!data.module_url) {
           throw new Error('找不到该分享对应的插件渲染器')
         }
+        // Only allow same-origin plugin module paths served under /plugins/
+        // to prevent loading untrusted remote ES modules if the response is tampered.
+        if (
+          !data.module_url.startsWith('/plugins/') ||
+          data.module_url.includes('..') ||
+          data.module_url.includes('\\')
+        ) {
+          throw new Error('无效的插件渲染器路径')
+        }
 
         // 加载产出插件并让它注册渲染器。ctx 只提供它需要的两项：
         // contributes.register（声明式贡献点）与 share.registerRenderer。

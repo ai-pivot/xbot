@@ -258,7 +258,7 @@ func (m *cliModel) viewBgTaskList() string {
 				prefix,
 				statusStyle.Render(statusIcon),
 				task.ID,
-				formatElapsed(int64(elapsed.Milliseconds())),
+				formatElapsed(elapsed.Milliseconds()),
 				cmd,
 			)
 			sb.WriteString(truncateToWidth(line, contentW))

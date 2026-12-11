@@ -14,12 +14,81 @@ import (
 	"xbot/tools"
 )
 
+// resolveContainedPath resolves rel inside baseDir and ensures it cannot escape
+// baseDir via "..", absolute paths, or symlinks.
+func resolveContainedPath(baseDir, rel string) (string, error) {
+	if rel == "" {
+		return "", fmt.Errorf("empty relative path")
+	}
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") {
+		return "", fmt.Errorf("absolute path not allowed: %q", rel)
+	}
+	cleanRel := filepath.Clean(rel)
+	if cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path traversal detected: %q", rel)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", err
+	}
+	candidate := filepath.Join(realBase, cleanRel)
+	realCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", err
+	}
+	if !isWithinDir(realCandidate, realBase) {
+		return "", fmt.Errorf("path %q escapes base directory", rel)
+	}
+	return realCandidate, nil
+}
+
+func isWithinDir(target, base string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// validateSymlinkTarget verifies that a symlink at linkPath pointing to linkTarget
+// resolves strictly within realSrcRoot (rejecting symlinks that escape the source tree).
+func validateSymlinkTarget(realSrcRoot, linkPath, linkTarget string) error {
+	resolved := linkTarget
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(filepath.Dir(linkPath), resolved)
+	}
+	resolved = filepath.Clean(resolved)
+	if eval, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = eval
+	}
+	if !isWithinDir(resolved, realSrcRoot) {
+		return fmt.Errorf("symlink %q -> %q escapes source directory", linkPath, linkTarget)
+	}
+	return nil
+}
+
 // Install copies an item from the registry clone to the user's local directory.
 // xbotHome is the global ~/.xbot directory; workDir is the project/workspace
 // root; senderID is the user identity (e.g. "cli_user" for CLI).
 func Install(xbotHome, workDir, senderID string, entry *Entry) error {
+	if entry == nil {
+		return fmt.Errorf("entry is required")
+	}
+	if err := validateSafeName("registry name", entry.Registry); err != nil {
+		return err
+	}
+	if err := validateSafeName("entry name", entry.Name); err != nil {
+		return err
+	}
 	cloneDir := filepath.Join(CacheDir(xbotHome), entry.Registry)
-	srcPath := filepath.Join(cloneDir, entry.Path)
+	srcPath, err := resolveContainedPath(cloneDir, entry.Path)
+	if err != nil {
+		return fmt.Errorf("invalid source path %q in registry %q: %w", entry.Path, entry.Registry, err)
+	}
 
 	if _, err := os.Stat(srcPath); err != nil {
 		return fmt.Errorf("source path %q not found in registry %q: %w", entry.Path, entry.Registry, err)
@@ -40,7 +109,14 @@ func Install(xbotHome, workDir, senderID string, entry *Entry) error {
 }
 
 func installSkill(srcPath, name, workDir, senderID string) error {
-	destDir := filepath.Join(tools.UserSkillsRoot(workDir, senderID), name)
+	if err := validateSafeName("skill name", name); err != nil {
+		return err
+	}
+	skillsRoot := tools.UserSkillsRoot(workDir, senderID)
+	destDir := filepath.Join(skillsRoot, name)
+	if !isWithinDir(destDir, skillsRoot) {
+		return fmt.Errorf("skill name %q escapes skills directory", name)
+	}
 	if _, err := os.Stat(destDir); err == nil {
 		return fmt.Errorf("skill %q already installed (remove it first or use --force)", name)
 	}
@@ -52,11 +128,17 @@ func installSkill(srcPath, name, workDir, senderID string) error {
 }
 
 func installAgent(srcPath, name, workDir, senderID string) error {
+	if err := validateSafeName("agent name", name); err != nil {
+		return err
+	}
 	agentsDir := tools.UserAgentsRoot(workDir, senderID)
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 		return fmt.Errorf("create agents dir: %w", err)
 	}
 	destFile := filepath.Join(agentsDir, name+".md")
+	if !isWithinDir(destFile, agentsDir) {
+		return fmt.Errorf("agent name %q escapes agents directory", name)
+	}
 	if _, err := os.Stat(destFile); err == nil {
 		return fmt.Errorf("agent %q already installed (remove it first or use --force)", name)
 	}
@@ -90,12 +172,18 @@ func installPlugin(srcPath, name, xbotHome string) error {
 	if id == "" {
 		id = name
 	}
+	if err := validateSafeName("plugin id", id); err != nil {
+		return err
+	}
 
-	destDir := filepath.Join(xbotHome, "plugins", id)
+	pluginsDir := filepath.Join(xbotHome, "plugins")
+	destDir := filepath.Join(pluginsDir, id)
+	if !isWithinDir(destDir, pluginsDir) {
+		return fmt.Errorf("plugin id %q escapes plugins directory", id)
+	}
 	if _, err := os.Stat(destDir); err == nil {
 		return fmt.Errorf("plugin %q already installed (remove it first or use --force)", id)
 	}
-	pluginsDir := filepath.Join(xbotHome, "plugins")
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
 		return fmt.Errorf("create plugins dir: %w", err)
 	}
@@ -109,10 +197,20 @@ func installPlugin(srcPath, name, xbotHome string) error {
 		if entryBin == "" {
 			entryBin = manifest.Entry
 		}
-		// Only path-like entries (./x, ../x) point at a bundled binary; a bare
+		if strings.HasPrefix(entryBin, "../") || strings.Contains(entryBin, "..") {
+			return fmt.Errorf("plugin %q: unsafe entry binary path %q", id, entryBin)
+		}
+		// Only relative path-like entries (./x) point at a bundled binary; a bare
 		// command name is resolved via PATH and needs no bundled file.
-		if strings.HasPrefix(entryBin, "./") || strings.HasPrefix(entryBin, "../") {
+		if strings.HasPrefix(entryBin, "./") {
 			rel := filepath.Clean(strings.TrimPrefix(entryBin, "./"))
+			if filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("plugin %q: unsafe entry binary path %q", id, entryBin)
+			}
+			destBin := filepath.Join(destDir, rel)
+			if !isWithinDir(destBin, destDir) {
+				return fmt.Errorf("plugin %q: entry binary path %q escapes plugin directory", id, entryBin)
+			}
 			binarySrc, err := selectPlatformBinary(srcPath, rel)
 			if err != nil {
 				return fmt.Errorf("plugin %q: %w", id, err)
@@ -120,7 +218,7 @@ func installPlugin(srcPath, name, xbotHome string) error {
 			if err := copyPluginSource(srcPath, destDir); err != nil {
 				return fmt.Errorf("copy plugin: %w", err)
 			}
-			if err := copyFileMode(binarySrc, filepath.Join(destDir, rel), 0o755); err != nil {
+			if err := copyFileMode(binarySrc, destBin, 0o755); err != nil {
 				return fmt.Errorf("install binary: %w", err)
 			}
 			log.WithFields(log.Fields{"plugin": id, "from": srcPath, "binary": binarySrc, "to": destDir}).Info("Installed plugin from registry")
@@ -185,11 +283,15 @@ func isRegularFile(p string) bool {
 // bin/ build-output subtree (platform binaries for other arches are large and
 // unnecessary once the matching binary is placed explicitly).
 func copyPluginSource(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	realSrc, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(realSrc, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		relPath, err := filepath.Rel(src, path)
+		relPath, err := filepath.Rel(realSrc, path)
 		if err != nil {
 			return err
 		}
@@ -211,6 +313,9 @@ func copyPluginSource(src, dst string) error {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			link, err := os.Readlink(path)
 			if err != nil {
+				return err
+			}
+			if err := validateSymlinkTarget(realSrc, path, link); err != nil {
 				return err
 			}
 			return os.Symlink(link, targetPath)
@@ -236,7 +341,7 @@ func copyFileMode(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	data, err := io.ReadAll(in)
 	if err != nil {
 		return err
@@ -271,7 +376,14 @@ func installPackage(cloneDir string, entry *Entry, xbotHome, workDir, senderID s
 		if item.Type == "package" {
 			return fmt.Errorf("package %q: item %q is a package; packages may only list base components (skill/agent/plugin)", entry.Name, it.Name)
 		}
-		if err := installResolved(item.Type, item.Name, filepath.Join(cloneDir, item.Path), xbotHome, workDir, senderID, true); err != nil {
+		if err := validateSafeName("package item name", item.Name); err != nil {
+			return fmt.Errorf("package %q: %w", entry.Name, err)
+		}
+		itemSrc, err := resolveContainedPath(cloneDir, item.Path)
+		if err != nil {
+			return fmt.Errorf("package %q: invalid item path %q: %w", entry.Name, item.Path, err)
+		}
+		if err := installResolved(item.Type, item.Name, itemSrc, xbotHome, workDir, senderID, true); err != nil {
 			return fmt.Errorf("package %q: %w", entry.Name, err)
 		}
 	}
@@ -363,13 +475,18 @@ func loadPackageManifest(pkgDir string) (*pkgManifest, error) {
 	return &m, nil
 }
 
-// copyDir copies a directory tree from src to dst, preserving file modes.
+// copyDir copies a directory tree from src to dst, preserving file modes,
+// and rejecting symlinks that point outside src.
 func copyDir(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	realSrc, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(realSrc, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		relPath, err := filepath.Rel(src, path)
+		relPath, err := filepath.Rel(realSrc, path)
 		if err != nil {
 			return err
 		}
@@ -383,6 +500,9 @@ func copyDir(src, dst string) error {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			link, err := os.Readlink(path)
 			if err != nil {
+				return err
+			}
+			if err := validateSymlinkTarget(realSrc, path, link); err != nil {
 				return err
 			}
 			return os.Symlink(link, targetPath)
@@ -409,14 +529,16 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 
-	_, err = io.Copy(out, in)
-	return err
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

@@ -127,7 +127,7 @@ func (e *HTTPExecutor) Execute(ctx context.Context, def *HookDef, event Event) (
 			Reason:   fmt.Sprintf("HTTP request failed: %v", err),
 		}, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPResponseSize))
 	if err != nil {

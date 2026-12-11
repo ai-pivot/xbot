@@ -10,6 +10,9 @@ import (
 
 // AddPendingResume records a session for resumption on next startup.
 func (db *DB) AddPendingResume(channel, chatID, senderID string) error {
+	mu := db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := db.Conn()
 	_, err := conn.Exec(`
 		INSERT OR REPLACE INTO pending_resumes (channel, chat_id, sender_id, content, created_at)
@@ -51,7 +54,7 @@ func (db *DB) ListPendingResumes() ([]PendingResume, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list pending resumes: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var result []PendingResume
 	for rows.Next() {
@@ -66,6 +69,9 @@ func (db *DB) ListPendingResumes() ([]PendingResume, error) {
 
 // ClearPendingResume removes a single pending resume record.
 func (db *DB) ClearPendingResume(channel, chatID string) error {
+	mu := db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
 	conn := db.Conn()
 	_, err := conn.Exec(`DELETE FROM pending_resumes WHERE channel = ? AND chat_id = ?`, channel, chatID)
 	if err != nil {

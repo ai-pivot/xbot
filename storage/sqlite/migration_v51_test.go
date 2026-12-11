@@ -13,7 +13,7 @@ func TestSessionService_GetMaxTurnID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -65,7 +65,7 @@ func TestGetMaxTurnID_ConsidersIterationHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)
@@ -110,7 +110,7 @@ func TestMigrateV50ToV51_DetailIterationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	tenantSvc := NewTenantService(db)
 	sessionSvc := NewSessionService(db)

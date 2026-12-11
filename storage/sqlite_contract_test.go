@@ -19,7 +19,9 @@ func newSQLiteTestStorage(t *testing.T) Storage {
 	}
 
 	// Create the shared tenant (schema init may not create it)
-	db.Conn().Exec(`INSERT OR IGNORE INTO tenants (id, channel, chat_id) VALUES (0, '_shared', '_shared')`)
+	if _, err := db.Conn().Exec(`INSERT OR IGNORE INTO tenants (id, channel, chat_id) VALUES (0, '_shared', '_shared')`); err != nil {
+		t.Fatalf("seed shared tenant: %v", err)
+	}
 
 	store := sqlite.NewSQLiteStorage(
 		db,
@@ -30,7 +32,7 @@ func newSQLiteTestStorage(t *testing.T) Storage {
 		func() error { return db.Close() },
 	)
 
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
 

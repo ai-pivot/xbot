@@ -99,7 +99,7 @@ export function AmbienceBackground() {
   }, [])
 
   const wp = useMemo(
-    () => (profile.enabled ? ambienceStore.resolveWallpaper(profile.wallpaper) : null),
+    () => (profile.enabled ? ambienceStore.resolveWallpaper(profile.wallpaper, snap.wallpapers) : null),
     [profile.enabled, profile.wallpaper, snap.wallpapers],
   )
   /** 玻璃化 effect 的 deps 原始值（css 字符串）——wp 对象引用不稳定

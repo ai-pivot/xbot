@@ -414,6 +414,44 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		`CREATE INDEX IF NOT EXISTS ix_ia_parent ON interactive_agents(parent_channel, parent_chat_id)`,
 		`CREATE INDEX IF NOT EXISTS ix_ia_status ON interactive_agents(status)`,
 		`CREATE INDEX IF NOT EXISTS ix_ia_updated ON interactive_agents(updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS ix_ia_role_instance ON interactive_agents(role_name, instance)`,
+
+		// ── Durable inter-agent & structured-receipt mailbox ──
+		`CREATE TABLE IF NOT EXISTS agent_mailbox (
+			id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			sender_id TEXT NOT NULL DEFAULT '',
+			sender_name TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT '',
+			correlation_id TEXT NOT NULL DEFAULT '',
+			idempotency_key TEXT NOT NULL DEFAULT '',
+			priority INTEGER NOT NULL DEFAULT 0,
+			content TEXT NOT NULL,
+			metadata_json TEXT NOT NULL DEFAULT '{}',
+			status TEXT NOT NULL DEFAULT 'pending',
+			deliver_after BIGINT NOT NULL DEFAULT 0,
+			created_at BIGINT NOT NULL,
+			updated_at BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mailbox_target_status ON agent_mailbox(channel, chat_id, status, deliver_after, priority DESC, id ASC)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ux_mailbox_target_idem ON agent_mailbox(channel, chat_id, idempotency_key) WHERE idempotency_key <> ''`,
+
+		// ── Canonical per-session timeline ledger ──
+		`CREATE TABLE IF NOT EXISTS session_timeline (
+			seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			tenant_id BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+			turn_id BIGINT NOT NULL DEFAULT 0,
+			iteration INTEGER NOT NULL DEFAULT 0,
+			block_kind TEXT NOT NULL,
+			history_id BIGINT NOT NULL DEFAULT 0,
+			summary_json TEXT NOT NULL DEFAULT '{}',
+			detail_json TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_timeline_tenant_seq ON session_timeline(tenant_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_timeline_tenant_turn_iter ON session_timeline(tenant_id, turn_id, iteration)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS ux_timeline_iter ON session_timeline(tenant_id, turn_id, iteration) WHERE block_kind = 'assistant_iter' AND turn_id > 0`,
 
 		// ── Iteration history ──
 		`CREATE TABLE IF NOT EXISTS iteration_history (
@@ -523,6 +561,29 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		`CREATE INDEX IF NOT EXISTS idx_xbot_ltm_type ON xbot_long_term_memories(type)`,
 		`CREATE INDEX IF NOT EXISTS idx_xbot_ltm_heat ON xbot_long_term_memories(heat_score)`,
 		`CREATE INDEX IF NOT EXISTS idx_xbot_ltm_tsv ON xbot_long_term_memories USING GIN (search_tsv)`,
+
+		`CREATE TABLE IF NOT EXISTS session_catalog (
+			id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			tenant_id BIGINT NOT NULL DEFAULT 0,
+			sender_id TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			first_prompt TEXT NOT NULL DEFAULT '',
+			last_preview TEXT NOT NULL DEFAULT '',
+			work_dir TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			pinned BOOLEAN NOT NULL DEFAULT false,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			archived_at BIGINT NOT NULL DEFAULT 0,
+			message_count INTEGER NOT NULL DEFAULT 0,
+			created_at_ns BIGINT NOT NULL DEFAULT 0,
+			last_active_ns BIGINT NOT NULL DEFAULT 0,
+			search_text TEXT NOT NULL DEFAULT '',
+			UNIQUE (channel, chat_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_stream ON session_catalog(archived_at, last_active_ns DESC, chat_id DESC, channel DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_workdir ON session_catalog(work_dir, archived_at, last_active_ns DESC)`,
 
 		// ── Seed: shared tenant ──
 		`INSERT INTO tenants (id, channel, chat_id) OVERRIDING SYSTEM VALUE

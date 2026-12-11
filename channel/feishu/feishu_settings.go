@@ -186,7 +186,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		if f.settingsCallbacks.LLMSet != nil {
 			if err := f.settingsCallbacks.LLMSet(senderID, subID, model); err != nil {
-				return nil, fmt.Errorf("设置模型失败: %v", err)
+				return nil, fmt.Errorf("设置模型失败: %w", err)
 			}
 		}
 		return f.BuildModelsCard(ctx, senderID)
@@ -201,7 +201,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		maxCtxK, err := strconv.Atoi(maxCtxStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid max_context: %v", err)
+			return nil, fmt.Errorf("invalid max_context: %w", err)
 		}
 		if maxCtxK < 0 {
 			return nil, fmt.Errorf("max_context must be >= 0")
@@ -215,7 +215,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		model := parsed["model"]
 		if f.settingsCallbacks.LLMSetMaxContext != nil {
 			if err := f.settingsCallbacks.LLMSetMaxContext(senderID, subID, model, maxCtx); err != nil {
-				return nil, fmt.Errorf("设置 max_context 失败: %v", err)
+				return nil, fmt.Errorf("设置 max_context 失败: %w", err)
 			}
 		}
 		return f.BuildModelsCard(ctx, senderID)
@@ -230,7 +230,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		maxOutK, err := strconv.Atoi(maxOutStr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid max_output_tokens: %v", err)
+			return nil, fmt.Errorf("invalid max_output_tokens: %w", err)
 		}
 		if maxOutK < 0 {
 			return nil, fmt.Errorf("max_output_tokens must be >= 0")
@@ -242,7 +242,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		model := parsed["model"]
 		if f.settingsCallbacks.LLMSetMaxOutputTokens != nil {
 			if err := f.settingsCallbacks.LLMSetMaxOutputTokens(senderID, subID, model, maxOut); err != nil {
-				return nil, fmt.Errorf("设置 max_output_tokens 失败: %v", err)
+				return nil, fmt.Errorf("设置 max_output_tokens 失败: %w", err)
 			}
 		}
 		return f.BuildModelsCard(ctx, senderID)
@@ -259,7 +259,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		if f.settingsCallbacks.LLMSetThinkingMode != nil {
 			if err := f.settingsCallbacks.LLMSetThinkingMode(senderID, mode); err != nil {
-				return nil, fmt.Errorf("设置思考模式失败: %v", err)
+				return nil, fmt.Errorf("设置思考模式失败: %w", err)
 			}
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
@@ -287,7 +287,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 					continue
 				}
 				if err := f.settingsCallbacks.LLMSetModelTier(senderID, tier, subID, model); err != nil {
-					return nil, fmt.Errorf("设置 %s tier 失败: %v", tier, err)
+					return nil, fmt.Errorf("设置 %s tier 失败: %w", tier, err)
 				}
 			}
 		}
@@ -302,7 +302,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		enabled := enabledStr == "true"
 		if f.settingsCallbacks.LLMSetSubscriptionEnabled != nil {
 			if err := f.settingsCallbacks.LLMSetSubscriptionEnabled(subID, enabled); err != nil {
-				return nil, fmt.Errorf("切换订阅状态失败: %v", err)
+				return nil, fmt.Errorf("切换订阅状态失败: %w", err)
 			}
 		}
 		return f.BuildLLMsCard(ctx, senderID)
@@ -334,7 +334,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 				BaseURL:  baseURL,
 				APIKey:   apiKey,
 			}); err != nil {
-				return nil, fmt.Errorf("更新订阅失败: %v", err)
+				return nil, fmt.Errorf("更新订阅失败: %w", err)
 			}
 		}
 		return f.BuildLLMsCard(ctx, senderID)
@@ -346,7 +346,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		if f.settingsCallbacks.LLMRemoveSubscription != nil {
 			if err := f.settingsCallbacks.LLMRemoveSubscription(subID); err != nil {
-				return nil, fmt.Errorf("删除订阅失败: %v", err)
+				return nil, fmt.Errorf("删除订阅失败: %w", err)
 			}
 		}
 		return f.BuildLLMsCard(ctx, senderID)
@@ -374,7 +374,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 				BaseURL:  baseURL,
 				APIKey:   apiKey,
 			}); err != nil {
-				return nil, fmt.Errorf("添加订阅失败: %v", err)
+				return nil, fmt.Errorf("添加订阅失败: %w", err)
 			}
 		}
 		return f.BuildLLMsCard(ctx, senderID)
@@ -402,7 +402,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		cmd, err := f.settingsCallbacks.RunnerCreate(feishuRunnerName(senderID), mode, dockerImage, workspace, tools.RunnerLLMSettings{})
 		if err != nil {
-			return nil, fmt.Errorf("生成 token 失败: %v", err)
+			return nil, fmt.Errorf("生成 token 失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general", SettingsCardOpts{RunnerConnectBanner: cmd})
 
@@ -411,7 +411,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 			return nil, fmt.Errorf("runner 管理功能未启用")
 		}
 		if err := f.settingsCallbacks.RunnerDelete(feishuRunnerName(senderID)); err != nil {
-			return nil, fmt.Errorf("撤销 token 失败: %v", err)
+			return nil, fmt.Errorf("撤销 token 失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
 
@@ -425,7 +425,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 			return nil, fmt.Errorf("缺少 runner 名称")
 		}
 		if err := f.settingsCallbacks.RunnerSessionSet("feishu", chatID, runnerName); err != nil {
-			return nil, fmt.Errorf("切换 runner 失败: %v", err)
+			return nil, fmt.Errorf("切换 runner 失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
 
@@ -438,7 +438,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 			return nil, fmt.Errorf("缺少 runner 名称")
 		}
 		if err := f.settingsCallbacks.RunnerDelete(runnerName); err != nil {
-			return nil, fmt.Errorf("删除 runner 失败: %v", err)
+			return nil, fmt.Errorf("删除 runner 失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
 
@@ -465,7 +465,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 		}
 		cmd, err := f.settingsCallbacks.RunnerCreate(runnerName, mode, dockerImage, workspace, tools.RunnerLLMSettings{})
 		if err != nil {
-			return nil, fmt.Errorf("创建 runner 失败: %v", err)
+			return nil, fmt.Errorf("创建 runner 失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general", SettingsCardOpts{RunnerConnectBanner: cmd})
 
@@ -479,7 +479,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 			return nil, fmt.Errorf("web linking not enabled")
 		}
 		if _, err := f.settingsCallbacks.FeishuWebLink(senderID, username, password); err != nil {
-			return nil, fmt.Errorf("关联失败: %v", err)
+			return nil, fmt.Errorf("关联失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
 
@@ -488,7 +488,7 @@ func (f *FeishuChannel) HandleSettingsAction(ctx context.Context, actionData map
 			return nil, fmt.Errorf("web linking not enabled")
 		}
 		if err := f.settingsCallbacks.FeishuWebUnlink(senderID); err != nil {
-			return nil, fmt.Errorf("取消关联失败: %v", err)
+			return nil, fmt.Errorf("取消关联失败: %w", err)
 		}
 		return f.BuildSettingsCard(ctx, senderID, chatID, "general")
 

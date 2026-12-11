@@ -311,7 +311,6 @@ test.describe('结构化消息卡片', () => {
     expect(columnWidth).toBeLessThanOrEqual(880)
 
     await page.screenshot({ path: 'e2e/artifacts/cards-1000.png' })
-    // eslint-disable-next-line no-console
     console.log(`[perf] 1000 条消息首屏渲染 ${elapsed}ms`)
   })
 

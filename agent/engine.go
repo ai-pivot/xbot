@@ -344,6 +344,8 @@ type RunConfig struct {
 	// MessageSender 允许 Agent 向任何 Channel 发消息（IM、Agent、Group）。
 	// nil = 不启用（SubAgent 继承主 Agent 的 MessageSender）。
 	MessageSender bus.MessageSender
+	// InteractiveSendReviveFn resolves/revives interactive sub-agents and delivers/awaits replies.
+	InteractiveSendReviveFn func(ctx context.Context, req tools.InteractiveSendRequest) (handled bool, reply string, err error)
 	// RegisterAgentChannel registers an AgentChannel in the Dispatcher.
 	RegisterAgentChannel func(name string, runFn bus.RunFn) error
 	// UnregisterAgentChannel removes an AgentChannel from the Dispatcher.
@@ -375,6 +377,9 @@ type RunConfig struct {
 	// agent uses it to publish the `done` frame (STATE-MODEL §3.3 / C-6).
 	// nil = do not publish turn-level frames.
 	OnIterationDone func(block protocol.IterationBlock)
+
+	// OnCompaction is called after a mid-turn context compaction is persisted.
+	OnCompaction func(ev protocol.CompactionEvent)
 
 	// ResetStreamTiming resets the live stream stats timing baseline
 	// (requestStartAt / firstChunkAt / samples) right before EACH LLM request
@@ -540,9 +545,22 @@ type IterationSnapshot struct {
 	// model-subscription integration: the model never travels alone —
 	// per-iteration usage aggregation is keyed by (subscription, model)).
 	SubscriptionID string `json:"subscription_id,omitempty"`
+	// TokenLogprobs 是本轮生成**逐 token** 的对数概率快照（2026-12-02，GRPO/RL 用）。
+	// 只在 LLM 客户端开启 logprobs 时非空；omitempty 保证默认导出格式不变。
+	// 读取方：训练数据构建/RL 训练直接从这里取 old_logprobs，
+	// 因为 tool 结果是多轮交错的，token 级概率必须按轮对齐。
+	TokenLogprobs []llm.TokenLogprob `json:"token_logprobs,omitempty"`
+	// RoutedExperts 是本轮生成时每个 token 的 expert 路由决策快照
+	// （2026-12-02，**Rollout Routing Replay / R3** 用）。
+	//
+	// base64 编码的 int32 数组（SGLang 约定），解码：
+	//   np.frombuffer(pybase64.b64decode(s), dtype=np.int32)
+	// 训练时 replay 这些 experts，避免参数更新导致 routing 漂移、
+	// 使 old_logprob 与当前策略不一致。
+	// 需要服务端 --enable-return-routed-experts + 客户端 XBOT_LLM_ROUTED_EXPERTS=1。
+	RoutedExperts string `json:"routed_experts,omitempty"`
 	// SubAgents spawned in this iteration, frozen at the iteration boundary.
-	// Background subagents outlive the iteration — their LIVE progress stops at
-	// the boundary (the callback drops once the run moves on), and this frozen
+	// Background subagents outlive the iteration — their LIVE progress stops at	// the boundary (the callback drops once the run moves on), and this frozen
 	// tree is what renders "in the original iteration" on reload/live history.
 	SubAgents []protocol.SubAgentInfo `json:"sub_agents,omitempty"`
 }
@@ -649,10 +667,6 @@ func generateResponse(ctx context.Context, client llm.LLM, model string, message
 func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	s := newRunState(cfg)
 	s.runCtx = ctx
-	// Mark the run as done on EVERY return path — background-subagent progress
-	// callbacks outlive the Run and check this flag to stop broadcasting into
-	// the main session's progress stream after the turn ended (see execOneTool).
-	defer s.runDone.Store(true)
 
 	// Inject observability identifiers into ctx so every LLM call
 	// (generateResponse → transport) attaches X-Session-Id / X-Request-Id /
@@ -702,6 +716,12 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	// Record conversation metrics on exit
 	defer s.recordMetrics()
 
+	// Mark runDone FIRST on exit (Go defer is LIFO: registered AFTER
+	// progressFinalizer and cleanupTodos so it runs BEFORE them). This ensures
+	// background-subagent progress callbacks stop mutating structuredProgress or
+	// emitting progress events before cleanupTodos / PhaseDone execute.
+	defer s.runDone.Store(true)
+
 	// Setup dynamic context injector for CWD change detection
 	s.initDynamicInjector()
 
@@ -711,7 +731,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	// Emit AgentStop event on exit (notification, non-blocking)
 	if s.cfg.HookManager != nil {
 		defer func() {
-			s.cfg.HookManager.Emit(ctx, &hooks.AgentStopEvent{
+			emitHookNotification(ctx, s.cfg.HookManager, &hooks.AgentStopEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 					SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -729,7 +749,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 				break
 			}
 		}
-		s.cfg.HookManager.Emit(ctx, &hooks.UserPromptSubmitEvent{
+		emitHookNotification(ctx, s.cfg.HookManager, &hooks.UserPromptSubmitEvent{
 			BasePayload: hooks.BasePayload{
 				SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 				SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -861,7 +881,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 					batchResults[idx].Error = r.result.Summary
 				}
 			}
-			s.cfg.HookManager.Emit(ctx, &hooks.PostToolBatchEvent{
+			emitHookNotification(ctx, s.cfg.HookManager, &hooks.PostToolBatchEvent{
 				BasePayload: hooks.BasePayload{
 					SessionID: s.cfg.ChatID, Channel: s.cfg.Channel,
 					SenderID: s.cfg.OriginUserID, ChatID: s.cfg.ChatID,
@@ -919,6 +939,16 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 
 }
 
+// emitHookNotification emits a non-blocking notification hook event and logs any error.
+func emitHookNotification(ctx context.Context, hookMgr *hooks.Manager, event hooks.Event) {
+	if hookMgr == nil {
+		return
+	}
+	if _, err := hookMgr.Emit(ctx, event); err != nil {
+		log.Ctx(ctx).WithError(err).WithField("event", event.EventName()).Warn("Hook emit failed")
+	}
+}
+
 // executeWithHooks wraps tool execution with pre/post hook calls via hooks.Manager.
 // Both defaultToolExecutor (SubAgents) and buildToolExecutor (main Agent)
 // MUST use this function to ensure hooks are called identically.
@@ -940,7 +970,11 @@ func executeWithHooks(
 ) (*tools.ToolResult, error) {
 	// Parse toolArgs to map for event payload
 	var toolInput map[string]any
-	json.Unmarshal([]byte(toolArgs), &toolInput)
+	if strings.TrimSpace(toolArgs) != "" {
+		if err := json.Unmarshal([]byte(toolArgs), &toolInput); err != nil {
+			log.Ctx(toolExecCtx).WithError(err).WithField("tool", toolName).Debug("Failed to unmarshal tool arguments for hook payload")
+		}
+	}
 
 	// Fill timestamp and CWD from context.
 	base.Timestamp = time.Now().Format(time.RFC3339)
@@ -1004,7 +1038,7 @@ func executeWithHooks(
 				ToolOutput_:   toolOutput,
 			}
 		}
-		hookMgr.Emit(toolExecCtx, postEvent)
+		emitHookNotification(toolExecCtx, hookMgr, postEvent)
 	}
 
 	return result, err
@@ -1404,6 +1438,7 @@ func buildToolContext(ctx context.Context, cfg *RunConfig) *tools.ToolContext {
 
 	// 注入 MessageSender（Dispatcher 引用，允许 Agent 向任何 Channel 发消息）
 	tc.MessageSender = cfg.MessageSender
+	tc.InteractiveSendReviveFn = cfg.InteractiveSendReviveFn
 	// 注入调用链深度：SendMessage(to="user") 的权限判据（0=主会话，1=最上级 agent）。
 	//
 	// 取 len(Chain)-1：Chain[0] 是发起方自己（"main"），所以主会话 = 0 层。

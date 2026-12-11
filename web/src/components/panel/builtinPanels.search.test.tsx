@@ -141,34 +141,16 @@ describe('CoreSessionsPanel — 会话搜索收起/展开（同行横向挤压�
   })
 })
 
-// ⚠️ 渠道下拉现在在**标题行**（PanelChrome 的 headerExtra 槽），不在面板主体里 ⇒
-// 这里只断言主体工具条【没有】下拉（位置契约），下拉本身由 ChannelPicker.test.tsx
-// 与 PanelLayout.test.tsx（headerExtra 渲染在 header）守护。
-describe('会话面板主体工具条：不放渠道下拉（位置契约）', () => {
-  it('工具条只有新建会话 + 搜索开关，不含 channel-picker', () => {
-    renderWithProviders(<CoreSessionsPanel ctx={{ tabManager: undefined } as never} />)
-    expect(screen.queryByTestId('channel-picker')).toBeNull()
-    expect(screen.getByTestId('session-list-toolbar').querySelector('[data-testid="session-search-toggle"]')).toBeTruthy()
-  })
-})
-
-// 需求（用户）：「会话列表按项目组织」——桌面会话面板必须能切分类（默认项目）。
-// 历史事故：分类切换器只存在于手机抽屉 SessionSidebar，桌面换成 CoreSessionsPanel
-// 后再也切不到分类（与「渠道下拉只在手机里」同类遗漏）。此断言即回归守护。
-describe('桌面会话面板：分类切换器必须在（回归守护）', () => {
-  it('渲染分类切换器并能切到「项目」，工具条与列表之间', () => {
+// V3 极简单行顶栏：标题 + 渠道 + [搜索 / 筛选弹层 / 新建] 全部合一。
+describe('V3 会话面板单行顶栏（回归守护）', () => {
+  it('工具条包含搜索开关、筛选菜单与新建会话按钮，不再渲染三段分类栏', () => {
     renderWithProviders(<CoreSessionsPanel ctx={ctx} />)
 
-    const bar = screen.getByTestId('session-view-bar')
-    expect(bar).toBeInTheDocument()
-    // 三个分类都在，且项目在最前（默认组织方式）。
-    expect(
-      screen.getAllByTestId(/^session-category-/).map((el) => el.getAttribute('data-testid')),
-    ).toEqual(['session-category-path', 'session-category-status', 'session-category-time'])
-    // 「全部折叠/展开」也在（有组时可点）。
-    expect(screen.getByTestId('session-collapse-all')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId('session-category-path'))
-    expect(panelSpies.setCategory).toHaveBeenCalledWith('path')
+    const toolbar = screen.getByTestId('session-list-toolbar')
+    expect(toolbar.querySelector('[data-testid="session-search-toggle"]')).toBeTruthy()
+    expect(toolbar.querySelector('[data-testid="session-filter-menu-trigger"]')).toBeTruthy()
+    expect(toolbar.querySelector('[data-testid="sidebar-new-session-btn"]')).toBeTruthy()
+    expect(screen.queryByTestId('session-category-path')).toBeNull()
+    expect(screen.queryByTestId('session-category-status')).toBeNull()
   })
 })

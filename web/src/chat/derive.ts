@@ -10,7 +10,7 @@
  * 不再有 find(isPartial) 启发式 —— Bug 7 根治点）。
  */
 
-import type { TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 import type { ChatState, LegacyRow, LiveSnapshot, Turn, TurnID } from './types'
 
 // [TURNDROP] 诊断去重（derive 每帧调用 —— 同一 turnID 的 hollow-frozen 跳过
@@ -47,6 +47,7 @@ export interface LiveRowView {
   readonly content: string
   readonly reasoning: string
   readonly iterations: readonly WebIteration[]
+  readonly compactions?: readonly WebCompaction[]
   readonly iterationsTruncated?: number
   readonly activeTools: readonly WebToolProgress[]
   readonly streamingTools: readonly WebToolProgress[]
@@ -56,6 +57,7 @@ export interface LiveRowView {
   readonly lastIter: number
   /** busy 快照折叠视图的区域窗口声明（live 闭环）——与 committed 行同语义。 */
   readonly regionsBefore?: number
+  readonly changedFiles?: readonly ChangedFileStat[]
 }
 
 /** frozen assistant 行（cancel 定格 / idle 兜底）—— isPartial=true 保 activeTools 渲染。 */
@@ -67,12 +69,14 @@ export interface FrozenRowView {
   readonly content: string
   readonly reasoning: string
   readonly iterations: readonly WebIteration[]
+  readonly compactions?: readonly WebCompaction[]
   readonly iterationsTruncated?: number
   readonly activeTools: readonly WebToolProgress[]
   readonly genui: string
   readonly lastIter: number
   /** busy 快照折叠视图的区域窗口声明（live 定格不丢）。 */
   readonly regionsBefore?: number
+  readonly changedFiles?: readonly ChangedFileStat[]
 }
 
 export interface CommittedRowView {
@@ -95,6 +99,7 @@ export interface CommittedRowView {
    * （+ IO 哨兵，`POST /api/regions` 整段取回）。缺省 = 该 turn 已完整下发。
    */
   readonly regionsBefore?: number
+  readonly changedFiles?: readonly ChangedFileStat[]
 }
 
 export type Row = UserRowView | LiveRowView | FrozenRowView | CommittedRowView
@@ -254,6 +259,7 @@ function assistantRow(t: Turn): Row | null {
         content: d.content,
         reasoning: d.reasoning,
         iterations: d.iterations,
+        compactions: windowCompactions(d.compactions, d.regionsBefore),
         activeTools: d.activeTools,
         streamingTools: d.streamingTools,
         genui: d.genui,
@@ -296,6 +302,7 @@ function assistantRow(t: Turn): Row | null {
         content: d.content,
         reasoning: d.reasoning,
         iterations,
+        compactions: windowCompactions(d.compactions, d.regionsBefore),
         activeTools: errTools,
         genui: d.genui,
         lastIter: d.iter,
@@ -323,6 +330,7 @@ function assistantRow(t: Turn): Row | null {
         compactions: windowCompactions(t.phase.payload.compactions, t.phase.payload.regionsBefore),
         // 更早未下发的展示区域数（D1 线的 RegionsDivider 消费；>0 渲染分隔条）。
         regionsBefore: t.phase.payload.regionsBefore,
+        changedFiles: t.phase.payload.changedFiles,
       }
     }
   }

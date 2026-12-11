@@ -12,7 +12,6 @@
  */
 import { useCallback, useMemo, useRef, useState } from 'react'
 
-import { cn } from '@/lib/utils'
 import { panelRegistry, type PanelDefinition, type PanelRenderContext } from '@/plugin-runtime/panelRegistry'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
 import { FileSearch } from '@/components/sidebar/FileSearch'
@@ -23,13 +22,15 @@ import { useTerminal } from '@/hooks/useTerminal'
 import { useSessionStore } from '@/hooks/useSessionStore'
 import { SessionList } from '@/components/session/SessionList'
 import { ChannelPicker } from '@/components/session/ChannelPicker'
-import { InboxEntry } from '@/components/panel/InboxEntry'
 import { SessionSearch, SessionSearchToggle } from '@/components/session/SessionSearch'
-import { SessionViewBar } from '@/components/session/SessionViewBar'
+import { SessionFilterMenu, SessionViewBar } from '@/components/session/SessionViewBar'
 import { useSessionSelection } from '@/hooks/useSessionSelection'
 import { SessionBatchActions, SessionMultiSelectButton } from '@/components/session/SessionBatchActions'
 import { NewSessionDialog } from '@/components/session/NewSessionDialog'
+import { XbotLogo } from '@/components/brand/XbotLogo'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
+import { dispatchOpenInboxDrawer } from '@/lib/sessionEvents'
+import { useInboxPolling } from '@/structured/inboxStore'
 import {
   groupSessions,
   isSubAgentSession,
@@ -81,8 +82,8 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   }, [store.sessions, store.activeChannel])
 
   const filteredGroups = useMemo(
-    () => groupSessions(filteredSessions, store.category, store.starredIds),
-    [filteredSessions, store.category, store.starredIds],
+    () => groupSessions(filteredSessions, 'time', store.starredIds),
+    [filteredSessions, store.starredIds],
   )
   const filteredSorted = useMemo(
     () => sortSessions(filteredSessions, store.starredIds),
@@ -90,12 +91,18 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   )
 
   const selection = useSessionSelection(filteredSessions, store, search)
+  const { unanswered: inboxUnanswered } = useInboxPolling({
+    channel: store.activeSession?.channel ?? 'web',
+    chat_id: store.activeSession?.chatID,
+  })
+
+  const { sessions, subAgents, activateSession } = store
 
   // 主会话点击：desktop 打开/聚焦 agent tab（session-per-tab）+ 侧栏高亮。
   const handleSelect = useCallback(
     (id: string, channel: string) => {
       const selector = { channel: channel || 'web', chatID: id }
-      const matched = findSessionInTree(store.sessions, selector) ?? store.subAgents.find((sa) => sameSession(sa, selector))
+      const matched = findSessionInTree(sessions, selector) ?? subAgents.find((sa) => sameSession(sa, selector))
       if (matched && isSubAgentSession(matched)) {
         const fullKey = matched.fullKey || matched.agentChatID || matched.chatID
         const parsed = parseAgentChatID(fullKey)
@@ -116,7 +123,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
         })
         return
       }
-      const session = matched ?? store.sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
+      const session = matched ?? sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
       tabManager.openTab({
         type: 'agent',
         title: session?.label ?? id,
@@ -124,9 +131,9 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
         closable: true,
         data: { filePath: id, channel: channel || 'web' },
       })
-      store.activateSession(id, channel)
+      activateSession(id, channel)
     },
-    [store.sessions, store.subAgents, store.activateSession, tabManager],
+    [sessions, subAgents, activateSession, tabManager],
   )
 
   const handleExport = useCallback(async (session: SessionInfo, format: ExportFormat) => {
@@ -139,51 +146,89 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   }, [])
 
   return (
-    <div className="flex h-full min-h-0 flex-col" onKeyDown={selection.onKeyDown}>
-      {/* 「新建会话」+ 搜索：同一行。展开搜索时【横向挤压】新建会话按钮
-          （收缩到图标大小），搜索框在同一行内展开——不纵向撑开列表。 */}
-      <div
-        className="flex shrink-0 items-stretch px-2.5 pt-1.5 pb-1"
-        data-testid="session-list-toolbar"
-      >
-        <button
-          type="button"
-          onClick={() => setNewOpen(true)}
-          title={t('session.newSession')}
-          className={cn(
-            'flex min-w-10 items-center justify-center overflow-hidden rounded-lg py-1.5 text-[11.5px] font-medium text-text-primary transition-[flex-grow] duration-200 ease-out hover:opacity-90',
-            searchOpen ? 'grow-0' : 'grow',
-          )}
-          style={{ background: 'var(--accent)', flexBasis: 0 }}
-        >
-          <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
-          {/* 标签用 max-width 收到 0（不是 flex-shrink——那只会缩到"刚好填满"，
-              图标被挤到左边缘不居中）；间距放在被裁切的内层 margin 上，随收起
-              一起消失，图标才真正居中。 */}
-          <span
-            aria-hidden={searchOpen}
-            className={cn(
-              'overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ease-out',
-              searchOpen ? 'max-w-0 opacity-0' : 'max-w-40 opacity-100',
-            )}
+    <div className="flex h-full min-h-0 flex-col bg-bg-secondary" onKeyDown={selection.onKeyDown}>
+      {/* V4 Precision 侧边栏双行头：Row 1 严格左对齐品牌 + 右侧搜索/新建；Row 2 渠道 + 多选/筛选 */}
+      <div className="shrink-0" data-testid="session-list-toolbar">
+        <div className="relative flex h-11 items-center justify-between gap-2 px-3">
+          <div
+            aria-hidden={!searchOpen}
+            className={
+              searchOpen
+                ? 'flex min-w-0 flex-1 items-center gap-1.5'
+                : 'pointer-events-none absolute left-0 top-0 h-0 w-0 overflow-hidden opacity-0'
+            }
           >
-            <span className="ml-1.5">{t('session.newSession')}</span>
-          </span>
-        </button>
-        <div
-          aria-hidden={!searchOpen}
-          className={cn(
-            'flex min-w-0 overflow-hidden transition-[flex-grow,opacity] duration-200 ease-out',
-            searchOpen ? 'grow opacity-100' : 'grow-0 opacity-0',
+            <SessionSearch
+              value={search}
+              onChange={setSearch}
+              open={searchOpen}
+              onClose={closeSearch}
+              inputRef={searchInputRef}
+              className="flex-1"
+            />
+          </div>
+          {!searchOpen && (
+            <div className="flex min-w-0 items-center gap-2 text-text-primary">
+              <XbotLogo size={21} className="shrink-0" />
+              <span
+                data-testid="panel-title"
+                className="shrink-0 text-[15px] font-semibold tracking-[-0.02em] text-text-primary"
+              >
+                xbot
+              </span>
+            </div>
           )}
-          style={{ flexBasis: 0 }}
-        >
-          <SessionSearch value={search} onChange={setSearch} open={searchOpen} onClose={closeSearch} inputRef={searchInputRef} className="ml-1.5" />
+          <div className="flex shrink-0 items-center gap-1">
+            <SessionSearchToggle open={searchOpen} onToggle={toggleSearch} />
+            {!searchOpen && (
+              <button
+                type="button"
+                onClick={() => setNewOpen(true)}
+                title={t('session.newSession')}
+                aria-label={t('session.newSession')}
+                data-testid="sidebar-new-session-btn"
+                className="flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-border bg-bg-elevated px-2.5 text-[11.5px] font-medium text-text-primary shadow-[0_1px_2px_rgba(15,23,42,0.05)] transition-colors hover:border-border-strong hover:bg-bg-tertiary/60 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+              >
+                <svg className="size-3 shrink-0 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+                <span className="leading-none">{t('session.newSession')}</span>
+              </button>
+            )}
+          </div>
         </div>
-        <SessionMultiSelectButton selection={selection} />
-        <SessionSearchToggle open={searchOpen} onToggle={toggleSearch} className="ml-1.5" />
+
+        {/* Row 2: 渠道筛选 + 多选/过滤工具条（独立一行，严格左对齐） */}
+        <div className="flex h-8 items-center justify-between gap-2 border-b border-border/60 px-3 pb-1">
+          <ChannelPicker className="max-w-[8.5rem]" />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <SessionMultiSelectButton selection={selection} />
+            <SessionFilterMenu
+              groupKeys={filteredGroups.map((g) => g.key)}
+              multiSelectMode={selection.mode}
+              onToggleMultiSelect={selection.toggleMode}
+            />
+          </div>
+        </div>
       </div>
-      {/* 分类切换 + 全部折叠/展开：与手机抽屉共用（桌面曾整体缺失，切不到按项目） */}
+
+      {/* 待拍板收件箱轻提示条（仅在有未处理卡片时显现；点击打开不跳页的右侧抽屉） */}
+      {inboxUnanswered > 0 && (
+        <div className="shrink-0 px-2.5 pb-1.5">
+          <button
+            type="button"
+            data-testid="sidebar-inbox-strip"
+            onClick={() => dispatchOpenInboxDrawer()}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-left text-[11.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/16 dark:text-amber-300"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+              <span className="truncate">{inboxUnanswered} 条待拍板提问 / 汇报</span>
+            </span>
+            <span className="shrink-0 text-[11px] opacity-80">抽屉处理 →</span>
+          </button>
+        </div>
+      )}
+
+      {/* 仅在激活项目/归档过滤时显示可清除提示条；默认占 0px */}
       <SessionViewBar groupKeys={filteredGroups.map((g) => g.key)} />
       <div className="min-h-0 flex-1">
         {store.loading ? (
@@ -197,7 +242,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
             sessions={filteredSessions}
             groups={filteredGroups}
             sortedSessions={filteredSorted}
-            category={store.category}
+            category="time"
             collapsedGroups={store.collapsedGroups}
             onToggleGroup={store.toggleGroupCollapsed}
             starredIds={store.starredIds}
@@ -226,6 +271,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
               return newID
             }}
             onExport={handleExport}
+            onArchive={store.archiveSession}
             multiSelectMode={selection.mode}
             selectedIds={selection.ids}
             onToggleSelect={selection.toggle}
@@ -277,17 +323,8 @@ const BUILTIN_PANELS: PanelDefinition[] = [
     icon: 'message',
     defaultSlot: 'left',
     defaultMode: 'docked',
+    framelessHeader: true,
     render: (ctx) => <CoreSessionsPanel ctx={ctx} />,
-    // 渠道下拉放**标题行**（用户 2026-09-15：「要放 sessions 那一行，你放下面太挤了」）——
-    // 面板主体工具条只留「新建会话 + 搜索」。
-    // 收件箱入口也放标题行：/structured 原本只有任务面板里的入口，而任务面板
-    // 默认不展开 ⇒ 默认布局里根本点不到（2026-10-24 验收实测 0 个入口）。
-    headerExtra: () => (
-      <div className="flex items-center gap-1">
-        <InboxEntry />
-        <ChannelPicker className="max-w-[6rem]" />
-      </div>
-    ),
     source: 'core',
   },
   {

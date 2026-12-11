@@ -1003,10 +1003,6 @@ func (c *CLIChannel) updateBgTaskCountFn() {
 	if c.config.SessionsList != nil {
 		c.model.sessionsListFn = c.config.SessionsList
 	}
-	// Wire usage query callback
-	if c.config.UsageQuery != nil {
-		c.model.usageQueryFn = c.config.UsageQuery
-	}
 	// Wire web user management callbacks
 	if c.config.CreateWebUserFn != nil {
 		c.model.createWebUserFn = c.config.CreateWebUserFn

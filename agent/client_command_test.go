@@ -41,7 +41,7 @@ func (t *modernCommandTransport) Close() error { return nil }
 func TestListCommandsUsesModernMetadataWithoutLegacyCall(t *testing.T) {
 	transport := &modernCommandTransport{}
 	client := NewClient(transport, nil)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	commands, err := client.ListCommands()
 	if err != nil {
@@ -58,7 +58,7 @@ func TestListCommandsUsesModernMetadataWithoutLegacyCall(t *testing.T) {
 func TestListCommandsFallsBackToLegacyNames(t *testing.T) {
 	transport := &legacyCommandTransport{}
 	client := NewClient(transport, nil)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	commands, err := client.ListCommands()
 	if err != nil {

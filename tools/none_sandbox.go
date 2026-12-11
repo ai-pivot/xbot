@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +22,59 @@ type NoneSandbox struct{}
 
 // maxNoneDownloadSize is the maximum download size for NoneSandbox (100MB).
 const maxNoneDownloadSize = 100 * 1024 * 1024
+
+// maxNoneExecOutputBytes caps stdout/stderr capture per Exec/execKeepAlive call (4MB).
+const maxNoneExecOutputBytes = 4 * 1024 * 1024
+
+// cappedBuffer is a thread-safe bytes.Buffer that stores up to max bytes and
+// discards excess bytes while still returning len(p), nil so pipe readers keep
+// draining and never block the child process.
+type cappedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func newCappedBuffer(max int) *cappedBuffer {
+	return &cappedBuffer{max: max}
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if b.max <= 0 {
+		return n, nil
+	}
+	rem := b.max - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			b.buf.Write(p)
+		} else {
+			b.buf.Write(p[:rem])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return n, nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return b.buf.String()
+	}
+	return b.buf.String() + "\n... [output truncated at 4MB]"
+}
+
+func (b *cappedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
 
 // noneDownloadHTTPClient is a dedicated HTTP client for NoneSandbox downloads.
 var noneDownloadHTTPClient = &http.Client{Timeout: 0} // use context timeout
@@ -90,16 +142,21 @@ func (s *NoneSandbox) Exec(ctx context.Context, spec ExecSpec) (*ExecResult, err
 		return nil, err
 	}
 
-	var stdoutBuf, stderrBuf bytes.Buffer
+	stdoutBuf := newCappedBuffer(maxNoneExecOutputBytes)
+	stderrBuf := newCappedBuffer(maxNoneExecOutputBytes)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		io.Copy(&stdoutBuf, stdoutPipe)
+		if _, err := io.Copy(stdoutBuf, stdoutPipe); err != nil {
+			log.WithError(err).Debug("sandbox: stdout capture incomplete")
+		}
 	}()
 	go func() {
 		defer wg.Done()
-		io.Copy(&stderrBuf, stderrPipe)
+		if _, err := io.Copy(stderrBuf, stderrPipe); err != nil {
+			log.WithError(err).Debug("sandbox: stderr capture incomplete")
+		}
 	}()
 
 	// Explicit cancellation watcher: kill the whole process group on context
@@ -145,21 +202,6 @@ func (s *NoneSandbox) Exec(ctx context.Context, spec ExecSpec) (*ExecResult, err
 	return result, nil
 }
 
-// lockedWriter serializes each Write with a shared mutex so the capture
-// goroutine (io.Copy) can write while OngoingOutput/snapshot reads take a
-// consistent view — a plain bytes.Buffer would be a data race once a timed-out
-// command is adopted as a background task (reads no longer wait for wg.Done).
-type lockedWriter struct {
-	mu  *sync.Mutex
-	buf *bytes.Buffer
-}
-
-func (w lockedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Write(p)
-}
-
 // waitForPipeCapture waits for the pipe-capture goroutines to drain, with a
 // HARD upper bound.
 //
@@ -185,8 +227,12 @@ func waitForPipeCapture(wg *sync.WaitGroup, stdoutPipe, stderrPipe io.Closer) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	stdoutPipe.Close()
-	stderrPipe.Close()
+	if err := stdoutPipe.Close(); err != nil {
+		log.WithError(err).Debug("sandbox: force-close stdout pipe failed")
+	}
+	if err := stderrPipe.Close(); err != nil {
+		log.WithError(err).Debug("sandbox: force-close stderr pipe failed")
+	}
 	select {
 	case <-done:
 	case <-time.After(200 * time.Millisecond):
@@ -206,13 +252,10 @@ func (s *NoneSandbox) execKeepAlive(ctx context.Context, cmd *exec.Cmd, timeout 
 		return nil, err
 	}
 
-	// Collect output from pipes
-	// outMu guards stdoutBuf/stderrBuf against concurrent snapshot reads: the
-	// capture goroutines (io.Copy) keep writing after a timeout promotes the
-	// command to a background task, while OngoingOutput() reads a live snapshot
-	// for real-time progress (web /api/tasks/list polls it every 2s).
-	var stdoutBuf, stderrBuf bytes.Buffer
-	var outMu sync.Mutex   // protects stdoutBuf/stderrBuf (write vs snapshot read)
+	// Collect output from pipes into thread-safe capped buffers (4MB each) to
+	// prevent OOM from noisy commands and avoid data races with OngoingOutput.
+	stdoutBuf := newCappedBuffer(maxNoneExecOutputBytes)
+	stderrBuf := newCappedBuffer(maxNoneExecOutputBytes)
 	var pipesClosed bool   // guards against double pipe close
 	var pipesMu sync.Mutex // protects pipesClosed
 	var wg sync.WaitGroup
@@ -225,44 +268,35 @@ func (s *NoneSandbox) execKeepAlive(ctx context.Context, cmd *exec.Cmd, timeout 
 			return
 		}
 		pipesClosed = true
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		if err := stdoutPipe.Close(); err != nil {
+			log.WithError(err).Debug("sandbox: close stdout pipe failed")
+		}
+		if err := stderrPipe.Close(); err != nil {
+			log.WithError(err).Debug("sandbox: close stderr pipe failed")
+		}
 	}
 
-	capture := func(dst *bytes.Buffer, r io.Reader) {
+	capture := func(dst *cappedBuffer, r io.Reader) {
 		defer wg.Done()
-		// lockedWriter serializes each Write with OngoingOutput snapshot reads
-		// (plain bytes.Buffer would be a data race once the task is adopted).
-		if _, err := io.Copy(lockedWriter{mu: &outMu, buf: dst}, r); err != nil {
+		if _, err := io.Copy(dst, r); err != nil {
 			log.WithError(err).Debug("sandbox: stdout/stderr capture incomplete")
 		}
 	}
-	go capture(&stdoutBuf, stdoutPipe)
-	go capture(&stderrBuf, stderrPipe)
+	go capture(stdoutBuf, stdoutPipe)
+	go capture(stderrBuf, stderrPipe)
 
 	// snapshotOutput returns the CURRENT stdout+stderr content without waiting
-	// for the capture goroutines (safe to call while the process runs — the
-	// mutex yields a consistent interleaving). Completion paths (exitCodeCh
-	// fired → wg.Wait already done) pay only an uncontended lock.
+	// for the capture goroutines (safe to call while the process runs).
 	snapshotOutput := func() string {
-		outMu.Lock()
-		defer outMu.Unlock()
-		var sb strings.Builder
-		if stdoutBuf.Len() > 0 {
-			sb.Write(stdoutBuf.Bytes())
+		outStr := stdoutBuf.String()
+		errStr := stderrBuf.String()
+		if errStr == "" {
+			return outStr
 		}
-		if stderrBuf.Len() > 0 {
-			if sb.Len() > 0 {
-				sb.WriteByte('\n')
-			}
-			sb.Write(stderrBuf.Bytes())
+		if outStr == "" {
+			return errStr
 		}
-		return sb.String()
-	}
-	lockedString := func(buf *bytes.Buffer) string {
-		outMu.Lock()
-		defer outMu.Unlock()
-		return buf.String()
+		return outStr + "\n" + errStr
 	}
 
 	// Wait for the command to finish or timeout/cancel.
@@ -318,8 +352,8 @@ func (s *NoneSandbox) execKeepAlive(ctx context.Context, cmd *exec.Cmd, timeout 
 				exitCodeCh <- <-waitCh
 			}()
 			result := &ExecResult{
-				Stdout:        lockedString(&stdoutBuf),
-				Stderr:        lockedString(&stderrBuf),
+				Stdout:        stdoutBuf.String(),
+				Stderr:        stderrBuf.String(),
 				ExitCode:      -1,
 				TimedOut:      true,
 				Process:       cmd.Process,
@@ -445,7 +479,7 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if err != nil {
 		return fmt.Errorf("download request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
@@ -459,7 +493,12 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if err != nil {
 		return fmt.Errorf("create file: %w", err)
 	}
-	defer f.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
 	written, err := io.Copy(f, io.LimitReader(resp.Body, maxNoneDownloadSize))
 	if err != nil {
@@ -468,6 +507,11 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 	if written >= maxNoneDownloadSize {
 		return fmt.Errorf("downloaded file exceeds maximum size (%d bytes)", maxNoneDownloadSize)
 	}
+	if err := f.Close(); err != nil {
+		closed = true
+		return fmt.Errorf("close file: %w", err)
+	}
+	closed = true
 
 	log.WithFields(log.Fields{"url": url, "output_path": outputPath, "size": written}).Info("File downloaded (none sandbox)")
 	return nil
@@ -590,12 +634,18 @@ func setupPipes(cmd *exec.Cmd) (stdoutPipe, stderrPipe io.ReadCloser, err error)
 	}
 	stderrPipe, err = cmd.StderrPipe()
 	if err != nil {
-		stdoutPipe.Close()
+		if closeErr := stdoutPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stdout pipe failed")
+		}
 		return nil, nil, fmt.Errorf("stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		stdoutPipe.Close()
-		stderrPipe.Close()
+		if closeErr := stdoutPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stdout pipe failed")
+		}
+		if closeErr := stderrPipe.Close(); closeErr != nil {
+			log.WithError(closeErr).Debug("sandbox: close stderr pipe failed")
+		}
 		// os/exec reports a failed chdir as "fork/exec <shell>: <err>", hiding
 		// the working directory. Keep the cwd in the message so the agent knows
 		// the real cause (issue #457). cmdbuilder.Build pre-validates Dir; this

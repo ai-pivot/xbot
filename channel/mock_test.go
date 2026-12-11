@@ -89,8 +89,12 @@ func TestMockChannel_Clear(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	mc := NewMockChannel("test", msgBus)
 
-	mc.Send(OutboundMsg{Channel: "test", Content: "a"})
-	mc.Send(OutboundMsg{Channel: "test", Content: "b"})
+	if _, err := mc.Send(OutboundMsg{Channel: "test", Content: "a"}); err != nil {
+		t.Fatalf("Send a: %v", err)
+	}
+	if _, err := mc.Send(OutboundMsg{Channel: "test", Content: "b"}); err != nil {
+		t.Fatalf("Send b: %v", err)
+	}
 	if mc.OutboxCount() != 2 {
 		t.Fatalf("pre-clear: OutboxCount() = %d, want 2", mc.OutboxCount())
 	}
@@ -207,7 +211,9 @@ func TestMockChannel_WaitForOutbound(t *testing.T) {
 	// Send a message in a goroutine
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		mc.Send(OutboundMsg{Channel: "test", Content: "delayed"})
+		if _, err := mc.Send(OutboundMsg{Channel: "test", Content: "delayed"}); err != nil {
+			t.Errorf("Send delayed: %v", err)
+		}
 	}()
 
 	if !mc.WaitForOutbound(2 * time.Second) {
@@ -219,10 +225,14 @@ func TestMockChannel_OutboxIsSnapshot(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	mc := NewMockChannel("test", msgBus)
 
-	mc.Send(OutboundMsg{Channel: "test", Content: "first"})
+	if _, err := mc.Send(OutboundMsg{Channel: "test", Content: "first"}); err != nil {
+		t.Fatalf("Send first: %v", err)
+	}
 	outbox1 := mc.Outbox()
 
-	mc.Send(OutboundMsg{Channel: "test", Content: "second"})
+	if _, err := mc.Send(OutboundMsg{Channel: "test", Content: "second"}); err != nil {
+		t.Fatalf("Send second: %v", err)
+	}
 	outbox2 := mc.Outbox()
 
 	// outbox1 should be a snapshot, not affected by subsequent sends

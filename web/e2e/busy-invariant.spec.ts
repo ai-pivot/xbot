@@ -112,7 +112,7 @@ async function setupMock(page: Page, activeProgress: unknown = ACTIVE_PROGRESS):
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) => r.fulfill({
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({
     json: { ok: true, data: {
       sessions: [{ chat_id: CHAT, channel: 'web', label: 'mtp-step-opt', last_active: new Date().toISOString(), running: true }],
       chats: [{ chat_id: CHAT, channel: 'web', label: 'mtp-step-opt', last_active: new Date().toISOString(), isCurrent: true, running: true }],

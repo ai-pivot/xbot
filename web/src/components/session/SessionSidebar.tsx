@@ -101,10 +101,10 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
     )
   }, [store.sessions, store.activeChannel])
 
-  // Re-derive groups and sortedSessions for filtered sessions
+  // Re-derive groups and sortedSessions for filtered sessions (always chronological timeline)
   const filteredGroups = useMemo(
-    () => groupSessions(filteredSessions, store.category, store.starredIds),
-    [filteredSessions, store.category, store.starredIds],
+    () => groupSessions(filteredSessions, 'time', store.starredIds),
+    [filteredSessions, store.starredIds],
   )
   const filteredSorted = useMemo(
     () => sortSessions(filteredSessions, store.starredIds),
@@ -113,13 +113,15 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
 
   const selection = useSessionSelection(filteredSessions, store, search)
 
+  const { sessions, subAgents, switchSession, activateSession } = store
+
   // Unified select handler: SubAgent clicks open a new Agent tab; main session
   // clicks open/focus an agent tab for that session (desktop) or switch session
   // (mobile, no dockview tab container).
   const handleSelect = useCallback(
     (id: string, channel: string) => {
       const selector = { channel: channel || 'web', chatID: id }
-      const matched = findSessionInTree(store.sessions, selector) ?? store.subAgents.find((sa) => sameSession(sa, selector))
+      const matched = findSessionInTree(sessions, selector) ?? subAgents.find((sa) => sameSession(sa, selector))
       if (matched && isSubAgentSession(matched)) {
         const subAgent = withParsedAgentFields(matched)
         if (onSubAgentSelect) {
@@ -145,9 +147,9 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
         // Main session: desktop opens/focuses an agent tab (session-per-tab);
         // mobile (onSubAgentSelect provided) switches the single AgentPanel.
         if (onSubAgentSelect) {
-          void store.switchSession(id, channel)
+          void switchSession(id, channel)
         } else {
-          const session = matched ?? store.sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
+          const session = matched ?? sessions.find((s) => s.chatID === id && s.channel === (channel || 'web'))
           tabManager.openTab({
             type: 'agent',
             title: session?.label ?? id,
@@ -159,12 +161,12 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
             },
           })
           // Update sidebar highlight + backend tracking (lightweight, no cache clearing).
-          store.activateSession(id, channel)
+          activateSession(id, channel)
         }
       }
       onSessionSelected?.()
     },
-    [store.sessions, store.subAgents, store.switchSession, store.activateSession, tabManager, onSessionSelected, onSubAgentSelect],
+    [sessions, subAgents, switchSession, activateSession, tabManager, onSessionSelected, onSubAgentSelect],
   )
 
   // WebPush click (mobile layout): select the session; AgentPanel follows activeSession.
@@ -333,7 +335,7 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
           sessions={filteredSessions}
           groups={filteredGroups}
           sortedSessions={filteredSorted}
-          category={store.category}
+          category="time"
           collapsedGroups={store.collapsedGroups}
           onToggleGroup={store.toggleGroupCollapsed}
           starredIds={store.starredIds}
@@ -364,6 +366,7 @@ export function SessionSidebar({ tabManager, onSessionSelected, onSubAgentSelect
             return newID
           }}
           onExport={handleExport}
+          onArchive={store.archiveSession}
           onReorder={store.reorderSessions}
           multiSelectMode={selection.mode}
           selectedIds={selection.ids}

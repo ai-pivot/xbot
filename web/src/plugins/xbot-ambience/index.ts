@@ -35,7 +35,7 @@ export function activate(ctx: {
     get: () => Promise<Record<string, unknown>>
     onConfigChange: (cb: (c: Record<string, unknown>) => void) => () => void
   }
-}): void | (() => void) {
+}): (() => void) | undefined {
   /** 配置 → ambienceStore 推送（声明式设置的值映射到 ambienceStore 状态）。 */
   const pushToAmbience = (cfg: Record<string, unknown>) => {
     const wallpaper = typeof cfg.wallpaper === 'string' ? cfg.wallpaper : ''

@@ -23,7 +23,7 @@ import (
 // bleed into another's.
 func testSessionStoreContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	tenantID := createTestTenant(t, s, uniqueChatID(t))
 
 	// ── P0 ──
@@ -323,7 +323,7 @@ func testSessionStoreContract(t *testing.T, factory StorageFactory) {
 		// raw rows, so a forked session rendered the SOURCE session's cron
 		// notifications in its history where SQLite showed nothing.
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		tenantID := createTestTenant(t, s, uniqueChatID(t))
 		ss := getSessionStore(t, s, tenantID)
 
@@ -377,9 +377,9 @@ func testSessionStoreContract(t *testing.T, factory StorageFactory) {
 		if !sawCmd {
 			t.Errorf("display projection dropped the command row (SQLite includes command rows)")
 		}
-		// Count mirrors SQLite's displayMessageCountQuery: message rows only.
-		if total != 3 {
-			t.Errorf("total = %d, want 3 (Q1, A1, Q2)", total)
+		// Count mirrors SQLite's displayMessageCountQuery: displayable message and command rows.
+		if total != 4 {
+			t.Errorf("total = %d, want 4 (Q1, A1, ls -la, Q2)", total)
 		}
 	})
 
@@ -394,7 +394,7 @@ func testSessionStoreContract(t *testing.T, factory StorageFactory) {
 		// suite's storage would leak them into later subtests that assert
 		// absolute per-model aggregates (GetTenantUsageStats).
 		s := factory(t)
-		defer s.Close()
+		defer func() { _ = s.Close() }()
 		tenantID := createTestTenant(t, s, uniqueChatID(t))
 		const turn = uint64(9102)
 		ss := getSessionStore(t, s, tenantID)

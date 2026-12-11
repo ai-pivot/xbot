@@ -22,7 +22,7 @@ import (
 // subtest deletes a tenant outright, which would otherwise wipe siblings' data).
 func testEdgeCasesContract(t *testing.T, factory StorageFactory) {
 	s := factory(t)
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 
 	t.Run("CJK_Content_RoundTrip", func(t *testing.T) {
 		tenantID := createTestTenant(t, s, uniqueChatID(t))

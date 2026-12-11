@@ -136,7 +136,9 @@ func (rs *RemoteSandbox) PtyCreate(ctx context.Context, userID, streamID, shell,
 	if resp.Type == ProtoError {
 		rs.removePtyStream(streamID)
 		var e ErrorResponse
-		json.Unmarshal(resp.Body, &e)
+		if err := json.Unmarshal(resp.Body, &e); err != nil {
+			return fmt.Errorf("pty_create: error response (unmarshal failed: %w)", err)
+		}
 		return fmt.Errorf("pty_create: %s", e.Message)
 	}
 	return nil
@@ -207,7 +209,9 @@ func (rs *RemoteSandbox) PtyClose(ctx context.Context, userID, streamID string) 
 		Body:   reqBody,
 	}
 
-	rs.sendRequest(ctx, rc, msg, defaultRequestTimeout) //nolint:errcheck
+	if _, err := rs.sendRequest(ctx, rc, msg, defaultRequestTimeout); err != nil {
+		log.WithError(err).WithField("stream_id", streamID).Debug("pty_close request failed")
+	}
 	rs.removePtyStream(streamID)
 	return nil
 }

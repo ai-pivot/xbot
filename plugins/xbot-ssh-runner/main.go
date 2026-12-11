@@ -37,6 +37,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -391,16 +392,28 @@ var defaultSSHOptions = [][2]string{
 // user's arguments) so they are always parsed as ssh options even when the user
 // wrote the host first (e.g. `ssh user@host -p 2222`). The user's own argument
 // order is preserved verbatim and the script is always the final argv element.
+// forbiddenSSHOptions lists -o options that execute arbitrary local commands
+// and must be rejected when building SSH argv from user input.
+var forbiddenSSHOptions = map[string]bool{
+	"proxycommand":       true,
+	"localcommand":       true,
+	"permitlocalcommand": true,
+}
+
 func buildSSHArgv(sshField, script string) ([]string, error) {
 	parts := strings.Fields(sshField)
 	if len(parts) == 0 {
 		return nil, errors.New(`ssh command is required (e.g. "ssh user@host")`)
 	}
+	baseProg := strings.ToLower(filepath.Base(parts[0]))
+	if baseProg != "ssh" && baseProg != "ssh.exe" {
+		return nil, fmt.Errorf("invalid ssh program %q: executable must be ssh", parts[0])
+	}
 	if script == "" {
 		return nil, errors.New("remote script is required")
 	}
 	// Collect -o option keys the user already supplied (both "-o K=V" and
-	// "-oK=V" spellings).
+	// "-oK=V" spellings) and reject dangerous local-exec options.
 	present := map[string]bool{}
 	for i := 1; i < len(parts); i++ {
 		tok := parts[i]
@@ -415,11 +428,15 @@ func buildSSHArgv(sshField, script string) ([]string, error) {
 			continue
 		}
 		key := kv
-		if idx := strings.IndexByte(kv, '='); idx >= 0 {
+		if idx := strings.IndexAny(kv, "= \t"); idx >= 0 {
 			key = kv[:idx]
 		}
-		if key != "" {
-			present[strings.ToLower(key)] = true
+		lowerKey := strings.ToLower(strings.TrimSpace(key))
+		if forbiddenSSHOptions[lowerKey] {
+			return nil, fmt.Errorf("ssh option %q is not allowed", key)
+		}
+		if lowerKey != "" {
+			present[lowerKey] = true
 		}
 	}
 	argv := make([]string, 0, len(parts)+2*len(defaultSSHOptions)+1)
@@ -618,7 +635,7 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 	// 1. detect platform.
 	out, err := s.exec(ctx, p.SSH, sshCommandTimeout, detectScript())
 	if err != nil {
-		fail("detect", fmt.Errorf("platform detection failed: %v", err))
+		fail("detect", fmt.Errorf("platform detection failed: %w", err))
 		return
 	}
 	kv := parseKeyValueLines(out)
@@ -634,7 +651,7 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 	// 2. choose install dir (non-root fallback: ~/.local/bin).
 	out, err = s.exec(ctx, p.SSH, sshCommandTimeout, prepareDirScript(p.InstallDir, p.DryRun))
 	if err != nil {
-		fail("prepare-dir", fmt.Errorf("prepare install directory failed: %v", err))
+		fail("prepare-dir", fmt.Errorf("prepare install directory failed: %w", err))
 		return
 	}
 	kv = parseKeyValueLines(out)
@@ -657,7 +674,7 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 	// 3. download runner binary + checksums.txt.
 	out, err = s.exec(ctx, p.SSH, sshDownloadTimeout, downloadScript(p.DownloadBase, plat.Asset, p.Name, installDir))
 	if err != nil {
-		fail("download", fmt.Errorf("download runner artifacts failed: %v", err))
+		fail("download", fmt.Errorf("download runner artifacts failed: %w", err))
 		return
 	}
 	kv = parseKeyValueLines(out)
@@ -682,9 +699,8 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 		fail("verify", err)
 		return
 	}
-	out, err = s.exec(ctx, p.SSH, sshCommandTimeout, verifyScript(binRemote, expected))
-	if err != nil {
-		fail("verify", fmt.Errorf("sha256 verification failed: %v", err))
+	if _, err = s.exec(ctx, p.SSH, sshCommandTimeout, verifyScript(binRemote, expected)); err != nil {
+		fail("verify", fmt.Errorf("sha256 verification failed: %w", err))
 		return
 	}
 	s.jobs.addStep(jobID, "verify", true, "sha256 ok: "+clipRunes(expected, 12)+"…")
@@ -692,9 +708,8 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 	// 5. kill any previous runner process for this name (kill-old-first: a runner
 	// must never survive a re-provision, or two processes would fight over the
 	// same registry slot).
-	out, err = s.exec(ctx, p.SSH, sshCommandTimeout, markScript("kill-old", killRunnerScript(p.Name)))
-	if err != nil {
-		fail("kill-old", fmt.Errorf("kill previous runner failed: %v", err))
+	if _, err = s.exec(ctx, p.SSH, sshCommandTimeout, markScript("kill-old", killRunnerScript(p.Name))); err != nil {
+		fail("kill-old", fmt.Errorf("kill previous runner failed: %w", err))
 		return
 	}
 	s.jobs.addStep(jobID, "kill-old", true, "ensured no stale xbot-runner for this name is running")
@@ -703,7 +718,7 @@ func (s *service) runProvision(jobID string, p provisionParams) {
 	// mv is a rename — this also avoids ETXTBSY when the old binary is running).
 	out, err = s.exec(ctx, p.SSH, sshCommandTimeout, installScript(binRemote, installDir, tmpDir))
 	if err != nil {
-		fail("install", fmt.Errorf("install binary failed: %v", err))
+		fail("install", fmt.Errorf("install binary failed: %w", err))
 		return
 	}
 	kv = parseKeyValueLines(out)
@@ -810,7 +825,7 @@ func (s *service) runDeprovision(jobID, sshField, name string, uninstall bool) {
 
 	out, err := s.exec(ctx, sshField, sshCommandTimeout, deprovisionStopScript(name))
 	if err != nil {
-		fail("stop", fmt.Errorf("stop service failed: %v", err))
+		fail("stop", fmt.Errorf("stop service failed: %w", err))
 		return
 	}
 	kv := parseKeyValueLines(out)
@@ -822,7 +837,7 @@ func (s *service) runDeprovision(jobID, sshField, name string, uninstall bool) {
 
 	out, err = s.exec(ctx, sshField, sshCommandTimeout, deprovisionCleanupScript(name, uninstall))
 	if err != nil {
-		fail("cleanup", fmt.Errorf("cleanup failed: %v", err))
+		fail("cleanup", fmt.Errorf("cleanup failed: %w", err))
 		return
 	}
 	kv = parseKeyValueLines(out)
@@ -835,7 +850,7 @@ func (s *service) runDeprovision(jobID, sshField, name string, uninstall bool) {
 	if uninstall {
 		out, err = s.exec(ctx, sshField, sshCommandTimeout, removeBinaryScript())
 		if err != nil {
-			fail("remove-binary", fmt.Errorf("remove binary failed: %v", err))
+			fail("remove-binary", fmt.Errorf("remove binary failed: %w", err))
 			return
 		}
 		kv = parseKeyValueLines(out)

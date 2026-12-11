@@ -1,7 +1,6 @@
 package runnerclient
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"xbot/internal/cmdbuilder"
@@ -56,26 +56,87 @@ func (e *NativeExecutor) Exec(ctx context.Context, spec ExecSpec) (*ExecResult, 
 		cmd.Stdin = strings.NewReader(spec.Stdin)
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := newCappedOutputBuf(maxRunnerOutputBytes)
+	stderr := newCappedOutputBuf(maxRunnerOutputBytes)
 	if dirWarn != "" {
 		// ⛔ 绝不静默替换目录：把"为什么换了工作目录"写进 stderr，让模型/用户看得见。
-		fmt.Fprintf(&stderr, "[runner] %s\n", dirWarn)
+		_, _ = fmt.Fprintf(stderr, "[runner] %s\n", dirWarn)
 	}
 
-	start := time.Now()
-	err = cmd.Run()
-	_ = time.Since(start)
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stderr pipe: %w", err)
+	}
 
-	exitCode, timedOut, rawErr := extractExitInfo(err, ctx.Err())
-	if rawErr != nil {
-		return nil, rawErr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(stdout, stdoutPipe)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(stderr, stderrPipe)
+	}()
+
+	procDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if cmd.Process != nil {
+				killProcessTree(cmd.Process.Pid)
+			}
+		case <-procDone:
+		}
+	}()
+
+	// Wait only on the direct child process (not cmd.Wait), so escaped
+	// grandchildren holding inherited stdout/stderr pipes cannot hang Exec.
+	state, waitErr := cmd.Process.Wait()
+	close(procDone)
+
+	if ctx.Err() != nil && cmd.Process != nil {
+		killProcessTree(cmd.Process.Pid)
+	}
+
+	// Bounded pipe drain: give capture goroutines 50ms to finish naturally, then
+	// close pipes to unblock any grandchild pipe holders, waiting at most 200ms.
+	drainDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(drainDone)
+	}()
+	select {
+	case <-drainDone:
+	case <-time.After(50 * time.Millisecond):
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		select {
+		case <-drainDone:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	exitCode := 0
+	timedOut := ctx.Err() == context.DeadlineExceeded
+	if waitErr == nil && state != nil {
+		exitCode = state.ExitCode()
+	} else if waitErr != nil {
+		exitCode = -1
+		if !timedOut && ctx.Err() == nil {
+			return nil, waitErr
+		}
 	}
 	if timedOut {
-		if cmd.Process != nil {
-			killProcessTree(cmd.Process.Pid)
-		}
+		exitCode = -1
 	}
 
 	return &ExecResult{
@@ -204,7 +265,7 @@ func (e *NativeExecutor) DownloadFile(ctx context.Context, url, outputPath strin
 	if err != nil {
 		return 0, fmt.Errorf("download request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
@@ -219,11 +280,14 @@ func (e *NativeExecutor) DownloadFile(ctx context.Context, url, outputPath strin
 	if err != nil {
 		return 0, fmt.Errorf("create file: %w", err)
 	}
-	defer f.Close()
 
 	written, err := io.Copy(f, io.LimitReader(resp.Body, maxDownloadSize))
 	if err != nil {
+		_ = f.Close()
 		return 0, fmt.Errorf("write file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, fmt.Errorf("close file: %w", err)
 	}
 	if written >= maxDownloadSize {
 		return 0, fmt.Errorf("file exceeds maximum size (%d bytes)", maxDownloadSize)

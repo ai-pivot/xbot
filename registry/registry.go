@@ -88,9 +88,49 @@ func SaveConfig(xbotHome string, cfg *Config) error {
 	return os.WriteFile(ConfigPath(xbotHome), data, 0o644)
 }
 
+// validateSafeName ensures a registry/item/plugin identifier is a single safe
+// path segment without traversal characters.
+func validateSafeName(label, name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid %s: %q", label, name)
+	}
+	if strings.Contains(name, "/") || strings.Contains(name, "\\") ||
+		strings.Contains(name, "..") || strings.ContainsRune(name, 0) {
+		return fmt.Errorf("invalid %s %q: must not contain path separators or '..'", label, name)
+	}
+	return nil
+}
+
+// validateGitArg rejects git arguments that begin with '-' (option injection)
+// or contain control characters.
+func validateGitArg(label, val string) error {
+	if val == "" {
+		return fmt.Errorf("%s is required", label)
+	}
+	if strings.HasPrefix(val, "-") {
+		return fmt.Errorf("invalid %s %q: must not start with '-'", label, val)
+	}
+	if strings.ContainsAny(val, "\x00\r\n") {
+		return fmt.Errorf("invalid %s %q: contains control characters", label, val)
+	}
+	return nil
+}
+
 // AddRegistry adds a registry to the config. Returns an error if a
 // registry with the same name already exists.
 func AddRegistry(xbotHome, name, url, branch string) error {
+	if err := validateSafeName("registry name", name); err != nil {
+		return err
+	}
+	if err := validateGitArg("registry url", url); err != nil {
+		return err
+	}
+	if branch == "" {
+		branch = DefaultBranch
+	}
+	if err := validateGitArg("registry branch", branch); err != nil {
+		return err
+	}
 	cfg, err := LoadConfig(xbotHome)
 	if err != nil {
 		return err
@@ -100,15 +140,15 @@ func AddRegistry(xbotHome, name, url, branch string) error {
 			return fmt.Errorf("registry %q already exists (url: %s)", name, r.URL)
 		}
 	}
-	if branch == "" {
-		branch = DefaultBranch
-	}
 	cfg.Registries = append(cfg.Registries, Ref{Name: name, URL: url, Branch: branch})
 	return SaveConfig(xbotHome, cfg)
 }
 
 // RemoveRegistry removes a registry from the config and deletes its clone.
 func RemoveRegistry(xbotHome, name string) error {
+	if err := validateSafeName("registry name", name); err != nil {
+		return err
+	}
 	cfg, err := LoadConfig(xbotHome)
 	if err != nil {
 		return err
@@ -129,9 +169,12 @@ func RemoveRegistry(xbotHome, name string) error {
 	if err := SaveConfig(xbotHome, cfg); err != nil {
 		return err
 	}
-	// Remove the clone directory
-	cloneDir := filepath.Join(CacheDir(xbotHome), name)
-	_ = os.RemoveAll(cloneDir)
+	// Remove the clone directory only if it resolves strictly inside CacheDir.
+	cacheDir := filepath.Clean(CacheDir(xbotHome))
+	cloneDir := filepath.Clean(filepath.Join(cacheDir, name))
+	if strings.HasPrefix(cloneDir, cacheDir+string(filepath.Separator)) {
+		_ = os.RemoveAll(cloneDir)
+	}
 	return nil
 }
 
@@ -167,16 +210,28 @@ func collect(xbotHome string, refresh bool) (*Index, error) {
 
 	merged := &Index{Version: 1}
 	for _, ref := range cfg.Registries {
+		if err := validateSafeName("registry name", ref.Name); err != nil {
+			log.WithError(err).WithField("registry", ref.Name).Warn("Skipping registry with unsafe name")
+			continue
+		}
 		branch := ref.Branch
 		if branch == "" {
 			branch = DefaultBranch
+		}
+		if err := validateGitArg("registry url", ref.URL); err != nil {
+			log.WithError(err).WithField("registry", ref.Name).Warn("Skipping registry with unsafe url")
+			continue
+		}
+		if err := validateGitArg("registry branch", branch); err != nil {
+			log.WithError(err).WithField("registry", ref.Name).Warn("Skipping registry with unsafe branch")
+			continue
 		}
 		cloneDir := filepath.Join(cacheDir, ref.Name)
 
 		if _, err := os.Stat(filepath.Join(cloneDir, ".git")); err != nil {
 			// Not cloned yet — initial population (one-time). Even a read-only
 			// Fetch must clone the first time so the index has something to read.
-			cmd := exec.Command("git", "clone", "--depth", "1", "-b", branch, ref.URL, cloneDir)
+			cmd := exec.Command("git", "clone", "--depth", "1", "-b", branch, "--", ref.URL, cloneDir)
 			cmd.Stdout = nil
 			cmd.Stderr = os.Stderr
 			if err := cmd.Run(); err != nil {
@@ -185,7 +240,7 @@ func collect(xbotHome string, refresh bool) (*Index, error) {
 			}
 		} else if refresh {
 			// Explicit/startup refresh only — never on ordinary reads.
-			cmd := exec.Command("git", "pull", "--ff-only", "origin", branch)
+			cmd := exec.Command("git", "pull", "--ff-only", "--", "origin", branch)
 			cmd.Dir = cloneDir
 			cmd.Stdout = nil
 			cmd.Stderr = nil

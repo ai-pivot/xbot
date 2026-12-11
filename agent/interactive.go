@@ -47,28 +47,29 @@ type pendingUserMsg struct {
 // interactiveAgent 封装一个 interactive SubAgent 会话。
 // 存储在 parent Agent 的 interactiveSubAgents map 中。
 type interactiveAgent struct {
-	roleName         string              // 角色名
-	instance         string              // instance ID
-	groupID          string              // 所属群聊 ID（如 "group:g1"，空=不属于群聊）
-	messages         []llm.ChatMessage   // 累积的对话历史（不含 system prompt）
-	iterationHistory []IterationSnapshot // 最近迭代快照，供 inspect/tail 使用
-	mu               sync.Mutex          // 保护会话状态并发访问
-	systemPrompt     llm.ChatMessage     // spawn 时的 system prompt（保持一致性，后续 send 不重建）
-	cfg              *RunConfig          // RunConfig 模板（Messages=nil，复用于 send/unload）
-	lastUsed         time.Time           // 最后访问时间，用于 TTL 清理
-	running          bool                // 当前是否有 Run 在执行
-	background       bool                // 是否后台模式
-	cancelCurrent    context.CancelFunc  // 当前运行的取消函数（nil = idle）
-	interrupted      bool                // set by InterruptInteractiveSession, read by goroutine to skip destroy
-	parentKey        string              // parent session key (for cascade cleanup on unload/cancel)
-	lastError        string              // 最近一次错误
-	lastReply        string              // 最近一次回复摘要
-	task             string              // one-shot subagent 的任务描述（交互式为空）
-	promptTokens     int64               // last known prompt token count (for TUI status bar)
-	completionTokens int64               // last known completion token count (for TUI status bar)
-	pendingMessages  []pendingUserMsg    // messages queued while Run is in progress
-	subID            string              // subscription ID for TUI status bar display
-	bgTask           *tools.SubAgentTask // waitable background task (registered on background spawn) — closed on ALL completion paths
+	roleName         string                        // 角色名
+	instance         string                        // instance ID
+	groupID          string                        // 所属群聊 ID（如 "group:g1"，空=不属于群聊）
+	messages         []llm.ChatMessage             // 累积的对话历史（不含 system prompt）
+	iterationHistory []IterationSnapshot           // 最近迭代快照，供 inspect/tail 使用
+	mu               sync.Mutex                    // 保护会话状态并发访问
+	systemPrompt     llm.ChatMessage               // spawn 时的 system prompt（保持一致性，后续 send 不重建）
+	cfg              *RunConfig                    // RunConfig 模板（Messages=nil，复用于 send/unload）
+	lastUsed         time.Time                     // 最后访问时间，用于 TTL 清理
+	running          bool                          // 当前是否有 Run 在执行
+	background       bool                          // 是否后台模式
+	cancelCurrent    context.CancelFunc            // 当前运行的取消函数（nil = idle）
+	interrupted      bool                          // set by InterruptInteractiveSession, read by goroutine to skip destroy
+	parentKey        string                        // parent session key (for cascade cleanup on unload/cancel)
+	lastError        string                        // 最近一次错误
+	lastReply        string                        // 最近一次回复摘要
+	task             string                        // one-shot subagent 的任务描述（交互式为空）
+	promptTokens     int64                         // last known prompt token count (for TUI status bar)
+	completionTokens int64                         // last known completion token count (for TUI status bar)
+	pendingMessages  []pendingUserMsg              // messages queued while Run is in progress
+	subID            string                        // subscription ID for TUI status bar display
+	bgTask           *tools.SubAgentTask           // waitable background task (registered on background spawn) — closed on ALL completion paths
+	replyWaiters     []chan interactiveTurnOutcome // synchronous reply waiters registered by wait_reply callers
 
 	// userInputJoined 标记**本轮 Run 期间**有 pendingMessages 被 drain 注入 ——
 	// 也就是「有人主动给这个会话发了消息」。cron turn 的抑制据此 fail-open：
@@ -96,6 +97,39 @@ type interactiveAgent struct {
 	// 重新携带；fg 首跑派生自 subCtx 天然携带。等级查表（tier_* 配置）与主会话
 	// 模型回落都以它为前提 —— buildSubAgentRunConfig 对 nil 显式报错。
 	userCtx *UserContext
+}
+
+type interactiveTurnOutcome struct {
+	reply string
+	err   error
+}
+
+func (ia *interactiveAgent) addReplyWaiter() (<-chan interactiveTurnOutcome, func()) {
+	ch := make(chan interactiveTurnOutcome, 1)
+	ia.mu.Lock()
+	ia.replyWaiters = append(ia.replyWaiters, ch)
+	ia.mu.Unlock()
+	cleanup := func() {
+		ia.mu.Lock()
+		defer ia.mu.Unlock()
+		for i, w := range ia.replyWaiters {
+			if w == ch {
+				ia.replyWaiters = append(ia.replyWaiters[:i], ia.replyWaiters[i+1:]...)
+				break
+			}
+		}
+	}
+	return ch, cleanup
+}
+
+func notifyReplyWaiters(waiters []chan interactiveTurnOutcome, reply string, err error) {
+	outcome := interactiveTurnOutcome{reply: reply, err: err}
+	for _, ch := range waiters {
+		select {
+		case ch <- outcome:
+		default:
+		}
+	}
 }
 
 // drainPendingMessages drains all pending user messages queued while the SubAgent
@@ -334,6 +368,7 @@ func cloneProgressEvent(src *protocol.ProgressEvent) *protocol.ProgressEvent {
 	clone.StreamingTools = append([]protocol.ToolProgress(nil), src.StreamingTools...)
 	clone.SubAgents = append([]protocol.SubAgentInfo(nil), src.SubAgents...)
 	clone.Todos = append([]protocol.TodoItem(nil), src.Todos...)
+	clone.Compactions = append([]protocol.HistoryCompaction(nil), src.Compactions...)
 	clone.IterationHistory = progressHistoryWithoutNested(src.IterationHistory)
 	if src.TokenUsage != nil {
 		tokens := *src.TokenUsage
@@ -479,11 +514,13 @@ func (a *Agent) wireSubAgentProgress(key, originChatID string, cfg *RunConfig) {
 		}
 		return true
 	})
+	agentProgressKey := sessionaddr.Agent(key)
+	cfg.OnCompaction = func(ev protocol.CompactionEvent) {
+		a.emitCompaction(sessionaddr.AgentChannel, key, ev)
+	}
 	if len(senders) == 0 {
 		return
 	}
-
-	agentProgressKey := sessionaddr.Agent(key)
 
 	// broadcast sends a clone of payload to each ProgressSender channel.
 	// Each channel gets an independent clone to prevent cross-channel mutation.
@@ -570,6 +607,7 @@ func (a *Agent) wireSubAgentProgress(key, originChatID string, cfg *RunConfig) {
 			}
 		}
 		a.attachIterationDelta(agentProgressKey, s.Iteration, payload)
+		a.attachActiveCompactions(agentProgressKey, payload)
 		broadcast(payload)
 		a.lastProgressSnapshot.Store(agentProgressKey, progressSnapshotWithoutHistory(payload))
 		// Same contract as the main agent's buildProgressEventHandler
@@ -763,19 +801,23 @@ func (a *Agent) destroyInteractiveSession(key string) {
 	// Auto-cleanup group membership: remove this agent from its group,
 	// delete the group if no members remain.
 	if groupID != "" {
-		tools.RemoveMember(groupID, "agent:"+roleName+"/"+instance)
+		tools.RemoveMember(groupID, sessionaddr.Agent(roleName+"/"+instance))
 	}
 	// 唤醒所有在 Run 里等症状的 send：它们的消息永远不会被投递了。
 	ia.mu.Lock()
 	stalePending := ia.pendingMessages
 	ia.pendingMessages = nil
+	staleWaiters := ia.replyWaiters
+	ia.replyWaiters = nil
 	ia.mu.Unlock()
+	destroyedErr := destroyedSessionError(key, roleName, instance)
 	for _, pm := range stalePending {
 		select {
-		case pm.replyCh <- destroyedSessionError(key, roleName, instance):
+		case pm.replyCh <- destroyedErr:
 		default:
 		}
 	}
+	notifyReplyWaiters(staleWaiters, "", destroyedErr)
 
 	// 注册表回写：本 agent 及其全部后代标记 unloaded（递归 CTE，幂等）。
 	//
@@ -794,21 +836,36 @@ func (a *Agent) destroyInteractiveSession(key string) {
 		log.WithFields(log.Fields{"key": key}).
 			Debug("skip registry unload: a new session generation already owns this key")
 	} else {
-		a.markRegistryUnloaded(roleName, instance)
+		a.markRegistryUnloaded(key, roleName, instance)
 	}
 
 	a.destroyInteractiveSessionResources(key)
 }
 
-// markRegistryUnloaded 把 (role, instance) 及其全部后代在注册表里标记为 unloaded。
+// markRegistryUnloaded 把 (key / role, instance) 及其全部后代在注册表里标记为 unloaded。
 // 幂等、无锁要求（调用方必须在持有 ia.mu 之外调用）。失败只记日志：注册表回写失败
 // 不能影响销毁本身，否则会漏掉会话库清理。
-func (a *Agent) markRegistryUnloaded(roleName, instance string) {
+func (a *Agent) markRegistryUnloaded(key, roleName, instance string) {
 	if a == nil || a.multiSession == nil {
 		return
 	}
-	agentKey := "agent:" + roleName + "/" + instance
-	if svc := a.interactiveAgentSvc(); svc != nil {
+	svc := a.interactiveAgentSvc()
+	if svc == nil {
+		return
+	}
+	seen := make(map[string]struct{}, 2)
+	candidates := make([]string, 0, 2)
+	if strings.TrimSpace(key) != "" {
+		candidates = append(candidates, sessionaddr.Agent(key))
+	}
+	if roleName != "" {
+		candidates = append(candidates, sessionaddr.Agent(roleName+"/"+instance))
+	}
+	for _, agentKey := range candidates {
+		if _, dup := seen[agentKey]; dup {
+			continue
+		}
+		seen[agentKey] = struct{}{}
 		if err := svc.MarkUnloadedCascade(agentKey); err != nil {
 			log.WithError(err).WithField("agent_key", agentKey).
 				Warn("Failed to mark interactive agent unloaded in the registry")
@@ -841,6 +898,7 @@ func (a *Agent) destroyInteractiveSessionResources(key string) {
 	agentProgressKey := sessionaddr.Agent(key)
 	a.lastProgressSnapshot.Delete(agentProgressKey)
 	a.iterationHistories.Delete(agentProgressKey)
+	a.activeTurnCompactions.Delete(agentProgressKey)
 
 	// Clean up offload data for this agent session.
 	// The session key format matches qualifyChatID("agent", key) = "agent:key".
@@ -924,19 +982,21 @@ func (a *Agent) ReconcileInteractiveAgentsOnStartup() error {
 		log.WithFields(log.Fields{"rows": n, "live": len(live)}).
 			Info("Startup reconcile: zombie sub-agent rows marked unloaded")
 	}
+	if err := a.recoverPendingMailbox(); err != nil {
+		log.WithError(err).Warn("Startup reconcile: recover pending mailbox failed")
+		errs = append(errs, fmt.Errorf("recover pending mailbox: %w", err))
+	}
 	return errors.Join(errs...)
 }
 
 // liveInteractiveAgentKeys 返回运行时 interactiveSubAgents 里每个实例对应的注册表
-// agent_key（形态 "agent:<role>/<instance>"，与 persistInteractiveAgent 写入的一致）。
-//
-// map key 是 "channel:chatID/role[:instance]"，agent_key 是 "agent:role/instance"，
-// 两者不是同一个串 —— 必须用同一个解析器换算，不能拼前缀。
+// agent_key（包含 scoped 与 legacy 兼容形态），避免对账误杀活实例。
 func (a *Agent) liveInteractiveAgentKeys() []string {
 	if a == nil {
 		return nil
 	}
-	out := make([]string, 0, 32)
+	out := make([]string, 0, 64)
+	seen := make(map[string]struct{}, 64)
 	a.interactiveSubAgents.Range(func(k, v any) bool {
 		key, ok := k.(string)
 		if !ok {
@@ -945,11 +1005,20 @@ func (a *Agent) liveInteractiveAgentKeys() []string {
 		if _, ok := v.(*interactiveAgent); !ok {
 			return true
 		}
+		scoped := sessionaddr.Agent(key)
+		if _, dup := seen[scoped]; !dup {
+			seen[scoped] = struct{}{}
+			out = append(out, scoped)
+		}
 		_, _, role, instance := parseInteractiveKeyTail(key)
 		if role == "" {
 			return true
 		}
-		out = append(out, "agent:"+role+"/"+instance)
+		legacy := sessionaddr.Agent(role + "/" + instance)
+		if _, dup := seen[legacy]; !dup {
+			seen[legacy] = struct{}{}
+			out = append(out, legacy)
+		}
 		return true
 	})
 	return out
@@ -2495,6 +2564,19 @@ func (a *Agent) SendToInteractiveSession(
 	cfg.Messages = newMessages
 	systemPrompt := ia.systemPrompt
 
+	// Claim running state while still holding ia.mu so a second concurrent
+	// SendToInteractiveSession enters the non-blocking pendingMessages queue
+	// instead of blocking on operationGate for the duration of this Run.
+	ia.running = true
+	runLaunched := false
+	defer func() {
+		if !runLaunched {
+			ia.mu.Lock()
+			ia.running = false
+			ia.mu.Unlock()
+		}
+	}()
+
 	ia.mu.Unlock()
 	operationGate := a.sessionOperationGate("agent", key)
 	if !operationGate.lock(ctx) {
@@ -2534,15 +2616,17 @@ func (a *Agent) SendToInteractiveSession(
 		ia.mu.Lock()
 		ia.messages = append([]llm.ChatMessage(nil), persisted...)
 		ia.mu.Unlock()
-		// TurnID stamp: the send user row must persist with this Run's turn
-		// (assignSubAgentTurnID above), same fix as the spawn path — turn_id=0
-		// rows render out of order in the session view.
-		newMessages[len(newMessages)-1].TurnID = cfg.TurnID
-		historyID, err := cfg.Session.AppendMessage(newMessages[len(newMessages)-1])
-		if err != nil {
-			return nil, fmt.Errorf("append interactive agent user message: %w", err)
+		if !structuredReceipt {
+			// TurnID stamp: the send user row must persist with this Run's turn
+			// (assignSubAgentTurnID above), same fix as the spawn path — turn_id=0
+			// rows render out of order in the session view.
+			newMessages[len(newMessages)-1].TurnID = cfg.TurnID
+			historyID, err := cfg.Session.AppendMessage(newMessages[len(newMessages)-1])
+			if err != nil {
+				return nil, fmt.Errorf("append interactive agent user message: %w", err)
+			}
+			newMessages[len(newMessages)-1].ID = historyID
 		}
-		newMessages[len(newMessages)-1].ID = historyID
 	}
 
 	// --- 阶段 2：锁外构建上下文和执行 ---
@@ -2623,8 +2707,9 @@ func (a *Agent) SendToInteractiveSession(
 	preLen := len(cfg.Messages)
 
 	ia.mu.Lock()
-	wasRunning := ia.running
+	wasRunning := false
 	ia.running = true
+	runLaunched = true
 	ia.interrupted = false // clear any stale interrupt flag from previous Run
 
 	// --- Pre-Run per-turn state reset ---
@@ -2656,6 +2741,7 @@ func (a *Agent) SendToInteractiveSession(
 	agentProgressKey := sessionaddr.Agent(key)
 	a.lastProgressSnapshot.Delete(agentProgressKey)
 	a.iterationHistories.Delete(agentProgressKey)
+	a.activeTurnCompactions.Delete(agentProgressKey)
 	// A2: streamState is part of the same per-turn reset — the main agent's
 	// turn boundary (emitTurnStarted) clears it too. Without this, the
 	// previous turn's final StreamContent/ReasoningStreamContent survives and
@@ -2740,7 +2826,10 @@ func (a *Agent) SendToInteractiveSession(
 				ia.lastUsed = time.Now() // 收尾即活动：TTL 从「最后一次活动」算，不是「最后一次 send」
 				ia.cancelCurrent = nil
 				ia.lastError = fmt.Sprintf("panic: %v", r)
+				panicWaiters := ia.replyWaiters
+				ia.replyWaiters = nil
 				ia.mu.Unlock()
+				notifyReplyWaiters(panicWaiters, "", fmt.Errorf("panic: %v", r))
 				// panic 路径**无条件照发**：异常必须让上层知道（cron turn 也发）。
 				if a.bgTaskMgr.Load() != nil {
 					a.bgTaskMgr.Load().SendSubAgentNotify(&tools.SubAgentBgNotify{
@@ -2831,6 +2920,8 @@ func (a *Agent) SendToInteractiveSession(
 				// pending cleanup (take under the lock, reply outside).
 				pending := ia.pendingMessages
 				ia.pendingMessages = nil
+				interruptWaiters := ia.replyWaiters
+				ia.replyWaiters = nil
 				ia.mu.Unlock()
 
 				for _, message := range pending {
@@ -2839,6 +2930,11 @@ func (a *Agent) SendToInteractiveSession(
 					default:
 					}
 				}
+				interruptErr := out.Error
+				if interruptErr == nil {
+					interruptErr = fmt.Errorf("interactive session interrupted")
+				}
+				notifyReplyWaiters(interruptWaiters, out.Content, interruptErr)
 
 				a.sendSubAgentPhaseDone(key)
 
@@ -2889,6 +2985,15 @@ func (a *Agent) SendToInteractiveSession(
 			// calls cancelChildSessions, but if we got here via context
 			// propagation (parent cancelled), we need to clean our own children.
 			a.cancelChildSessions(key)
+			ia.mu.Lock()
+			cancelWaiters := ia.replyWaiters
+			ia.replyWaiters = nil
+			ia.mu.Unlock()
+			cancelErr := out.Error
+			if cancelErr == nil {
+				cancelErr = context.Canceled
+			}
+			notifyReplyWaiters(cancelWaiters, out.Content, cancelErr)
 			return
 		}
 
@@ -2941,8 +3046,11 @@ func (a *Agent) SendToInteractiveSession(
 				out.Error = destroyedErr
 			}
 			ia.lastError = destroyedErr.Error()
+			waiters := ia.replyWaiters
+			ia.replyWaiters = nil
 			log.WithFields(log.Fields{"key": key, "role": roleName, "instance": instance}).
 				Warn("Run finished after its session was destroyed — skipping write-back")
+			notifyReplyWaiters(waiters, "", destroyedErr)
 			return
 		}
 		var persistedAssistant *llm.ChatMessage
@@ -2960,10 +3068,14 @@ func (a *Agent) SendToInteractiveSession(
 			}
 			historyID, err := cfg.Session.AppendMessage(assistantMsg)
 			if err != nil {
-				ia.lastError = fmt.Sprintf("append async agent assistant message: %v", err)
+				appendErr := fmt.Errorf("append async agent assistant message: %w", err)
+				ia.lastError = appendErr.Error()
 				if persisted, loadErr := cfg.Session.GetMessages(); loadErr == nil {
 					ia.messages = persisted
 				}
+				waiters := ia.replyWaiters
+				ia.replyWaiters = nil
+				notifyReplyWaiters(waiters, "", appendErr)
 				return
 			}
 			assistantMsg.ID = historyID
@@ -3048,6 +3160,10 @@ func (a *Agent) SendToInteractiveSession(
 			}
 		}
 
+		waiters := ia.replyWaiters
+		ia.replyWaiters = nil
+		notifyReplyWaiters(waiters, out.Content, out.Error)
+
 		// Emit subagent_stopped AFTER the final assistant row is persisted
 		// (AppendMessage above) — frontend reload on this event sees the full
 		// turn (user + assistant + iterations), not a user-only frozen shell.
@@ -3065,6 +3181,111 @@ func (a *Agent) SendToInteractiveSession(
 	return &channelpkg.OutboundMsg{
 		Content: fmt.Sprintf("Message sent to %q (instance=%q). Results will be notified when complete.", roleName, instance),
 	}, nil
+}
+
+// DeliverToInteractive delivers a message to an interactive sub-agent session
+// (reviving it from disk/registry if offline), and when req.WaitReply is true
+// blocks until either a correlated reply, turn completion, timeout, or context cancellation.
+func (a *Agent) DeliverToInteractive(ctx context.Context, key string, req tools.InteractiveSendRequest) (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("agent is nil")
+	}
+	if key == "" {
+		return "", fmt.Errorf("target key is required")
+	}
+	if strings.TrimSpace(req.Content) == "" {
+		return "", fmt.Errorf("content is required")
+	}
+	senderID := strings.TrimSpace(req.SenderID)
+	if senderID == "" {
+		senderID = "agent"
+	}
+
+	ia, ok := a.ensureInteractiveSession(ctx, key, senderID)
+	if !ok || ia == nil {
+		return "", fmt.Errorf("no active or restorable interactive session for %q", key)
+	}
+	if ia.isDestroyed() {
+		return "", destroyedSessionError(key, ia.roleName, ia.instance)
+	}
+
+	ia.mu.Lock()
+	roleName := ia.roleName
+	instance := ia.instance
+	initialized := ia.cfg != nil
+	ia.mu.Unlock()
+	if !initialized {
+		return "", fmt.Errorf("interactive session %q is still initializing", key)
+	}
+
+	parentChannel, parentChatID := parseInteractiveKeyParent(key)
+	if parentChannel == "" || parentChatID == "" || roleName == "" {
+		return "", fmt.Errorf("invalid interactive session key %q", key)
+	}
+
+	var waiterCh <-chan interactiveTurnOutcome
+	var cleanupWaiter func()
+	var corrCh <-chan string
+	var cancelCorr func()
+	timeout := req.Timeout
+	if req.WaitReply {
+		if timeout <= 0 {
+			timeout = 60 * time.Second
+		}
+		waiterCh, cleanupWaiter = ia.addReplyWaiter()
+		defer cleanupWaiter()
+		if req.CorrelationID != "" {
+			corrCh, cancelCorr = tools.RegisterCorrelationWaiter(req.CorrelationID)
+			defer cancelCorr()
+		}
+	}
+
+	metadata := make(map[string]string)
+	if instance != "" {
+		metadata["instance_id"] = instance
+	}
+	if req.CorrelationID != "" {
+		metadata["correlation_id"] = req.CorrelationID
+	}
+	exactCtx := context.WithValue(ctx, exactInteractiveTarget{}, key)
+	out, err := a.SendToInteractiveSession(exactCtx, roleName, bus.InboundMessage{
+		Channel:    parentChannel,
+		ChatID:     parentChatID,
+		SenderID:   senderID,
+		SenderName: "Agent",
+		ChatType:   "p2p",
+		Content:    req.Content,
+		Metadata:   metadata,
+		Time:       time.Now(),
+	})
+	if err != nil {
+		return "", err
+	}
+	if out != nil && out.Error != nil {
+		return "", out.Error
+	}
+	if !req.WaitReply {
+		if out != nil && out.Content != "" {
+			return out.Content, nil
+		}
+		return fmt.Sprintf("Message sent to %q (instance=%q)", roleName, instance), nil
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case reply := <-corrCh:
+		return reply, nil
+	case outcome := <-waiterCh:
+		if outcome.err != nil {
+			return outcome.reply, outcome.err
+		}
+		return outcome.reply, nil
+	case <-timer.C:
+		return "", fmt.Errorf("timed out waiting for reply from %q after %s", key, timeout)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 
 // InterruptInteractiveSession cancels the current running iteration of an interactive session.
@@ -3425,15 +3646,8 @@ func (a *Agent) UnloadInteractiveSession(
 //	web:web-4                          →  web:web-4
 //	agent:web:web-4                    →  web:web-4
 func rootSessionAddress(channel, chatID string) string {
-	if i := strings.Index(chatID, "/"); i > 0 {
-		chatID = chatID[:i]
-	}
-	if channel == "agent" {
-		if i := strings.Index(chatID, ":"); i > 0 {
-			channel, chatID = chatID[:i], chatID[i+1:]
-		}
-	}
-	return qualifyChatID(channel, chatID)
+	rootCh, rootChat := sessionaddr.Root(channel, chatID)
+	return qualifyChatID(rootCh, rootChat)
 }
 
 func (a *Agent) buildParentToolContext(ctx context.Context, channel, chatID, senderID string, msg bus.InboundMessage) *tools.ToolContext {
@@ -3937,7 +4151,7 @@ func formatAgentSessionMessages(ia *interactiveAgent) []SessionMessage {
 			content = "[Tool calls: " + strings.Join(toolNames, ", ") + "]"
 		}
 		if content != "" {
-			msgs = append(msgs, SessionMessage{Role: string(m.Role), Content: content})
+			msgs = append(msgs, SessionMessage{Role: m.Role, Content: content})
 		}
 	}
 	return msgs
@@ -4026,4 +4240,98 @@ func (a *Agent) GetSessionMessages(channel, chatID, roleName, instance string) (
 	defer ia.mu.Unlock()
 
 	return formatAgentSessionMessages(ia), true
+}
+
+// GetIterationSnapshots returns the in-memory iteration snapshots of a
+// (sub)agent session — including, when logprob collection was enabled, the
+// per-iteration `TokenLogprobs`.
+//
+// 2026-12-02 新增（GRPO/RL 数据导出用）：
+// session.json 的 `iterations[]` 走的是 ExportedIteration（镜像 iteration_history
+// 表），而该表不存 token logprob —— 落库即丢。本方法直接读内存快照，
+// 是唯一能拿到完整 token 级概率的路径。
+//
+// 返回的切片是浅拷贝（快照本身是值类型，但 Tools/TokenLogprobs 是切片 →
+// 调用方只读即可；导出场景不会并发修改）。
+func (a *Agent) GetIterationSnapshots(channel, chatID, roleName, instance string) ([]IterationSnapshot, bool) {
+	key := interactiveKey(channel, chatID, roleName, instance)
+	val, ok := a.interactiveSubAgents.Load(key)
+	if !ok {
+		return nil, false
+	}
+	ia, ok := val.(*interactiveAgent)
+	if !ok || ia == nil {
+		return nil, false
+	}
+
+	ia.mu.Lock()
+	defer ia.mu.Unlock()
+
+	out := make([]IterationSnapshot, len(ia.iterationHistory))
+	copy(out, ia.iterationHistory)
+	return out, true
+}
+
+// LatestIterationSnapshots returns the iteration snapshots of the most
+// recently created interactive (sub)agent session, plus its key.
+//
+// 2026-12-02 新增（GRPO/RL 导出用）：
+// `xbot-cli --local -p` 每跑一次都会建一个 instance 名带时间戳的 oneshot 会话
+// （`oneshot-<role>-<unixnano>`），调用方无法预知名字。本方法按创建时间取最新的
+// 那一个（snapshot 里已含逐轮 TokenLogprobs），供 --export-rl 使用。
+func (a *Agent) LatestIterationSnapshots() ([]IterationSnapshot, string, bool) {
+	var best []IterationSnapshot
+	var bestKey string
+	var bestNano int64
+	a.interactiveSubAgents.Range(func(k, v any) bool {
+		ia, ok := v.(*interactiveAgent)
+		if !ok || ia == nil {
+			return true
+		}
+		key, _ := k.(string)
+		// 只认 oneshot-* （bench/RL 的一次性执行会话）
+		if !strings.Contains(key, "oneshot-") {
+			return true
+		}
+		ia.mu.Lock()
+		n := len(ia.iterationHistory)
+		var last IterationSnapshot
+		if n > 0 {
+			last = ia.iterationHistory[n-1]
+		}
+		ia.mu.Unlock()
+		// 用最后一轮的 turn/iteration 无法比较新旧，改用 key 里的 unixnano
+		nano := parseOneshotNano(key)
+		if nano > bestNano {
+			bestNano = nano
+			bestKey = key
+			ia.mu.Lock()
+			best = make([]IterationSnapshot, len(ia.iterationHistory))
+			copy(best, ia.iterationHistory)
+			ia.mu.Unlock()
+			_ = last
+		}
+		return true
+	})
+	if best == nil {
+		return nil, "", false
+	}
+	return best, bestKey, true
+}
+
+// parseOneshotNano extracts the unixnano suffix from a key like
+// `cli:/path#xbot:oneshot-explore-1733123456789012345`.
+func parseOneshotNano(key string) int64 {
+	idx := strings.LastIndex(key, "-")
+	if idx < 0 || idx == len(key)-1 {
+		return 0
+	}
+	var n int64
+	for _, c := range key[idx+1:] {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n
 }

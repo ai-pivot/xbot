@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,7 +74,7 @@ func ApplyUpdate(ctx context.Context, tag, xbotHome, mirror string) (*ApplyResul
 	} {
 		data, err := FetchArtifact(tag, comp.artifact, mirror)
 		if err != nil {
-			if err == ErrAssetNotFound {
+			if errors.Is(err, ErrAssetNotFound) {
 				res.Warnings = append(res.Warnings, comp.name+" not found in release "+tag+" (skipped)")
 				continue
 			}

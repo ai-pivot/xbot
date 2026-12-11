@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"time"
 
 	"xbot/bus"
 	"xbot/llm"
@@ -13,6 +14,18 @@ import (
 // SessionMCPManagerProvider 会话 MCP 管理器提供者接口
 type SessionMCPManagerProvider interface {
 	GetSessionMCPManager(sessionKey string) *SessionMCPManager
+}
+
+// InteractiveSendRequest carries all routing, delivery, and optional reply-wait
+// options when targeting an interactive sub-agent session.
+type InteractiveSendRequest struct {
+	Caller        CallerScope
+	TargetAddr    string
+	SenderID      string
+	Content       string
+	CorrelationID string
+	WaitReply     bool
+	Timeout       time.Duration
 }
 
 // ToolContext 工具执行上下文
@@ -98,6 +111,11 @@ type ToolContext struct {
 	ToolCallID string
 	// MessageSender allows sending messages to any Channel via Dispatcher.
 	MessageSender bus.MessageSender
+	// InteractiveSendReviveFn resolves/revives a persisted interactive sub-agent
+	// session inside caller's session tree and delivers the message (and awaits
+	// reply when WaitReply=true). Returns handled=false when not registered in
+	// interactive registry so callers can fall through to Dispatcher.
+	InteractiveSendReviveFn func(ctx context.Context, req InteractiveSendRequest) (handled bool, reply string, err error)
 	// RegisterAgentChannel registers an AgentChannel in the Dispatcher.
 	// Called by CreateChat/SubAgent after spawning a SubAgent.
 	RegisterAgentChannel func(name string, runFn bus.RunFn) error

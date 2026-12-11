@@ -22,7 +22,7 @@ func TestAssignSubAgentTurnID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMultiTenant: %v", err)
 	}
-	defer mt.Close()
+	defer func() { _ = mt.Close() }()
 
 	a := &Agent{}
 	sess, err := mt.GetOrCreateSession("agent", "explore:test-1")

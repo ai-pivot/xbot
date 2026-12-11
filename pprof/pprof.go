@@ -150,7 +150,9 @@ StackSys: %d KB
 	)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(stats))
+	if _, err := w.Write([]byte(stats)); err != nil {
+		log.WithError(err).Debug("Failed to write pprof stats response")
+	}
 }
 
 // gcHandler 手动触发 GC
@@ -198,5 +200,7 @@ Freed:
 
 	log.Info("GC triggered via /debug/gc endpoint")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(result))
+	if _, err := w.Write([]byte(result)); err != nil {
+		log.WithError(err).Debug("Failed to write pprof GC response")
+	}
 }

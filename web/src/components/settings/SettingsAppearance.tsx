@@ -31,12 +31,13 @@ const UI_MODE_META: Record<UIMode, { labelKey: string; icon: typeof Monitor }> =
 
 /** Spec 7 §3.3 preset palette. */
 const ACCENT_PRESETS = [
+  '#4C9BE8',
   '#3388BB',
-  '#2563EB',
-  '#7C3AED',
-  '#DC2626',
+  '#6366F1',
+  '#8B5CF6',
   '#059669',
   '#EA580C',
+  '#DC2626',
 ]
 
 /** Normalize a user-typed hex (#rgb / #rrggbb / no-hash) into '#RRGGBB' or null. */

@@ -10,7 +10,7 @@ async function setupMock(page: Page) {
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) =>
     r.fulfill({
       json: {
         ok: true,
@@ -52,22 +52,22 @@ test('点面板标题文字不折叠面板；常驻会话面板不渲染浮窗/�
 
   const panel = page.locator('[data-panel-id="core.sessions"]')
   await expect(panel).toBeVisible()
-  await expect(panel.getByTestId('panel-title')).toHaveText(/Sessions|会话/)
+  await expect(panel.getByTestId('panel-title')).toHaveText(/xbot|Sessions|会话/)
 
   // ① 点标题文字 → 不折叠（面板与列表仍在）。
   await panel.getByTestId('panel-title').click()
   await expect(panel).toBeVisible()
   await expect(page.locator('[data-testid="panel-dock-stack"] [data-panel-id]')).toHaveCount(1)
 
-  // ② 点 header 空白/图标 → 也不折叠。
-  await panel.locator('header svg').first().click()
+  // ② 点顶栏品牌图标 → 也不折叠。
+  const hdr = panel.getByTestId('session-list-toolbar')
+  await panel.getByTestId('panel-title').locator('..').locator('svg').first().click()
   await expect(panel).toBeVisible()
 
   // ③ 常驻面板（PINNED_DEFAULTS）不渲染「升为浮窗」/「折叠」按钮 —— 它们都会让
   //    会话面板离开左栏（用户 2026-09-15：「sessions 这一行还有一个有完全一样的
   //    bug 的按钮」）。隐藏的拖拽把手（`panel-grip`：opacity-0 仍占位，把右端控件
   //    顶偏）也一并删除 —— 标题行只剩标题本身与显式控件。
-  const hdr = panel.locator('header')
   await expect(hdr.locator('svg.lucide-picture-in-picture-2')).toHaveCount(0)
   await expect(hdr.locator('svg.lucide-chevron-right')).toHaveCount(0)
   await expect(hdr.locator('[data-testid="panel-grip"]')).toHaveCount(0)

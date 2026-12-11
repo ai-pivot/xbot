@@ -75,7 +75,7 @@ async function newClient(
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) =>
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) =>
     r.fulfill({
       json: {
         ok: true,
@@ -99,9 +99,13 @@ async function newClient(
     if (m?.[1]) activeChat = decodeURIComponent(m[1])
     await r.fulfill({ json: { ok: true, data: {} } })
   })
-  await page.route('**/api/history**', (r) => {
+  await page.route('**/api/history/outline**', (r) =>
+    r.fulfill({ json: { ok: true, data: { turns: [], total: 0, has_more: false } } }),
+  )
+  await page.route(/\/api\/history(\?|$)/, (r) => {
     const url = new URL(r.request().url())
-    const cid = url.searchParams.get('chat_id') || url.searchParams.get('id') || activeChat
+    const body = r.request().postDataJSON() as { chat_id?: string } | null
+    const cid = body?.chat_id || url.searchParams.get('chat_id') || url.searchParams.get('id') || activeChat
     historyCalls[cid] = (historyCalls[cid] ?? 0) + 1
     const rows = HISTORY[cid] ?? []
     return r.fulfill({

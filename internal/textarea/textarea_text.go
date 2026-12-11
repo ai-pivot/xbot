@@ -151,7 +151,7 @@ func (m *Model) setCursorLineRelative(delta int) {
 	// a wrap boundary.
 	const trailingStep = 1
 
-	if delta > 0 { //nolint:nestif
+	if delta > 0 {
 		// Moving down.
 		for range delta {
 			if li.RowOffset+1 >= li.Height && m.row < len(m.value)-1 {

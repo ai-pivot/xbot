@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -308,7 +309,7 @@ func (e *mcpPoolEntry) ensureInitAsync(onComplete func()) {
 	}
 	go func() {
 		if err := e.loadAndConnect(context.Background()); err != nil {
-			if err != errNotInitialized {
+			if !errors.Is(err, errNotInitialized) {
 				log.WithError(err).WithField("pool_key", e.key).Warn("Failed to load MCP servers for pool entry")
 			}
 			// Reset to idle so the next access retries (config may be

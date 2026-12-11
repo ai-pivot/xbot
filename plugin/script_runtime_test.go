@@ -96,11 +96,15 @@ func TestScriptPlugin_WidgetIDEnvInjection(t *testing.T) {
 	var scriptPath, entry string
 	if runtime.GOOS == "windows" {
 		scriptPath = filepath.Join(dir, "widget_id.bat")
-		os.WriteFile(scriptPath, []byte("@echo WIDGET=%XBOT_WIDGET_ID%"), 0o644)
+		if err := os.WriteFile(scriptPath, []byte("@echo WIDGET=%XBOT_WIDGET_ID%"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		entry = scriptPath
 	} else {
 		scriptPath = filepath.Join(dir, "widget_id.sh")
-		os.WriteFile(scriptPath, []byte("#!/bin/sh\necho \"WIDGET=$XBOT_WIDGET_ID\""), 0o755)
+		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho \"WIDGET=$XBOT_WIDGET_ID\""), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		entry = "sh " + scriptPath
 	}
 
@@ -169,9 +173,13 @@ func TestScriptPlugin_PerWorkDirOutput(t *testing.T) {
 	}
 	scriptPath := filepath.Join(t.TempDir(), scriptName)
 	if runtime.GOOS == "windows" {
-		os.WriteFile(scriptPath, []byte("@echo %XBOT_WORK_DIR%"), 0o644)
+		if err := os.WriteFile(scriptPath, []byte("@echo %XBOT_WORK_DIR%"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	} else {
-		os.WriteFile(scriptPath, []byte("#!/bin/sh\necho \"$XBOT_WORK_DIR\""), 0o755)
+		if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho \"$XBOT_WORK_DIR\""), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	entry := "sh " + scriptPath
 	if runtime.GOOS == "windows" {
@@ -182,7 +190,11 @@ func TestScriptPlugin_PerWorkDirOutput(t *testing.T) {
 	pctx := newTestPluginContext(t, sp, workDirA)
 
 	activateAndWait(t, sp, pctx, 3*time.Second)
-	t.Cleanup(func() { sp.Deactivate(pctx) })
+	t.Cleanup(func() {
+		if err := sp.Deactivate(pctx); err != nil {
+			t.Errorf("Deactivate failed: %v", err)
+		}
+	})
 
 	// Verify initial workDir output
 	sp.outputMu.RLock()
@@ -294,7 +306,11 @@ func TestScriptPlugin_TriggerCh_NoBlock(t *testing.T) {
 	if err := sp.Activate(pctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { sp.Deactivate(pctx) })
+	t.Cleanup(func() {
+		if err := sp.Deactivate(pctx); err != nil {
+			t.Errorf("Deactivate failed: %v", err)
+		}
+	})
 
 	// Fire more triggers than the buffer (8) — must not block.
 	// The workDir doesn't need to exist; we're testing channel behavior only.
@@ -328,7 +344,11 @@ func TestScriptPlugin_ConcurrentRunAndUpdate(t *testing.T) {
 	if err := sp.Activate(pctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { sp.Deactivate(pctx) })
+	t.Cleanup(func() {
+		if err := sp.Deactivate(pctx); err != nil {
+			t.Errorf("Deactivate failed: %v", err)
+		}
+	})
 
 	// Pre-create temp dirs for concurrent OnWorkDirChanged
 	dirs := make([]string, 20)
@@ -490,15 +510,19 @@ func TestScriptPlugin_EnvInjection(t *testing.T) {
 	var scriptPath, entry string
 	if runtime.GOOS == "windows" {
 		scriptPath = filepath.Join(dir, "env.bat")
-		os.WriteFile(scriptPath, []byte(
+		if err := os.WriteFile(scriptPath, []byte(
 			"@echo WORKDIR=%XBOT_WORK_DIR% TOOL=%XBOT_TOOL_NAME% OUTPUT=%XBOT_TOOL_OUTPUT% INPUT=%XBOT_TOOL_INPUT%",
-		), 0o644)
+		), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		entry = scriptPath
 	} else {
 		scriptPath = filepath.Join(dir, "env.sh")
-		os.WriteFile(scriptPath, []byte(`#!/bin/sh
+		if err := os.WriteFile(scriptPath, []byte(`#!/bin/sh
 echo "WORKDIR=$XBOT_WORK_DIR TOOL=$XBOT_TOOL_NAME OUTPUT=$XBOT_TOOL_OUTPUT INPUT=$XBOT_TOOL_INPUT"
-`), 0o755)
+`), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		entry = "sh " + scriptPath
 	}
 

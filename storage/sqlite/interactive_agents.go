@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"xbot/internal/sessionaddr"
 )
 
 // InteractiveAgentRecord 是 interactive_agents 表的一行。
@@ -15,11 +17,41 @@ import (
 // 它们在各自子代理的 TenantSession 里（channel="agent"）。
 // InteractiveAgentService 是 interactive_agents 表的唯一读写入口。
 type InteractiveAgentService struct {
-	db *sql.DB
+	sqliteDB *DB
+	db       *sql.DB
+}
+
+// NewInteractiveAgentServiceFromDB binds to *DB (production path: follows walguard pool swaps and shares writeMu).
+func NewInteractiveAgentServiceFromDB(db *DB) *InteractiveAgentService {
+	if db == nil {
+		return &InteractiveAgentService{}
+	}
+	return &InteractiveAgentService{sqliteDB: db, db: db.Conn()}
 }
 
 func NewInteractiveAgentService(db *sql.DB) *InteractiveAgentService {
 	return &InteractiveAgentService{db: db}
+}
+
+func (s *InteractiveAgentService) conn() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.sqliteDB != nil {
+		if c := s.sqliteDB.Conn(); c != nil {
+			return c
+		}
+	}
+	return s.db
+}
+
+func (s *InteractiveAgentService) writeLock() func() {
+	if s != nil && s.sqliteDB != nil {
+		mu := s.sqliteDB.writeMutex()
+		mu.Lock()
+		return mu.Unlock
+	}
+	return func() {}
 }
 
 const interactiveAgentColumns = `agent_key, parent_channel, parent_chat_id, role_name, instance, group_id,
@@ -44,7 +76,8 @@ func (s *InteractiveAgentService) Upsert(rec InteractiveAgentRecord) error {
 	if rec.LastReply != "" {
 		lastReplyAt = rec.UpdatedAt
 	}
-	_, err := s.db.Exec(`
+	defer s.writeLock()()
+	_, err := s.conn().Exec(`
 		INSERT INTO interactive_agents (
 			agent_key, parent_channel, parent_chat_id, role_name, instance, group_id,
 			task, background, status, turn_id, model_name, sub_id, origin_user_id,
@@ -84,21 +117,88 @@ func (s *InteractiveAgentService) Upsert(rec InteractiveAgentRecord) error {
 
 // Get 按 agent_key 读一条。不存在时返回 ErrInteractiveAgentNotFound。
 func (s *InteractiveAgentService) Get(agentKey string) (*InteractiveAgentRecord, error) {
-	row := s.db.QueryRow(`SELECT `+interactiveAgentColumns+` FROM interactive_agents WHERE agent_key = ?`, agentKey)
+	row := s.conn().QueryRow(`SELECT `+interactiveAgentColumns+` FROM interactive_agents WHERE agent_key = ?`, agentKey)
 	rec, err := scanInteractiveAgent(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrInteractiveAgentNotFound
-		}
+	if err == nil {
+		return &rec, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return &rec, nil
+	// Legacy bare key fallback:
+	//  - "agent:role" or "agent:role:instance" (no '/')
+	//  - "agent:role/instance" (single '/', no ':' in role — distinct from scoped "agent:web:web-4/role:instance")
+	// When unambiguous across roots, resolve to it.
+	if addr, ok := sessionaddr.Parse(agentKey); ok && addr.Channel == sessionaddr.AgentChannel && addr.ChatID != "" {
+		rest := addr.ChatID
+		role, inst := "", ""
+		matched := false
+		if !strings.Contains(rest, "/") {
+			role = rest
+			if r, i, hasColon := strings.Cut(rest, ":"); hasColon {
+				role, inst = r, i
+			}
+			matched = true
+		} else if r, i, hasSlash := strings.Cut(rest, "/"); hasSlash && !strings.Contains(r, ":") && !strings.Contains(i, "/") {
+			role, inst = r, i
+			matched = true
+		}
+		if matched {
+			candidates, ferr := s.FindByRoleInstance(role, inst)
+			if ferr != nil {
+				return nil, ferr
+			}
+			if len(candidates) == 0 && inst == "" {
+				candidates, ferr = s.FindByRoleInstance(role, "main")
+				if ferr != nil {
+					return nil, ferr
+				}
+			}
+			var nonUnloaded []InteractiveAgentRecord
+			for _, c := range candidates {
+				if c.Status != InteractiveAgentUnloaded {
+					nonUnloaded = append(nonUnloaded, c)
+				}
+			}
+			if len(nonUnloaded) == 1 {
+				hit := nonUnloaded[0]
+				return &hit, nil
+			}
+			if len(nonUnloaded) == 0 && len(candidates) == 1 {
+				hit := candidates[0]
+				return &hit, nil
+			}
+		}
+	}
+	return nil, ErrInteractiveAgentNotFound
+}
+
+// FindByRoleInstance returns all persisted interactive_agents rows matching role_name and instance.
+func (s *InteractiveAgentService) FindByRoleInstance(roleName, instance string) ([]InteractiveAgentRecord, error) {
+	rows, err := s.conn().Query(
+		`SELECT `+interactiveAgentColumns+` FROM interactive_agents
+		  WHERE role_name = ? AND instance = ?
+		  ORDER BY updated_at DESC, agent_key ASC`, roleName, instance)
+	if err != nil {
+		return nil, fmt.Errorf("find agents by role=%q instance=%q: %w", roleName, instance, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []InteractiveAgentRecord
+	for rows.Next() {
+		rec, err := scanInteractiveAgent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
 
 // ListChildAgents 返回某个会话下属的全部子代理（含 unloaded，调用方决定是否跳过）。
 // 按 created_at 升序，保证恢复顺序稳定（父先于孙）。
 func (s *InteractiveAgentService) ListChildAgents(parentChannel, parentChatID string) ([]InteractiveAgentRecord, error) {
-	rows, err := s.db.Query(
+	rows, err := s.conn().Query(
 		`SELECT `+interactiveAgentColumns+` FROM interactive_agents
 		  WHERE parent_channel = ? AND parent_chat_id = ?
 		  ORDER BY created_at ASC`, parentChannel, parentChatID)
@@ -121,7 +221,8 @@ func (s *InteractiveAgentService) ListChildAgents(parentChannel, parentChatID st
 // MarkStatus 只更新状态与 turn_id（其他字段不动）—— 供 Run 开始/结束、unload、
 // 重启后标记 interrupted 使用。
 func (s *InteractiveAgentService) MarkStatus(agentKey, status string, turnID uint64) error {
-	_, err := s.db.Exec(
+	defer s.writeLock()()
+	_, err := s.conn().Exec(
 		`UPDATE interactive_agents SET status = ?, turn_id = ?, updated_at = ? WHERE agent_key = ?`,
 		status, turnID, time.Now().UTC().Format(time.RFC3339), agentKey)
 	if err != nil {
@@ -136,7 +237,8 @@ func (s *InteractiveAgentService) MarkStatus(agentKey, status string, turnID uin
 // 不可能「恢复成正在计算」；标记为 interrupted 后，由递归恢复在第一次 tick
 // 时用 InjectInboundResume 续上同一个 turn。
 func (s *InteractiveAgentService) MarkAllRunningAsInterrupted() (int64, error) {
-	res, err := s.db.Exec(
+	defer s.writeLock()()
+	res, err := s.conn().Exec(
 		`UPDATE interactive_agents SET status = ?, updated_at = ? WHERE status = ?`,
 		InteractiveAgentInterrupted, time.Now().UTC().Format(time.RFC3339), InteractiveAgentRunning)
 	if err != nil {
@@ -148,15 +250,21 @@ func (s *InteractiveAgentService) MarkAllRunningAsInterrupted() (int64, error) {
 
 // MarkUnloadedCascade 把一个 agent 及其所有后代标记为 unloaded（级联卸载）。
 func (s *InteractiveAgentService) MarkUnloadedCascade(agentKey string) error {
+	defer s.writeLock()()
 	now := time.Now().UTC().Format(time.RFC3339)
 	// 递归 CTE：从 agentKey 出发，沿 parent_channel="agent" + parent_chat_id 展开。
-	_, err := s.db.Exec(`
+	_, err := s.conn().Exec(`
 		WITH RECURSIVE tree(key) AS (
 			SELECT ?
 			UNION ALL
 			SELECT a.agent_key FROM interactive_agents a
-			  JOIN tree t ON a.parent_channel = 'agent'
-			 AND a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			  JOIN tree t ON (
+			       (a.parent_channel = 'agent'
+			        AND (a.parent_chat_id = substr(t.key, length('agent:') + 1)
+			             OR a.parent_chat_id = t.key))
+			    OR (a.parent_channel <> '' AND a.parent_chat_id <> ''
+			        AND (a.parent_channel || ':' || a.parent_chat_id) = substr(t.key, length('agent:') + 1))
+			  )
 		)
 		UPDATE interactive_agents SET status = ?, updated_at = ?
 		 WHERE agent_key IN (SELECT key FROM tree)`,
@@ -194,9 +302,11 @@ const orphanIdleChunk = 400
 //
 // 幂等：只改 status='idle' 的行，第二次执行影响 0 行。
 func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (int64, error) {
-	if s == nil || s.db == nil {
+	conn := s.conn()
+	if s == nil || conn == nil {
 		return 0, nil
 	}
+	defer s.writeLock()()
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	// interactive_agents 与 tenants 都在主库（PG 后端没有 interactive_agents，
@@ -231,7 +341,7 @@ func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (i
 	                              || CASE WHEN interactive_agents.instance <> '' THEN ':' || interactive_agents.instance ELSE '' END))`
 
 	if len(liveKeys) == 0 {
-		res, err := s.db.Exec(stmt, InteractiveAgentUnloaded, now, InteractiveAgentIdle)
+		res, err := conn.Exec(stmt, InteractiveAgentUnloaded, now, InteractiveAgentIdle)
 		if err != nil {
 			return 0, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
 		}
@@ -257,7 +367,7 @@ func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (i
 			ph.WriteByte('?')
 			args = append(args, k)
 		}
-		res, err := s.db.Exec(stmt+` AND agent_key NOT IN (`+ph.String()+`)`, args...)
+		res, err := conn.Exec(stmt+` AND agent_key NOT IN (`+ph.String()+`)`, args...)
 		if err != nil {
 			return total, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
 		}
@@ -295,7 +405,8 @@ func scanInteractiveAgent(sc interface{ Scan(...any) error }) (InteractiveAgentR
 // 所以 cutoff 也按同一 layout 格式化后做**字符串比较** —— 宽度相同的 UTC 串，
 // 字符串序 == 时间序（这里不用 activityTimeLayout：那列不是本文件写的）。
 func (s *InteractiveAgentService) ListActive(cutoff time.Time, includeUnloaded bool) ([]AgentActivity, error) {
-	if s == nil || s.db == nil {
+	conn := s.conn()
+	if s == nil || conn == nil {
 		return nil, nil
 	}
 	query := `SELECT agent_key, role_name, instance, status, updated_at, COALESCE(last_reply_at,'')
@@ -306,7 +417,7 @@ func (s *InteractiveAgentService) ListActive(cutoff time.Time, includeUnloaded b
 	}
 	query += ` ORDER BY updated_at DESC, agent_key ASC`
 
-	rows, err := s.db.Query(query, cutoff.UTC().Format(time.RFC3339))
+	rows, err := conn.Query(query, cutoff.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("list active agents: %w", err)
 	}

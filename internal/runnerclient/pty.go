@@ -3,6 +3,7 @@ package runnerclient
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -126,7 +127,7 @@ func (pm *ptyManager) HandleStdin(msg runnerproto.RunnerMessage) {
 	if err != nil {
 		return
 	}
-	proc.ptmx.Write(data) //nolint:errcheck
+	_, _ = proc.ptmx.Write(data)
 }
 
 // HandleResize handles pty_resize requests (fire-and-forget).
@@ -144,7 +145,7 @@ func (pm *ptyManager) HandleResize(msg runnerproto.RunnerMessage) {
 	}
 
 	ws := &pty.Winsize{Cols: req.Cols, Rows: req.Rows}
-	pty.Setsize(proc.ptmx, ws) //nolint:errcheck
+	_ = pty.Setsize(proc.ptmx, ws)
 }
 
 // HandleClose handles pty_close requests (request/response).
@@ -163,7 +164,9 @@ func (pm *ptyManager) HandleClose(msg runnerproto.RunnerMessage) *runnerproto.Ru
 	}
 
 	// Close PTY master → sends SIGHUP to the foreground process group.
-	proc.ptmx.Close()
+	if err := proc.ptmx.Close(); err != nil {
+		callLogf(pm.logf, "  pty_close ptmx close error stream=%s: %v", req.StreamID, err)
+	}
 
 	// Give the process time to exit gracefully, then kill the group.
 	select {
@@ -175,7 +178,7 @@ func (pm *ptyManager) HandleClose(msg runnerproto.RunnerMessage) *runnerproto.Ru
 		select {
 		case <-proc.done:
 		case <-time.After(3 * time.Second):
-			proc.cmd.Process.Kill() //nolint:errcheck
+			_ = proc.cmd.Process.Kill()
 		}
 	}
 
@@ -286,7 +289,8 @@ func (pm *ptyManager) waitExit(streamID string, proc *ptyProcess) {
 	exitCode := 0
 	errMsg := ""
 	if err := proc.cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = -1
@@ -323,7 +327,7 @@ func (pm *ptyManager) Cleanup() {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	for id, proc := range pm.procs {
-		proc.ptmx.Close()
+		_ = proc.ptmx.Close()
 		if proc.cmd.Process != nil {
 			killProcessTree(proc.cmd.Process.Pid)
 		}

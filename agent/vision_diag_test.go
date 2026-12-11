@@ -27,7 +27,7 @@ func TestVisionDiagRealDBStorage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", dbPath, err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	svc := sqlite.NewLLMSubscriptionService(db)
 
 	subs, err := svc.ListAll()

@@ -3,6 +3,7 @@ package agent
 import (
 	"strconv"
 	"sync"
+	"time"
 
 	"xbot/channel"
 	"xbot/protocol"
@@ -99,6 +100,89 @@ func (a *Agent) toolCallID(chatKey string, turnID uint64, iteration, index int) 
 		return ""
 	}
 	return a.toolIDs.ID(chatKey, turnID, iteration, index)
+}
+
+// turnCompactionsState stores inline mid-turn compactions observed for a live turn.
+type turnCompactionsState struct {
+	mu     sync.Mutex
+	turnID uint64
+	items  []protocol.HistoryCompaction
+}
+
+func (a *Agent) compactionSenders() []channel.CompactionSender {
+	var out []channel.CompactionSender
+	if a.channelRange == nil {
+		return out
+	}
+	a.channelRange(func(_ string, ch channel.Channel) bool {
+		if s, ok := ch.(channel.CompactionSender); ok {
+			out = append(out, s)
+		}
+		return true
+	})
+	return out
+}
+
+// recordAndAttachCompaction records a live compaction on progressKey and returns a snapshot copy.
+func (a *Agent) recordActiveCompaction(progressKey string, ev protocol.CompactionEvent) {
+	if a == nil || progressKey == "" {
+		return
+	}
+	val, _ := a.activeTurnCompactions.LoadOrStore(progressKey, &turnCompactionsState{})
+	st := val.(*turnCompactionsState)
+	ts := time.Unix(ev.Timestamp, 0)
+	if ev.Timestamp <= 0 {
+		ts = time.Now()
+	}
+	st.mu.Lock()
+	if ev.TurnID > 0 && st.turnID != ev.TurnID {
+		st.turnID = ev.TurnID
+		st.items = nil
+	}
+	st.items = append(st.items, protocol.HistoryCompaction{
+		AfterIteration: ev.AfterIteration,
+		Content:        ev.Content,
+		Timestamp:      ts,
+	})
+	snapshot := append([]protocol.HistoryCompaction(nil), st.items...)
+	st.mu.Unlock()
+
+	if prev, ok := a.lastProgressSnapshot.Load(progressKey); ok {
+		if pe, ok := prev.(*protocol.ProgressEvent); ok && pe != nil {
+			cp := cloneProgressEvent(pe)
+			cp.Compactions = snapshot
+			a.lastProgressSnapshot.Store(progressKey, cp)
+		}
+	}
+}
+
+func (a *Agent) attachActiveCompactions(progressKey string, payload *protocol.ProgressEvent) {
+	if a == nil || payload == nil || progressKey == "" {
+		return
+	}
+	val, ok := a.activeTurnCompactions.Load(progressKey)
+	if !ok {
+		return
+	}
+	st := val.(*turnCompactionsState)
+	st.mu.Lock()
+	if (payload.TurnID == 0 || st.turnID == 0 || st.turnID == payload.TurnID) && len(st.items) > 0 {
+		payload.Compactions = append([]protocol.HistoryCompaction(nil), st.items...)
+	}
+	st.mu.Unlock()
+}
+
+// emitCompaction records an inline mid-turn compaction and broadcasts it to CompactionSender channels.
+func (a *Agent) emitCompaction(channelName, chatID string, ev protocol.CompactionEvent) {
+	if a == nil {
+		return
+	}
+	progressKey := qualifyChatID(channelName, chatID)
+	a.recordActiveCompaction(progressKey, ev)
+	for _, s := range a.compactionSenders() {
+		cp := ev
+		s.SendCompaction(progressKey, &cp)
+	}
 }
 
 // turnFrameSenders returns the channels of this agent that can transport

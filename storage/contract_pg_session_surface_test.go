@@ -33,7 +33,7 @@ func TestPGStorage_SessionStoreSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPGStorage: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	tenant := store.Tenant()
 	chatID := fmt.Sprintf("chat_PG_SURFACE_%d", time.Now().UnixNano())

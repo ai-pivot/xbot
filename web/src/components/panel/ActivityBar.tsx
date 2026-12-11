@@ -14,6 +14,7 @@
 import { useMemo, type ReactNode } from 'react'
 
 import { usePanelDock } from './PanelLayout'
+import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { pluginIcon } from '@/plugin-runtime/pluginIcons'
 import { useI18n } from '@/providers/i18n'
 
@@ -27,17 +28,18 @@ interface ActivityBarProps {
 export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): ReactNode {
   const { t } = useI18n()
   const dock = usePanelDock()
+  const { defs, entryOf } = dock
 
   // 图标来源：side / chip zone 的全部面板（会话 + 工具），按 defs 注册序。
   const items = useMemo(() => {
     const out: Array<{ id: string; title: string; icon: string; badge: { text: string; color: string } | null }> = []
-    for (const def of dock.defs) {
+    for (const def of defs) {
       // ⛔ 纯徽章面板（badgeRender + 声明 top/bottom）**永不出现在 ActivityBar**
       // —— 它没有面板主体（render 返回 null），点开是空白。2026-09-20 用户报
       // "runner 选择栏跑到侧边栏"：拖拽/钉选曾把它的 zone 改成 side ⇒ 这里保底。
       const declaredZone = def.location?.zone
       if (def.badgeRender != null && (declaredZone === 'top' || declaredZone === 'bottom')) continue
-      const zone = dock.entryOf(def.id).loc.zone
+      const zone = entryOf(def.id).loc.zone
       if (zone !== 'side' && zone !== 'chip') continue
       out.push({
         id: def.id,
@@ -47,7 +49,7 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
       })
     }
     return out
-  }, [dock.defs, dock.entryOf, t])
+  }, [defs, entryOf, t])
 
   // 当前"独占左栏"的面板 = 唯一展开的 side 面板（focusPanel 的产物）。
   // 侧栏收起时不高亮任何图标——面板虽展开但不可见，高亮会造成"图标激活但
@@ -60,9 +62,17 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
     <nav
       data-testid="activity-bar"
       aria-label={t('layout.activityBar')}
-      className="flex h-full w-12 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+      className="flex h-full w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r py-2 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-glass)' }}
     >
+      <div
+        aria-hidden="true"
+        className="mb-1 flex size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-bg-tertiary/45 shadow-[var(--shadow-sm)]"
+        style={{ boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06), var(--shadow-sm)' }}
+      >
+        <AntigravityGlyph size="sm" animated={false} />
+      </div>
+      <div aria-hidden="true" className="mb-1 h-px w-5 shrink-0 bg-border-subtle" />
       {items.map((it) => {
         const Icon = pluginIcon(it.icon)
         const isActive = soloId === it.id
@@ -89,18 +99,28 @@ export function ActivityBar({ collapsed, onToggleCollapse }: ActivityBarProps): 
               }
               dock.focusPanel(it.id)
             }}
-            className="relative flex size-10 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-bg-tertiary"
-            style={isActive ? { background: 'color-mix(in srgb, var(--accent) 14%, transparent)' } : undefined}
+            className="group relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-spring hover:bg-bg-tertiary/75 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
+            style={
+              isActive
+                ? {
+                    background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), 0 0 14px -4px color-mix(in srgb, var(--accent) 45%, transparent)',
+                  }
+                : undefined
+            }
           >
-            {/* 激活指示条（VSCode 同款：左边缘竖条） */}
+            {/* 激活指示条（精致 2.5px 圆角左侧指示条） */}
             {isActive ? (
               <span
-                className="absolute left-0 top-1/2 h-5 w-[2px] -translate-y-1/2 rounded-full"
-                style={{ background: 'var(--accent)' }}
+                className="absolute -left-[6px] top-1/2 h-5 w-[2.5px] -translate-y-1/2 rounded-r-full"
+                style={{
+                  background: 'var(--accent)',
+                  boxShadow: '0 0 8px 0 color-mix(in srgb, var(--accent) 65%, transparent)',
+                }}
               />
             ) : null}
             <Icon
-              className="size-[18px]"
+              className="size-[18px] transition-colors duration-150 group-hover:text-text-primary"
               style={{ color: isActive ? 'var(--accent)' : 'var(--text-secondary)' }}
             />
             {it.badge ? (

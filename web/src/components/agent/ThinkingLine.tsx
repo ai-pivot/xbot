@@ -22,41 +22,65 @@ interface ThinkingLineProps {
   label: ReactNode
   children: ReactNode
   defaultOpen?: boolean
+  /**
+   * Optional globally-unique key (scoped by turn + iteration + content fingerprint)
+   * so virtualized scroll-away & remount preserves an explicitly expanded thinking
+   * block without collapsing or flashing. Never leaks across sessions/turns.
+   */
+  persistKey?: string
+}
+
+const MAX_PERSISTED_THINKING_KEYS = 200
+const thinkingOpenCache = new Map<string, boolean>()
+
+function setThinkingOpenCached(key: string, value: boolean): void {
+  if (thinkingOpenCache.has(key)) {
+    thinkingOpenCache.delete(key)
+  } else if (thinkingOpenCache.size >= MAX_PERSISTED_THINKING_KEYS) {
+    const oldest = thinkingOpenCache.keys().next().value
+    if (oldest !== undefined) thinkingOpenCache.delete(oldest)
+  }
+  thinkingOpenCache.set(key, value)
 }
 
 /**
  * ⚠️ memo：TurnBody/LiveIteration 每帧都会重渲染（liveProgress 引用每帧变化），
  * 每个迭代一个 ThinkingLine —— 没有 memo 时每个流式帧都会重渲染全部迭代的
  * Brain 图标 + <button>（trace 实测 lucide 4.0% + button/Slot 4.5%）。
- * props = {label, children, defaultOpen}。
+ * props = {label, children, defaultOpen, persistKey}。
  */
 export const ThinkingLine = memo(function ThinkingLine({
   label,
   children,
   defaultOpen = false,
+  persistKey,
 }: ThinkingLineProps) {
-  // 展开态只保存在组件本地（不写任何进程内/持久化缓存）。
-  // 2026-10-20 用户：思考块在没点过的迭代上自己展开，且"刷新就没了"——
-  // 根因就是模块级 Map 缓存了展开态。展开是瞬态交互，不该被记忆。
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(() =>
+    persistKey !== undefined ? (thinkingOpenCache.get(persistKey) ?? defaultOpen) : defaultOpen,
+  )
+  const toggle = () => {
+    setOpen((prev) => {
+      const next = !prev
+      if (persistKey !== undefined) setThinkingOpenCached(persistKey, next)
+      return next
+    })
+  }
   return (
     <div>
       {/* 点击热区仅收缩到图标+文字内容宽度（w-fit）——不占满整行，点行内空白不触发展开 */}
       <button
         type="button"
         data-testid="thinking-line"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-fit max-w-full items-center gap-1 rounded-lg px-1 py-0.5 text-left text-[10px]"
-        style={{ color: 'var(--text-muted)' }}
+        onClick={toggle}
+        className="flex h-6 w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left text-[11.5px] font-medium leading-none text-text-muted/90 transition-colors hover:bg-text-primary/[0.04] hover:text-text-secondary"
       >
-        <Brain className="shrink-0" size={10} />
+        <Brain className="shrink-0 opacity-75" size={12} />
         <span className="min-w-0 truncate text-left">{label}</span>
       </button>
       <AnimatedCollapse open={open} lazy unmountOnClose>
         {/* 展开文字 dim（用户要求）：muted 色 + 降透明度，弱于正文 */}
         <div
-          className="mt-1 border-l-2 pl-2.5 text-[12.5px] opacity-75"
-          style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+          className="mt-1.5 border-l border-border-subtle pl-3 text-[12.5px] leading-relaxed text-text-muted/85"
         >
           {children}
         </div>

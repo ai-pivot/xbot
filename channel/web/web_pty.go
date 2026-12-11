@@ -2,8 +2,11 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -132,12 +135,16 @@ func (b *localPtyBackend) Close(streamID string) error {
 	if !ok {
 		return nil
 	}
-	proc.ptmx.Close()
+	if err := proc.ptmx.Close(); err != nil {
+		log.WithError(err).WithField("stream_id", streamID).Debug("Local PTY close failed")
+	}
 	select {
 	case <-proc.done:
 	case <-time.After(5 * time.Second):
 		if proc.cmd.Process != nil {
-			proc.cmd.Process.Kill() //nolint:errcheck
+			if err := proc.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				log.WithError(err).WithField("stream_id", streamID).Debug("Local PTY kill failed")
+			}
 		}
 	}
 	return nil
@@ -170,7 +177,8 @@ func (b *localPtyBackend) SetHandlers(streamID string, onData func([]byte), onEx
 	go func() {
 		exitCode := 0
 		if err := proc.cmd.Wait(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
 				exitCode = exitErr.ExitCode()
 			} else {
 				exitCode = -1
@@ -246,8 +254,32 @@ type ptySession struct {
 }
 
 type ptyWSClient struct {
-	conn *websocket.Conn
-	send chan []byte // outbound messages (JSON-encoded)
+	conn   *websocket.Conn
+	send   chan []byte // outbound messages (JSON-encoded)
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *ptyWSClient) trySend(msg []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	select {
+	case c.send <- msg:
+	default:
+		// client send buffer full, drop this frame
+	}
+}
+
+func (c *ptyWSClient) closeSend() {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
+	c.mu.Unlock()
 }
 
 type ptyManager struct {
@@ -274,7 +306,11 @@ func (m *ptyManager) Stop() {
 	m.wg.Wait()
 	m.mu.Lock()
 	for tid, sess := range m.sessions {
-		sess.backend.Close(sess.streamID)
+		if sess.backend != nil {
+			if err := sess.backend.Close(sess.streamID); err != nil {
+				log.WithError(err).WithField("tid", tid).Debug("PTY stop close failed")
+			}
+		}
 		delete(m.sessions, tid)
 	}
 	m.mu.Unlock()
@@ -368,7 +404,11 @@ func (m *ptyManager) Delete(tid string) {
 	sess.mu.Lock()
 	sess.closed = true
 	sess.mu.Unlock()
-	sess.backend.Close(sess.streamID)
+	if sess.backend != nil {
+		if err := sess.backend.Close(sess.streamID); err != nil {
+			log.WithError(err).WithField("tid", tid).Debug("PTY delete close failed")
+		}
+	}
 }
 
 // ListByChat returns terminal sessions for a chatID.
@@ -448,9 +488,10 @@ func (s *ptySession) addClient(c *ptyWSClient) {
 
 func (s *ptySession) removeClient(c *ptyWSClient) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.clients, c)
 	s.lastSeen = time.Now()
+	s.mu.Unlock()
+	c.closeSend()
 }
 
 // broadcast sends PTY output to all connected WS clients and appends to history.
@@ -472,11 +513,7 @@ func (s *ptySession) broadcast(data []byte) {
 		"data": base64.StdEncoding.EncodeToString(data),
 	})
 	for _, c := range clients {
-		select {
-		case c.send <- msg:
-		default:
-			// client send buffer full, drop this frame
-		}
+		c.trySend(msg)
 	}
 }
 
@@ -493,18 +530,15 @@ func (s *ptySession) broadcastExit(exitCode int) {
 		"code": exitCode,
 	})
 	for _, c := range clients {
-		select {
-		case c.send <- msg:
-		default:
-		}
+		c.trySend(msg)
 	}
 }
 
-// getHistory returns the scrollback buffer for replay on reconnect.
+// getHistory returns a copy of the scrollback buffer for replay on reconnect.
 func (s *ptySession) getHistory() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.history
+	return append([]byte(nil), s.history...)
 }
 
 // --- types ---
@@ -515,8 +549,12 @@ type ptySessionInfo struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// generateTID generates a unique terminal ID.
+// generateTID generates a unique, unpredictable terminal ID.
 func generateTID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "t-" + hex.EncodeToString(b[:])
+	}
 	return fmt.Sprintf("t-%d", time.Now().UnixNano())
 }
 
@@ -601,15 +639,6 @@ func (wc *WebChannel) handleTerminalList(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, terminalListResp{Terminals: terminals})
 }
 
-// terminalWSUpgrader reuses the web channel's WS upgrader.
-var terminalWSUpgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // origin check handled by cookie auth
-	},
-}
-
 func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	// Cookie auth (same as handleWS for browser clients).
 	var si *sessionInfo
@@ -637,10 +666,10 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upgrader := &terminalWSUpgrader
-	if previewFromRequest(r) != nil {
-		upgrader = wc.wsUpgrader()
-	}
+	// Reuse the main WebChannel WS upgrader so terminal sockets enforce the
+	// same Origin check (same-origin, PublicURL, localhost/127.0.0.1, or valid
+	// preview grant origin) and reject cross-site hijack attempts.
+	upgrader := wc.wsUpgrader()
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.WithError(err).Warn("Terminal WS upgrade failed")
@@ -665,17 +694,14 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			"type": "stdout",
 			"data": base64.StdEncoding.EncodeToString(history),
 		})
-		select {
-		case client.send <- msg:
-		default:
-		}
+		client.trySend(msg)
 	}
 
 	// Read pump: client → backend.
 	go func() {
 		defer func() {
 			stopPreviewClose()
-			conn.Close()
+			_ = conn.Close()
 			sess.removeClient(client)
 		}()
 		for {
@@ -694,7 +720,9 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 					if err != nil {
 						continue
 					}
-					sess.backend.WriteStdin(sess.streamID, decoded) //nolint:errcheck
+					if err := sess.backend.WriteStdin(sess.streamID, decoded); err != nil {
+						log.WithError(err).WithField("tid", tid).Debug("PTY stdin write failed")
+					}
 				}
 			case "resize":
 				colsVal, ok := msg["cols"].(float64)
@@ -702,9 +730,13 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				if !ok || !ok2 {
 					continue
 				}
-				sess.backend.Resize(sess.streamID, uint16(colsVal), uint16(rowsVal)) //nolint:errcheck
+				if err := sess.backend.Resize(sess.streamID, uint16(colsVal), uint16(rowsVal)); err != nil {
+					log.WithError(err).WithField("tid", tid).Debug("PTY resize failed")
+				}
 			case "close":
-				sess.backend.Close(sess.streamID) //nolint:errcheck
+				if err := sess.backend.Close(sess.streamID); err != nil {
+					log.WithError(err).WithField("tid", tid).Debug("PTY client close failed")
+				}
 				return
 			}
 		}
@@ -712,7 +744,7 @@ func (wc *WebChannel) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	// Write pump: send channel → WS.
 	go func() {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		for msg := range client.send {
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return

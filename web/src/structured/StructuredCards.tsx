@@ -13,6 +13,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { MarkdownRenderer } from '@/components/agent/MarkdownRenderer'
+import { useWorkspaceActions } from '@/workspace/workspaceActions'
+import { ExternalLink } from 'lucide-react'
 
 import type {
   AskOption,
@@ -116,20 +118,30 @@ function KindBadge({ kind }: { kind: StructuredKind }) {
 
 function RowMeta({ message, state }: { message: StructuredMessage; state?: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 text-[13px]">
+    <div className="flex min-w-0 items-center gap-2 text-[12.5px]">
+      <KindBadge kind={message.kind} />
+      <span className="min-w-0 truncate font-semibold text-text-primary">
+        {formatSender(message)}
+      </span>
+      {message.correlation_id ? (
+        <code
+          data-testid="row-correlation-id"
+          className="hidden shrink-0 rounded-md bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10.5px] text-text-muted sm:inline"
+          title={message.correlation_id}
+        >
+          {message.correlation_id.length > 14 ? message.correlation_id.slice(0, 14) : message.correlation_id}
+        </code>
+      ) : null}
       <time
         dateTime={message.created_at}
         data-testid="row-time"
-        className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400"
+        className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
       >
         {formatClock(message.created_at)}
       </time>
-      <KindBadge kind={message.kind} />
-      <span className="min-w-0 truncate text-slate-600 dark:text-slate-300">
-        {formatSender(message)}
-      </span>
       {state ? (
-        <span className="ml-auto shrink-0 rounded-full bg-black/[0.06] px-2 py-0.5 text-[12px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-bg-tertiary/80 px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+          {state === '等待处理' && <span aria-hidden className="size-1.5 rounded-full bg-amber-500" />}
           {state}
         </span>
       ) : null}
@@ -179,10 +191,10 @@ function AskContextBlock({ text, questions }: { text: string; questions: AskQues
   return (
     <div
       data-testid="ask-user-context"
-      className="mb-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-2.5 py-2"
+      className="mb-3 rounded-xl bg-amber-500/[0.06] px-3.5 py-2.5"
     >
-      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
-        背景
+      <p className="mb-1 text-[11px] font-semibold tracking-wide text-amber-700/90 dark:text-amber-300">
+        背景与依据
       </p>
       {/* 背景正文走 markdown 渲染：发问方写的是 markdown（**加粗**、列表、代码），
           按纯文本渲染会把 ** 原样显示出来（2026-11-11 用户反馈）。
@@ -190,7 +202,7 @@ function AskContextBlock({ text, questions }: { text: string; questions: AskQues
       <div
         ref={ref}
         data-testid="ask-user-context-text"
-        className={`break-words text-[13px] leading-relaxed text-slate-700 dark:text-slate-200 ${
+        className={`break-words text-[13px] leading-relaxed text-text-primary ${
           expanded ? '' : 'line-clamp-6'
         }`}
       >
@@ -245,7 +257,7 @@ export function LongText({ text }: { text: string }) {
   )
 }
 
-// 卡片外壳：统一行头（时间 + kind 徽标 + 发送者 + 状态），正文可留呼吸感。
+// V3 纸面卡片外壳：克制白底 + 3px 左侧语义导条 + 柔和阴影，零框套框。
 function CardShell({
   message,
   tone,
@@ -260,18 +272,17 @@ function CardShell({
   testId: string
 }) {
   const palette = {
-    amber: 'border-amber-400/40 bg-amber-50/80 dark:border-amber-500/30 dark:bg-amber-950/30',
-    violet: 'border-violet-400/40 bg-violet-50/80 dark:border-violet-500/30 dark:bg-violet-950/30',
-    emerald:
-      'border-emerald-400/40 bg-emerald-50/80 dark:border-emerald-500/30 dark:bg-emerald-950/30',
+    amber: 'border-border border-l-[3px] border-l-amber-500 bg-bg-elevated',
+    violet: 'border-border border-l-[3px] border-l-violet-500 bg-bg-elevated',
+    emerald: 'border-border border-l-[3px] border-l-emerald-500 bg-bg-elevated',
   }[tone]
   return (
     <section
       data-testid={testId}
-      className={`rounded-xl border ${palette} px-3.5 py-2.5 shadow-sm backdrop-blur`}
+      className={`rounded-2xl border ${palette} px-4 py-3.5 shadow-[var(--shadow-md)]`}
     >
       <RowMeta message={message} state={state} />
-      <div className="mt-2">{children}</div>
+      <div className="mt-3">{children}</div>
     </section>
   )
 }
@@ -282,22 +293,22 @@ export function CompactRow({ message }: { message: StructuredMessage }) {
   return (
     <div
       data-testid={`${message.kind}-row`}
-      className="flex h-[34px] items-center gap-2 rounded-md px-2 text-[13px] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+      className="flex h-[34px] items-center gap-2 rounded-lg px-2 text-[13px] transition-colors hover:bg-bg-tertiary/55"
     >
       <time
         dateTime={message.created_at}
         data-testid="row-time"
-        className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400"
+        className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted"
       >
         {formatClock(message.created_at)}
       </time>
       <KindBadge kind={message.kind} />
-      <span className="max-w-[128px] shrink-0 truncate text-slate-600 dark:text-slate-300">
+      <span className="max-w-[128px] shrink-0 truncate text-text-secondary">
         {formatSender(message)}
       </span>
       <span
         data-testid="row-summary"
-        className="min-w-0 flex-1 truncate text-slate-800 dark:text-slate-100"
+        className="min-w-0 flex-1 truncate text-text-primary"
         title={summary}
       >
         {summary}
@@ -333,7 +344,6 @@ export function AskUserCard({
   const [err, setErr] = useState<string | null>(null)
 
   const done = message.answered || message.cancelled
-  const waiting = !done
 
   // 空载荷防线（旧 AskUserPanel 的 `questions 为空 ⇒ 不渲染` 契约搬到新组件）：
   // 一条 ask_user 行但没有任何问题（服务端历史脏数据 / 通用 mock 把 RPC 回成
@@ -396,21 +406,15 @@ export function AskUserCard({
     >
       {/* 背景在问题**上方**且视觉分区（用户要求：先看懂背景，再回答问题） */}
       <AskContextBlock text={message.text ?? ''} questions={questions} />
-      <div className={waiting ? 'animate-pulse' : ''}>
+      {/* V3: 彻底移除整块 animate-pulse 闪烁，保持选项清晰稳重可读 */}
+      <div>
         {questions.map((q) => {
           const chosen = selected[q.id] ?? []
           return (
-            <div key={q.id} className="mb-3 last:mb-0">
-              <p className="mb-1.5 text-sm font-medium">{q.question}</p>
+            <div key={q.id} className="mb-3.5 last:mb-0">
+              <p className="mb-2 text-[14px] font-semibold text-text-primary">{q.question}</p>
               <div className="flex flex-col gap-1.5">
                 {(q.options ?? []).map((raw, optIdx) => {
-                  // 兼容两种 payload 形态：
-                  //   {id,label,description} —— 前端规范（types.ts 的 AskOption）
-                  //   "纯字符串"             —— protocol/events.go 的
-                  //                             AskUserQuestion.Options []string
-                  // 2026-11-11 实测：agent 按 protocol 传字符串数组时 opt.label 为
-                  // undefined，卡片只渲染出空复选框（用户报告的「选项全是空的」）。
-                  // 服务端已同步归一化，这里再兜一层以防库里已有的历史行。
                   const opt: AskOption =
                     typeof raw === 'string'
                       ? { id: raw, label: raw }
@@ -423,10 +427,10 @@ export function AskUserCard({
                   return (
                     <label
                       key={opt.id}
-                      className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition ${
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2 text-[13.5px] transition-colors ${
                         active
-                          ? 'border-amber-500 bg-amber-100/80 dark:bg-amber-900/40'
-                          : 'border-transparent bg-black/5 hover:bg-black/10 dark:bg-white/5 dark:hover:bg-white/10'
+                          ? 'border-accent bg-accent/[0.07] text-text-primary'
+                          : 'border-border-subtle bg-bg-primary/70 text-text-primary hover:border-border-strong hover:bg-bg-tertiary/45'
                       } ${done ? 'cursor-not-allowed opacity-60' : ''}`}
                     >
                       <input
@@ -435,16 +439,19 @@ export function AskUserCard({
                         checked={active}
                         disabled={done}
                         onChange={() => toggle(q, opt.id)}
-                        className="mt-0.5"
+                        className="mt-1 accent-[var(--accent)]"
                       />
-                      <span>
-                        <span className="font-medium">{opt.label}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-medium leading-snug">{opt.label}</span>
                         {opt.description ? (
-                          <span className="ml-1 text-[13px] text-slate-500 dark:text-slate-400">
+                          <span className="mt-0.5 block text-[12px] leading-snug text-text-secondary">
                             {opt.description}
                           </span>
                         ) : null}
                       </span>
+                      <kbd className="mt-0.5 hidden shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10.5px] text-text-muted sm:inline">
+                        {optIdx + 1}
+                      </kbd>
                     </label>
                   )
                 })}
@@ -455,8 +462,8 @@ export function AskUserCard({
                     value={custom[q.id] ?? ''}
                     disabled={done}
                     onChange={(e) => setCustom((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    placeholder="自定义回答…"
-                    className="rounded-lg border border-amber-300/50 bg-white/70 px-2.5 py-1.5 text-sm outline-none focus:border-amber-500 disabled:opacity-60 dark:border-amber-500/30 dark:bg-slate-900/60"
+                    placeholder="补充说明（可选，将连同问题语义一并结构化回传）…"
+                    className="mt-0.5 rounded-xl border border-border bg-bg-primary px-3 py-2 text-[13px] text-text-primary placeholder:text-text-muted outline-none transition-colors focus:border-accent disabled:opacity-60"
                   />
                 ) : null}
               </div>
@@ -465,20 +472,20 @@ export function AskUserCard({
         })}
       </div>
       {payload.context_refs?.length ? (
-        <p className="mt-1 text-[13px] text-slate-500 dark:text-slate-400">
+        <p className="mt-2 text-[12px] text-text-muted">
           依据：{payload.context_refs.join(' · ')}
         </p>
       ) : null}
-      {err ? <p className="mt-1 text-[13px] text-red-500">{err}</p> : null}
-      <div className="mt-2 flex items-center gap-2">
+      {err ? <p className="mt-2 text-[12.5px] text-destructive">{err}</p> : null}
+      <div className="mt-3 flex items-center gap-2">
         <button
           type="button"
           data-testid="ask-user-submit"
           disabled={done || submitting}
           onClick={() => void submit()}
-          className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+          className="cursor-pointer rounded-lg bg-text-primary px-3.5 py-1.5 text-xs font-medium text-bg-primary transition-opacity hover:opacity-90 disabled:opacity-50"
         >
-          {submitting ? '提交中…' : '提交'}
+          {submitting ? '提交中…' : '提交回答'}
         </button>
         {payload.allow_cancel !== false ? (
           <button
@@ -486,13 +493,13 @@ export function AskUserCard({
             data-testid="ask-user-cancel"
             disabled={done || submitting}
             onClick={() => void cancel()}
-            className="rounded-lg border border-amber-500/50 px-3 py-1 text-xs font-medium disabled:opacity-50"
+            className="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
           >
             取消
           </button>
         ) : null}
         {done ? (
-          <span className="text-[13px] text-slate-500 dark:text-slate-400">该问题已关闭</span>
+          <span className="text-[12px] text-text-muted">该问题已关闭</span>
         ) : null}
       </div>
     </CardShell>
@@ -507,6 +514,7 @@ export function ReportCard({
   onDecide: DecideFn
 }) {
   const payload = (message.payload ?? {}) as Partial<ReportPayload>
+  const workspace = useWorkspaceActions()
   const decision = (message.payload?.decision ?? null) as DecisionPayload | null
   const [comments, setComments] = useState('')
   const [modifyOpen, setModifyOpen] = useState(false)
@@ -537,11 +545,17 @@ export function ReportCard({
       {payload.evidence?.length ? (
         <ul className="mt-2 space-y-0.5">
           {payload.evidence.map((ev, i) => (
-            <li key={`${ev.path}-${i}`} className="flex gap-1.5 text-[13px]">
+            <li key={`${ev.path}-${i}`} className="flex items-center gap-1.5 text-[13px]">
               <span className="shrink-0 text-slate-500 dark:text-slate-400">证据</span>
-              <code className="break-all rounded bg-black/10 px-1 text-slate-700 dark:bg-white/10 dark:text-slate-200">
-                {ev.path}
-              </code>
+              <button
+                type="button"
+                data-testid="report-evidence-link"
+                onClick={(e) => workspace.openFile(ev.path, { split: e.metaKey || e.ctrlKey })}
+                className="group inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-tertiary/65 px-1.5 py-px text-left text-text-secondary transition-colors hover:border-violet-400/50 hover:bg-violet-500/15 hover:text-violet-700 dark:hover:text-violet-300"
+              >
+                <code className="break-all font-mono">{ev.path}</code>
+                <ExternalLink className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100" />
+              </button>
             </li>
           ))}
         </ul>
@@ -579,7 +593,7 @@ export function ReportCard({
               data-testid="report-approve"
               disabled={submitting}
               onClick={() => void act('approve')}
-              className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-300"
             >
               准
             </button>
@@ -588,7 +602,7 @@ export function ReportCard({
               data-testid="report-reject"
               disabled={submitting}
               onClick={() => void act('reject')}
-              className="rounded-lg bg-red-600 px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-500/25 disabled:opacity-50 dark:text-red-300"
             >
               驳
             </button>
@@ -597,7 +611,7 @@ export function ReportCard({
               data-testid="report-modify"
               disabled={submitting}
               onClick={() => (modifyOpen ? void act('modify') : setModifyOpen(true))}
-              className="rounded-lg border border-violet-500/50 px-3 py-1 text-xs font-semibold disabled:opacity-50"
+              className="cursor-pointer rounded-lg border border-violet-500/40 bg-violet-500/12 px-3 py-1 text-xs font-semibold text-violet-700 transition-colors hover:bg-violet-500/22 disabled:opacity-50 dark:text-violet-300"
             >
               改
             </button>

@@ -45,8 +45,10 @@ export function SessionSearch({ value, onChange, open, onClose, inputRef, classN
 
   return (
     <div
-      className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg border px-3', className)}
-      style={{ borderColor: 'var(--border)', background: 'var(--bg-primary)' }}
+      className={cn(
+        'flex h-full min-w-0 flex-1 items-center gap-2 rounded-xl border border-border bg-bg-primary/90 px-3 transition-[border-color,box-shadow] duration-150 focus-within:border-accent/60 focus-within:shadow-[var(--ring-accent-soft)]',
+        className,
+      )}
     >
       <Search className="size-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
       {/* ⚠️ 绝不使用 readOnly-until-focus 反自动填充：readOnly 的输入框在手机上
@@ -115,10 +117,10 @@ export function SessionSearchToggle({ open, onToggle, className }: SessionSearch
       aria-label={t('session.searchToggle')}
       title={t('session.searchToggle')}
       className={cn(
-        'flex w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
+        'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-all duration-150',
         open
-          ? 'border-accent/40 bg-bg-tertiary text-accent'
-          : 'border-border bg-bg-secondary text-text-muted hover:bg-bg-tertiary hover:text-text-primary',
+          ? 'border-accent/45 bg-accent/12 text-accent'
+          : 'border-transparent bg-transparent text-text-muted hover:border-border hover:bg-bg-tertiary/70 hover:text-text-primary',
         className,
       )}
     >

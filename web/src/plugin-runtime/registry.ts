@@ -32,16 +32,16 @@ export interface PluginRuntimeState {
 }
 
 /** 视图注册回调：宿主把 slot 渲染器挂到容器。 */
-export type ViewMount = (view: ViewContribution, element: HTMLElement) => Disposable | void
+export type ViewMount = (view: ViewContribution, element: HTMLElement) => Disposable | undefined
 
 /** 消息渲染器注册回调。 */
-export type RendererMount = (renderer: MessageRendererContribution) => Disposable | void
+export type RendererMount = (renderer: MessageRendererContribution) => Disposable | undefined
 
 /** 分享渲染器注册回调（公开分享页按 contentType 派发）。 */
-export type ShareRendererMount = (renderer: ShareRendererContribution) => Disposable | void
+export type ShareRendererMount = (renderer: ShareRendererContribution) => Disposable | undefined
 
 /** 命令注册回调。 */
-export type CommandMount = (command: CommandContribution, handler: (args: unknown) => void) => Disposable | void
+export type CommandMount = (command: CommandContribution, handler: (args: unknown) => void) => Disposable | undefined
 
 export interface RegistryHooks {
   onView?: ViewMount
@@ -194,7 +194,7 @@ export class ContributionRegistry {
 
   /** 挂载单个贡献点（分发到宿主回调）。 */
   private mount(manifest: PluginManifest, c: Contribution, disposables: Disposable[]): void {
-    const add = (d: Disposable | void) => {
+    const add = (d: Disposable | undefined) => {
       if (d) disposables.push(d)
     }
     switch (c.kind) {

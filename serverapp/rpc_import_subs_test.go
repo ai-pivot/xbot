@@ -23,7 +23,7 @@ func TestImportSubscriptionsDupCheckSnapshotsExistingNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	factory := agent.NewLLMFactory(&llm.MockLLM{}, "default-model")
 	subSvc := storage.NewSQLiteConfigStore(db)

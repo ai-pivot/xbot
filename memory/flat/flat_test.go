@@ -12,7 +12,9 @@ func setupTestDir(t *testing.T) (string, int64) {
 	t.Helper()
 	dir := t.TempDir()
 	memDir := filepath.Join(dir, "memory")
-	os.MkdirAll(memDir, 0o755)
+	if err := os.MkdirAll(memDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
 	return memDir, 42
 }
 

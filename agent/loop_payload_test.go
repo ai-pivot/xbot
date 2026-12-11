@@ -47,10 +47,14 @@ func TestLoopPayloadEvolution(t *testing.T) {
 			`{"id":"chatcmpl-x","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":300880,"completion_tokens":86}}`,
 		}
 		for _, l := range lines {
-			fmt.Fprintf(w, "data: %s\n\n", l)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", l); err != nil {
+				t.Errorf("write SSE chunk: %v", err)
+			}
 			flusher.Flush()
 		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			t.Errorf("write SSE done: %v", err)
+		}
 		flusher.Flush()
 	}))
 	defer srv.Close()
@@ -129,7 +133,9 @@ func TestLoopPayloadEvolution(t *testing.T) {
 		var req struct {
 			Messages []json.RawMessage `json:"messages"`
 		}
-		json.Unmarshal([]byte(payloads[i]), &req)
+		if err := json.Unmarshal([]byte(payloads[i]), &req); err != nil {
+			t.Fatalf("unmarshal payload[%d]: %v", i, err)
+		}
 		var lastTool string
 		for _, m := range req.Messages {
 			if strings.Contains(string(m), `"role":"tool"`) || strings.Contains(string(m), `"role": "tool"`) {

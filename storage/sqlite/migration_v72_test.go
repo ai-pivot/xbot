@@ -120,7 +120,7 @@ func TestMigrateV71ToV72BulkCompletesAndDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sdb.Close()
+	defer func() { _ = sdb.Close() }()
 	var count int
 	var content string
 	if err := sdb.Conn().QueryRow(
@@ -176,7 +176,7 @@ func TestMigrateV71ToV72IsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sdb.Close()
+	defer func() { _ = sdb.Close() }()
 	var count int
 	if err := sdb.Conn().QueryRow("SELECT COUNT(*) FROM session_messages WHERE tenant_id = ?", tenantB).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -186,7 +186,9 @@ func TestMigrateV71ToV72IsIdempotent(t *testing.T) {
 	}
 	// 主库仍空 + version 仍 72。
 	var version int
-	db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
+	if err := db.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read schema_version: %v", err)
+	}
 	if version != 72 {
 		t.Fatalf("version = %d, want 72", version)
 	}
@@ -240,7 +242,9 @@ func TestMigrateV72SkipsFailingStragglerWithoutBlocking(t *testing.T) {
 
 	// version = 72（迁移整体完成 —— 失败者留给惰性路径，不卡版本推进）。
 	var version int
-	conn.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
+	if err := conn.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
+		t.Fatalf("read schema_version: %v", err)
+	}
 	if version != 72 {
 		t.Fatalf("version = %d, want 72 (the skip must not stall the chain)", version)
 	}

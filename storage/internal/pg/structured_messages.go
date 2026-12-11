@@ -131,14 +131,14 @@ func (s *sessionStore) AppendStructuredMessage(tenantID int64, m common.Structur
 		(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 		 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 		 direction, answered, cancelled, sender_type, sender_id, sender_name)
-		VALUES ($1, $2, $3, false, $17, $4, 0,
+		VALUES ($1, $2, $3, $18, $17, $4, 0,
 		        $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		RETURNING id`,
 		tenantID, sanitizeText(common.StructuredRole(m)), sanitizeText(m.Content), m.CreatedAt,
 		sanitizeText(m.ChatID), m.Kind, sanitizeText(m.CorrelationID), sanitizeText(m.ReplyTo),
 		sanitizeText(m.IdempotencyKey), sanitizeText(m.StructuredJSON), m.Direction,
 		m.Answered, m.Cancelled, sanitizeText(m.SenderType), sanitizeText(m.SenderID),
-		sanitizeText(m.SenderName), recordTypeOrDefault(m)).Scan(&id)
+		sanitizeText(m.SenderName), recordTypeOrDefault(m), m.RecordType == common.HistoryRecordNotice).Scan(&id)
 	if err != nil {
 		// Concurrent duplicate: the unique index rejected the second writer.
 		// Read the winner back so the call stays idempotent.
@@ -213,13 +213,14 @@ func (s *sessionStore) AppendDecision(tenantID int64, m common.StructuredMessage
 	// so keying on (tenant_id, id) alone would let a decision in session A close
 	// a same-numbered report in session B.
 	var answered, cancelled bool
-	var targetKind, targetSender, targetChat string
+	var targetKind, targetSender, targetChat, targetRecordType, targetCorrID string
 	qerr := tx.QueryRow(ctx, `
 		SELECT COALESCE(answered, false), COALESCE(cancelled, false), COALESCE(kind, ''),
-		       COALESCE(sender_id, ''), COALESCE(chat_id, '')
+		       COALESCE(sender_id, ''), COALESCE(chat_id, ''),
+		       COALESCE(record_type, 'message'), COALESCE(correlation_id, '')
 		  FROM session_messages WHERE tenant_id = $1 AND id = $2
 		  FOR UPDATE`, tenantID, targetID).
-		Scan(&answered, &cancelled, &targetKind, &targetSender, &targetChat)
+		Scan(&answered, &cancelled, &targetKind, &targetSender, &targetChat, &targetRecordType, &targetCorrID)
 	if errors.Is(qerr, pgx.ErrNoRows) {
 		return 0, false, common.ErrStructuredNotFound
 	}
@@ -263,6 +264,16 @@ func (s *sessionStore) AppendDecision(tenantID int64, m common.StructuredMessage
 		return 0, false, common.ErrAskUserAnswered
 	}
 
+	decRecordType := recordTypeOrDefault(m)
+	if targetRecordType == string(common.HistoryRecordNotice) {
+		decRecordType = string(common.HistoryRecordNotice)
+	}
+	decDisplayOnly := decRecordType == string(common.HistoryRecordNotice)
+	decCorrID := m.CorrelationID
+	if decCorrID == "" {
+		decCorrID = targetCorrID
+	}
+
 	// 4. Write the decision row (reply_to points at the approved target).
 	var newID int64
 	ierr := tx.QueryRow(ctx, `
@@ -270,13 +281,14 @@ func (s *sessionStore) AppendDecision(tenantID int64, m common.StructuredMessage
 		(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 		 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 		 direction, answered, cancelled, sender_type, sender_id, sender_name)
-		VALUES ($1, $2, $3, false, 'message', $4, 0,
+		VALUES ($1, $2, $3, $14, $15, $4, 0,
 		        $5, 'decision', $6, $7, $8, $9, $10, false, false, $11, $12, $13)
 		RETURNING id`,
 		tenantID, sanitizeText(common.StructuredRole(m)), sanitizeText(m.Content), m.CreatedAt,
-		sanitizeText(m.ChatID), sanitizeText(m.CorrelationID), sanitizeText(m.ReplyTo),
+		sanitizeText(m.ChatID), sanitizeText(decCorrID), sanitizeText(m.ReplyTo),
 		sanitizeText(m.IdempotencyKey), sanitizeText(m.StructuredJSON), m.Direction,
-		sanitizeText(m.SenderType), sanitizeText(m.SenderID), sanitizeText(m.SenderName)).Scan(&newID)
+		sanitizeText(m.SenderType), sanitizeText(m.SenderID), sanitizeText(m.SenderName),
+		decDisplayOnly, decRecordType).Scan(&newID)
 	if ierr != nil {
 		// Concurrent duplicate key: the transaction is already aborted, so read
 		// the winner back through the pool after rolling back.
@@ -318,14 +330,14 @@ func (s *sessionStore) AnswerAskUser(tenantID int64, chatID, correlationID, answ
 	// 1. Locate the question row (a correlation may be delivered more than once;
 	//    the newest row wins).
 	var answered, cancelledFlag bool
-	var qChat string
+	var qChat, qRecordType string
 	qerr := tx.QueryRow(ctx, `
-		SELECT id, COALESCE(chat_id, ''), COALESCE(answered, false), COALESCE(cancelled, false)
+		SELECT id, COALESCE(chat_id, ''), COALESCE(answered, false), COALESCE(cancelled, false), COALESCE(record_type, 'message')
 		  FROM session_messages
 		 WHERE tenant_id = $1 AND kind = 'ask_user' AND correlation_id = $2
 		 ORDER BY id DESC LIMIT 1
 		 FOR UPDATE`, tenantID, sanitizeText(correlationID)).
-		Scan(&questionID, &qChat, &answered, &cancelledFlag)
+		Scan(&questionID, &qChat, &answered, &cancelledFlag, &qRecordType)
 	if errors.Is(qerr, pgx.ErrNoRows) {
 		return 0, 0, false, common.ErrStructuredNotFound
 	}
@@ -404,19 +416,24 @@ func (s *sessionStore) AnswerAskUser(tenantID int64, chatID, correlationID, answ
 	if senderName == "" {
 		senderName = senderID
 	}
+	ansDisplayOnly := qRecordType == string(common.HistoryRecordNotice)
+	ansRecordType := string(common.HistoryRecordMessage)
+	if ansDisplayOnly {
+		ansRecordType = string(common.HistoryRecordNotice)
+	}
 	var newID int64
 	ierr := tx.QueryRow(ctx, `
 		INSERT INTO session_messages
 		(tenant_id, role, content, display_only, record_type, created_at, turn_id,
 		 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
 		 direction, answered, cancelled, sender_type, sender_id, sender_name)
-		VALUES ($1, 'user', $2, false, 'message', $3, 0,
+		VALUES ($1, 'user', $2, $12, $13, $3, 0,
 		        $4, 'answer', $5, $6, $7, $8, 'in', false, $9, 'user', $10, $11)
 		RETURNING id`,
 		tenantID, sanitizeText(answerText), time.Now(),
 		sanitizeText(chatID), sanitizeText(correlationID), strconv.FormatInt(questionID, 10),
 		sanitizeText(idempotencyKey), sanitizeText(structuredJSON), cancelled,
-		sanitizeText(senderID), sanitizeText(senderName)).Scan(&newID)
+		sanitizeText(senderID), sanitizeText(senderName), ansDisplayOnly, ansRecordType).Scan(&newID)
 	if ierr != nil {
 		// Concurrent duplicate key: aborted transaction -> read the winner back
 		// through the pool.
@@ -646,4 +663,156 @@ func (s *sessionStore) DeleteStructuredMessages(tenantID int64, ids []int64) (in
 		return 0, fmt.Errorf("delete structured messages: %w", err)
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// ResolveNotice atomically advances a user notice card (report or ask_user) to
+// resolved/dismissed and records the resolution row while inheriting notice visibility
+// and correlation_id from the target card.
+func (s *sessionStore) ResolveNotice(tenantID int64, chatID string, targetID int64, action, content, resolutionJSON, idempotencyKey, senderID, senderName string) (*common.NoticeResolution, error) {
+	status, ok := common.NoticeStatusOfAction(action)
+	if !ok {
+		return nil, fmt.Errorf("invalid notice action %q (want approve|reject|answer|dismiss)", action)
+	}
+	if targetID <= 0 {
+		return nil, fmt.Errorf("invalid notice message_id %d", targetID)
+	}
+	if senderName == "" {
+		senderName = senderID
+	}
+	kind := common.StructuredKindDecision
+	if action == common.NoticeActionDismiss || action == common.NoticeActionAnswer {
+		kind = common.StructuredKindAnswer
+	}
+	if strings.TrimSpace(content) == "" {
+		content = status
+	}
+
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var writtenID int64
+	var created bool
+
+	// 1) Idempotent return on duplicate idempotency_key.
+	if idempotencyKey != "" {
+		existing, qerr := s.lookupStructuredByKey(ctx, tx, tenantID, chatID, idempotencyKey)
+		if qerr == nil {
+			if cerr := tx.Commit(ctx); cerr != nil {
+				return nil, cerr
+			}
+			out := &common.NoticeResolution{WrittenID: existing, Created: false}
+			if written, gerr := s.GetStructuredMessageByID(tenantID, existing); gerr == nil {
+				out.Written = written
+			}
+			if target, gerr := s.GetStructuredMessageByID(tenantID, targetID); gerr == nil {
+				out.Target = target
+			}
+			return out, nil
+		}
+		if !errors.Is(qerr, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("lookup notice idempotency key: %w", qerr)
+		}
+	}
+
+	// 2) Lock target row and check open state + visibility.
+	var answered, cancelledFlag bool
+	var targetKind, targetChat, targetRecordType, targetCorrID string
+	qerr := tx.QueryRow(ctx, `
+		SELECT COALESCE(answered, false), COALESCE(cancelled, false), COALESCE(kind, ''), COALESCE(chat_id, ''),
+		       COALESCE(record_type, 'message'), COALESCE(correlation_id, '')
+		  FROM session_messages WHERE tenant_id = $1 AND id = $2
+		  FOR UPDATE`, tenantID, targetID).
+		Scan(&answered, &cancelledFlag, &targetKind, &targetChat, &targetRecordType, &targetCorrID)
+	if errors.Is(qerr, pgx.ErrNoRows) {
+		return nil, common.ErrStructuredNotFound
+	}
+	if qerr != nil {
+		return nil, fmt.Errorf("lookup notice target: %w", qerr)
+	}
+	if targetKind != common.StructuredKindReport && targetKind != common.StructuredKindAskUser {
+		return nil, fmt.Errorf("%w (target %d has kind=%q)", common.ErrDecisionTargetNotDecidable, targetID, targetKind)
+	}
+	if targetChat != "" && chatID != "" && targetChat != chatID {
+		return nil, common.ErrStructuredNotFound
+	}
+	if cancelledFlag {
+		return nil, common.ErrAskUserCancelled
+	}
+	if answered {
+		return nil, common.ErrAskUserAnswered
+	}
+
+	// 3) CAS update target row.
+	var tag pgconn.CommandTag
+	var uerr error
+	if action == common.NoticeActionDismiss {
+		tag, uerr = tx.Exec(ctx, `
+			UPDATE session_messages SET cancelled = true
+			 WHERE tenant_id = $1 AND id = $2 AND answered = false AND cancelled = false
+			   AND kind IN ($3, $4)`, tenantID, targetID, common.StructuredKindReport, common.StructuredKindAskUser)
+	} else {
+		tag, uerr = tx.Exec(ctx, `
+			UPDATE session_messages SET answered = true
+			 WHERE tenant_id = $1 AND id = $2 AND answered = false AND cancelled = false
+			   AND kind IN ($3, $4)`, tenantID, targetID, common.StructuredKindReport, common.StructuredKindAskUser)
+	}
+	if uerr != nil {
+		return nil, fmt.Errorf("mark notice target: %w", uerr)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, common.ErrAskUserAnswered
+	}
+
+	resDisplayOnly := targetRecordType == string(common.HistoryRecordNotice)
+	resRecordType := string(common.HistoryRecordMessage)
+	if resDisplayOnly {
+		resRecordType = string(common.HistoryRecordNotice)
+	}
+
+	// 4) Insert resolution row inheriting visibility and correlation_id.
+	ierr := tx.QueryRow(ctx, `
+		INSERT INTO session_messages
+		(tenant_id, role, content, display_only, record_type, created_at, turn_id,
+		 chat_id, kind, correlation_id, reply_to, idempotency_key, structured_json,
+		 direction, answered, cancelled, sender_type, sender_id, sender_name)
+		VALUES ($1, 'user', $2, $12, $13, $3, 0,
+		        $4, $5, $6, $7, $8, $9, 'in', false, $10, 'user', $11, $14)
+		RETURNING id`,
+		tenantID, sanitizeText(content), time.Now(),
+		sanitizeText(chatID), kind, sanitizeText(targetCorrID), strconv.FormatInt(targetID, 10),
+		sanitizeText(idempotencyKey), sanitizeText(resolutionJSON), action == common.NoticeActionDismiss,
+		sanitizeText(senderID), resDisplayOnly, resRecordType, sanitizeText(senderName)).Scan(&writtenID)
+	if ierr != nil {
+		if idempotencyKey != "" && isUniqueViolation(ierr) {
+			_ = tx.Rollback(ctx)
+			if existing, qerr := s.lookupStructuredByKey(ctx, s.pool, tenantID, chatID, idempotencyKey); qerr == nil {
+				out := &common.NoticeResolution{WrittenID: existing, Created: false}
+				if written, gerr := s.GetStructuredMessageByID(tenantID, existing); gerr == nil {
+					out.Written = written
+				}
+				if target, gerr := s.GetStructuredMessageByID(tenantID, targetID); gerr == nil {
+					out.Target = target
+				}
+				return out, nil
+			}
+		}
+		return nil, fmt.Errorf("insert notice resolution: %w", ierr)
+	}
+	created = true
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	out := &common.NoticeResolution{WrittenID: writtenID, Created: created}
+	if written, gerr := s.GetStructuredMessageByID(tenantID, writtenID); gerr == nil {
+		out.Written = written
+	}
+	if target, gerr := s.GetStructuredMessageByID(tenantID, targetID); gerr == nil {
+		out.Target = target
+	}
+	return out, nil
 }

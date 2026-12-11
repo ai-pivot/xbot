@@ -57,7 +57,7 @@ async function setupMock(page: Page, history: unknown[]) {
   await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
   await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
   await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-  await page.route('**/api/session-tree', (r) => r.fulfill({
+  await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({
     json: { ok: true, data: {
       sessions: [
         { chat_id: 'chat-1', channel: 'web', label: 'S1', last_active: new Date().toISOString() },
@@ -148,7 +148,7 @@ test.describe('No duplicate after cancel + reload', () => {
     await page.route('**/api/settings', (r) => r.fulfill({ json: { ok: true, data: {} } }))
     await page.route('**/api/auth/config', (r) => r.fulfill({ json: { ok: true, data: { invite_only: false } } }))
     await page.route('**/api/auth/login', (r) => r.fulfill({ json: { ok: true, data: { user_id: 'test' } } }))
-    await page.route('**/api/session-tree', (r) => r.fulfill({ json: { ok: true, data: { sessions: [{ chat_id: 'chat-1', channel: 'web', label: 'S1', last_active: new Date().toISOString() }, { chat_id: 'chat-2', channel: 'web', label: 'S2', last_active: new Date().toISOString() }], chats: [], orphan_subagents: [] } } }))
+    await page.route(/\/api\/(session-tree|sessions\/list)(\?|$)/, (r) => r.fulfill({ json: { ok: true, data: { sessions: [{ chat_id: 'chat-1', channel: 'web', label: 'S1', last_active: new Date().toISOString() }, { chat_id: 'chat-2', channel: 'web', label: 'S2', last_active: new Date().toISOString() }], chats: [], orphan_subagents: [] } } }))
     await page.route('**/api/session/status', (r) => r.fulfill({ json: { ok: true, data: { cwd: '/tmp' } } }))
     await page.route('**/api/sse**', (r) => r.fulfill({ status: 200, contentType: 'text/event-stream', body: '' }))
     await page.route('**/api/rpc', (r) => r.fulfill({ json: { ok: true, data: null } }))
