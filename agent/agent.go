@@ -2076,7 +2076,10 @@ type Config struct {
 	// catalog 中（LLM 不可见、不可激活）。
 	DisabledSkills []string
 	// DisabledTools 全局内置 tool 黑名单：这些 tool 跳过注册（不可见、不可执行）。
-	DisabledTools   []string
+	DisabledTools []string
+	// Vision 全局视觉开关（config.Vision.Enabled）。true 时注册 view_image 工具；
+	// 图片能否真正送达模型还取决于 LLM 客户端的 MultimodalConfig（cmd/agent 侧装）。
+	Vision          bool
 	WorkDir         string // 工作目录（所有文件相对此目录）
 	PromptFile      string // 系统提示词模板文件路径（空则使用内置默认值）
 	DirectWorkspace string `json:"-"` // 非空时直接作为 workspaceRoot（CLI 模式使用）
@@ -2173,6 +2176,8 @@ func initStores(cfg Config) (*SkillStore, *AgentStore, *tools.ChatHistoryStore, 
 	agentStore := NewAgentStore(cfg.WorkDir, agentsDir, cfg.Sandbox)
 
 	// 确定记忆模式
+	// 视觉开关必须在 DefaultRegistry 之前设置（它决定 view_image 是否注册）
+	tools.SetVisionEnabled(cfg.Vision)
 	registry := tools.DefaultRegistry(resolveMemoryProvider(cfg.MemoryProvider))
 
 	// 创建聊天历史存储

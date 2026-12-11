@@ -276,6 +276,16 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 		return nil, fmt.Errorf("file too large (>%d bytes): %s — use Shell with head/tail to read portions", MaxReadFileSize, resolvedPath)
 	}
 
+	// 图片文件不走文本通道：显式分流到 view_image（vision 开）或明确告知未开启视觉。
+	if f, ferr := os.Open(resolvedPath); ferr == nil {
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		_ = f.Close()
+		if ext := sniffImageExt(head[:n]); ext != "" {
+			return imageReadHint(resolvedPath, ext, info.Size()), nil
+		}
+	}
+
 	// Read file with context-aware cancellation.
 	// os.Open + io.ReadAll allows closing the fd on context cancel,
 	// which interrupts the blocking read (unlike os.ReadFile).
@@ -366,4 +376,27 @@ func detectBinary(content string) string {
 // how to inspect it instead of retrying Read or assuming the tool is broken.
 func binaryFileError(path, reason string) error {
 	return fmt.Errorf("binary or non-UTF-8 file (%s): %s — Read returns UTF-8 text only; use Shell (iconv / xxd / head -c / base64) to inspect or convert it", reason, path)
+}
+
+// imageReadHint 是 Read 遇到图片文件时的分流提示。
+func imageReadHint(path, ext string, size int64) *ToolResult {
+	var sizeStr string
+	if size < 1024 {
+		sizeStr = fmt.Sprintf("%dB", size)
+	} else {
+		sizeStr = fmt.Sprintf("%dKB", (size+1023)>>10)
+	}
+	if VisionEnabled() {
+		return NewResult(fmt.Sprintf(
+			"%s 是图片文件（%s，%s）。Read 只返回文本，读不出像素 —— 请用 "+
+				"view_image({\"path\": %q}) 把图片加载进上下文，然后再做视觉分析。",
+			path, ext, sizeStr, path))
+	}
+	return NewResult(fmt.Sprintf(
+		"%s 是图片文件（%s，%s），但**当前没有开启视觉输入**（vision 开关关闭），"+
+			"Read 无法把它变成文本。两条路：① 让运行者打开视觉开关（config.json 的 "+
+			"vision.enabled=true 或环境变量 XBOT_VISION=1）后用 view_image；"+
+			"② 在本轮用程序化分析（Shell + python 的 cv2 / PIL / tesseract 读像素、OCR 文字）。"+
+			"注意：不要把图片当文本读，会得到二进制乱码。",
+		path, ext, sizeStr))
 }

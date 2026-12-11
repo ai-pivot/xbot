@@ -1460,6 +1460,21 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 					"max_output":    s.cfg.MaxOutputTokens,
 					"length_retry":  s.lengthRetryCount,
 				}).Warn("Output truncated at max_output_tokens, auto-retrying with continuation nudge")
+				// 2026-12-08 RL 完整性修复：截断重试前先将本轮完整落盘（finish_reason="length"），
+				// 随后 advanceRLTrace 切换新 trace 文件——因为下面注入的 partial/nudge 是合成消息，
+				// 不切 trace 会破坏同一文件内多轮 prompt_token_ids 的严格前缀连续性。
+				if s.structuredProgress != nil {
+					s.progressMu.Lock()
+					s.structuredProgress.Content = cleanContent
+					if response.ReasoningContent != "" {
+						s.structuredProgress.ReasoningContent = response.ReasoningContent
+					}
+					s.progressMu.Unlock()
+					if s.structuredProgress.Iteration > 0 {
+						s.snapshotCompletedIteration(s.structuredProgress.Iteration)
+					}
+				}
+				s.advanceRLTrace(ctx)
 				partial := cleanContent
 				if partial == "" {
 					partial = "[Output truncated at max_output_tokens limit before emitting a response or tool call.]"

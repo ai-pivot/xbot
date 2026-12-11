@@ -827,7 +827,7 @@ func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOu
 		log.WithField("model", modelOverride).Info("CLI --model override applied")
 	}
 
-	llmClient, err := createLLM(cfg.LLM, llm.RetryConfig{
+	llmClient, err := createLLM(cfg.LLM, cfg.Vision, cfg.Agent.WorkDir, llm.RetryConfig{
 		Attempts: uint(cfg.Agent.LLMRetryAttempts),
 		Delay:    time.Duration(cfg.Agent.LLMRetryDelay),
 		MaxDelay: time.Duration(cfg.Agent.LLMRetryMaxDelay),
@@ -1591,7 +1591,7 @@ func main() {
 				APIKey:   apiKey,
 				Model:    model,
 			}
-			client, err := createLLM(llmCfg, llm.DefaultRetryConfig())
+			client, err := createLLM(llmCfg, app.cfg.Vision, absWorkDir, llm.DefaultRetryConfig())
 			if err != nil {
 				return fmt.Errorf("create LLM: %w", err)
 			}
@@ -2978,7 +2978,20 @@ func setupLogger(cfg config.LogConfig, xbotHome string) error {
 }
 
 // createLLM 根据配置创建 LLM 客户端（带重试、指数退避和随机抖动）。
-func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) {
+func createLLM(cfg config.LLMConfig, vision config.VisionConfig, workDir string, retryCfg llm.RetryConfig) (llm.LLM, error) {
+	var mm *llm.MultimodalConfig
+	if vision.Enabled {
+		var roots []string
+		if workDir != "" {
+			roots = append(roots, workDir)
+		}
+		mm = &llm.MultimodalConfig{
+			VisionEnabled: true,
+			VisionDetail:  vision.Detail,
+			MaxImages:     vision.MaxImages,
+			ImageResolver: serverapp.NewImageResolver(nil, config.XbotHome(), roots...),
+		}
+	}
 	modelsLoadErrCb := func(err error) {
 		select {
 		case cli.ModelsLoadErrorCh() <- err:
@@ -2994,6 +3007,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			DefaultModel:      cfg.Model,
 			MaxTokens:         cfg.MaxOutputTokens,
 			OnModelsLoadError: modelsLoadErrCb,
+			Multimodal:        mm,
 		})
 	case "anthropic":
 		inner = llm.NewAnthropicLLM(llm.AnthropicConfig{
@@ -3001,6 +3015,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			APIKey:       cfg.APIKey,
 			DefaultModel: cfg.Model,
 			MaxTokens:    cfg.MaxOutputTokens,
+			Multimodal:   mm,
 		})
 	default:
 		// All other providers (custom, openrouter, ollama, azure, google, deepseek, etc.)
@@ -3011,6 +3026,7 @@ func createLLM(cfg config.LLMConfig, retryCfg llm.RetryConfig) (llm.LLM, error) 
 			DefaultModel:      cfg.Model,
 			MaxTokens:         cfg.MaxOutputTokens,
 			OnModelsLoadError: modelsLoadErrCb,
+			Multimodal:        mm,
 		})
 	}
 	return llm.NewRetryLLM(inner, retryCfg), nil

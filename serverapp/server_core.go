@@ -98,6 +98,7 @@ func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClie
 		AgentsDir:              filepath.Join(xbotHome, "agents"),
 		DisabledSkills:         cfg.DisabledSkills,
 		DisabledTools:          cfg.DisabledTools,
+		Vision:                 cfg.Vision.Enabled,
 		WorkDir:                workDir,
 		XbotHome:               xbotHome,
 		PromptFile:             cfg.Agent.PromptFile,
@@ -200,6 +201,16 @@ func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClie
 
 	// 5. Configure LLM.
 	ag.LLMFactory().SetModelContexts(cfg.Agent.ModelContexts)
+	if cfg.Vision.Enabled {
+		var roots []string
+		if workDir != "" {
+			roots = append(roots, workDir)
+		}
+		resolver := NewImageResolver(nil, xbotHome, roots...)
+		SetImageResolver(resolver)
+		ag.LLMFactory().SetImageResolver(resolver)
+		ag.LLMFactory().SetGlobalVision(true, cfg.Vision.Detail, cfg.Vision.MaxImages)
+	}
 	ag.LLMFactory().SetRetryConfig(llm_pkg.RetryConfig{
 		Attempts: uint(cfg.Agent.LLMRetryAttempts),
 		Delay:    time.Duration(cfg.Agent.LLMRetryDelay),

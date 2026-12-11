@@ -113,3 +113,36 @@ func TestRLDumpRecordEmptyTokens(t *testing.T) {
 		t.Fatalf("空迭代不应有 token 数据，得到 %+v", rec)
 	}
 }
+
+// TestFillRLTokenArraysShortTopLogprobsSentinel 守护候选不足 k 时用 (-1, -Inf) 填充，
+// 绝不能留下默认零值 (token_id=0, logprob=0.0 即概率 100%) 污染训练侧计算。
+func TestFillRLTokenArraysShortTopLogprobsSentinel(t *testing.T) {
+	snap := IterationSnapshot{
+		Iteration: 1,
+		Tokens:    2,
+		TokenLogprobs: []llm.TokenLogprob{
+			{
+				Token: "A", TokenID: 10, Logprob: -0.1,
+				TopLogprobs: []llm.TokenCand{
+					{Token: "A", TokenID: 10, Logprob: -0.1},
+					{Token: "B", TokenID: 20, Logprob: -2.0},
+				},
+			},
+			{
+				Token: "C", TokenID: 30, Logprob: -0.5,
+				TopLogprobs: []llm.TokenCand{
+					{Token: "C", TokenID: 30, Logprob: -0.5},
+				},
+			},
+		},
+	}
+	rec := buildRLDumpRecord(snap, 1, nil, nil, 0, "stop", 4096, false)
+	topIDs := decodeInt32(t, rec.TopTokenIDsB64)
+	topLps := decodeFloat32(t, rec.TopLogprobsB64)
+	if len(topIDs) != 4 || topIDs[3] != -1 {
+		t.Fatalf("短候选空位 token_id = %v，期望末尾为 -1", topIDs)
+	}
+	if len(topLps) != 4 || !math.IsInf(float64(topLps[3]), -1) {
+		t.Fatalf("短候选空位 logprob = %v，期望末尾为 -Inf", topLps)
+	}
+}

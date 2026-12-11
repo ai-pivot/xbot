@@ -118,6 +118,17 @@ type SandboxConfig struct {
 	PublicURL   string   `json:"public_url"`
 }
 
+// VisionConfig 是**全局视觉开关**（多模态图片输入）。
+//
+// 优先级：DB 的 per-model vision 仍然有效；两者任一为真即启用。
+type VisionConfig struct {
+	Enabled bool `json:"enabled"`
+	// Detail 是 OpenAI image_url.detail 提示："low" | "high" | ""（自动）。
+	Detail string `json:"detail,omitempty"`
+	// MaxImages 是单次请求的图片预算（0 = 默认 8，最近的优先）。
+	MaxImages int `json:"max_images,omitempty"`
+}
+
 // EmbeddingConfig Embedding 配置
 type EmbeddingConfig struct {
 	Provider  string `json:"provider"`
@@ -283,6 +294,7 @@ type Config struct {
 	Agent         AgentConfig         `json:"agent"`
 	OAuth         OAuthConfig         `json:"oauth"`
 	Sandbox       SandboxConfig       `json:"sandbox"`
+	Vision        VisionConfig        `json:"vision,omitempty"`
 	StartupNotify StartupNotifyConfig `json:"startup_notify"`
 	Admin         AdminConfig         `json:"admin"`
 	Web           WebConfig           `json:"web"`
@@ -1267,6 +1279,11 @@ func applyEnvOverrides(cfg *Config) {
 	setStringEnv("SANDBOX_AUTH_TOKEN", &cfg.Sandbox.AuthToken)
 	setStringEnv("SANDBOX_PUBLIC_URL", &cfg.Sandbox.PublicURL)
 
+	// Vision（全局视觉开关；benchmark / 纯 CLI 没有 DB 订阅模型行时用它）
+	setBoolEnv("XBOT_VISION", &cfg.Vision.Enabled)
+	setStringEnv("XBOT_VISION_DETAIL", &cfg.Vision.Detail)
+	setIntEnv("XBOT_VISION_MAX_IMAGES", &cfg.Vision.MaxImages)
+
 	// Feishu
 	setBoolEnv("FEISHU_ENABLED", &cfg.Feishu.Enabled)
 	setStringEnv("FEISHU_APP_ID", &cfg.Feishu.AppID)
@@ -1451,6 +1468,9 @@ func loadEffectiveConfig(cfg *Config) *Config {
 	}
 	if cfg.Agent.LLMRetryAttempts == 0 {
 		cfg.Agent.LLMRetryAttempts = 5
+	}
+	if cfg.Vision.Enabled && cfg.Vision.MaxImages <= 0 {
+		cfg.Vision.MaxImages = 8
 	}
 	if cfg.Agent.LLMRetryDelay == 0 {
 		cfg.Agent.LLMRetryDelay = 1 * Second

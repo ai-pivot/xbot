@@ -58,6 +58,13 @@ type LLMFactory struct {
 	// Guarded by mu (set once at boot, read on every client build).
 	imageResolver llm.ImageResolver
 
+	// globalVision overrides per-model DB vision when XBOT_VISION=1 /
+	// config.vision.enabled=true (e.g., CLI / benchmark runs where seeded
+	// DB rows default to vision=false). Guarded by mu.
+	globalVision          bool
+	globalVisionDetail    string
+	globalVisionMaxImages int
+
 	// proxyLLMs stores runtime-injected ProxyLLMs by senderID. These override
 	// DB-based resolution — when a runner has local LLM configured, the proxy
 	// takes priority over any cloud subscription. Not persisted: tied to the
@@ -703,17 +710,36 @@ func (f *LLMFactory) resolveModelConfig(subID, model string) modelPerModelConfig
 	return c
 }
 
+// SetGlobalVision configures the process-wide vision fallback (from
+// config.Vision / XBOT_VISION=1). When enabled, all subscription clients
+// produced by this factory also enable multimodal image input.
+func (f *LLMFactory) SetGlobalVision(enabled bool, detail string, maxImages int) {
+	f.mu.Lock()
+	f.globalVision = enabled
+	f.globalVisionDetail = detail
+	f.globalVisionMaxImages = maxImages
+	f.mu.Unlock()
+}
+
 // buildMultimodalConfig assembles the per-model vision (multimodal) config for
 // client construction. Vision is a PURELY MANUAL per-model switch — no
 // built-in model-name whitelist. Returns nil when vision is off (the client's
 // mm nil = zero MultimodalConfig → image references degrade to placeholders).
 func (f *LLMFactory) buildMultimodalConfig(pmc modelPerModelConfig) *llm.MultimodalConfig {
-	if !pmc.vision {
+	f.mu.RLock()
+	gv, gd, gmax := f.globalVision, f.globalVisionDetail, f.globalVisionMaxImages
+	f.mu.RUnlock()
+	if !pmc.vision && !gv {
 		return nil
+	}
+	detail := pmc.visionDetail
+	if detail == "" {
+		detail = gd
 	}
 	return &llm.MultimodalConfig{
 		VisionEnabled: true,
-		VisionDetail:  pmc.visionDetail,
+		VisionDetail:  detail,
+		MaxImages:     gmax,
 		ImageResolver: f.getImageResolver(),
 	}
 }

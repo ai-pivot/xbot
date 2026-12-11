@@ -533,6 +533,10 @@ type rlDumpRecord struct {
 	FinishReason string `json:"finish_reason,omitempty"`
 	// MaxTokens 是请求时下发的输出上限，训练侧复现采样需要。
 	MaxTokens int64 `json:"max_tokens,omitempty"`
+	// HasTransientReminder 标记本轮 prompt 是否携带仅活一轮的瞬态 <system-reminder>。
+	// 为 true 时，下一轮 prompt_token_ids 会移除该 reminder 导致前缀缩短，
+	// 多轮整轨拼接训练器可据此准确识别不可直接前缀合并的轮次（单轮独立样本不受影响）。
+	HasTransientReminder bool `json:"has_transient_reminder,omitempty"`
 
 	// 列式 + 二进制：数值一律 base64(little-endian) blob，不用 JSON 文本数字。
 	//   token_ids_b64        int32 × Tokens
@@ -697,6 +701,12 @@ func fillRLTokenArrays(rec rlDumpRecord, snap IterationSnapshot, withText bool) 
 	}
 	topIDs := make([]int64, n*k)
 	topLps := make([]float64, n*k)
+	// 用哨兵值 (-1, -Inf) 预填：若某 token 返回的候选数不足 k，避免默认零值
+	// 伪装成 token_id=0 且 logprob=0.0（概率 100%！）污染熵/KL 计算。
+	for i := range topIDs {
+		topIDs[i] = -1
+		topLps[i] = math.Inf(-1)
+	}
 	if withText {
 		rec.TokenTexts = make([]string, n)
 	}
@@ -862,6 +872,7 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 				prevDumped, s.iterFinishReason, int64(s.cfg.MaxOutputTokens),
 				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
 			)
+			rec.HasTransientReminder = s.iterHadReminder
 			if data, mErr := json.Marshal(rec); mErr == nil {
 				outPath := rlTracePath(rlPath, traceIdx)
 				rlDumpFileMu.Lock()
