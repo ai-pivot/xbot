@@ -4,7 +4,7 @@
 #   bash scripts/deploy-web.sh [--skip-build]
 #
 # Env overrides:
-#   XBOT_WEB_DESTS   colon-separated target dirs (default: /home/smith/go/bin/web/dist:/home/smith/.xbot/web/dist)
+#   XBOT_WEB_DESTS   colon-separated target dirs (default: $HOME/go/bin/web/dist:$HOME/.xbot/web/dist)
 #   XBOT_HEALTH_URL  URL to verify live index.html bundle hash (default: http://127.0.0.1:16000/)
 
 set -euo pipefail
@@ -26,7 +26,7 @@ fi
 SRC="$ROOT/web/dist"
 [ -f "$SRC/index.html" ] || { echo "❌ $SRC/index.html not found" >&2; exit 1; }
 
-DESTS="${XBOT_WEB_DESTS:-/home/smith/go/bin/web/dist:/home/smith/.xbot/web/dist}"
+DESTS="${XBOT_WEB_DESTS:-${HOME}/go/bin/web/dist:${HOME}/.xbot/web/dist}"
 TS="$(date +%Y%m%d%H%M%S)"
 IFS=':' read -r -a DEST_ARR <<< "$DESTS"
 
