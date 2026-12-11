@@ -144,8 +144,9 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
       <DialogContent
         showCloseButton
         onEscapeKeyDown={event => {
-          // Radix sees Escape in capture before the shortcut editor can cancel.
+          // Radix sees Escape in capture before the shortcut editor or LLM sub-view can cancel/back.
           if (event.target instanceof Element && event.target.closest('[data-shortcut-editing="true"]')) event.preventDefault()
+          if (document.querySelector('[data-llm-subview="true"]')) event.preventDefault()
         }}
         // 居中弹窗：w-[min(92vw,56rem)]（92vw 视口宽 ≤ 56rem/896px）。
         // 全部 tab 统一宽度（切换 tab 零宽度跳变）；LLM 控制台重内容面板
@@ -181,9 +182,9 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
             ))}
           </nav>
 
-          {/* Right content — overflow-x-hidden：表单/控制台面板无横向滚动场景，
-              防止内容横向溢出产生可拖动的空白（mobile 上可感知） */}
-          <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+          {/* Right content — min-h-0 + overflow-x-hidden：保证移动端 flex-col 下子面板
+              （如 SettingsLLM 的 h-full 粘性头尾布局）准确贴合剩余高度，无裁切无横向溢出 */}
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
             {active === 'appearance' ? <SettingsAppearance /> : null}
             {active === 'interaction' ? <SettingsInteraction /> : null}
             {active === 'shortcuts' ? <div className="p-4"><SettingsSessionShortcuts /></div> : null}

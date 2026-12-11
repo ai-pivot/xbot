@@ -1,42 +1,46 @@
 /**
- * SettingsLLM — LLM 控制台（重写版）。
+ * SettingsLLM — LLM 控制台（无嵌套弹窗版）。
  *
- * 替代旧的 480px sheet 内联表单实现。信息架构：卡片概览 → 详情抽屉 →
- * 模态编辑（与设计稿一致）。数据层复用 useLLMSettings（由 SettingsDialog
- * 创建并注入），组件自身只做展示与交互编排。
- *
- * 事实对齐（agent/llm_factory.go + llm/openai.go）：
- * - 协议仅 openai / anthropic 两种（createClient 只有 case "anthropic" + default）
- * - OpenAI 的 api_type：chat_completions（默认）| responses
- * - 订阅启用/禁用：set_subscription_enabled（v40），禁用=模型从 picker 消失、凭据保留
- * - 模型 max_context：预设含 1M/2M + 自定义输入；0 = 跟随默认（系统默认 1M）
+ * 交互架构（2026-12-11 彻底重构）：
+ * - 废弃「SettingsDialog 内再弹 fixed 模态框 + ActionSheet」的多层遮罩模式，
+ *   全部操作改为面板内单层视图导航（概览 → 订阅详情 / 订阅表单 / 模型配置 / Tier 选择器），
+ *   顶部粘性返回栏 + 中间独立滚动区 + 底部粘性操作栏，彻底消除裁切与无法交互问题。
+ * - 订阅卡片、模型行全部提供直接内联按钮（编辑 / 开关 / 配置 / 移除），消除 ActionSheet 二次跳转；
+ *   添加模型与删除订阅确认均内联展开，零嵌套弹窗。
+ * - Escape 键逐级返回上一视图，而非直接关闭整个设置弹窗。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useWSConnection } from '@/hooks/useWSConnection'
 import { useI18n } from '@/providers/i18n'
 import type { useLLMSettings } from '@/hooks/useLLMSettings'
 import type { Subscription } from '@/types/shared'
 import {
-  ActionSheet,
-  AddModelModal,
-  DeleteConfirmModal,
-  EditModelModal,
+  EditModelView,
   LlmField,
   LlmIcon,
   LlmSwitch,
+  PresetChip,
   ProvBadge,
   StatusPill,
-  SubFormModal,
-  TierPickerModal,
+  SubFormView,
+  SubViewShell,
+  TierPickerView,
   fmtTokens,
+  llmInputCls,
   providerMeta,
 } from './llm-console'
 
 type Settings = ReturnType<typeof useLLMSettings>
 type LlmSub = Subscription
-/** i18n 翻译函数签名（与 providers/i18n 的 I18nContextValue.t 一致）。 */
 type TFn = (key: string, params?: Record<string, string | number>) => string
+
+type LlmView =
+  | { kind: 'overview' }
+  | { kind: 'sub-detail'; subId: string }
+  | { kind: 'sub-form'; editSub: LlmSub | null; returnToSubId: string | null }
+  | { kind: 'model-edit'; subId: string; model: string }
+  | { kind: 'tier-picker'; tier: 'vanguard' | 'balance' | 'swift' }
 
 const THINK_OPTS: Array<[string, string]> = [
   ['auto', 'settings.thinking.auto'],
@@ -45,17 +49,17 @@ const THINK_OPTS: Array<[string, string]> = [
   ['disabled', 'settings.thinking.disabled'],
 ]
 
-const TIER_META: Record<string, { label: string; icon: string; color: string }> = {
+const TIER_META: Record<'vanguard' | 'balance' | 'swift', { label: string; icon: string; color: string }> = {
   vanguard: { label: 'settings.llmConsole.tierVanguard', icon: 'crown', color: '#a78bfa' },
   balance: { label: 'settings.llmConsole.tierBalance', icon: 'scale', color: '#3aa6dd' },
   swift: { label: 'settings.llmConsole.tierSwift', icon: 'gauge', color: '#34d399' },
 }
 
+const TIER_KEYS: Array<'vanguard' | 'balance' | 'swift'> = ['vanguard', 'balance', 'swift']
+
 function exportSubscriptions(conn: ReturnType<typeof useWSConnection>, t: TFn) {
   conn.rpc('export_subscriptions', { ids: [] })
     .then((resp: unknown) => {
-      // 导出文档 = import_subscriptions 入参的同一份契约（顶层 `subs` + version）
-      // —— 导出的文件可以直接拿去导入，这是"快速配置"闭环。
       const r = resp as { subs?: Array<Record<string, unknown>> }
       const subs = r?.subs ?? []
       if (subs.length === 0) {
@@ -86,15 +90,10 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
   } = settings
 
   const [q, setQ] = useState('')
-  const [detailId, setDetailId] = useState<string | null>(null)
-  const [formOpen, setFormOpen] = useState(false)
-  const [editSub, setEditSub] = useState<LlmSub | null>(null)
-  const [addModelFor, setAddModelFor] = useState<string | null>(null)
-  const [editModel, setEditModel] = useState<{ sid: string; model: string } | null>(null)
-  const [confirmDel, setConfirmDel] = useState<LlmSub | null>(null)
-  const [tierPick, setTierPick] = useState<string | null>(null)
-  const [menuSub, setMenuSub] = useState<LlmSub | null>(null)
-  const [menuModel, setMenuModel] = useState<{ sid: string; model: string; status: string } | null>(null)
+  const [view, setView] = useState<LlmView>({ kind: 'overview' })
+  const [addingModel, setAddingModel] = useState(false)
+  const [newModelName, setNewModelName] = useState('')
+  const [confirmingDelSubId, setConfirmingDelSubId] = useState<string | null>(null)
   const [thinking, setThinking] = useState<string | null>(null)
   const [conc, setConc] = useState<number | null>(null)
   const [importing, setImporting] = useState(false)
@@ -111,8 +110,23 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
     if (s.name.toLowerCase().includes(ql) || s.provider.toLowerCase().includes(ql)) return true
     return data.modelEntries.some((e) => e.sub_id === s.id && e.model.toLowerCase().includes(ql))
   })
-  const detailSub = subs.find((s) => s.id === detailId) || null
-  const detailModels = detailSub ? data.modelEntries.filter((e) => e.sub_id === detailSub.id) : []
+
+  // Escape 逐级返回上一视图（SettingsDialog 已放行 data-llm-subview 内的 Escape）。
+  useEffect(() => {
+    if (view.kind === 'overview') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setView((cur) => {
+        if (cur.kind === 'model-edit') return { kind: 'sub-detail', subId: cur.subId }
+        if (cur.kind === 'sub-form' && cur.returnToSubId) return { kind: 'sub-detail', subId: cur.returnToSubId }
+        return { kind: 'overview' }
+      })
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [view.kind])
 
   const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e))
 
@@ -135,8 +149,8 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
     void setDefaultSubscription(s.id).then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.defaultSetToast', { name: s.name }) : t('settings.llmConsole.setFailed')))
   }
   const confirmDelete = (s: LlmSub) => {
-    setConfirmDel(null)
-    if (detailId === s.id) setDetailId(null)
+    setConfirmingDelSubId(null)
+    setView({ kind: 'overview' })
     void removeSubscription(s.id).then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.subDeletedToast', { name: s.name }) : t('settings.llmConsole.deleteFailed')))
   }
   const toggleModel = (sid: string, model: string, curEnabled: boolean) => {
@@ -144,11 +158,10 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
       toast[ok ? 'success' : 'error'](ok ? (curEnabled ? t('settings.llmConsole.modelDisabledToast', { name: model }) : t('settings.llmConsole.modelEnabledToast', { name: model })) : t('settings.llmConsole.operationFailed')))
   }
   const removeModelById = (sid: string, model: string) => {
-    setMenuModel(null)
     void removeModel(sid, model).then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelRemovedToast', { name: model }) : t('settings.llmConsole.removeFailed')))
   }
   const saveModel = (sid: string, model: string, cfg: { max_context: number; max_output_tokens: number; api_type: string; vision: boolean; vision_detail: string }) => {
-    setEditModel(null)
+    setView({ kind: 'sub-detail', subId: sid })
     void updatePerModelConfig(sid, model, {
       max_context: cfg.max_context,
       max_output_tokens: cfg.max_output_tokens,
@@ -159,45 +172,44 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
     }).then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelConfigSaved') : t('settings.saveFailed')))
   }
   const addModelByName = (sid: string, name: string) => {
-    setAddModelFor(null)
-    void upsertModel(sid, name, 0, 0, '').then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelRegisteredToast', { name }) : t('settings.llmConsole.addFailed')))
+    const trimmed = name.trim()
+    if (!trimmed) return
+    setNewModelName('')
+    setAddingModel(false)
+    void upsertModel(sid, trimmed, 0, 0, '').then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelRegisteredToast', { name: trimmed }) : t('settings.llmConsole.addFailed')))
   }
-  const saveSub = (d: {
-    name: string; provider: string; base_url: string; api_key: string; model: string; api_type: string
-  }) => {
-    setFormOpen(false)
-    const editing = editSub
-    setEditSub(null)
+  const saveSub = (
+    editing: LlmSub | null,
+    returnToSubId: string | null,
+    d: { name: string; provider: string; base_url: string; api_key: string; model: string; api_type: string },
+  ) => {
+    setView(returnToSubId ? { kind: 'sub-detail', subId: returnToSubId } : { kind: 'overview' })
     const p = editing ? updateSubscription(editing.id, d) : addSubscription(d)
     void p.then((ok) => toast[ok ? 'success' : 'error'](ok ? (editing ? t('settings.llmConsole.subSaved') : t('settings.llmConsole.subAddedToast', { name: d.name })) : t('settings.saveFailed')))
   }
-  const pickTier = (tier: string, subID: string, model: string) => {
-    setTierPick(null)
-    void setTier(tier as 'vanguard' | 'balance' | 'swift', subID + '|' + model).then((ok) =>
+  const pickTier = (tier: 'vanguard' | 'balance' | 'swift', subID: string, model: string) => {
+    setView({ kind: 'overview' })
+    void setTier(tier, subID + '|' + model).then((ok) =>
       toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.tierSetToast', { tier: t(TIER_META[tier].label), model }) : t('settings.llmConsole.setFailed')))
   }
   const handleImport = (file: File) => {
     setImporting(true)
     const reader = new FileReader()
     reader.onload = () => {
-      // Parse first, fail fast: JSON.parse throws synchronously BEFORE conn.rpc()
-      // is called, so the .catch() chain never runs and setImporting(false) would
-      // never execute → UI stuck on "导入中…" forever.
-      // 文件契约 = 导出文档本身：{ version, subs: [...] }。
-      let subs: unknown
+      let importedSubs: unknown
       try {
-        subs = (JSON.parse(String(reader.result)) as { subs?: unknown }).subs
+        importedSubs = (JSON.parse(String(reader.result)) as { subs?: unknown }).subs
       } catch (e) {
         fail(t('settings.llmConsole.importFailed', { msg: e instanceof Error ? e.message : String(e) }))
         setImporting(false)
         return
       }
-      if (!Array.isArray(subs)) {
+      if (!Array.isArray(importedSubs)) {
         fail(t('settings.llmConsole.importBadFormat'))
         setImporting(false)
         return
       }
-      conn.rpc('import_subscriptions', { subs, overwrite: false })
+      conn.rpc('import_subscriptions', { subs: importedSubs, overwrite: false })
         .then(() => {
           toast.success(t('settings.llmConsole.importSuccess'))
           void settings.reload()
@@ -208,9 +220,9 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
     reader.readAsText(file)
   }
 
-  const currentTierRaw = (tier: string) =>
+  const currentTierRaw = (tier: 'vanguard' | 'balance' | 'swift') =>
     tier === 'vanguard' ? data.tierVanguard : tier === 'balance' ? data.tierBalance : data.tierSwift || ''
-  const tierCur = (tier: string): { model: string; sub: string } | null => {
+  const tierCur = (tier: 'vanguard' | 'balance' | 'swift'): { model: string; sub: string } | null => {
     const raw = currentTierRaw(tier)
     if (!raw) return null
     const idx = raw.indexOf('|')
@@ -223,339 +235,571 @@ export function SettingsLLM({ settings }: { settings: Settings }) {
   }
   const modelPmc = (sub: LlmSub | null, model: string) =>
     (sub && sub.per_model_configs?.[model]) || undefined
-  const subById = (id: string) => subs.find((s) => s.id === id)
+  const subById = (id: string) => subs.find((s) => s.id === id) || null
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
+      <div className="flex h-full items-center justify-center text-sm text-text-muted">
         {t('common.loading')}
       </div>
     )
   }
 
+  // ── 子视图 1：添加 / 编辑订阅（全高面板内表单，粘性头尾） ──
+  if (view.kind === 'sub-form') {
+    const editing = view.editSub
+    return (
+      <SubFormView
+        key={editing ? editing.id : 'new-sub'}
+        initial={editing ? {
+          id: editing.id,
+          name: editing.name,
+          provider: editing.provider,
+          base_url: editing.base_url,
+          api_key: editing.api_key,
+          model: editing.model,
+          api_type: editing.api_type || '',
+        } : null}
+        saving={saving}
+        onSave={(d) => saveSub(editing, view.returnToSubId, d)}
+        onClose={() => setView(view.returnToSubId ? { kind: 'sub-detail', subId: view.returnToSubId } : { kind: 'overview' })}
+      />
+    )
+  }
+
+  // ── 子视图 2：编辑模型配置（全高面板内表单，粘性头尾） ──
+  if (view.kind === 'model-edit') {
+    const targetSub = subById(view.subId)
+    return (
+      <EditModelView
+        key={`${view.subId}:${view.model}`}
+        subName={targetSub?.name || ''}
+        provider={targetSub?.provider || 'openai'}
+        model={view.model}
+        pmc={modelPmc(targetSub, view.model)}
+        saving={saving}
+        onSave={(cfg) => saveModel(view.subId, view.model, cfg)}
+        onClose={() => setView({ kind: 'sub-detail', subId: view.subId })}
+      />
+    )
+  }
+
+  // ── 子视图 3：层级模型选择器（全高面板内列表 + 搜索） ──
+  if (view.kind === 'tier-picker') {
+    return (
+      <TierPickerView
+        key={view.tier}
+        tierLabel={t(TIER_META[view.tier].label)}
+        entries={data.modelEntries}
+        value={currentTierRaw(view.tier)}
+        onPick={(subID, model) => pickTier(view.tier, subID, model)}
+        onClose={() => setView({ kind: 'overview' })}
+      />
+    )
+  }
+
+  // ── 子视图 4：订阅详情（全高面板内视图 + 内联添加模型 & 删除确认） ──
+  if (view.kind === 'sub-detail') {
+    const detailSub = subById(view.subId)
+    if (!detailSub) {
+      return (
+        <SubViewShell title={t('settings.llmConsole.subDetail')} onBack={() => setView({ kind: 'overview' })}>
+          <div className="p-6 text-center text-xs text-text-muted">{t('settings.llmConsole.noMatchSubs')}</div>
+        </SubViewShell>
+      )
+    }
+    const detailModels = data.modelEntries.filter((e) => e.sub_id === detailSub.id)
+    const isConfirmingDel = confirmingDelSubId === detailSub.id
+
+    return (
+      <SubViewShell
+        title={detailSub.name}
+        sub={`${detailSub.base_url}${detailSub.provider === 'openai' && detailSub.api_type === 'responses' ? ' · responses' : ''}`}
+        onBack={() => {
+          setAddingModel(false)
+          setConfirmingDelSubId(null)
+          setView({ kind: 'overview' })
+        }}
+        headerExtra={
+          <div className="flex shrink-0 items-center gap-2">
+            {!detailSub.is_system ? (
+              <button
+                type="button"
+                onClick={() => setView({ kind: 'sub-form', editSub: detailSub, returnToSubId: detailSub.id })}
+                className="flex h-7 items-center gap-1 rounded-lg border border-border bg-bg-secondary px-2.5 text-[11px] font-medium text-text-primary transition-colors hover:bg-bg-tertiary"
+              >
+                <LlmIcon n="pencil" s={11} />
+                {t('settings.llmConsole.edit')}
+              </button>
+            ) : null}
+            <LlmSwitch on={detailSub.enabled} ariaLabel={detailSub.name} onClick={() => toggleSub(detailSub)} />
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {/* 凭据摘要卡片 */}
+          <div className="rounded-xl border border-border bg-bg-secondary/60 p-3.5">
+            <div className="mb-2.5 flex items-center gap-2.5">
+              <ProvBadge provider={detailSub.provider} size={32} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-text-primary">
+                  <span className="truncate">{detailSub.name}</span>
+                  {detailSub.is_system ? <LlmIcon n="lock" s={12} c="var(--text-muted)" /> : null}
+                  {detailSub.active ? (
+                    <span className="rounded bg-accent/14 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                      {t('settings.subscriptionActive')}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="truncate font-mono text-[11px] text-text-muted">{detailSub.base_url}</div>
+              </div>
+            </div>
+            <div className="space-y-1.5 border-t border-border-subtle pt-2.5 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-muted">API Key</span>
+                <span className="truncate font-mono text-[11px] text-text-primary">{detailSub.api_key || '—'}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-muted">{t('settings.llmConsole.protocol')}</span>
+                <span className="text-text-primary">
+                  {providerMeta(detailSub.provider).label}
+                  {detailSub.api_type ? ` · ${detailSub.api_type}` : ''}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-muted">{t('settings.subscriptionDefaultModel')}</span>
+                <span className="truncate font-mono text-[11px] text-text-primary">{detailSub.model || '—'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 模型列表 + 内联添加模型 */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                {t('settings.llmConsole.modelsCount', { count: detailModels.length })}
+              </span>
+              {!detailSub.is_system ? (
+                <button
+                  type="button"
+                  onClick={() => setAddingModel((v) => !v)}
+                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/10"
+                >
+                  <LlmIcon n={addingModel ? 'x' : 'plus'} s={12} />
+                  {addingModel ? t('common.cancel') : t('settings.llmConsole.addModel')}
+                </button>
+              ) : null}
+            </div>
+
+            {addingModel ? (
+              <div className="mb-3 rounded-xl border border-accent/35 bg-accent/5 p-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    value={newModelName}
+                    onChange={(e) => setNewModelName(e.target.value)}
+                    autoFocus
+                    placeholder={t('settings.llmConsole.modelNamePlaceholder')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newModelName.trim() && !saving) {
+                        addModelByName(detailSub.id, newModelName)
+                      }
+                    }}
+                    className={llmInputCls + ' min-w-0 flex-1 px-3 py-1.5 font-mono text-xs'}
+                  />
+                  <button
+                    type="button"
+                    disabled={!newModelName.trim() || saving}
+                    onClick={() => addModelByName(detailSub.id, newModelName)}
+                    className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    {saving ? t('settings.llmConsole.adding') : t('settings.llmConsole.registerModel')}
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {['o4-mini', 'gpt-5.2-turbo'].map((x) => (
+                    <PresetChip key={x} active={false} onClick={() => setNewModelName(x)}>
+                      {x}
+                    </PresetChip>
+                  ))}
+                  <span className="ml-auto text-[10px] text-text-muted">{t('settings.llmConsole.registerModelHint')}</span>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="space-y-1">
+              {detailModels.map((e) => {
+                const pmc = modelPmc(detailSub, e.model)
+                const enabled = e.status !== 'disabled'
+                return (
+                  <div
+                    key={e.model}
+                    className="flex items-center gap-2 rounded-xl border border-border-subtle bg-bg-secondary/40 px-2.5 py-2 transition-colors hover:bg-bg-tertiary/60"
+                  >
+                    <StatusPill status={e.status} />
+                    <span
+                      className={
+                        enabled
+                          ? 'min-w-0 flex-1 truncate font-mono text-[12px] text-text-primary'
+                          : 'min-w-0 flex-1 truncate font-mono text-[12px] text-text-muted'
+                      }
+                    >
+                      {e.model}
+                    </span>
+                    {pmc?.vision ? (
+                      <span
+                        title={t('settings.llmConsole.visionBadgeTitle')}
+                        className="shrink-0 rounded bg-accent/14 px-1.5 py-0.5 text-[9px] font-semibold text-accent"
+                      >
+                        👁 {t('settings.llmConsole.visionBadge')}
+                      </span>
+                    ) : null}
+                    {pmc?.max_context ? (
+                      <span className="shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[9px] text-text-muted">
+                        {fmtTokens(pmc.max_context)}
+                      </span>
+                    ) : null}
+                    {pmc?.max_output_tokens ? (
+                      <span className="shrink-0 rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[9px] text-text-muted">
+                        out {fmtTokens(pmc.max_output_tokens)}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setView({ kind: 'model-edit', subId: detailSub.id, model: e.model })}
+                      title={t('settings.llmConsole.editConfig')}
+                      aria-label={t('settings.llmConsole.editConfig')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                    >
+                      <LlmIcon n="pencil" s={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleModel(detailSub.id, e.model, enabled)}
+                      className={
+                        enabled
+                          ? 'shrink-0 rounded-lg px-2 py-1 text-[10px] font-medium text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary'
+                          : 'shrink-0 rounded-lg px-2 py-1 text-[10px] font-medium text-accent transition-colors hover:bg-accent/10'
+                      }
+                    >
+                      {enabled ? t('settings.disable') : t('settings.enable')}
+                    </button>
+                    {!detailSub.is_system ? (
+                      <button
+                        type="button"
+                        onClick={() => removeModelById(detailSub.id, e.model)}
+                        title={t('settings.llmConsole.removeModel')}
+                        aria-label={t('settings.llmConsole.removeModel')}
+                        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-red-500/10 hover:text-red-500"
+                      >
+                        <LlmIcon n="trash" s={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              })}
+              {detailModels.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border p-5 text-center text-[11px] text-text-muted">
+                  {t('settings.llmConsole.noModelsHint')}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* 底部危险与默认操作（内联二次确认，零嵌套弹窗） */}
+          {!detailSub.is_system ? (
+            <div className="space-y-2 border-t border-border-subtle pt-4">
+              {isConfirmingDel ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/35 bg-red-500/8 p-3">
+                  <div className="min-w-0 flex-1 text-xs text-text-primary">
+                    <span className="font-semibold">{t('settings.llmConsole.deleteSubConfirm', { name: detailSub.name })}</span>
+                    <span className="ml-1.5 text-text-secondary">
+                      ({t('settings.llmConsole.deleteSubCount', { count: detailModels.length })})
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelSubId(null)}
+                      className="rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-tertiary"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => confirmDelete(detailSub)}
+                      className="rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                    >
+                      {saving ? t('settings.llmConsole.deleting') : t('common.delete')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => makeDefault(detailSub)}
+                    disabled={detailSub.active}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-secondary py-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-tertiary disabled:opacity-45"
+                  >
+                    <LlmIcon n="star" s={12} />
+                    {detailSub.active ? t('settings.llmConsole.currentDefault') : t('settings.setAsDefault')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelSubId(detailSub.id)}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/5 py-2.5 text-[12px] font-medium text-red-500 transition-colors hover:bg-red-500/12"
+                  >
+                    <LlmIcon n="trash" s={12} />
+                    {t('settings.llmConsole.deleteSub')}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </SubViewShell>
+    )
+  }
+
+  // ── 主视图：LLM 控制台概览 ──
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
-      {/* ── header ── */}
-      {/* px-4 与正文 p-4 对齐（左缘一致）；pt-4 给标题顶部留白（原 px-1 无 pt
-          —— 标题贴顶且比正文缩进少 12px，视觉错位）。统计行 truncate：窄宽度
-          下一行省略而非折行（折行会把按钮组挤成多行 —— 排版错乱根源）。按钮组
-          shrink-0：桌面一行放下（sheet 720px），窄屏由 header 的 flex-wrap 整组
-          掉到标题下方，组内 flex-wrap 兜底避免横向溢出。按钮组 min-w-0（不用
-          shrink-0）：shrink-0 让按钮组保持 ~281px 内容宽不收缩，手机端内容区
-          （375px 视口 - padding 后 ~343px）单标题行放不下时整组溢出屏幕；
-          min-w-0 允许收缩到容器内，组内 flex-wrap 换行。 */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b px-4 pb-3 pt-4" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border-subtle px-4 pb-3 pt-4">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-base font-bold" style={{ color: 'var(--text-primary)' }}>{t('settings.llmConsole.title')}</h2>
-          <p className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <h2 className="truncate text-base font-bold text-text-primary">{t('settings.llmConsole.title')}</h2>
+          <p className="mt-0.5 truncate text-[11px] text-text-muted">
             {t('settings.llmConsole.stats', { subs: subs.length, models: totalModels, live: liveModels })}
           </p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-          <button onClick={function() { void refreshModels().then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelsRefreshed') : t('settings.llmConsole.refreshFailed'))) }}
+          <button
+            type="button"
+            onClick={() => { void refreshModels().then((ok) => toast[ok ? 'success' : 'error'](ok ? t('settings.llmConsole.modelsRefreshed') : t('settings.llmConsole.refreshFailed'))) }}
             disabled={refreshing}
-            className="flex h-8 items-center gap-1 rounded-lg border border-border bg-bg-tertiary px-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-50">
-            <LlmIcon n="refresh" s={12} c={refreshing ? 'var(--accent)' : undefined} />{refreshing ? t('settings.refreshing') : t('settings.llmConsole.refreshBtn')}
+            className="flex h-8 items-center gap-1 rounded-lg border border-border bg-bg-tertiary px-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-50"
+          >
+            <LlmIcon n="refresh" s={12} c={refreshing ? 'var(--accent)' : undefined} />
+            {refreshing ? t('settings.refreshing') : t('settings.llmConsole.refreshBtn')}
           </button>
-          <button onClick={function() { exportSubscriptions(conn, t) }} title={t('settings.llmConsole.exportHint')}
-            className="flex h-8 items-center rounded-lg border border-border bg-bg-tertiary px-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-hover">{t('settings.llmConsole.export')}</button>
+          <button
+            type="button"
+            onClick={() => exportSubscriptions(conn, t)}
+            title={t('settings.llmConsole.exportHint')}
+            className="flex h-8 items-center rounded-lg border border-border bg-bg-tertiary px-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-hover"
+          >
+            {t('settings.llmConsole.export')}
+          </button>
           <label className="flex h-8 cursor-pointer items-center rounded-lg border border-border bg-bg-tertiary px-2.5 text-[12px] font-medium text-text-primary transition-colors hover:bg-bg-hover">
             {importing ? t('settings.llmConsole.importing') : t('settings.llmConsole.import')}
-            <input type="file" accept="application/json" className="hidden"
-              onChange={function(e) { const f = e.target.files?.[0]; if (f) handleImport(f); e.target.value = '' }} />
+            <input
+              type="file"
+              accept="application/json"
+              className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) handleImport(f); e.target.value = '' }}
+            />
           </label>
-          <button onClick={function() { setEditSub(null); setFormOpen(true) }}
-            className="flex h-8 items-center gap-1 rounded-lg bg-accent/14 px-2.5 text-[12px] font-semibold text-accent transition-colors hover:bg-accent/25">
-            <LlmIcon n="plus" s={13} c="currentColor" />{t('settings.addSubscription')}
+          <button
+            type="button"
+            onClick={() => setView({ kind: 'sub-form', editSub: null, returnToSubId: null })}
+            className="flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            <LlmIcon n="plus" s={13} c="currentColor" />
+            {t('settings.addSubscription')}
           </button>
         </div>
       </div>
 
       {/* ── scroll area ── */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 pt-4">
-        <div className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-          <LlmIcon n="spark" s={14} c="var(--accent)" />{t('settings.modelInference')}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          <LlmIcon n="spark" s={14} c="var(--accent)" />
+          {t('settings.modelInference')}
         </div>
-        <div className="rounded-xl border p-3.5" style={{ background: 'rgba(255,255,255,0.02)', borderColor: 'rgba(255,255,255,0.06)' }}>
+        <div className="rounded-xl border border-border bg-bg-secondary/50 p-3.5">
           <LlmField label={t('settings.thinkingMode')} hint={t('settings.llmConsole.thinkingHint')}>
-            <div className="relative flex rounded-xl p-1" style={{ background: 'rgba(255,255,255,0.05)' }}>
-              <span className="absolute rounded-lg transition-all duration-300"
-                style={{ top: 4, bottom: 4, left: 'calc(4px + ' + Math.max(0, THINK_OPTS.map(function(o) { return o[0] }).indexOf(thinkingVal)) + ' * 24.5%)', width: '24%', background: 'var(--bg-primary)', boxShadow: '0 1px 4px rgba(0,0,0,0.15)' }} />
-              {THINK_OPTS.map(function(o) {
+            <div className="relative flex rounded-xl border border-border-subtle bg-bg-tertiary/70 p-1">
+              <span
+                className="absolute rounded-lg bg-bg-primary shadow-xs transition-all duration-200"
+                style={{
+                  top: 4,
+                  bottom: 4,
+                  left: `calc(4px + ${Math.max(0, THINK_OPTS.map((o) => o[0]).indexOf(thinkingVal))} * 24.5%)`,
+                  width: '24%',
+                }}
+              />
+              {THINK_OPTS.map((o) => {
                 const cur = thinkingVal === o[0]
                 return (
-                  <button key={o[0]} onClick={function() { commitThinking(o[0]) }}
-                    className="relative z-10 flex-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors"
-                    style={{ color: cur ? 'var(--text-primary)' : 'var(--text-muted)' }}>{t(o[1])}</button>
+                  <button
+                    key={o[0]}
+                    type="button"
+                    onClick={() => commitThinking(o[0])}
+                    className={
+                      cur
+                        ? 'relative z-10 flex-1 rounded-lg py-1.5 text-[11px] font-semibold text-text-primary transition-colors'
+                        : 'relative z-10 flex-1 rounded-lg py-1.5 text-[11px] font-medium text-text-muted transition-colors hover:text-text-secondary'
+                    }
+                  >
+                    {t(o[1])}
+                  </button>
                 )
               })}
             </div>
           </LlmField>
-          <div className="mt-3 flex items-center justify-between border-t pt-3" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
-            <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.maxConcurrencyLabel')}</div>
+          <div className="mt-3 flex items-center justify-between border-t border-border-subtle pt-3">
+            <div className="text-xs font-medium text-text-secondary">{t('settings.llmConsole.maxConcurrencyLabel')}</div>
             <div className="flex items-center gap-2">
-              <button onClick={function() { commitConc(Math.max(1, concVal - 1)) }}
-                className="flex size-7 items-center justify-center rounded-lg border border-border bg-bg-tertiary text-base transition-colors hover:bg-bg-hover" style={{ color: 'var(--text-primary)' }}>−</button>
-              <span className="w-8 text-center font-mono text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{concVal}</span>
-              <button onClick={function() { commitConc(concVal + 1) }}
-                className="flex size-7 items-center justify-center rounded-lg border border-border bg-bg-tertiary text-base transition-colors hover:bg-bg-hover" style={{ color: 'var(--text-primary)' }}>＋</button>
+              <button
+                type="button"
+                onClick={() => commitConc(Math.max(1, concVal - 1))}
+                className="flex size-7 items-center justify-center rounded-lg border border-border bg-bg-tertiary text-base text-text-primary transition-colors hover:bg-bg-hover"
+              >
+                −
+              </button>
+              <span className="w-8 text-center font-mono text-sm font-bold text-text-primary">{concVal}</span>
+              <button
+                type="button"
+                onClick={() => commitConc(concVal + 1)}
+                className="flex size-7 items-center justify-center rounded-lg border border-border bg-bg-tertiary text-base text-text-primary transition-colors hover:bg-bg-hover"
+              >
+                ＋
+              </button>
             </div>
           </div>
         </div>
 
-        <div className="mb-2 mt-4 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-          <LlmIcon n="crown" s={14} c="var(--accent)" />{t('settings.llmConsole.tierSection')}
-          <span className="font-normal normal-case tracking-normal" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.tierUnsetHint')}</span>
+        <div className="mb-2 mt-4 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          <LlmIcon n="crown" s={14} c="var(--accent)" />
+          {t('settings.llmConsole.tierSection')}
+          <span className="font-normal normal-case tracking-normal text-text-muted">{t('settings.llmConsole.tierUnsetHint')}</span>
         </div>
-        <div className="grid grid-cols-1 gap-2.5">
-          {Object.keys(TIER_META).map(function(k) {
+        <div className="grid grid-cols-1 gap-2">
+          {TIER_KEYS.map((k) => {
             const m = TIER_META[k]
             const cur = tierCur(k)
             return (
-              <button key={k} onClick={function() { setTierPick(k) }}
-                className="flex items-center gap-2.5 rounded-xl border p-3 text-left transition-all hover:bg-bg-tertiary"
-                style={{ background: 'rgba(255,255,255,0.02)', borderColor: 'rgba(255,255,255,0.06)' }}>
+              <button
+                key={k}
+                type="button"
+                onClick={() => setView({ kind: 'tier-picker', tier: k })}
+                className="flex items-center gap-2.5 rounded-xl border border-border bg-bg-secondary/50 p-3 text-left transition-colors hover:bg-bg-tertiary"
+              >
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg" style={{ background: m.color + '22', color: m.color }}>
                   <LlmIcon n={m.icon} s={15} c={m.color} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t(m.label)}</span>
-                    <span className="text-[10px] tracking-wider" style={{ color: 'var(--text-muted)' }}>{k.toUpperCase()}</span>
+                    <span className="text-[13px] font-semibold text-text-primary">{t(m.label)}</span>
+                    <span className="text-[10px] tracking-wider text-text-muted">{k.toUpperCase()}</span>
                   </div>
                   <div className="truncate font-mono text-[11px]" style={{ color: cur ? m.color : 'var(--text-muted)' }}>
-                    {cur ? cur.model + ' · ' + cur.sub : t('settings.llmConsole.tierUnset')}
+                    {cur ? `${cur.model} · ${cur.sub}` : t('settings.llmConsole.tierUnset')}
                   </div>
                 </div>
-                <span className="text-[11px] font-medium" style={{ color: 'var(--accent)' }}>{t('settings.llmConsole.changeTier')}</span>
+                <span className="text-[11px] font-medium text-accent">{t('settings.llmConsole.changeTier')}</span>
+                <LlmIcon n="right" s={14} c="var(--text-muted)" />
               </button>
             )
           })}
         </div>
 
-        <div className="mb-2 mt-4 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-          <LlmIcon n="globe" s={14} c="var(--accent)" />{t('settings.llmConsole.subscriptions')}
-          <span className="font-normal normal-case tracking-normal" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.subscriptionsHint')}</span>
+        <div className="mb-2 mt-4 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          <LlmIcon n="globe" s={14} c="var(--accent)" />
+          {t('settings.llmConsole.subscriptions')}
+          <span className="font-normal normal-case tracking-normal text-text-muted">{t('settings.llmConsole.subscriptionsHint')}</span>
         </div>
-        <div className="mb-1.5 flex h-8 items-center gap-2 rounded-lg border px-3" style={{ borderColor: 'rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.03)' }}>
+        <div className="mb-2 flex h-8 items-center gap-2 rounded-lg border border-border bg-bg-secondary px-3 text-text-muted">
           <LlmIcon n="search" s={13} />
-          <input value={q} onChange={function(e) { setQ(e.target.value) }} placeholder={t('settings.llmConsole.searchSubs')}
-            className="w-full bg-transparent text-[12px] outline-none" style={{ color: 'var(--text-primary)' }} />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={t('settings.llmConsole.searchSubs')}
+            className="w-full bg-transparent text-[12px] text-text-primary outline-none placeholder:text-text-muted"
+          />
+          {q ? (
+            <button type="button" onClick={() => setQ('')} className="rounded p-0.5 hover:bg-bg-tertiary">
+              <LlmIcon n="x" s={12} />
+            </button>
+          ) : null}
         </div>
         <div className="space-y-2.5 pb-2">
-          {filtered.map(function(s) {
+          {filtered.map((s) => {
             const meta = providerMeta(s.provider)
-            const models = data.modelEntries.filter(function(e) { return e.sub_id === s.id })
-            const avail = models.filter(function(e) { return e.status !== 'disabled' })
+            const models = data.modelEntries.filter((e) => e.sub_id === s.id)
+            const avail = models.filter((e) => e.status !== 'disabled')
             const chips = avail.slice(0, 3)
             return (
-              <div key={s.id} onClick={function() { setDetailId(s.id) }} role="button" tabIndex={0}
-                className="cursor-pointer overflow-hidden rounded-xl border transition-all hover:bg-bg-tertiary"
-                style={{ background: 'rgba(255,255,255,0.02)', borderColor: 'rgba(255,255,255,0.06)' }}
-                onMouseEnter={function(e) { e.currentTarget.style.borderColor = meta.color + '66' }}
-                onMouseLeave={function(e) { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.06)' }}>
-                <div className="h-0.5 w-full" style={{ background: 'linear-gradient(90deg,' + meta.color + ',' + meta.color + '44)' }} />
+              <div
+                key={s.id}
+                onClick={() => setView({ kind: 'sub-detail', subId: s.id })}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setView({ kind: 'sub-detail', subId: s.id })
+                  }
+                }}
+                className="cursor-pointer overflow-hidden rounded-xl border border-border bg-bg-secondary/50 transition-colors hover:border-accent/45 hover:bg-bg-tertiary/60"
+              >
+                <div className="h-0.5 w-full" style={{ background: `linear-gradient(90deg,${meta.color},${meta.color}44)` }} />
                 <div className="flex items-center gap-2.5 p-3">
                   <ProvBadge provider={s.provider} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>{s.name}</span>
-                      {s.is_system ? <LlmIcon n="lock" s={11} /> : null}
-                      {s.active ? <span className="rounded px-1 py-0.5 text-[9px] font-medium" style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent)' }}>{t('settings.subscriptionActive')}</span> : null}
+                      <span className="truncate text-[13px] font-semibold text-text-primary">{s.name}</span>
+                      {s.is_system ? <LlmIcon n="lock" s={11} c="var(--text-muted)" /> : null}
+                      {s.active ? (
+                        <span className="rounded bg-accent/14 px-1.5 py-0.5 text-[9px] font-medium text-accent">
+                          {t('settings.subscriptionActive')}
+                        </span>
+                      ) : null}
                     </div>
-                    <div className="truncate font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {s.base_url.replace(/^https?:\/\//, '')}{s.provider === 'openai' && s.api_type === 'responses' ? ' · responses' : ''}
+                    <div className="truncate font-mono text-[10px] text-text-muted">
+                      {s.base_url.replace(/^https?:\/\//, '')}
+                      {s.provider === 'openai' && s.api_type === 'responses' ? ' · responses' : ''}
                     </div>
                   </div>
-                  <LlmSwitch on={s.enabled} onClick={function() { toggleSub(s) }} />
-                  <button onClick={function(e) { e.stopPropagation(); setMenuSub(s) }} aria-label={t('settings.llmConsole.moreActions')}
-                    className="flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-tertiary)]" style={{ color: 'var(--text-secondary)' }}>
-                    <LlmIcon n="more" s={15} w={2.5} />
-                  </button>
+                  <LlmSwitch on={s.enabled} ariaLabel={s.name} onClick={() => toggleSub(s)} />
+                  {!s.is_system ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setView({ kind: 'sub-form', editSub: s, returnToSubId: null })
+                      }}
+                      title={t('settings.llmConsole.editCredentials')}
+                      aria-label={t('settings.llmConsole.editCredentials')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                    >
+                      <LlmIcon n="pencil" s={13} />
+                    </button>
+                  ) : null}
+                  <LlmIcon n="right" s={14} c="var(--text-muted)" />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
                   <StatusPill status={s.enabled ? 'normal' : 'disabled'} />
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.availableCount', { avail: avail.length, total: models.length })}</span>
-                  {chips.map(function(e) {
-                    return <span key={e.model} className="rounded-md px-1.5 py-0.5 font-mono text-[9px]" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>{e.model}</span>
-                  })}
-                  {avail.length > 3 ? <span className="text-[9px]" style={{ color: 'var(--text-muted)' }}>+{avail.length - 3}</span> : null}
+                  <span className="text-[10px] text-text-muted">
+                    {t('settings.llmConsole.availableCount', { avail: avail.length, total: models.length })}
+                  </span>
+                  {chips.map((e) => (
+                    <span key={e.model} className="rounded-md bg-bg-tertiary px-1.5 py-0.5 font-mono text-[9px] text-text-secondary">
+                      {e.model}
+                    </span>
+                  ))}
+                  {avail.length > 3 ? <span className="text-[9px] text-text-muted">+{avail.length - 3}</span> : null}
                 </div>
               </div>
             )
           })}
           {filtered.length === 0 ? (
-            <div className="rounded-xl border border-dashed p-6 text-center text-xs" style={{ borderColor: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+            <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-text-muted">
               {q ? t('settings.llmConsole.noMatchSubs') : t('settings.llmConsole.noSubsHint')}
             </div>
           ) : null}
         </div>
       </div>
-
-      {/* ── detail drawer（面板内覆盖，主从布局） ── */}
-      <div onClick={function() { setDetailId(null) }} className="absolute inset-0 z-30 transition-opacity duration-200"
-        style={{ background: 'rgba(0,0,0,0.5)', opacity: detailId ? 1 : 0, pointerEvents: detailId ? 'auto' : 'none' }} />
-      {/* translateX(100%) 而非 105%：transform 后的位置计入 CSS scrollable overflow region，
-          105% 会给父容器留下 5% 的横向 scrollWidth 溢出（内容区 overflow-x 可滚 18px，
-          手机端拖动可见空白——宽度异常来源之一）。100% 恰好贴齐父右缘，0px 溢出。 */}
-      <aside className="absolute inset-y-0 right-0 z-40 flex w-full flex-col transition-transform duration-300"
-        style={{ background: 'var(--bg-primary)', borderLeft: '1px solid rgba(255,255,255,0.06)', transform: detailId ? 'translateX(0)' : 'translateX(100%)' }}>
-        {detailSub ? (
-          <div className="flex h-full flex-col">
-            <div className="flex items-center gap-1 border-b px-2 py-2" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.02)' }}>
-              <button onClick={function() { setDetailId(null) }} className="flex size-8 items-center justify-center rounded-lg hover:bg-bg-tertiary" style={{ color: 'var(--text-muted)' }}>
-                <LlmIcon n="left" s={16} />
-              </button>
-              <span className="text-[12px] font-semibold" style={{ color: 'var(--text-primary)' }}>{t('settings.llmConsole.subDetail')}</span>
-            </div>
-            <div className="flex items-center gap-2.5 border-b p-4" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
-              <ProvBadge provider={detailSub.provider} size={36} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {detailSub.name}{detailSub.is_system ? <LlmIcon n="lock" s={12} /> : null}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  {detailSub.base_url}{detailSub.provider === 'openai' && detailSub.api_type === 'responses' ? ' · responses' : ''}
-                </div>
-              </div>
-              <LlmSwitch on={detailSub.enabled} onClick={function() { toggleSub(detailSub) }} />
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.credentials')}</span>
-                {!detailSub.is_system ? (
-                  <button onClick={function() { setEditSub(detailSub); setFormOpen(true) }}
-                    className="flex items-center gap-1 text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                    <LlmIcon n="pencil" s={11} /> {t('settings.llmConsole.edit')}
-                  </button>
-                ) : null}
-              </div>
-              <div className="mb-4 space-y-2 rounded-xl border p-3" style={{ borderColor: 'rgba(255,255,255,0.06)', background: 'rgba(255,255,255,0.02)' }}>
-                <div className="flex items-center justify-between text-[12px]">
-                  <span style={{ color: 'var(--text-secondary)' }}>API Key</span>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--text-primary)' }}>{detailSub.api_key || '—'}</span>
-                </div>
-                <div className="flex items-center justify-between text-[12px]">
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('settings.llmConsole.protocol')}</span>
-                  <span style={{ color: 'var(--text-primary)' }}>{providerMeta(detailSub.provider).label}{detailSub.provider === 'openai' ? ' · ' + (detailSub.api_type === 'responses' ? 'Responses' : 'Chat Completions') : ''}</span>
-                </div>
-                <div className="flex items-center justify-between text-[12px]">
-                  <span style={{ color: 'var(--text-secondary)' }}>{t('settings.subscriptionDefaultModel')}</span>
-                  <span className="font-mono text-[11px]" style={{ color: 'var(--text-primary)' }}>{detailSub.model || '—'}</span>
-                </div>
-              </div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>{t('settings.llmConsole.modelsCount', { count: detailModels.length })}</span>
-                {!detailSub.is_system ? (
-                  <button onClick={function() { setAddModelFor(detailSub.id) }} className="flex items-center gap-1 text-[11px] font-medium" style={{ color: 'var(--accent)' }}>
-                    <LlmIcon n="plus" s={11} /> {t('settings.llmConsole.addModel')}
-                  </button>
-                ) : null}
-              </div>
-              <div className="space-y-0.5">
-                {detailModels.map(function(e) {
-                  const pmc = modelPmc(detailSub, e.model)
-                  return (
-                    <div key={e.model} className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-bg-tertiary">
-                      <StatusPill status={e.status} />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px]" style={{ color: e.status === 'disabled' ? 'var(--text-muted)' : 'var(--text-primary)' }}>{e.model}</span>
-                      {pmc?.vision ? (
-                        <span title={t('settings.llmConsole.visionBadgeTitle')} className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold" style={{ background: 'color-mix(in srgb, var(--accent) 16%, transparent)', color: 'var(--accent)' }}>👁 {t('settings.llmConsole.visionBadge')}</span>
-                      ) : null}
-                      {pmc?.max_context ? <span className="rounded px-1.5 py-0.5 font-mono text-[9px]" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>{fmtTokens(pmc.max_context)}</span> : null}
-                      {pmc?.max_output_tokens ? <span className="rounded px-1.5 py-0.5 font-mono text-[9px]" style={{ background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>out {fmtTokens(pmc.max_output_tokens)}</span> : null}
-                      {e.status === 'disabled'
-                        ? <button onClick={function() { toggleModel(detailSub.id, e.model, false) }} className="rounded-lg px-2 py-1 text-[10px] font-medium hover:bg-bg-tertiary" style={{ color: 'var(--accent)' }}>{t('settings.enable')}</button>
-                        : <button onClick={function() { toggleModel(detailSub.id, e.model, true) }} className="rounded-lg px-2 py-1 text-[10px] font-medium hover:bg-bg-tertiary" style={{ color: 'var(--text-muted)' }}>{t('settings.disable')}</button>}
-                      <button onClick={function() { setMenuModel({ sid: detailSub.id, model: e.model, status: e.status }) }}
-                        aria-label={t('settings.llmConsole.modelActions')} className="flex size-6 items-center justify-center rounded-lg hover:bg-bg-tertiary" style={{ color: 'var(--text-muted)' }}>
-                        <LlmIcon n="more" s={13} w={2.5} />
-                      </button>
-                    </div>
-                  )
-                })}
-                {detailModels.length === 0 ? (
-                  <div className="rounded-xl border border-dashed p-5 text-center text-[11px]" style={{ borderColor: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
-                    {t('settings.llmConsole.noModelsHint')}
-                  </div>
-                ) : null}
-              </div>
-              {!detailSub.is_system ? (
-                <div className="mt-5 flex gap-2.5">
-                  <button onClick={function() { makeDefault(detailSub) }} disabled={detailSub.active}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-bg-tertiary py-2.5 text-[12px] font-medium transition-colors hover:bg-bg-hover disabled:opacity-40"
-                    style={{ color: detailSub.active ? 'var(--text-muted)' : 'var(--text-primary)' }}>
-                    <LlmIcon n="star" s={12} />{detailSub.active ? t('settings.llmConsole.currentDefault') : t('settings.setAsDefault')}
-                  </button>
-                  <button onClick={function() { setConfirmDel(detailSub) }}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2.5 text-[12px] font-medium transition-colors hover:bg-bg-tertiary"
-                    style={{ color: 'var(--status-error, #ef4444)' }}>
-                    <LlmIcon n="trash" s={12} /> {t('settings.llmConsole.deleteSub')}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-      </aside>
-
-      {/* ── modals ── */}
-      {formOpen ? (
-        <SubFormModal
-          initial={editSub ? {
-            id: editSub.id, name: editSub.name, provider: editSub.provider,
-            base_url: editSub.base_url, api_key: editSub.api_key,
-            model: editSub.model, api_type: editSub.api_type || '',
-          } : null}
-          saving={saving}
-          onSave={saveSub}
-          onClose={function() { setFormOpen(false); setEditSub(null) }}
-        />
-      ) : null}
-      {addModelFor && detailSub ? (
-        <AddModelModal subName={detailSub.name} saving={saving}
-          onAdd={function(name) { addModelByName(addModelFor, name) }}
-          onClose={function() { setAddModelFor(null) }} />
-      ) : null}
-      {confirmDel ? (
-        <DeleteConfirmModal subName={confirmDel.name}
-          modelCount={data.modelEntries.filter(function(e) { return e.sub_id === confirmDel.id }).length}
-          saving={saving} onConfirm={function() { confirmDelete(confirmDel) }} onClose={function() { setConfirmDel(null) }} />
-      ) : null}
-      {tierPick ? (
-        <TierPickerModal tierLabel={t(TIER_META[tierPick].label)} entries={data.modelEntries}
-          value={currentTierRaw(tierPick)} onClose={function() { setTierPick(null) }}
-          onPick={function(subID, model) { pickTier(tierPick, subID, model) }} />
-      ) : null}
-      {editModel ? (
-        <EditModelModal
-          subName={(subById(editModel.sid) || { name: '' }).name}
-          provider={(subById(editModel.sid) || { provider: 'openai' }).provider}
-          model={editModel.model}
-          pmc={modelPmc(subById(editModel.sid) || null, editModel.model)}
-          saving={saving}
-          onSave={function(cfg) { saveModel(editModel.sid, editModel.model, cfg) }}
-          onClose={function() { setEditModel(null) }} />
-      ) : null}
-      {menuSub ? (
-        <ActionSheet title={menuSub.name} onClose={function() { setMenuSub(null) }}
-          items={[
-            { icon: 'pencil', label: t('settings.llmConsole.editCredentials'), onClick: function() { setEditSub(menuSub); setFormOpen(true); setMenuSub(null) } },
-            { icon: 'star', label: t('settings.setAsDefault'), onClick: function() { makeDefault(menuSub); setMenuSub(null) } },
-            { icon: 'power', label: menuSub.enabled ? t('settings.llmConsole.disableSub') : t('settings.llmConsole.enableSub'), onClick: function() { toggleSub(menuSub); setMenuSub(null) } },
-            { icon: 'trash', label: t('settings.llmConsole.deleteSub'), danger: true, onClick: function() { setConfirmDel(menuSub); setMenuSub(null) } },
-          ]} />
-      ) : null}
-      {menuModel ? (
-        <ActionSheet title={menuModel.model} onClose={function() { setMenuModel(null) }}
-          items={[
-            { icon: 'pencil', label: t('settings.llmConsole.editConfig'), onClick: function() { setEditModel({ sid: menuModel.sid, model: menuModel.model }); setMenuModel(null) } },
-            menuModel.status === 'disabled'
-              ? { icon: 'check', label: t('settings.llmConsole.enableModel'), onClick: function() { toggleModel(menuModel.sid, menuModel.model, false); setMenuModel(null) } }
-              : { icon: 'power', label: t('settings.llmConsole.disableModel'), onClick: function() { toggleModel(menuModel.sid, menuModel.model, true); setMenuModel(null) } },
-            { icon: 'trash', label: t('settings.llmConsole.removeModel'), danger: true, onClick: function() { removeModelById(menuModel.sid, menuModel.model) } },
-          ]} />
-      ) : null}
     </div>
   )
 }
