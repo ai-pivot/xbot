@@ -161,9 +161,17 @@ function useTabManagerImpl(): TabManager {
       rightGroupPanelIdRef.current = null
     }
     if (!rightGroupPanelIdRef.current) {
+      const mainAgent = api.panels.find((p) => {
+        const pp = p.params as PanelParams | undefined
+        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
+      })
       const workPanel = api.panels.find((panel) => {
         const params = panel.params as PanelParams | undefined
-        return params?.closable === true
+        if (!params) return false
+        const isWork = params.type !== 'agent' || Boolean(params.splitCompanion)
+        if (!isWork) return false
+        if (mainAgent?.group && panel.group && panel.group === mainAgent.group) return false
+        return true
       })
       rightGroupPanelIdRef.current = workPanel?.id ?? null
     }
@@ -359,16 +367,19 @@ function useTabManagerImpl(): TabManager {
     const isWorkTab = input.type !== 'agent' || Boolean(input.data?.splitCompanion)
     let position: { referencePanel: string; direction: 'within' | 'right' } | undefined
     if (isWorkTab) {
+      const mainAgent = api.panels.find((p) => {
+        const pp = p.params as PanelParams | undefined
+        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
+      })
       const existingRight = rightGroupPanelIdRef.current
         ? api.getPanel(rightGroupPanelIdRef.current)
         : undefined
-      if (existingRight) {
+      if (
+        existingRight &&
+        (!mainAgent?.group || !existingRight.group || existingRight.group !== mainAgent.group)
+      ) {
         position = { referencePanel: existingRight.id, direction: 'within' }
       } else {
-        const mainAgent = api.panels.find((p) => {
-          const pp = p.params as PanelParams | undefined
-          return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
-        })
         const fallbackRef = mainAgent ?? api.activePanel ?? api.panels[api.panels.length - 1] ?? null
         if (fallbackRef) {
           position = { referencePanel: fallbackRef.id, direction: 'right' }
@@ -389,7 +400,7 @@ function useTabManagerImpl(): TabManager {
       ...(position ? { position } : {}),
     })
     panelIdByTab.current.set(tabId, panelId)
-    if (isWorkTab && !rightGroupPanelIdRef.current) {
+    if (isWorkTab && (!rightGroupPanelIdRef.current || position?.direction === 'right')) {
       rightGroupPanelIdRef.current = panelId
     }
     const panel = api.getPanel(panelId)

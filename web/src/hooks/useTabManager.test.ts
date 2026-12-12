@@ -455,4 +455,81 @@ describe('openTab: 认领未绑定会话的占位 agent tab', () => {
     expect(groups).toHaveLength(2)
     expect(moveCalls[1]).toEqual({ panelId: `dv-${f2}`, targetGroupId: 'g2', position: 'center' })
   })
+
+  it('closable: true main agent panel does not poison rightGroupPanelIdRef so splitCompanion opens direction right', () => {
+    const { result } = renderHook(() => useTabManager())
+    const g1 = { id: 'g1', panels: [] as unknown[] }
+    const g2 = { id: 'g2', panels: [] as unknown[] }
+    const addListeners: Array<() => void> = []
+    const addCalls: Array<{ id: string; position?: { referencePanel: string; direction: string } }> = []
+    const panels: Array<{
+      id: string
+      group: { id: string; panels: unknown[] }
+      params: Record<string, unknown>
+      update: (p: { params: Record<string, unknown> }) => void
+      api: { setActive: () => void; setTitle: () => void }
+    }> = []
+    const fakeApi = {
+      panels,
+      groups: [g1],
+      activePanel: undefined as unknown,
+      onDidAddPanel: (cb: () => void) => {
+        addListeners.push(cb)
+        return { dispose: () => {} }
+      },
+      onDidRemovePanel: () => ({ dispose: () => {} }),
+      onDidActivePanelChange: () => ({ dispose: () => {} }),
+      addPanel: (opts: {
+        id: string
+        params: Record<string, unknown>
+        position?: { referencePanel: string; direction: string }
+      }) => {
+        addCalls.push({ id: opts.id, position: opts.position })
+        const group = opts.position?.direction === 'right' ? g2 : g1
+        const panel = {
+          id: opts.id,
+          group,
+          params: opts.params,
+          update: (p: { params: Record<string, unknown> }) => { panel.params = p.params },
+          api: {
+            setActive: () => { fakeApi.activePanel = panel },
+            setTitle: () => {},
+          },
+        }
+        panels.push(panel)
+        group.panels.push(panel)
+        for (const cb of addListeners) cb()
+        return panel
+      },
+      getPanel: (id: string) => panels.find((p) => p.id === id),
+      toJSON: () => ({}),
+      fromJSON: () => {},
+    }
+    act(() => result.current.bindApi(fakeApi as never))
+
+    // Seed a closable:true primary agent session (mirrors DockviewContainer initialization)
+    act(() => {
+      result.current.openTab({
+        type: 'agent',
+        title: 'Root',
+        icon: 'bot',
+        closable: true,
+        data: { filePath: 'root-chat', channel: 'web' },
+      })
+    })
+    expect(panels).toHaveLength(1)
+
+    // Opening a splitCompanion agent panel MUST split right rather than opening 'within' g1
+    act(() => {
+      result.current.openTab({
+        type: 'agent',
+        title: 'Fork 1',
+        icon: 'bot',
+        closable: true,
+        data: { filePath: 'fork-1', channel: 'web', splitCompanion: true },
+      })
+    })
+    expect(panels).toHaveLength(2)
+    expect(addCalls[1].position).toEqual({ referencePanel: panels[0].id, direction: 'right' })
+  })
 })
