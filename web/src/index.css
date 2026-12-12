@@ -895,6 +895,35 @@
   50% { background-position: 0% 0; }
 }
 
+/* Directional specular shimmer for MissionStrip concurrent telemetry trigger */
+.mission-shimmer {
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--text-secondary) 82%, var(--text-muted)) 0%,
+    color-mix(in srgb, var(--text-secondary) 82%, var(--text-muted)) 38%,
+    var(--text-primary) 50%,
+    color-mix(in srgb, var(--text-secondary) 82%, var(--text-muted)) 62%,
+    color-mix(in srgb, var(--text-secondary) 82%, var(--text-muted)) 100%
+  );
+  background-size: 240% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: missionShimmerSweep 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes missionShimmerSweep {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mission-shimmer {
+    animation: none !important;
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    color: var(--text-secondary);
+  }
+}
+
 /* ── Fold/expand animation ───────────────────────────────────────────────────
  * Smooth height/opacity transition for FoldedLine content using
  * CSS grid-template-rows (0fr → 1fr) — more natural than max-height

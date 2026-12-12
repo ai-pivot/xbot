@@ -1,19 +1,19 @@
 /**
- * MissionStrip — Concurrent Mission Strip + Live Peek Deck anchored directly
- * above the floating composer.
+ * MissionStrip — Quiet Architectural Concurrency Trigger + Floating Mission Deck
+ * anchored directly above the composer.
  *
- * Replaces the old top-center DynamicIsland with high-signal, zero-polling-lag
- * ambient telemetry right at the user's focal point:
+ * Visual & interaction craft:
  *  - Idle state: renders null (0px height, zero layout shift).
- *  - Collapsed 28px strip: live counts for running background tasks & active
- *    sub-agents + 1-line real-time output/action ticker + elapsed timer.
- *  - Expanded Live Peek Deck: viewport-clamped popover showing each active
- *    sub-agent (role, phase, preview, right-split open) and each background
- *    command (2-line real-time terminal tail, stop button, right-split open),
- *    plus recently completed commands within an 8s confirmation grace window.
+ *  - Collapsed trigger: hug-content, borderless typographic status line tucked
+ *    at the left lip above the composer with directional specular shimmer
+ *    ("1 task running" / "1 项后台运行中"), whisper-quiet 1-line live output
+ *    stream preview, and tabular elapsed time.
+ *  - Floating Mission Deck: compact obsidian/porcelain squircle card with 1px
+ *    specular hairline rim, zero nested card borders, flat hoverable rows,
+ *    inline live terminal tail, and progressive hover actions (Stop / Split).
  */
-import { memo, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Bot, CheckCircle2, ChevronUp, Columns2, ListChecks, Square, TerminalSquare, Zap } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, Check, Columns2, GitBranch, Square, Terminal, X } from 'lucide-react'
 
 import { flattenSubAgentTree } from '@/components/session/session-tree'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -23,11 +23,12 @@ import { setActiveConcurrencyCount, useBgTaskLiveTails } from '@/lib/bgTaskLiveS
 import { openMobileAgent } from '@/lib/mobileNav'
 import { parseAgentChatID } from '@/lib/session-grouping'
 import { cn } from '@/lib/utils'
+import { useI18n } from '@/providers/i18n'
 import type { SessionInfo, SessionSelector } from '@/types/shared'
 import type { WSConnection } from '@/types/ws'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 
-const RECENT_FINISH_GRACE_MS = 10_000
+const RECENT_FINISH_GRACE_MS = 8_000
 const EMPTY_SESSIONS: SessionInfo[] = []
 
 export interface MissionStripProps {
@@ -80,7 +81,7 @@ export function formatMissionElapsed(seconds: number): string {
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)
   const rem = s % 60
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+  return `${m}:${String(rem).padStart(2, '0')}`
 }
 
 export const MissionStrip = memo(function MissionStrip({
@@ -93,10 +94,56 @@ export const MissionStrip = memo(function MissionStrip({
   onOpenTasksPanel,
   spotlight,
 }: MissionStripProps) {
+  const { locale } = useI18n()
+  const isEn = (locale ?? 'zh-CN').startsWith('en')
   const workspace = useWorkspaceActions()
   const liveTails = useBgTaskLiveTails()
   const [open, setOpen] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const hoverOpenTimerRef = useRef<number | null>(null)
+  const hoverCloseTimerRef = useRef<number | null>(null)
+  const hoverOpenedAtRef = useRef<number>(0)
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current)
+      hoverOpenTimerRef.current = null
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current)
+      hoverCloseTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => clearHoverTimers, [clearHoverTimers])
+
+  const handlePointerEnterZone = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current)
+      hoverCloseTimerRef.current = null
+    }
+    if (!open && hoverOpenTimerRef.current === null) {
+      hoverOpenTimerRef.current = window.setTimeout(() => {
+        hoverOpenTimerRef.current = null
+        hoverOpenedAtRef.current = Date.now()
+        setOpen(true)
+      }, 110)
+    }
+  }, [open])
+
+  const handlePointerLeaveZone = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current)
+      hoverOpenTimerRef.current = null
+    }
+    if (hoverCloseTimerRef.current === null) {
+      hoverCloseTimerRef.current = window.setTimeout(() => {
+        hoverCloseTimerRef.current = null
+        setOpen(false)
+      }, 180)
+    }
+  }, [])
 
   const selector = useMemo<SessionSelector | null>(
     () => (chatID && ws ? { channel: channel || 'web', chatID } : null),
@@ -138,7 +185,6 @@ export const MissionStrip = memo(function MissionStrip({
     return () => window.clearInterval(timer)
   }, [shouldRender])
 
-  // Keep sub-agent status fresh every 2s while active sub-agents are running.
   useEffect(() => {
     if (activeSubAgents.length === 0 || !onRefreshSessions) return
     const timer = window.setInterval(() => {
@@ -162,13 +208,49 @@ export const MissionStrip = memo(function MissionStrip({
     [activeSubAgents],
   )
 
-  // Pick the highest-signal 1-line live ticker for the collapsed strip.
+  // Quiet flagship status phrase (e.g. "1 task running" / "1 项后台运行中")
+  const statusSummary = useMemo(() => {
+    const nBg = bgTasks.length
+    const nSub = activeSubAgents.length
+    const nWait = waitingSubAgents.length
+
+    if (nWait > 0) {
+      if (isEn) {
+        const waitPart = `${nWait} ${nWait === 1 ? 'agent' : 'agents'} awaiting input`
+        return nBg > 0 ? `${waitPart} · ${nBg} ${nBg === 1 ? 'task' : 'tasks'}` : waitPart
+      }
+      return nBg > 0 ? `${nWait} 个子代理待回复 · ${nBg} 项后台` : `${nWait} 个子代理待回复`
+    }
+    if (nBg > 0 && nSub > 0) {
+      return isEn
+        ? `${nBg} ${nBg === 1 ? 'task' : 'tasks'} · ${nSub} ${nSub === 1 ? 'agent' : 'agents'} running`
+        : `${nBg} 项后台 · ${nSub} 个子代理运行中`
+    }
+    if (nBg > 0) {
+      return isEn
+        ? `${nBg} ${nBg === 1 ? 'task' : 'tasks'} running`
+        : `${nBg} 项后台运行中`
+    }
+    if (nSub > 0) {
+      return isEn
+        ? `${nSub} ${nSub === 1 ? 'agent' : 'agents'} running`
+        : `${nSub} 个子代理运行中`
+    }
+    if (recentlyFinishedBg.length > 0) {
+      const done = recentlyFinishedBg[0]
+      const ok = !done.error && done.exitCode === 0
+      if (isEn) return ok ? 'Task completed' : `Task exited (${done.exitCode})`
+      return ok ? '后台任务已完成' : `后台任务已退出 (${done.exitCode})`
+    }
+    return ''
+  }, [activeSubAgents.length, bgTasks.length, isEn, recentlyFinishedBg, waitingSubAgents.length])
+
+  // Single-line whisper-subtle live telemetry preview next to the status phrase.
   const tickerText = useMemo(() => {
     if (waitingSubAgents.length > 0) {
       const w = waitingSubAgents[0]
-      return `@${subAgentTitle(w)} · ${w.preview || '等待用户输入'}`
+      return w.preview ? `${subAgentTitle(w)}: ${w.preview}` : subAgentTitle(w)
     }
-    // Prefer the most recently updated background task live line.
     let freshestTask: BgTask | null = null
     let freshestTs = -1
     for (const task of bgTasks) {
@@ -181,17 +263,16 @@ export const MissionStrip = memo(function MissionStrip({
     }
     if (freshestTask) {
       const liveLine = liveTails.get(freshestTask.id)?.lastLine
-      const shortCmd = (freshestTask.command || freshestTask.id).trim().replace(/\s+/g, ' ').slice(0, 28)
-      return liveLine ? `${shortCmd} · ${liveLine}` : shortCmd
+      if (liveLine) return liveLine
+      return (freshestTask.command || freshestTask.id).trim().replace(/\s+/g, ' ')
     }
     if (activeSubAgents.length > 0) {
       const a = activeSubAgents[0]
-      return `@${subAgentTitle(a)} · ${a.preview || '执行中…'}`
+      return a.preview ? `${subAgentTitle(a)}: ${a.preview}` : subAgentTitle(a)
     }
     if (recentlyFinishedBg.length > 0) {
       const done = recentlyFinishedBg[0]
-      const code = done.exitCode === 0 ? '已完成 (exit 0)' : `退出 (${done.error || `exit ${done.exitCode}`})`
-      return `${(done.command || done.id).trim().slice(0, 32)} · ${code}`
+      return (done.command || done.id).trim().replace(/\s+/g, ' ')
     }
     return ''
   }, [activeSubAgents, bgTasks, liveTails, recentlyFinishedBg, waitingSubAgents])
@@ -199,6 +280,7 @@ export const MissionStrip = memo(function MissionStrip({
   if (!chatID || !shouldRender) return null
 
   const openBgInSplit = (task: BgTask, altKey = false) => {
+    clearHoverTimers()
     workspace.openBackgroundTask({
       taskID: task.id,
       command: task.command,
@@ -210,6 +292,7 @@ export const MissionStrip = memo(function MissionStrip({
   }
 
   const openSubAgentInSplit = (agent: SessionInfo, altKey = false) => {
+    clearHoverTimers()
     const target = {
       subAgentRole: agent.role,
       subAgentInstance: agent.instance,
@@ -237,7 +320,8 @@ export const MissionStrip = memo(function MissionStrip({
   const elapsedSec = earliestStartMs !== null ? Math.max(0, Math.floor((nowMs - earliestStartMs) / 1000)) : null
   const shownDoneTasks = (allBgTasks ?? [])
     .filter((x) => x.status !== 'running' && x.status !== 'started' && x.status !== 'pending')
-    .slice(0, 3)
+    .slice(0, 2)
+  const latestDoneOk = recentlyFinishedBg.length > 0 && !recentlyFinishedBg[0].error && recentlyFinishedBg[0].exitCode === 0
 
   return (
     <div
@@ -247,190 +331,111 @@ export const MissionStrip = memo(function MissionStrip({
         spotlight ? 'mx-auto max-w-2xl px-3 pt-1 sm:px-6' : 'mx-auto max-w-[828px] px-3 pt-1 sm:px-6',
       )}
     >
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          // Guard against accidental immediate close when user hovers (which opens
+          // after 110ms) and clicks within 320ms intending to open.
+          if (!next && Date.now() - hoverOpenedAtRef.current < 320) {
+            return
+          }
+          setOpen(next)
+        }}
+      >
         <PopoverTrigger asChild>
           <button
             type="button"
             data-testid="mission-strip"
             aria-expanded={open}
+            onMouseEnter={handlePointerEnterZone}
+            onMouseLeave={handlePointerLeaveZone}
             className={cn(
-              'group flex h-7 w-full cursor-pointer items-center gap-2 rounded-full border px-3 text-[11.5px] backdrop-blur-md transition-all duration-150',
-              waitingSubAgents.length > 0
-                ? 'border-amber-500/45 bg-amber-500/8 text-text-primary hover:border-amber-500/65'
-                : hasRunning
-                  ? 'border-border-strong/70 bg-bg-elevated/90 text-text-primary shadow-xs hover:border-accent/45 hover:bg-bg-elevated'
-                  : 'border-emerald-500/35 bg-emerald-500/8 text-text-secondary hover:border-emerald-500/55',
+              'group ml-1.5 inline-flex h-7 max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left transition-opacity duration-150 select-none',
+              'hover:opacity-95',
             )}
           >
-            {/* Left concurrency badges */}
-            {bgTasks.length > 0 && (
-              <span
-                data-testid="mission-strip-bg-badge"
-                className="inline-flex shrink-0 items-center gap-1 font-medium text-accent"
-              >
-                <span className="size-1.5 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
-                <Zap className="size-3" />
-                <span>{bgTasks.length} 后台</span>
-              </span>
-            )}
-            {bgTasks.length > 0 && activeSubAgents.length > 0 && (
-              <span className="text-border-strong" aria-hidden>·</span>
-            )}
-            {activeSubAgents.length > 0 && (
-              <span
-                data-testid="mission-strip-subagent-badge"
-                className={cn(
-                  'inline-flex shrink-0 items-center gap-1 font-medium',
-                  waitingSubAgents.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-violet-600 dark:text-violet-400',
-                )}
-              >
-                {waitingSubAgents.length > 0 ? (
-                  <AlertTriangle className="size-3" />
-                ) : (
-                  <Bot className="size-3" />
-                )}
-                <span>
-                  {waitingSubAgents.length > 0
-                    ? `${waitingSubAgents.length} 待回复`
-                    : `${activeSubAgents.length} 子代理`}
-                </span>
-              </span>
+            {waitingSubAgents.length > 0 && (
+              <span className="size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" aria-hidden />
             )}
             {!hasRunning && recentlyFinishedBg.length > 0 && (
-              <span className="inline-flex shrink-0 items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="size-3" />
-                <span>后台已完成</span>
-              </span>
+              latestDoneOk
+                ? <Check className="size-3.5 shrink-0 text-emerald-500" aria-hidden />
+                : <X className="size-3.5 shrink-0 text-rose-500" aria-hidden />
             )}
 
-            {/* Center 1-line live telemetry ticker */}
+            <span
+              data-testid="mission-strip-status"
+              className={cn(
+                'shrink-0 text-[12.5px] font-medium tracking-[-0.01em]',
+                waitingSubAgents.length > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : hasRunning
+                    ? 'mission-shimmer'
+                    : 'text-text-secondary',
+              )}
+            >
+              {statusSummary}
+            </span>
+
             {tickerText && (
               <>
-                <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
+                <span className="shrink-0 text-[11px] text-text-muted/45" aria-hidden>·</span>
                 <span
                   data-testid="mission-strip-ticker"
-                  className="min-w-0 flex-1 truncate text-left font-mono text-[11px] text-text-muted group-hover:text-text-secondary"
+                  className="min-w-0 max-w-[260px] truncate font-mono text-[11px] text-text-muted/80 transition-colors group-hover:text-text-secondary sm:max-w-[400px]"
                 >
                   {tickerText}
                 </span>
               </>
             )}
 
-            {/* Right elapsed timer & chevron */}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {elapsedSec !== null && hasRunning && (
-                <span
-                  data-testid="mission-strip-elapsed"
-                  className="font-mono text-[10.5px] tabular-nums text-text-muted"
-                >
-                  {formatMissionElapsed(elapsedSec)}
-                </span>
-              )}
-              <ChevronUp
-                className={cn(
-                  'size-3.5 text-text-muted transition-transform duration-150',
-                  open && 'rotate-180 text-accent',
-                )}
-              />
-            </span>
+            {elapsedSec !== null && hasRunning && (
+              <span
+                data-testid="mission-strip-elapsed"
+                className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted/60"
+              >
+                {formatMissionElapsed(elapsedSec)}
+              </span>
+            )}
           </button>
         </PopoverTrigger>
 
         <PopoverContent
           side="top"
           align="start"
-          sideOffset={8}
+          sideOffset={6}
           data-testid="mission-peek-deck"
-          className="w-[min(520px,calc(100vw-1.5rem))] max-h-[min(62vh,460px,calc(var(--radix-popover-content-available-height,75vh)-16px))] overflow-y-auto overscroll-contain rounded-2xl border border-border-strong/65 bg-bg-elevated/96 p-3 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-xl"
+          onMouseEnter={handlePointerEnterZone}
+          onMouseLeave={handlePointerLeaveZone}
+          className={cn(
+            'w-[min(410px,calc(100vw-1.5rem))] max-h-[min(58vh,420px,calc(var(--radix-popover-content-available-height,75vh)-16px))] overflow-y-auto overscroll-contain',
+            'rounded-[16px] border border-border-strong/85 bg-bg-elevated/96 p-2 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-2xl',
+          )}
         >
-          <div className="mb-2.5 flex items-center justify-between border-b border-border-subtle pb-2">
-            <span className="text-xs font-semibold tracking-tight text-text-primary">并发任务态势</span>
-            {onOpenTasksPanel && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenTasksPanel()
-                  setOpen(false)
-                }}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
-              >
-                <ListChecks className="size-3" />
-                <span>全部任务面板</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-3">
-            {/* Active Sub-Agents */}
-            {activeSubAgents.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                  活跃子代理 ({activeSubAgents.length})
-                </div>
-                {activeSubAgents.map((agent) => {
-                  const waiting = agent.status === 'waiting_input'
-                  return (
-                    <div
-                      key={`${agent.channel}:${agent.chatID}`}
-                      data-testid="mission-subagent-card"
-                      onClick={(e) => openSubAgentInSplit(agent, e.altKey)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          openSubAgentInSplit(agent, e.altKey)
-                        }
-                      }}
-                      className={cn(
-                        'group flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors',
-                        waiting
-                          ? 'border-amber-500/40 bg-amber-500/8 hover:bg-amber-500/14'
-                          : 'border-border bg-bg-secondary/55 hover:border-accent/40 hover:bg-bg-tertiary/70',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'mt-1 size-2 shrink-0 rounded-full',
-                          waiting ? 'animate-pulse bg-amber-500' : 'animate-pulse bg-violet-500',
-                        )}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-text-primary">
-                            @{subAgentTitle(agent)}
-                          </span>
-                          <span
-                            className={cn(
-                              'shrink-0 rounded px-1.5 py-px text-[9.5px] font-medium',
-                              waiting
-                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                : 'bg-violet-500/14 text-violet-600 dark:text-violet-400',
-                            )}
-                          >
-                            {waiting ? '等待回复' : '执行中'}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 truncate text-[11px] text-text-muted">
-                          {agent.preview || (waiting ? '点击在右侧分屏回复该子代理' : '正在并行处理子任务…')}
-                        </p>
-                      </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-bg-primary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary group-hover:border-accent/40 group-hover:text-accent">
-                        <Columns2 className="size-2.5" />
-                        <span>分屏</span>
-                      </span>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-
-            {/* Running Background Commands */}
+          <div className="flex flex-col gap-2">
+            {/* Running Background Tasks */}
             {bgTasks.length > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                  后台命令 ({bgTasks.length})
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between px-2.5 pt-1.5 pb-1">
+                  <span className="text-[11.5px] font-medium tracking-[-0.01em] text-text-muted">
+                    {isEn ? 'Background Tasks' : '后台任务'}
+                  </span>
+                  {onOpenTasksPanel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearHoverTimers()
+                        onOpenTasksPanel()
+                        setOpen(false)
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted/80 transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                    >
+                      <span>{isEn ? 'All' : '全部'}</span>
+                      <ArrowUpRight className="size-3" />
+                    </button>
+                  )}
                 </div>
+
                 {bgTasks.map((task) => {
                   const tailLines = liveTails.get(task.id)?.lastTwoLines ?? []
                   const startMs = task.startedAt ? Date.parse(task.startedAt) : NaN
@@ -450,41 +455,47 @@ export const MissionStrip = memo(function MissionStrip({
                           openBgInSplit(task, e.altKey)
                         }
                       }}
-                      className="group flex cursor-pointer flex-col gap-1.5 rounded-xl border border-border bg-bg-secondary/55 p-2.5 transition-colors hover:border-accent/45 hover:bg-bg-tertiary/65"
+                      className="group/row flex cursor-pointer flex-col gap-1 rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-text-primary/[0.055]"
                     >
-                      <div className="flex items-center gap-2">
-                        <span className="size-2 shrink-0 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
-                        <TerminalSquare className="size-3.5 shrink-0 text-accent" />
-                        <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] font-medium text-text-primary">
+                      <div className="flex items-center gap-2.5">
+                        <Terminal className="size-3.5 shrink-0 stroke-[2] text-text-muted transition-colors group-hover/row:text-text-secondary" />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-text-primary">
                           {task.command || task.id}
-                        </code>
+                        </span>
+
                         {taskElapsed && (
-                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted">
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-text-muted/70 group-hover/row:hidden">
                             {taskElapsed}
                           </span>
                         )}
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-bg-primary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary group-hover:border-accent/40 group-hover:text-accent">
-                          <Columns2 className="size-2.5" />
-                          <span>分屏</span>
+
+                        <span className="hidden shrink-0 items-center gap-0.5 group-hover/row:inline-flex">
+                          <button
+                            type="button"
+                            aria-label="Stop background task"
+                            title={isEn ? 'Stop task' : '停止命令'}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void killBgTask(task.id)
+                            }}
+                            className="flex size-5 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-500"
+                          >
+                            <Square className="size-2.5 fill-current" />
+                          </button>
+                          <span
+                            aria-hidden
+                            title={isEn ? 'Open in right split' : '右侧分屏查看'}
+                            className="flex size-5 items-center justify-center rounded-md text-text-muted"
+                          >
+                            <Columns2 className="size-3" />
+                          </span>
                         </span>
-                        <button
-                          type="button"
-                          aria-label="Stop background task"
-                          title="停止后台命令"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void killBgTask(task.id)
-                          }}
-                          className="flex size-6 shrink-0 items-center justify-center rounded-md border border-rose-500/25 bg-rose-500/8 text-rose-500 transition-colors hover:bg-rose-500/20"
-                        >
-                          <Square className="size-2.5 fill-current" />
-                        </button>
                       </div>
 
                       {tailLines.length > 0 && (
                         <div
                           data-testid="mission-bgtask-live-tail"
-                          className="rounded-lg border border-border-subtle bg-bg-primary/85 px-2.5 py-1.5 font-mono text-[10.5px] leading-[1.4] text-text-secondary"
+                          className="pl-6 font-mono text-[11px] leading-[1.45] text-text-muted/80"
                         >
                           {tailLines.map((ln, idx) => (
                             <div key={idx} className="truncate">
@@ -499,12 +510,79 @@ export const MissionStrip = memo(function MissionStrip({
               </div>
             )}
 
-            {/* Recently completed commands for quick inspection */}
-            {shownDoneTasks.length > 0 && (
-              <div className="flex flex-col gap-1">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-                  最近完成 ({shownDoneTasks.length})
+            {/* Active Sub-Agents */}
+            {activeSubAgents.length > 0 && (
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between px-2.5 pt-1.5 pb-1">
+                  <span className="text-[11.5px] font-medium tracking-[-0.01em] text-text-muted">
+                    {isEn ? 'Active Agents' : '活跃子代理'}
+                  </span>
+                  {bgTasks.length === 0 && onOpenTasksPanel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearHoverTimers()
+                        onOpenTasksPanel()
+                        setOpen(false)
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted/80 transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                    >
+                      <span>{isEn ? 'All' : '全部'}</span>
+                      <ArrowUpRight className="size-3" />
+                    </button>
+                  )}
                 </div>
+
+                {activeSubAgents.map((agent) => {
+                  const waiting = agent.status === 'waiting_input'
+                  return (
+                    <div
+                      key={`${agent.channel}:${agent.chatID}`}
+                      data-testid="mission-subagent-card"
+                      onClick={(e) => openSubAgentInSplit(agent, e.altKey)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          openSubAgentInSplit(agent, e.altKey)
+                        }
+                      }}
+                      className="group/row flex cursor-pointer flex-col gap-0.5 rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-text-primary/[0.055]"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        {waiting ? (
+                          <span className="mx-1 size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" />
+                        ) : (
+                          <GitBranch className="size-3.5 shrink-0 stroke-[1.9] text-text-muted transition-colors group-hover/row:text-text-secondary" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-text-primary">
+                          {subAgentTitle(agent)}
+                        </span>
+                        {waiting && (
+                          <span className="shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                            {isEn ? 'Awaiting reply' : '待回复'}
+                          </span>
+                        )}
+                        <Columns2 className="size-3 shrink-0 text-text-muted opacity-0 transition-opacity group-hover/row:opacity-100" />
+                      </div>
+                      <p className="truncate pl-6 text-[11.5px] text-text-muted/80">
+                        {agent.preview || (waiting ? (isEn ? 'Click to reply in split view' : '点击在右侧分屏回复') : (isEn ? 'Working in background…' : '正在并行执行…'))}
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            {/* Recently Finished Background Tasks (shown discreetly) */}
+            {shownDoneTasks.length > 0 && (
+              <div className="flex flex-col gap-0.5">
+                {bgTasks.length === 0 && activeSubAgents.length === 0 && (
+                  <div className="px-2.5 pt-1.5 pb-1 text-[11.5px] font-medium tracking-[-0.01em] text-text-muted">
+                    {isEn ? 'Recent Tasks' : '最近完成'}
+                  </div>
+                )}
                 {shownDoneTasks.map((task) => {
                   const ok = !task.error && task.exitCode === 0
                   return (
@@ -512,13 +590,17 @@ export const MissionStrip = memo(function MissionStrip({
                       key={task.id}
                       type="button"
                       onClick={(e) => openBgInSplit(task, e.altKey)}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-bg-tertiary"
+                      className="group/row flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.055]"
                     >
-                      <span className={cn('size-1.5 shrink-0 rounded-full', ok ? 'bg-emerald-500' : 'bg-rose-500')} />
-                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-secondary">
+                      {ok ? (
+                        <Check className="size-3.5 shrink-0 text-emerald-500/85" />
+                      ) : (
+                        <X className="size-3.5 shrink-0 text-rose-500/85" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-secondary">
                         {task.command || task.id}
-                      </code>
-                      <span className={cn('shrink-0 font-mono text-[10px]', ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                      </span>
+                      <span className={cn('shrink-0 font-mono text-[10.5px] tabular-nums', ok ? 'text-text-muted/70' : 'text-rose-500/85')}>
                         {task.status === 'killed' ? 'killed' : `exit ${task.exitCode}`}
                       </span>
                     </button>

@@ -1,65 +1,68 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownToLine, Check, Copy, Loader2, Square, TerminalSquare } from 'lucide-react'
-import { Terminal } from '@xterm/xterm'
+import { ArrowDownToLine, Check, ChevronDown, Copy, Loader2, Square } from 'lucide-react'
+import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { toast } from 'sonner'
 
 import { fetchBackgroundTasks } from '@/components/agent/api'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useActiveSSESubscription } from '@/hooks/useActiveSSESubscription'
+import type { BgTask } from '@/hooks/useTasks'
 import { seedBgTaskSnapshot } from '@/lib/bgTaskLiveStore'
 import { cn } from '@/lib/utils'
-import { useDockviewContext } from '@/workspace/types'
 import type { PanelProps } from '@/workspace/panels/types'
-import type { BgTask } from '@/hooks/useTasks'
+import { useDockviewContext } from '@/workspace/types'
 
 const RUNNING_POLL_MS = 2_000
 const IDLE_POLL_MS = 15_000
 
+// Unified with index.css --editor-bg (#0b0d13 dark / #f6f5f0 warm editorial paper)
+// so the 38px header and xterm viewport form a single seamless monolithic canvas.
 const DARK_XTERM_THEME = {
-  background: '#0d1117',
-  foreground: '#e6edf3',
-  cursor: '#58a6ff',
-  selectionBackground: 'rgba(56, 139, 253, 0.28)',
-  black: '#484f58',
-  red: '#ff7b72',
-  green: '#3fb950',
-  yellow: '#d29922',
-  blue: '#58a6ff',
-  magenta: '#bc8cff',
-  cyan: '#39c5cf',
-  white: '#b1bac4',
-  brightBlack: '#6e7681',
-  brightRed: '#ffa198',
-  brightGreen: '#56d364',
-  brightYellow: '#e3b341',
-  brightBlue: '#79c0ff',
-  brightMagenta: '#d2a8ff',
-  brightCyan: '#56d4dd',
-  brightWhite: '#ffffff',
+  background: '#0b0d13',
+  foreground: '#e2e8f0',
+  cursor: '#5b8def',
+  selectionBackground: 'rgba(91, 141, 239, 0.26)',
+  black: '#475569',
+  red: '#f87171',
+  green: '#34d399',
+  yellow: '#fbbf24',
+  blue: '#60a5fa',
+  magenta: '#c084fc',
+  cyan: '#22d3ee',
+  white: '#cbd5e1',
+  brightBlack: '#64748b',
+  brightRed: '#fca5a5',
+  brightGreen: '#6ee7b7',
+  brightYellow: '#fde047',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#d8b4fe',
+  brightCyan: '#67e8f9',
+  brightWhite: '#f8fafc',
 }
 
 const LIGHT_XTERM_THEME = {
-  background: '#f8fafc',
-  foreground: '#0f172a',
+  background: '#f6f5f0',
+  foreground: '#1c1917',
   cursor: '#2563eb',
-  selectionBackground: 'rgba(37, 99, 235, 0.18)',
-  black: '#1e293b',
+  selectionBackground: 'rgba(37, 99, 235, 0.16)',
+  black: '#292524',
   red: '#dc2626',
-  green: '#16a34a',
-  yellow: '#ca8a04',
+  green: '#059669',
+  yellow: '#d97706',
   blue: '#2563eb',
-  magenta: '#9333ea',
+  magenta: '#7c3aed',
   cyan: '#0891b2',
-  white: '#64748b',
-  brightBlack: '#475569',
+  white: '#78716c',
+  brightBlack: '#57534e',
   brightRed: '#ef4444',
-  brightGreen: '#22c55e',
-  brightYellow: '#eab308',
+  brightGreen: '#10b981',
+  brightYellow: '#f59e0b',
   brightBlue: '#3b82f6',
-  brightMagenta: '#a855f7',
+  brightMagenta: '#8b5cf6',
   brightCyan: '#06b6d4',
-  brightWhite: '#0f172a',
+  brightWhite: '#1c1917',
 }
 
 function formatDurationSec(sec: number): string {
@@ -67,13 +70,14 @@ function formatDurationSec(sec: number): string {
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)
   const r = s % 60
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+  return `${m}:${String(r).padStart(2, '0')}`
 }
 
 export function BackgroundPanel({ params }: PanelProps) {
   const { ws, theme: themeCtx } = useDockviewContext()
   const { theme } = themeCtx
   const [selectedTaskID, setSelectedTaskID] = useState<string>(params.taskID ?? '')
+  const [switcherOpen, setSwitcherOpen] = useState(false)
   const [allTasks, setAllTasks] = useState<BgTask[]>([])
   const [task, setTask] = useState<BgTask | null>(null)
   const [loading, setLoading] = useState(true)
@@ -83,7 +87,7 @@ export function BackgroundPanel({ params }: PanelProps) {
   const [copiedCmd, setCopiedCmd] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
-  const termRef = useRef<Terminal | null>(null)
+  const termRef = useRef<XTerm | null>(null)
   const lastLenRef = useRef(0)
   const lastTaskIdRef = useRef('')
   const followRef = useRef(true)
@@ -97,9 +101,7 @@ export function BackgroundPanel({ params }: PanelProps) {
   const channel = params.taskChannel || 'web'
   const chatID = params.taskChatID || ''
 
-  // CRITICAL FIX: Keep the session's SSE stream subscribed as long as this
-  // BackgroundPanel is mounted! Previously, if AgentPanel was hidden/switched,
-  // useActiveSSESubscription unsubscribed the session and bg_task_output died.
+  // Keep the session's SSE stream subscribed as long as this BackgroundPanel is mounted.
   useActiveSSESubscription({
     ws,
     chatID: chatID || null,
@@ -110,6 +112,7 @@ export function BackgroundPanel({ params }: PanelProps) {
   const output = task?.output || ''
   const running = task?.status === 'running' || task?.status === 'started'
   const isDark = theme === 'dark'
+  const surfaceBg = isDark ? DARK_XTERM_THEME.background : LIGHT_XTERM_THEME.background
   const title = useMemo(
     () => task?.command || params.command || taskID || 'Background task',
     [params.command, task?.command, taskID],
@@ -121,7 +124,6 @@ export function BackgroundPanel({ params }: PanelProps) {
     }
   }, [])
 
-  // Live 1s elapsed ticker while running.
   useEffect(() => {
     if (!running) return
     setNowMs(Date.now())
@@ -138,12 +140,11 @@ export function BackgroundPanel({ params }: PanelProps) {
     return formatDurationSec((endValid - start) / 1000)
   }, [nowMs, running, task?.finishedAt, task?.startedAt])
 
-  // Mount xterm instance once container exists.
   useEffect(() => {
     if (!container) return
-    const term = new Terminal({
+    const term = new XTerm({
       fontSize: 12.5,
-      lineHeight: 1.35,
+      lineHeight: 1.42,
       fontFamily: '"JetBrains Mono", Menlo, Monaco, "Courier New", monospace',
       cursorBlink: false,
       disableStdin: true,
@@ -178,7 +179,6 @@ export function BackgroundPanel({ params }: PanelProps) {
     }
   }, [container, isDark])
 
-  // Reset terminal buffer when switching between sibling tasks in the switcher.
   useEffect(() => {
     if (lastTaskIdRef.current !== taskID) {
       lastTaskIdRef.current = taskID
@@ -189,7 +189,6 @@ export function BackgroundPanel({ params }: PanelProps) {
     }
   }, [taskID])
 
-  // Reconcile polled snapshot output with xterm buffer.
   useEffect(() => {
     const term = termRef.current
     if (!term || !output) return
@@ -230,7 +229,6 @@ export function BackgroundPanel({ params }: PanelProps) {
     }
   }, [channel, chatID, taskID])
 
-  // Initial load + adaptive poll + zero-latency lifecycle refresh.
   useEffect(() => {
     void loadTasks()
     const intervalMs = running ? RUNNING_POLL_MS : IDLE_POLL_MS
@@ -245,7 +243,6 @@ export function BackgroundPanel({ params }: PanelProps) {
     }
   }, [loadTasks, running])
 
-  // Real-time SSE bg_task_output delta push -> xterm.
   useEffect(() => {
     if (!taskID) return
     const onPush = (e: Event) => {
@@ -293,114 +290,179 @@ export function BackgroundPanel({ params }: PanelProps) {
     if (running) return 'running'
     if (!task) return 'unknown'
     if (task.status === 'killed') return 'killed'
-    if (task.error || task.status === 'error' || (task.status === 'completed' || task.status === 'done') && task.exitCode !== 0) {
+    if (task.error || task.status === 'error' || ((task.status === 'completed' || task.status === 'done') && task.exitCode !== 0)) {
       return 'error'
     }
     return 'done'
   }, [running, task])
 
-  const statusText = useMemo(() => {
-    if (running) return elapsedLabel ? `RUNNING · ${elapsedLabel}` : 'RUNNING'
-    if (!task) return loading ? 'LOADING' : 'NOT FOUND'
-    if (task.status === 'killed') return 'KILLED'
-    const code = task.exitCode >= 0 ? `EXIT ${task.exitCode}` : task.status.toUpperCase()
+  const statusMeta = useMemo(() => {
+    if (running) return elapsedLabel || 'running'
+    if (!task) return loading ? '…' : 'not found'
+    if (task.status === 'killed') return elapsedLabel ? `killed · ${elapsedLabel}` : 'killed'
+    const code = task.exitCode >= 0 ? `exit ${task.exitCode}` : task.status
     return elapsedLabel ? `${code} · ${elapsedLabel}` : code
   }, [elapsedLabel, loading, running, task])
 
+  const currentIndex = useMemo(() => {
+    const idx = allTasks.findIndex((x) => x.id === taskID)
+    return idx >= 0 ? idx + 1 : 1
+  }, [allTasks, taskID])
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg-primary">
-      {/* Precision Companion Console Toolbar */}
-      <header className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-bg-secondary/65 px-3 py-2">
-        <div className="flex items-center gap-2">
-          <span
-            data-testid="bg-panel-status"
-            className={cn(
-              'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-tight tabular-nums',
-              statusTone === 'running' && 'bg-accent/14 text-accent',
-              statusTone === 'done' && 'bg-emerald-500/14 text-emerald-600 dark:text-emerald-400',
-              (statusTone === 'error' || statusTone === 'killed') && 'bg-rose-500/14 text-rose-600 dark:text-rose-400',
-              statusTone === 'unknown' && 'bg-bg-tertiary text-text-muted',
-            )}
-          >
-            {statusTone === 'running' && (
-              <span className="size-1.5 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
-            )}
-            {statusText}
-          </span>
-
-          {allTasks.length > 1 && (
-            <select
-              aria-label="Switch background task"
-              value={taskID}
-              onChange={(e) => setSelectedTaskID(e.target.value)}
-              className="max-w-[180px] truncate rounded-md border border-border bg-bg-primary px-2 py-0.5 font-mono text-[11px] text-text-secondary outline-none focus:border-accent"
-            >
-              {allTasks.map((tItem) => {
-                const isRun = tItem.status === 'running' || tItem.status === 'started'
-                return (
-                  <option key={tItem.id} value={tItem.id}>
-                    {isRun ? '● ' : '○ '}{(tItem.command || tItem.id).slice(0, 36)}
-                  </option>
-                )
-              })}
-            </select>
+    <div className="flex h-full min-h-0 flex-col" style={{ backgroundColor: surfaceBg }}>
+      {/* Single-Row 34px Monolithic Terminal Status & Command Subbar */}
+      <header
+        className="flex h-[34px] shrink-0 items-center gap-2 border-b border-border/70 px-3.5"
+        style={{ backgroundColor: surfaceBg }}
+      >
+        {/* Precision status indicator + live tabular duration */}
+        <span
+          aria-hidden
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            statusTone === 'running' && 'bg-emerald-400 animate-pulse',
+            statusTone === 'done' && 'bg-emerald-500/80',
+            (statusTone === 'error' || statusTone === 'killed') && 'bg-rose-500',
+            statusTone === 'unknown' && 'bg-text-muted/40',
           )}
+        />
+        <span
+          data-testid="bg-panel-status"
+          className={cn(
+            'shrink-0 font-mono text-[11px] tabular-nums',
+            statusTone === 'error' || statusTone === 'killed'
+              ? 'text-rose-500/90'
+              : 'text-text-secondary',
+          )}
+        >
+          {running ? (elapsedLabel ? `running · ${elapsedLabel}` : 'running') : statusMeta}
+        </span>
 
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleFollow}
-              title="Auto-follow latest output"
-              className={cn(
-                'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
-                following
-                  ? 'border-accent/40 bg-accent/12 text-accent'
-                  : 'border-border bg-bg-primary text-text-muted hover:bg-bg-tertiary hover:text-text-primary',
-              )}
-            >
-              <ArrowDownToLine className="size-3" />
-              <span>Follow</span>
-            </button>
-            {running && (
+        <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
+
+        {/* Quiet command prompt line */}
+        <span className="shrink-0 font-mono text-[11px] text-text-muted/55 select-none" aria-hidden>$</span>
+        <code
+          title={title}
+          className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-text-muted transition-colors hover:text-text-secondary"
+        >
+          {title}
+        </code>
+
+        {/* Custom minimalist task switcher (replaces browser-native <select>) */}
+        {allTasks.length > 1 && (
+          <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+            <PopoverTrigger asChild>
               <button
                 type="button"
-                aria-label="kill background task"
-                onClick={() => void kill()}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-500/20 dark:text-rose-400"
+                aria-label="Switch background task"
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
               >
-                <Square className="size-3 fill-current" />
-                <span>Stop</span>
+                <span>{currentIndex}/{allTasks.length}</span>
+                <ChevronDown className="size-3" />
               </button>
-            )}
-          </div>
-        </div>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              className="w-[min(340px,calc(100vw-2rem))] rounded-[14px] border border-border-strong/85 bg-bg-elevated/96 p-1.5 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-2xl"
+            >
+              <div className="flex flex-col gap-0.5">
+                {allTasks.map((tItem) => {
+                  const isRun = tItem.status === 'running' || tItem.status === 'started'
+                  const isSel = tItem.id === taskID
+                  const ok = !tItem.error && tItem.exitCode === 0
+                  return (
+                    <button
+                      key={tItem.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTaskID(tItem.id)
+                        setSwitcherOpen(false)
+                      }}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors',
+                        isSel
+                          ? 'bg-text-primary/[0.08] text-text-primary'
+                          : 'text-text-secondary hover:bg-text-primary/[0.045]',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'size-1.5 shrink-0 rounded-full',
+                          isRun ? 'bg-emerald-400 animate-pulse' : ok ? 'bg-emerald-500/75' : 'bg-rose-500/85',
+                        )}
+                      />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                        {tItem.command || tItem.id}
+                      </span>
+                      {!isRun && (
+                        <span className="shrink-0 font-mono text-[10px] text-text-muted">
+                          {tItem.status === 'killed' ? 'killed' : `exit ${tItem.exitCode}`}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
 
-        <div className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/80 px-2.5 py-1">
-          <TerminalSquare className="size-3.5 shrink-0 text-accent/80" />
-          <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-text-primary">{title}</code>
+        <span className="h-3 w-px shrink-0 bg-border" aria-hidden />
+
+        {/* Sleek ghost icon controls */}
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={copyCommand}
             aria-label="Copy command"
-            className="flex size-5 shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+            title="Copy command"
+            className="flex size-6 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
           >
-            {copiedCmd ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+            {copiedCmd ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
           </button>
+          <button
+            type="button"
+            onClick={toggleFollow}
+            aria-label="Follow latest output"
+            title={following ? 'Auto-following output' : 'Resume auto-follow'}
+            className={cn(
+              'flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors',
+              following
+                ? 'bg-text-primary/[0.08] text-text-primary'
+                : 'text-text-muted/65 hover:bg-text-primary/[0.06] hover:text-text-primary',
+            )}
+          >
+            <ArrowDownToLine className="size-3.5" />
+          </button>
+          {running && (
+            <button
+              type="button"
+              aria-label="kill background task"
+              title="Stop task"
+              onClick={() => void kill()}
+              className="flex size-6 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-500"
+            >
+              <Square className="size-2.5 fill-current" />
+            </button>
+          )}
         </div>
       </header>
 
       {error ? (
         <div className="flex flex-1 items-center justify-center px-6 text-sm text-status-error">{error}</div>
       ) : loading && !task ? (
-        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-text-muted">
-          <Loader2 className="size-4 animate-spin" />
-          Loading...
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-text-muted">
+          <Loader2 className="size-3.5 animate-spin" />
+          <span>Connecting…</span>
         </div>
       ) : (
         <div
           ref={setContainer}
-          className="min-h-0 flex-1 overflow-hidden p-2"
-          style={{ backgroundColor: isDark ? DARK_XTERM_THEME.background : LIGHT_XTERM_THEME.background }}
+          className="min-h-0 flex-1 overflow-hidden px-3.5 py-2.5"
+          style={{ backgroundColor: surfaceBg }}
         />
       )}
     </div>

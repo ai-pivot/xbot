@@ -118,8 +118,7 @@ describe('MissionStrip & Live Peek Deck', () => {
     })
 
     const strip = screen.getByTestId('mission-strip')
-    expect(screen.getByTestId('mission-strip-bg-badge')).toHaveTextContent('1 后台')
-    expect(screen.getByTestId('mission-strip-subagent-badge')).toHaveTextContent('1 子代理')
+    expect(screen.getByTestId('mission-strip-status')).toHaveTextContent(/(1 项后台 · 1 个子代理运行中|1 task · 1 agent running)/)
     expect(screen.getByTestId('mission-strip-ticker')).toHaveTextContent('step 19/30 loss=0.298')
 
     // Open Live Peek Deck
