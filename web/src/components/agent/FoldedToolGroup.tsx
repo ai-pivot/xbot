@@ -53,7 +53,7 @@ const ROW_ROW_CLASS = 'flex min-w-0 flex-1 flex-wrap items-center gap-2 px-0.5 p
 /** 浮层样式：通透毛玻璃浮层 + 高阶阴影 + 细腻边框；宽 430px、内部滚动。
  *  覆盖 ui/popover 默认的 w-72/rounded-md/bg-popover/p-4/shadow-md。 */
 const POPOVER_CLASS =
-  'w-[430px] max-w-[calc(100vw-2rem)] max-h-[min(60vh,480px)] overflow-y-auto rounded-2xl border border-border-strong/60 bg-bg-elevated/95 p-3 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-xl'
+  'w-[430px] max-w-[min(calc(100vw-2rem),calc(var(--radix-popover-content-available-width,100vw)-16px))] max-h-[min(60vh,480px,calc(var(--radix-popover-content-available-height,80vh)-16px))] overflow-y-auto overscroll-contain rounded-2xl border border-border-strong/60 bg-bg-elevated/95 p-3 text-text-primary shadow-[var(--shadow-elevated)] backdrop-blur-xl'
 
 interface FoldedToolGroupProps {
   tools: WebToolProgress[]
@@ -446,6 +446,9 @@ function ToolPopoverDetail({
   const isSynthetic = syntheticShortName(tool, t) !== null
   const gate = useIterationDetailGate(toolsFolded === true, iterationNumber)
   // 头部（标题/状态/工具名/耗时）：全部来自**轻字段** ⇒ 浮层打开瞬间即可渲染。
+  const isShellTool = tool.name === 'Shell'
+  const [showShellArgs, setShowShellArgs] = useState(false)
+
   const header = (
     <div className="flex items-center gap-2 border-b border-border-subtle pb-2 text-xs">
       {running
@@ -512,6 +515,18 @@ function ToolPopoverDetail({
             )}
           </>
         )}
+        {isShellTool && tool.args && (
+          <button
+            type="button"
+            data-testid="popover-toggle-shell-args"
+            aria-expanded={showShellArgs}
+            onClick={() => setShowShellArgs((v) => !v)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium text-text-muted transition-colors hover:border-accent/50 hover:text-text-primary"
+          >
+            <span>{'{ }'}</span>
+            <span>{t('agent.args')}</span>
+          </button>
+        )}
         {tool.elapsedMs > 0 && (
           <span className="shrink-0 pl-1 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
         )}
@@ -519,13 +534,16 @@ function ToolPopoverDetail({
     </div>
   )
   // 详情区（summary / 参数 / fancy 渲染）——`toolsFolded` 时这些字段尚未下发。
+  const showArgsBlock = Boolean(
+    tool.args && tool.name !== 'ApplyPatch' && (!isShellTool || showShellArgs),
+  )
   const detailBody = (
     <>
       {/* summary 与 detail 输出同文时不重复显示（如 task_kill 的确认文本）。
           ANSI 渲染：Shell 等工具的 summary 取自命令输出首行，携带 SGR 颜色码
           （vitest/ls 等）——用 AnsiText 渲染成彩色，而非 raw 转义序列泄漏。 */}
       {tool.summary && tool.summary !== tool.detail ? <p className="text-[11.5px] leading-relaxed text-text-secondary"><AnsiText text={tool.summary} /></p> : null}
-      {tool.args && tool.name !== 'ApplyPatch' ? (
+      {showArgsBlock ? (
         <div>
           <div className="mb-1 text-[9.5px] font-semibold uppercase tracking-wider text-text-muted">{t('agent.args')}</div>
           <div className="max-h-[150px] overflow-y-auto rounded-lg border border-border-subtle bg-bg-primary/65">

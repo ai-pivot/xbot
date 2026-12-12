@@ -330,7 +330,6 @@ export function registerBuiltinLayoutItems(): void {
     { id: BUILTIN_LAYOUT_ITEMS.mobileSettings, slot: 'mobile.top_bar', title: '设置', labelKey: 'settings.title', icon: 'settings', weight: 2 },
     { id: BUILTIN_LAYOUT_ITEMS.desktopSessions, slot: 'desktop.activity_bar', title: '会话', labelKey: 'sidebar.sessions', icon: 'panel-left', weight: 0, group: LAYOUT_GROUPS.channels },
     { id: BUILTIN_LAYOUT_ITEMS.desktopFiles, slot: 'desktop.activity_bar', title: '文件', labelKey: 'sidebar.files', icon: 'files', weight: 0, group: LAYOUT_GROUPS.tools },
-    { id: BUILTIN_LAYOUT_ITEMS.desktopSearch, slot: 'desktop.activity_bar', title: '搜索', labelKey: 'sidebar.search', icon: 'search', weight: 1, group: LAYOUT_GROUPS.tools },
     { id: BUILTIN_LAYOUT_ITEMS.desktopInfo, slot: 'desktop.activity_bar', title: '信息', labelKey: 'sidebar.info', icon: 'info', weight: 2, group: LAYOUT_GROUPS.tools },
     { id: BUILTIN_LAYOUT_ITEMS.desktopTasks, slot: 'desktop.activity_bar', title: '任务', labelKey: 'sidebar.tasks', icon: 'list-checks', weight: 3, group: LAYOUT_GROUPS.tools },
     { id: BUILTIN_LAYOUT_ITEMS.desktopTerminal, slot: 'desktop.activity_bar', title: '终端', labelKey: 'sidebar.terminal', icon: 'square-terminal', weight: 4, group: LAYOUT_GROUPS.tools },

@@ -18,7 +18,6 @@ import { AnimatePresence, motion } from 'framer-motion'
 
 import { useI18n } from '@/providers/i18n'
 import { FileExplorer } from './FileExplorer'
-import { FileSearch } from './FileSearch'
 import { SessionInfo } from './SessionInfo'
 import { TasksPanel } from './TasksPanel'
 import { TerminalList } from './TerminalList'
@@ -34,7 +33,7 @@ import { useTerminal } from '@/hooks/useTerminal'
  * 插件 view 的 id 直接作为动态面板 id 出现在侧栏 —— 插件声明一次，
  * 桌面 + 移动两端自动都有该面板 tab，无需分别 contribute。
  */
-export type BuiltinSidebarPanel = 'files' | 'search' | 'info' | 'tasks' | 'terminal'
+export type BuiltinSidebarPanel = 'files' | 'info' | 'tasks' | 'terminal'
 
 export type SidebarPanel = string
 
@@ -50,7 +49,6 @@ const RIGHT_RATIO = 0.26
 // 内置面板 → 布局项 id 映射（布局注册表里的 desktop.sidebar 项）。
 const BUILTIN_PANEL_TO_LAYOUT: Record<BuiltinSidebarPanel, string> = {
   files: BUILTIN_LAYOUT_ITEMS.desktopFiles,
-  search: BUILTIN_LAYOUT_ITEMS.desktopSearch,
   info: BUILTIN_LAYOUT_ITEMS.desktopInfo,
   tasks: BUILTIN_LAYOUT_ITEMS.desktopTasks,
   terminal: BUILTIN_LAYOUT_ITEMS.desktopTerminal,
@@ -184,8 +182,6 @@ function renderPanel(
   switch (panel) {
     case 'files':
       return <FileExplorer tabManager={tabManager} />
-    case 'search':
-      return <FileSearch tabManager={tabManager} />
     case 'info':
       return <SessionInfo tabManager={tabManager} />
     case 'tasks':
@@ -209,8 +205,6 @@ function titleFor(
   switch (panel) {
     case 'files':
       return t('sidebar.files')
-    case 'search':
-      return t('sidebar.search')
     case 'info':
       return t('sidebar.info')
     case 'tasks':

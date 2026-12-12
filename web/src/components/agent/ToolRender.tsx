@@ -575,7 +575,7 @@ function ShellRender({ tool, summary, detail }: { tool: WebToolProgress; summary
                   command,
                   channel: session.channel,
                   chatID: session.chatID ?? undefined,
-                  split: e.metaKey || e.ctrlKey,
+                  split: !e.altKey,
                 })
               }}
               className="cursor-pointer transition-transform hover:scale-[1.03] active:scale-95"
@@ -664,7 +664,7 @@ function ShellPromoteBar({ tool }: { tool: WebToolProgress }) {
                 command,
                 channel: session.channel,
                 chatID: session.chatID ?? undefined,
-                split: e.metaKey || e.ctrlKey,
+                split: !e.altKey,
               })
             }}
             className="shrink-0 cursor-pointer rounded bg-bg-tertiary px-1.5 py-0.5 font-mono text-[10px] text-accent transition-colors hover:bg-accent/15 hover:underline"

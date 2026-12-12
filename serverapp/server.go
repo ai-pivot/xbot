@@ -367,13 +367,18 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 				log.WithField("provider", provName).Info("OSS provider configured")
 			}
 			webCh.SetCallbacks(buildWebCallbacksWithWeb(cfg, ag, pushSvc, webCh))
-			// Wire BgTaskManager real-time output push → WebChannel bg_task_output
-			// WS events. BackgroundPanel subscribes to these for live xterm updates
-			// (replaces 2s polling). sessionKey format is "channel:chatID".
+			// Wire BgTaskManager real-time output + lifecycle push → WebChannel
+			// bg_task_output SSE/WS events across ALL channels (web, agent subagents,
+			// cli, feishu) so BackgroundPanel and MissionStrip update with zero lag.
 			if bgMgr := ag.BgTaskManager(); bgMgr != nil {
 				bgMgr.SetOnOutput(func(sessionKey, taskID, delta string) {
-					if ch, chatID, ok := strings.Cut(sessionKey, ":"); ok && ch == "web" {
-						webCh.SendBgTaskOutput(chatID, taskID, delta)
+					if ch, chatID, ok := strings.Cut(sessionKey, ":"); ok && chatID != "" {
+						webCh.SendBgTaskOutputForChannel(ch, chatID, taskID, delta)
+					}
+				})
+				bgMgr.SetOnLifecycle(func(sessionKey, taskID, status, command string) {
+					if ch, chatID, ok := strings.Cut(sessionKey, ":"); ok && chatID != "" {
+						webCh.SendBgTaskLifecycle(ch, chatID, taskID, status, command)
 					}
 				})
 			}

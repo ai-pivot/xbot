@@ -73,8 +73,6 @@ export const BUILTIN_LAYOUT_ITEMS = {
   desktopSessions: 'desktop.activity.sessions',
   /** 桌面右侧边栏「文件」。 */
   desktopFiles: 'desktop.sidebar.files',
-  /** 桌面右侧边栏「搜索」。 */
-  desktopSearch: 'desktop.sidebar.search',
   /** 桌面右侧边栏「信息」。 */
   desktopInfo: 'desktop.sidebar.info',
   /** 桌面右侧边栏「任务」。 */

@@ -521,7 +521,7 @@ export const SyntheticToolCard = memo(function SyntheticToolCard({ tool }: { too
                     command: task || undefined,
                     channel: session.channel,
                     chatID: session.chatID ?? undefined,
-                    split: e.metaKey || e.ctrlKey,
+                    split: !e.altKey,
                   })
                 }}
                 className="inline-flex cursor-pointer items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-px font-mono text-[9.5px] font-medium text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"

@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
+import { useActiveConcurrencyCount } from '@/lib/bgTaskLiveStore'
 import {
   Brain,
   FolderTree,
@@ -8,7 +9,6 @@ import {
   ListChecks,
   MessageSquare,
   MoreHorizontal,
-  Search,
   Settings,
   Sparkles,
   TerminalSquare,
@@ -24,7 +24,7 @@ import { commands } from '@/lib/commandRouter'
 import { useI18n } from '@/providers/i18n'
 import { cn } from '@/lib/utils'
 
-const PRIMARY_DOCK_IDS = ['core.sessions', 'core.files', 'core.search', 'core.terminal'] as const
+const PRIMARY_DOCK_IDS = ['core.sessions', 'core.files', 'core.tasks', 'core.terminal'] as const
 
 const PRIMARY_FALLBACK_META: Record<
   (typeof PRIMARY_DOCK_IDS)[number],
@@ -32,7 +32,7 @@ const PRIMARY_FALLBACK_META: Record<
 > = {
   'core.sessions': { Icon: MessageSquare, labelKey: 'session.dockSessions' },
   'core.files': { Icon: FolderTree, labelKey: 'session.dockFiles' },
-  'core.search': { Icon: Search, labelKey: 'session.dockSearch' },
+  'core.tasks': { Icon: ListChecks, labelKey: 'sidebar.tasks' },
   'core.terminal': { Icon: TerminalSquare, labelKey: 'session.dockTerminal' },
 }
 
@@ -72,6 +72,7 @@ export function SidebarMiniDock({
 }: SidebarMiniDockProps): ReactNode {
   const { t } = useI18n()
   const dock = usePanelDock()
+  const activeTaskCount = useActiveConcurrencyCount()
   const [bentoOpen, setBentoOpen] = useState(false)
 
   const handleBentoOpenChange = (next: boolean) => {
@@ -170,7 +171,10 @@ export function SidebarMiniDock({
           const label = def?.labelKey
             ? t(def.labelKey)
             : def?.title ?? t(fallback.labelKey)
-          const badge = def?.badges?.() ?? null
+          const badge =
+            id === 'core.tasks' && activeTaskCount > 0
+              ? { text: String(activeTaskCount), color: 'var(--accent)' }
+              : (def?.badges?.() ?? null)
           const isActive = activePanelId === id
 
           return (

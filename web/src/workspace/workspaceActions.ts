@@ -452,7 +452,7 @@ export function createTabWorkspaceActionHandler({
           taskChatID: opts.chatID,
         },
       })
-      if (opts.split && tabId) {
+      if ((opts.split ?? true) && tabId) {
         splitRight(tabId)
       }
       return true

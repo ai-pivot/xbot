@@ -143,6 +143,11 @@ type BackgroundTaskManager struct {
 	// task output to the web channel. Signature: (sessionKey, taskID, delta).
 	onOutputMu sync.RWMutex
 	onOutput   func(sessionKey, taskID, delta string)
+
+	// onLifecycle fires immediately when a background task starts, is adopted,
+	// or reaches a terminal status so Web subscribers update with zero polling lag.
+	onLifecycleMu sync.RWMutex
+	onLifecycle   func(sessionKey, taskID, status, command string)
 }
 
 // SetOnOutput sets the real-time output push callback. Called from serverapp
@@ -153,12 +158,28 @@ func (m *BackgroundTaskManager) SetOnOutput(fn func(sessionKey, taskID, delta st
 	m.onOutputMu.Unlock()
 }
 
+// SetOnLifecycle sets the real-time task lifecycle transition callback.
+func (m *BackgroundTaskManager) SetOnLifecycle(fn func(sessionKey, taskID, status, command string)) {
+	m.onLifecycleMu.Lock()
+	m.onLifecycle = fn
+	m.onLifecycleMu.Unlock()
+}
+
 func (m *BackgroundTaskManager) fireOutput(sessionKey, taskID, delta string) {
 	m.onOutputMu.RLock()
 	fn := m.onOutput
 	m.onOutputMu.RUnlock()
 	if fn != nil && delta != "" {
 		fn(sessionKey, taskID, delta)
+	}
+}
+
+func (m *BackgroundTaskManager) fireLifecycle(sessionKey, taskID, status, command string) {
+	m.onLifecycleMu.RLock()
+	fn := m.onLifecycle
+	m.onLifecycleMu.RUnlock()
+	if fn != nil {
+		fn(sessionKey, taskID, status, command)
 	}
 }
 
@@ -226,6 +247,7 @@ func (m *BackgroundTaskManager) Start(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
 		defer cancel()
@@ -265,8 +287,10 @@ func (m *BackgroundTaskManager) Start(
 		} else {
 			task.Status = BgTaskDone
 		}
+		finalStatus := string(task.Status)
 		task.mu.Unlock()
 		close(task.done)
+		m.fireLifecycle(sessionKey, id, finalStatus, command)
 
 		log.WithFields(log.Fields{
 			"task_id":   id,
@@ -345,6 +369,7 @@ func (m *BackgroundTaskManager) Adopt(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
 		defer cancel()
@@ -458,8 +483,10 @@ func (m *BackgroundTaskManager) Adopt(
 		} else {
 			task.Status = BgTaskDone
 		}
+		adoptedFinalStatus := string(task.Status)
 		task.mu.Unlock()
 		close(task.done)
+		m.fireLifecycle(sessionKey, id, adoptedFinalStatus, command)
 
 		log.WithFields(log.Fields{
 			"task_id":   id,
@@ -564,6 +591,7 @@ func (m *BackgroundTaskManager) AdoptRunning(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
 		// Wait for the execution to finish (or a Kill to cancel it —
@@ -596,8 +624,10 @@ func (m *BackgroundTaskManager) AdoptRunning(
 		} else {
 			task.Status = BgTaskDone
 		}
+		promotedFinalStatus := string(task.Status)
 		task.mu.Unlock()
 		close(task.done)
+		m.fireLifecycle(sessionKey, id, promotedFinalStatus, command)
 
 		log.WithFields(log.Fields{
 			"task_id":   id,

@@ -30,7 +30,6 @@ const BUILTIN_NAMES: Record<string, string> = {
   [BUILTIN_LAYOUT_ITEMS.mobileSettings]: 'settings.layout.itemSettings',
   [BUILTIN_LAYOUT_ITEMS.desktopSessions]: 'settings.layout.itemSessions',
   [BUILTIN_LAYOUT_ITEMS.desktopFiles]: 'settings.layout.itemFiles',
-  [BUILTIN_LAYOUT_ITEMS.desktopSearch]: 'settings.layout.itemSearch',
   [BUILTIN_LAYOUT_ITEMS.desktopInfo]: 'settings.layout.itemInfo',
   [BUILTIN_LAYOUT_ITEMS.desktopTasks]: 'settings.layout.itemTasks',
   [BUILTIN_LAYOUT_ITEMS.desktopTerminal]: 'settings.layout.itemTerminal',

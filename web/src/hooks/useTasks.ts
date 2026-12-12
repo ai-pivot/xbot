@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchCronTasks, fetchBackgroundTasks, removeCronTask as removeCronTaskAPI } from '@/components/agent/api'
+import { seedBgTaskSnapshot } from '@/lib/bgTaskLiveStore'
 import type { WSConnection } from '@/types/ws'
 import type { SessionSelector } from '@/types/shared'
 
@@ -37,7 +38,10 @@ export interface BgTask {
 
 export interface TasksState {
   cronTasks: CronTask[]
+  /** Currently running background tasks. */
   bgTasks: BgTask[]
+  /** All background tasks in session (running + recently completed/failed) for MissionStrip & BackgroundPanel switcher. */
+  allBgTasks: BgTask[]
   loading: boolean
   error: string | null
   refresh: () => void
@@ -51,6 +55,7 @@ const REFRESH_INTERVAL_MS = 30_000
 export function useTasks(ws: WSConnection, session: SessionSelector | null): TasksState {
   const [cronTasks, setCronTasks] = useState<CronTask[]>([])
   const [bgTasks, setBgTasks] = useState<BgTask[]>([])
+  const [allBgTasks, setAllBgTasks] = useState<BgTask[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -70,6 +75,7 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
     if (lastSessionKeyRef.current !== sessionKey) {
       setCronTasks([])
       setBgTasks([])
+      setAllBgTasks([])
       hasLoadedRef.current = false
     }
     lastSessionKeyRef.current = sessionKey
@@ -83,7 +89,12 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
       const latest = sessionRef.current
       if (seq !== refreshSeqRef.current || !latest || `${latest.channel}:${latest.chatID}` !== sessionKey) return
       setCronTasks(cron.map(normalizeCronTask))
-      setBgTasks(bg.map(normalizeBgTask).filter(isRunningBgTask))
+      const normalizedBg = bg.map(normalizeBgTask)
+      for (const item of normalizedBg) {
+        if (item.output) seedBgTaskSnapshot(item.id, item.output)
+      }
+      setAllBgTasks(normalizedBg)
+      setBgTasks(normalizedBg.filter(isRunningBgTask))
       hasLoadedRef.current = true
     } catch (e) {
       if (seq !== refreshSeqRef.current) return
@@ -127,12 +138,16 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
   // pattern as 'bg-task-output' (BackgroundPanel); the refresh carries its
   // own session/seq guards.
   useEffect(() => {
-    const onPromoted = () => void refresh()
-    window.addEventListener('bg-task-promoted', onPromoted)
-    return () => window.removeEventListener('bg-task-promoted', onPromoted)
+    const onRefresh = () => void refresh()
+    window.addEventListener('bg-task-promoted', onRefresh)
+    window.addEventListener('bg-task-lifecycle', onRefresh)
+    return () => {
+      window.removeEventListener('bg-task-promoted', onRefresh)
+      window.removeEventListener('bg-task-lifecycle', onRefresh)
+    }
   }, [refresh])
 
-  return { cronTasks, bgTasks, loading, error, refresh, killBgTask, removeCronTask }
+  return { cronTasks, bgTasks, allBgTasks, loading, error, refresh, killBgTask, removeCronTask }
 }
 
 export function isRunningBgTask(task: Pick<BgTask, 'status'>): boolean {

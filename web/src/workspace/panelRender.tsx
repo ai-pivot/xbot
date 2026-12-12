@@ -13,7 +13,6 @@
  *    同样**没有** web 外壳，原生只提供边框与标题。
  */
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
-import { FileSearch } from '@/components/sidebar/FileSearch'
 import { SessionInfo } from '@/components/sidebar/SessionInfo'
 import { TasksPanel } from '@/components/sidebar/TasksPanel'
 import { TerminalList } from '@/components/sidebar/TerminalList'
@@ -43,8 +42,6 @@ export function renderPanelBody(
   switch (panel) {
     case 'files':
       return <FileExplorer tabManager={tabManager} />
-    case 'search':
-      return <FileSearch tabManager={tabManager} />
     case 'info':
       return <SessionInfo tabManager={tabManager} />
     case 'tasks':

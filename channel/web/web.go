@@ -1616,19 +1616,47 @@ func (wc *WebChannel) SendProgress(chatID string, payload *protocol.ProgressEven
 }
 
 // SendBgTaskOutput pushes a real-time background task output delta to the
-// session's WS subscribers. Fired by BgTaskManager's onOutput callback for
-// every outputBuf delta — the frontend BackgroundPanel subscribes to these
-// events and writes the delta directly to xterm (replaces 2s polling).
-// chatID is the unqualified chat ID (sessionKey "web:xxx" → "xxx").
+// web session's WS/SSE subscribers.
 func (wc *WebChannel) SendBgTaskOutput(chatID, taskID, delta string) {
+	wc.SendBgTaskOutputForChannel("web", chatID, taskID, delta)
+}
+
+// SendBgTaskOutputForChannel pushes a real-time background task output delta to
+// subscribers of any channel session (web, agent subagents, cli, feishu, etc.).
+func (wc *WebChannel) SendBgTaskOutputForChannel(channel, chatID, taskID, delta string) {
+	if channel == "" {
+		channel = "web"
+	}
 	wsMsg := protocol.WSMessage{
 		Type:    protocol.MsgTypeBgTaskOutput,
 		TS:      time.Now().Unix(),
+		Channel: channel,
 		ChatID:  chatID,
 		Content: delta,
 		TaskID:  taskID,
 	}
-	_ = wc.hub.sendToSession("web", chatID, wsMsg) // best-effort push
+	_ = wc.hub.sendToSession(channel, chatID, wsMsg)
+}
+
+// SendBgTaskLifecycle notifies Web subscribers immediately when a background
+// task starts, is promoted, or finishes, reusing MsgTypeBgTaskOutput with
+// additive Metadata so existing SSE whitelists and older clients remain compatible.
+func (wc *WebChannel) SendBgTaskLifecycle(channel, chatID, taskID, status, command string) {
+	if channel == "" {
+		channel = "web"
+	}
+	wsMsg := protocol.WSMessage{
+		Type:    protocol.MsgTypeBgTaskOutput,
+		TS:      time.Now().Unix(),
+		Channel: channel,
+		ChatID:  chatID,
+		TaskID:  taskID,
+		Metadata: map[string]string{
+			"status":  status,
+			"command": command,
+		},
+	}
+	_ = wc.hub.sendToSession(channel, chatID, wsMsg)
 }
 
 // InjectUserMessage implements channel.UserMessageInjector.

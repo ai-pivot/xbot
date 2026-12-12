@@ -3,7 +3,7 @@
  *
  * 六个 core.* 面板注册进 panelRegistry，与插件面板共用 PanelChrome 外壳：
  *  - core.sessions：SessionList + SessionSearch 主体，docked flex-1 占满剩余
- *  - core.files / core.search / core.info / core.tasks：原右栏面板原样迁入
+ *  - core.files / core.info / core.tasks：原右栏面板迁入
  *  - core.terminal：TerminalList + useTerminal（仅面板 body 渲染时挂载，
  *    初始 collapsed=true 不触发后端请求——与原 LeftTerminalPanel 同语义）
  *
@@ -14,7 +14,6 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 
 import { panelRegistry, type PanelDefinition, type PanelRenderContext } from '@/plugin-runtime/panelRegistry'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
-import { FileSearch } from '@/components/sidebar/FileSearch'
 import { SessionInfo as SessionInfoPanel } from '@/components/sidebar/SessionInfo'
 import { TasksPanel } from '@/components/sidebar/TasksPanel'
 import { TerminalList } from '@/components/sidebar/TerminalList'
@@ -335,16 +334,6 @@ const BUILTIN_PANELS: PanelDefinition[] = [
     defaultSlot: 'left',
     defaultMode: 'docked',
     render: (ctx) => <FileExplorer tabManager={ctx.tabManager} />,
-    source: 'core',
-  },
-  {
-    id: 'core.search',
-    title: '搜索',
-    labelKey: 'sidebar.search',
-    icon: 'search',
-    defaultSlot: 'left',
-    defaultMode: 'docked',
-    render: (ctx) => <FileSearch tabManager={ctx.tabManager} />,
     source: 'core',
   },
   {

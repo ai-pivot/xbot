@@ -8,7 +8,8 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { flattenSubAgentTree } from '@/components/session/session-tree'
-import { AlarmClock, Bot, Check, Inbox, Loader2, Play, Square, Trash2, X } from 'lucide-react'
+import { AlarmClock, Bot, Check, Columns2, Inbox, Loader2, Play, Square, Trash2, X } from 'lucide-react'
+import { useBgTaskLiveTails } from '@/lib/bgTaskLiveStore'
 import { useI18n } from '@/providers/i18n'
 import { useWSConnection } from '@/hooks/useWSConnection'
 import { useSessionStore } from '@/hooks/useSessionStore'
@@ -32,8 +33,10 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
     () => sessionForTaskRPC(tabManager, session.activeSession),
     [tabManager, session.activeSession],
   )
-  const { cronTasks, bgTasks, loading, killBgTask, removeCronTask } = useTasks(ws, taskSession)
+  const { cronTasks, bgTasks, allBgTasks, loading, killBgTask, removeCronTask } = useTasks(ws, taskSession)
+  const liveTails = useBgTaskLiveTails()
   const [expandedCronID, setExpandedCronID] = useState<string | null>(null)
+  const [showDoneBgTasks, setShowDoneBgTasks] = useState(false)
   // 2026-10-26 用户令：**所有子代理都要显示**，不论 busy 还是 idle；
   // busy 的排在最上面。旧实现只取「当前节点 children」并 `filter(isActiveSubAgent)`，
   // 于是 idle 的子代理、以及没能挂到父节点下的 orphan（后端 orphan_subagents）
@@ -56,8 +59,12 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
     return [...all].sort((a, b) => Number(busy(b)) - Number(busy(a)))
   }, [session.sessions, tabManager, session.activeSession])
 
+  const doneBgTasks = useMemo(
+    () => (allBgTasks ?? []).filter((x) => x.status !== 'running' && x.status !== 'started' && x.status !== 'pending'),
+    [allBgTasks],
+  )
   const hasCron = cronTasks.length > 0
-  const hasBg = bgTasks.length > 0
+  const hasBg = bgTasks.length > 0 || doneBgTasks.length > 0
   const hasSubAgents = subAgents.length > 0
   const empty = !hasCron && !hasBg && !hasSubAgents && !loading
   const hasRunningSubAgent = subAgents.some((agent) => agent.running)
@@ -70,7 +77,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
     return () => clearInterval(timer)
   }, [hasRunningSubAgent, session])
 
-  const openSubAgent = (agent: (typeof subAgents)[number]) => {
+  const openSubAgent = (agent: (typeof subAgents)[number], split = true) => {
     // Mobile first: there is no dockview on the phone, so openTab would be a
     // no-op (user report: "手机端 task view 里 subagent 无法点开交互").
     // openMobileAgent returns false when no mobile shell is registered.
@@ -82,18 +89,21 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
       agentChatID: agent.fullKey || agent.agentChatID,
     }
     if (openMobileAgent(target)) return
-    tabManager?.openTab({
+    const tabId = tabManager?.openTab({
       type: 'agent',
       title: subAgentTitle(agent),
       icon: 'bot',
       closable: true,
       data: target,
     })
+    if (split && tabId) {
+      tabManager?.splitRight?.(tabId)
+    }
   }
 
-  const openBgTask = (task: (typeof bgTasks)[number]) => {
+  const openBgTask = (task: (typeof bgTasks)[number], split = true) => {
     if (!taskSession) return
-    tabManager?.openTab({
+    const tabId = tabManager?.openTab({
       type: 'background',
       title: task.command || task.id,
       icon: 'background',
@@ -105,6 +115,9 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
         taskChatID: taskSession.chatID,
       },
     })
+    if (split && tabId) {
+      tabManager?.splitRight?.(tabId)
+    }
   }
 
   return (
@@ -225,8 +238,8 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                 <button
                   type="button"
                   key={`busy:${agent.channel}:${agent.chatID}`}
-                  className="flex w-full items-start gap-2 rounded-md bg-bg-tertiary px-2 py-1.5 text-left hover:bg-bg-hover"
-                  onClick={() => openSubAgent(agent)}
+                  className="group flex w-full items-start gap-2 rounded-md bg-bg-tertiary px-2 py-1.5 text-left hover:bg-bg-hover"
+                  onClick={(e) => openSubAgent(agent, !e.altKey)}
                 >
                   <span className="mt-1 size-2 shrink-0 animate-pulse rounded-full bg-green-500" aria-label="busy" />
                   <Bot className="mt-0.5 size-3.5 shrink-0 text-text-secondary" />
@@ -236,6 +249,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                       {agent.preview || (agent.status === 'waiting_input' ? 'waiting' : 'busy')}
                     </p>
                   </div>
+                  <Columns2 className="mt-0.5 size-3 shrink-0 text-text-muted opacity-0 transition-opacity group-hover:opacity-100" />
                 </button>
               ))}
               {/* idle / 历史组：默认收起，避免把一屏都刷满；点开可查历史 */}
@@ -257,7 +271,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                         type="button"
                         key={`idle:${agent.channel}:${agent.chatID}`}
                         className="flex w-full items-start gap-2 rounded-md px-2 py-1 text-left hover:bg-bg-hover"
-                        onClick={() => openSubAgent(agent)}
+                        onClick={(e) => openSubAgent(agent, !e.altKey)}
                       >
                         <span className="mt-1 size-2 shrink-0 rounded-full bg-border" />
                         <Bot className="mt-0.5 size-3.5 shrink-0 text-text-secondary" />
@@ -287,21 +301,24 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
             <div className="flex flex-col gap-1.5">
               {bgTasks.map((task) => {
                 const running = task.status === 'running' || task.status === 'started'
+                const liveLine = liveTails.get(task.id)?.lastLine
                 return (
                 <div
                   key={task.id}
-                  className="rounded-md bg-bg-tertiary px-2 py-1.5"
+                  className="group rounded-md bg-bg-tertiary px-2 py-1.5 transition-colors hover:bg-bg-hover"
                 >
                   <div className="flex items-start gap-2">
                     <BgTaskIcon task={task} />
                     <button
                       type="button"
                       className="min-w-0 flex-1 text-left"
-                      onClick={() => openBgTask(task)}
+                      onClick={(e) => openBgTask(task, !e.altKey)}
                     >
-                      <p className="truncate text-xs text-text-primary">{task.command}</p>
+                      <p className="truncate font-mono text-xs text-text-primary">{task.command}</p>
                       {task.error ? (
                         <p className="mt-0.5 truncate text-xs text-status-error">{task.error}</p>
+                      ) : liveLine ? (
+                        <p className="mt-0.5 truncate font-mono text-[11px] text-text-muted">{liveLine}</p>
                       ) : (
                         <p className="mt-0.5 text-xs text-text-muted">
                           {task.status === 'done'
@@ -310,6 +327,7 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                         </p>
                       )}
                     </button>
+                    <Columns2 className="mt-0.5 size-3 shrink-0 text-text-muted opacity-0 transition-opacity group-hover:opacity-100" />
                     {running && (
                       <button
                         type="button"
@@ -323,6 +341,35 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                   </div>
                 </div>
               )})}
+              {doneBgTasks.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="mt-1 flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-xs text-text-muted hover:bg-bg-hover"
+                    onClick={() => setShowDoneBgTasks((v) => !v)}
+                  >
+                    <span>{showDoneBgTasks ? '收起最近完成' : `最近完成 (${doneBgTasks.length})`}</span>
+                    <span>{showDoneBgTasks ? '▾' : '▸'}</span>
+                  </button>
+                  {showDoneBgTasks && doneBgTasks.map((task) => (
+                    <div key={task.id} className="rounded-md px-2 py-1.5 hover:bg-bg-hover">
+                      <div className="flex items-start gap-2">
+                        <BgTaskIcon task={task} />
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 text-left"
+                          onClick={(e) => openBgTask(task, !e.altKey)}
+                        >
+                          <p className="truncate font-mono text-xs text-text-primary">{task.command}</p>
+                          <p className="mt-0.5 text-[11px] text-text-muted">
+                            {task.error ? task.error : `exit ${task.exitCode}`}
+                          </p>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           ) : (
             <p className="text-xs text-text-muted">—</p>

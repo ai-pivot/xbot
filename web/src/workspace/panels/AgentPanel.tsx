@@ -46,6 +46,7 @@ import { ModelSelector } from '@/components/agent/ModelSelector'
 import { consumePendingFocusTurn, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
+import { MissionStrip } from '@/components/agent/MissionStrip'
 import { useDockviewContext } from '@/workspace/types'
 import { DebugToolbar } from '@/workspace/panels/DebugToolbar'
 import { useDeveloperMode } from '@/hooks/useDeveloperMode'
@@ -1208,6 +1209,20 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
             agentChat.queue.forEach((q) => chat.cancelQueued(q.msg_id))
           }}
           onReorder={handleReorderQueue}
+        />
+      )}
+      {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (
+        <MissionStrip
+          channel={messageChannel}
+          chatID={chatID}
+          ws={ws}
+          sessions={store.sessions}
+          onRefreshSessions={() => {
+            void store.refresh()
+          }}
+          tabManager={ctx.tabManager}
+          onOpenTasksPanel={() => rightSidebar.openPanel('tasks')}
+          spotlight={isSpotlightStage}
         />
       )}
       {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (

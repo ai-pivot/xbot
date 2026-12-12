@@ -75,7 +75,6 @@ import { useDockviewContext } from '@/workspace/types'
 import { useTerminal } from '@/hooks/useTerminal'
 import { TerminalList } from '@/components/sidebar/TerminalList'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
-import { FileSearch } from '@/components/sidebar/FileSearch'
 import { SessionInfo } from '@/components/sidebar/SessionInfo'
 import { TasksPanel } from '@/components/sidebar/TasksPanel'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -116,8 +115,6 @@ function PanelTabHost({ params }: { params: PanelParams }) {
   switch (panelId) {
     case 'files':
       return <FileExplorer tabManager={tabManager} />
-    case 'search':
-      return <FileSearch tabManager={tabManager} />
     case 'info':
       return <SessionInfo tabManager={tabManager} />
     case 'tasks':

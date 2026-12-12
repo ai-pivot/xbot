@@ -11,7 +11,7 @@
  * - drop 判定放宽：整个图标按钮区域可放置
  * - 实时预览：拖拽时源图标半透明 + 插入线
  */
-import { Files, Search, Info, ListChecks, SquareTerminal } from 'lucide-react'
+import { Files, Info, ListChecks, SquareTerminal } from 'lucide-react'
 import {
   type ComponentType,
   type SVGProps,
@@ -38,7 +38,6 @@ interface RightActivityBarProps {
 
 const BUILTIN_PANELS: { panel: SidebarPanel; icon: IconComponent; labelKey: string }[] = [
   { panel: 'files', icon: Files, labelKey: 'sidebar.files' },
-  { panel: 'search', icon: Search, labelKey: 'sidebar.search' },
   { panel: 'info', icon: Info, labelKey: 'sidebar.info' },
   { panel: 'tasks', icon: ListChecks, labelKey: 'sidebar.tasks' },
   { panel: 'terminal', icon: SquareTerminal, labelKey: 'sidebar.terminal' },
@@ -46,7 +45,6 @@ const BUILTIN_PANELS: { panel: SidebarPanel; icon: IconComponent; labelKey: stri
 
 const BUILTIN_PANEL_TO_LAYOUT: Record<string, string> = {
   files: BUILTIN_LAYOUT_ITEMS.desktopFiles,
-  search: BUILTIN_LAYOUT_ITEMS.desktopSearch,
   info: BUILTIN_LAYOUT_ITEMS.desktopInfo,
   tasks: BUILTIN_LAYOUT_ITEMS.desktopTasks,
   terminal: BUILTIN_LAYOUT_ITEMS.desktopTerminal,

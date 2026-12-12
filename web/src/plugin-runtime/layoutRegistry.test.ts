@@ -212,7 +212,7 @@ describe('layoutRegistry ordering（VSCode 式拖拽重排）', () => {
     const ids = layoutRegistry.itemsFor(sid).map((i) => i.id)
     expect(ids.indexOf(terminal)).toBeLessThan(ids.indexOf(files))
     // 未提到的项仍保留在该 slot。
-    expect(ids).toContain(BUILTIN_LAYOUT_ITEMS.desktopSearch)
+    expect(ids).toContain(BUILTIN_LAYOUT_ITEMS.desktopTasks)
     // 持久化。
     const raw = localStorage.getItem(LAYOUT_ORDER_KEY)
     expect(raw).toBeTruthy()
@@ -227,26 +227,26 @@ describe('layoutRegistry ordering（VSCode 式拖拽重排）', () => {
     const ids = layoutRegistry.itemsFor(sid).map((i) => i.id)
     // files 是唯一已排序项 → 排最前，其余（含 weight 0 的会话项）按 weight 跟随。
     expect(ids[0]).toBe(files)
-    expect(ids).toContain(BUILTIN_LAYOUT_ITEMS.desktopSearch)
-    expect(ids.indexOf(BUILTIN_LAYOUT_ITEMS.desktopSearch))
+    expect(ids).toContain(BUILTIN_LAYOUT_ITEMS.desktopTasks)
+    expect(ids.indexOf(BUILTIN_LAYOUT_ITEMS.desktopTasks))
       .toBeGreaterThan(ids.indexOf(files))
   })
 
   it('moveItemTo(id, slot, {beforeId}) 插入指定位置（跨 slot 自动清理旧 order）', () => {
     const sid = 'desktop.activity_bar'
     const files = BUILTIN_LAYOUT_ITEMS.desktopFiles
-    const search = BUILTIN_LAYOUT_ITEMS.desktopSearch
+    const tasks = BUILTIN_LAYOUT_ITEMS.desktopTasks
     const info = BUILTIN_LAYOUT_ITEMS.desktopInfo
-    // 用户已手动排 [search, files]。
-    layoutRegistry.setSlotOrder(sid, [search, files])
+    // 用户已手动排 [tasks, files]。
+    layoutRegistry.setSlotOrder(sid, [tasks, files])
     // 把 info 插到 files 前。
     layoutRegistry.moveItemTo(info, sid, { beforeId: files })
-    expect(layoutRegistry.itemsFor(sid).map((i) => i.id).slice(0, 3)).toEqual([search, info, files])
+    expect(layoutRegistry.itemsFor(sid).map((i) => i.id).slice(0, 3)).toEqual([tasks, info, files])
 
-    // 跨 slot 移走 search：旧 slot 的 order 里不再有 search。
-    layoutRegistry.moveItemTo(search, 'desktop.info_bar')
-    expect(layoutRegistry.getSlotOrder(sid)).not.toContain(search)
-    expect(layoutRegistry.itemsFor('desktop.info_bar').map((i) => i.id)).toContain(search)
+    // 跨 slot 移走 tasks：旧 slot 的 order 里不再有 tasks。
+    layoutRegistry.moveItemTo(tasks, 'desktop.info_bar')
+    expect(layoutRegistry.getSlotOrder(sid)).not.toContain(tasks)
+    expect(layoutRegistry.itemsFor('desktop.info_bar').map((i) => i.id)).toContain(tasks)
   })
 
   it('beforeId 不在目标 slot → 追加到末尾（不抛错）', () => {

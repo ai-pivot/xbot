@@ -35,9 +35,6 @@ vi.mock('@/components/sidebar/FileExplorer', () => ({
   FileExplorer: () => <div>files-panel</div>,
 }))
 
-vi.mock('@/components/sidebar/FileSearch', () => ({
-  FileSearch: () => <div>search-panel</div>,
-}))
 
 vi.mock('@/components/sidebar/SessionInfo', () => ({
   SessionInfo: () => <div>info-panel</div>,

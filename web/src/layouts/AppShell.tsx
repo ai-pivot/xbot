@@ -70,7 +70,6 @@ import { openAgentSessionTab } from '@/lib/sessionTabs'
 import type { SettingsCategory } from '@/components/settings/SettingsDialog'
 import { UpdateReminder } from '@/components/UpdateReminder'
 import { CommandPalette, type PaletteMode } from '@/components/workspace/CommandPalette'
-import { DynamicIsland } from '@/components/workspace/DynamicIsland'
 import { WorkspaceBootSequence } from '@/components/workspace/WorkspaceBootSequence'
 
 // 内置面板（core.*）注册——模块级幂等调用（同 id 覆盖，与
@@ -502,19 +501,11 @@ export function AppShell() {
             data-testid="studio-main-island"
             className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-bg-primary"
           >
-            {/* V4 Precision 单行顶栏（44px）：Zen 折叠 + 会话标题 + 居中灵动状态岛 + TopRail + 右侧操作 */}
+            {/* V4 Precision 单行顶栏（44px）：Zen 折叠 + 会话标题 + TopRail + 右侧操作（并发态势已迁至输入框上方 MissionStrip） */}
             <div
               data-testid="studio-top-bar"
               className="relative flex h-11 min-w-0 shrink-0 items-center gap-2.5 border-b border-border/80 bg-bg-primary px-4 text-[12px]"
             >
-              <div className="pointer-events-none absolute inset-x-0 top-1/2 z-20 hidden -translate-y-1/2 justify-center md:flex">
-                <DynamicIsland
-                  onOpenTasks={() => {
-                    setSidebarCollapsed(false)
-                    openPanel('tasks')
-                  }}
-                />
-              </div>
               <button
                 type="button"
                 data-testid="zen-mode-toggle"

@@ -14,7 +14,7 @@
  * 迭代可能少。保持挂载则流式状态持续更新，切回立即显示完整历史。
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Search, Settings, SquareTerminal, Wrench } from 'lucide-react'
+import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Settings, SquareTerminal, Wrench } from 'lucide-react'
 
 import { AgentPanel } from '@/workspace/panels/AgentPanel'
 import { MobileReviewSheet } from '@/workspace/panels/MobileReviewSheet'
@@ -71,7 +71,6 @@ type MobileView = 'agent' | 'detail' | 'terminal' | 'work'
 
 const PANEL_BUTTONS: { panel: SidebarPanel; icon: typeof Files; labelKey: string }[] = [
   { panel: 'files', icon: Files, labelKey: 'sidebar.files' },
-  { panel: 'search', icon: Search, labelKey: 'sidebar.search' },
   { panel: 'info', icon: Info, labelKey: 'sidebar.info' },
   { panel: 'tasks', icon: ListChecks, labelKey: 'sidebar.tasks' },
   { panel: 'terminal', icon: SquareTerminal, labelKey: 'sidebar.terminal' },
@@ -693,7 +692,6 @@ function iconForItem(item: LayoutItem) {
     [BUILTIN_LAYOUT_ITEMS.mobileSettings]: Settings,
     [BUILTIN_LAYOUT_ITEMS.desktopSessions]: Menu,
     [BUILTIN_LAYOUT_ITEMS.desktopFiles]: Files,
-    [BUILTIN_LAYOUT_ITEMS.desktopSearch]: Search,
     [BUILTIN_LAYOUT_ITEMS.desktopInfo]: Info,
     [BUILTIN_LAYOUT_ITEMS.desktopTasks]: ListChecks,
     [BUILTIN_LAYOUT_ITEMS.desktopTerminal]: SquareTerminal,
