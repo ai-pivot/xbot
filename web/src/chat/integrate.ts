@@ -149,12 +149,13 @@ export function historyToReplaced(
     const regionsBeforeRaw = slot.assistants.reduce((n, a) => Math.max(n, a.regionsBefore ?? 0), 0)
     const regionsBefore = regionsBeforeRaw > 0 ? regionsBeforeRaw : undefined
     const changedFiles = slot.assistants.find((a) => a.changedFiles && a.changedFiles.length > 0)?.changedFiles
+    const assistantDBID = slot.assistants.reduce((mx, a) => (a.dbID && a.dbID > mx ? a.dbID : mx), 0) || undefined
     const nonEmptyIts = nonEmptyArr(iterations)
     const payload =
       nonEmptyIts !== null
-        ? commitViaFold(nonEmptyIts, lastContent, itsTruncated, compactions, regionsBefore, changedFiles)
+        ? commitViaFold(nonEmptyIts, lastContent, itsTruncated, compactions, regionsBefore, changedFiles, assistantDBID)
         : nonEmptyStr(lastContent) !== null
-          ? commitViaText(nonEmptyStr(lastContent)!, [], compactions, regionsBefore, changedFiles)
+          ? commitViaText(nonEmptyStr(lastContent)!, [], compactions, regionsBefore, changedFiles, assistantDBID)
           : null
     turns.push({
       id,
@@ -349,6 +350,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         // 串味 → 总高翻倍 → 命令输出被推到可视区之上）。
         standalone: r.standalone,
         anchorTurnID: r.anchorTurnID,
+        dbID: r.dbID,
       }
   }
 }

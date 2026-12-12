@@ -297,16 +297,8 @@ export const UserMessage = memo(function UserMessage({
             isTouch ? 'select-none [-webkit-touch-callout:none]' : '',
             isNotification
               ? 'border border-border bg-bg-secondary text-text-muted shadow-[var(--shadow-sm)]'
-              : 'v4-user-bubble border border-transparent bg-accent text-white',
+              : 'v4-user-bubble border',
           )}
-          style={
-            isNotification
-              ? undefined
-              : {
-                  boxShadow:
-                    '0 6px 18px -6px color-mix(in srgb, var(--accent) 42%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
-                }
-          }
         >
           {isNotification ? (
             /* 系统通知是机器文本（后台任务命令 + 输出），**必须原样呈现**：

@@ -263,7 +263,7 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	snapshot.ChatID = sel.ChatID
 	snapshot.Channel = sel.Channel
 	snapshot.LastSeq = lastSeq
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"ok":              true,
 		"messages":        snapshot.Messages,
 		"processing":      snapshot.Processing,
@@ -275,7 +275,29 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"has_more":        snapshot.HasMore,
 		"has_newer":       snapshot.HasNewer,
 		"oldest_id":       snapshot.OldestID,
-	})
+	}
+	if snapshot.ForkUpToHistoryID > 0 {
+		payload["fork_upto_history_id"] = snapshot.ForkUpToHistoryID
+	}
+	if snapshot.ForkTurnID > 0 {
+		payload["fork_turn_id"] = snapshot.ForkTurnID
+	}
+	if snapshot.ParentChannel != "" {
+		payload["parent_channel"] = snapshot.ParentChannel
+	}
+	if snapshot.ParentChatID != "" {
+		payload["parent_chat_id"] = snapshot.ParentChatID
+	}
+	if snapshot.ParentLabel != "" {
+		payload["parent_label"] = snapshot.ParentLabel
+	}
+	if snapshot.ForkKind != "" {
+		payload["fork_kind"] = snapshot.ForkKind
+	}
+	if snapshot.Visibility != "" {
+		payload["visibility"] = snapshot.Visibility
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (wc *WebChannel) handleTimeline(w http.ResponseWriter, r *http.Request) {

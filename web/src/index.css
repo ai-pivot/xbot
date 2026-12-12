@@ -253,6 +253,12 @@
   --md-code-bg: var(--editor-bg);
   --md-code-border: var(--border);
   --md-code-lang-text: var(--text-muted);
+
+  /* ── Theme-native user message bubble tokens (light) ── */
+  --user-bubble-bg: color-mix(in srgb, var(--bg-secondary) 52%, var(--bg-tertiary) 48%);
+  --user-bubble-border: color-mix(in srgb, var(--text-primary) 7%, var(--border));
+  --user-bubble-text: var(--md-text, var(--text-primary));
+  --user-bubble-shadow: var(--shadow-sm);
 }
 
 /* iOS safe area — notch / Dynamic Island / home indicator */
@@ -391,6 +397,12 @@
   --md-code-bg: var(--editor-bg);
   --md-code-border: var(--border);
   --md-code-lang-text: var(--text-muted);
+
+  /* ── Theme-native user message bubble tokens (dark & [data-md-theme]) ── */
+  --user-bubble-bg: color-mix(in srgb, var(--text-primary) 4%, var(--bg-tertiary));
+  --user-bubble-border: color-mix(in srgb, var(--text-primary) 9%, var(--border));
+  --user-bubble-text: var(--md-text, var(--text-primary));
+  --user-bubble-shadow: var(--shadow-sm);
 }
 
 .dark {
@@ -1725,22 +1737,28 @@
   animation: composerStopPulse 1.8s ease-in-out infinite;
 }
 
-/* ── V4 Precision Cobalt User Bubble readability ──────────────────────────── */
-.v4-user-bubble,
+/* ── Theme-native User Bubble (adapts automatically to every [data-md-theme]) ── */
+.v4-user-bubble {
+  background: var(--user-bubble-bg);
+  border-color: var(--user-bubble-border);
+  color: var(--user-bubble-text);
+  box-shadow: var(--user-bubble-shadow);
+}
+
 .v4-user-bubble .markdown-body {
-  color: #ffffff;
+  color: var(--user-bubble-text);
 }
 
 .v4-user-bubble .markdown-body a {
-  color: #ffffff;
+  color: var(--md-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .v4-user-bubble .markdown-body code:not(pre code) {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.22);
+  background: color-mix(in srgb, var(--bg-primary) 55%, var(--md-inline-code-bg) 45%);
+  color: var(--md-inline-code-text);
+  border-color: var(--border);
 }
 
 /* ── V4 Precision Assistant Turn Continuous 1px Timeline Rail ─────────────── */

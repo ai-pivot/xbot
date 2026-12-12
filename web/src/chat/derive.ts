@@ -58,6 +58,7 @@ export interface LiveRowView {
   /** busy 快照折叠视图的区域窗口声明（live 闭环）——与 committed 行同语义。 */
   readonly regionsBefore?: number
   readonly changedFiles?: readonly ChangedFileStat[]
+  readonly dbID?: number
 }
 
 /** frozen assistant 行（cancel 定格 / idle 兜底）—— isPartial=true 保 activeTools 渲染。 */
@@ -77,6 +78,7 @@ export interface FrozenRowView {
   /** busy 快照折叠视图的区域窗口声明（live 定格不丢）。 */
   readonly regionsBefore?: number
   readonly changedFiles?: readonly ChangedFileStat[]
+  readonly dbID?: number
 }
 
 export interface CommittedRowView {
@@ -100,6 +102,7 @@ export interface CommittedRowView {
    */
   readonly regionsBefore?: number
   readonly changedFiles?: readonly ChangedFileStat[]
+  readonly dbID?: number
 }
 
 export type Row = UserRowView | LiveRowView | FrozenRowView | CommittedRowView
@@ -181,6 +184,7 @@ function cachedLegacyRow(l: LegacyRow): Row {
           // 更早未下发的展示区域数（standalone/legacy 段同样可能带 —— 与
           // turn 行的 committed payload 同一来源语义）。
           regionsBefore: l.regionsBefore,
+          dbID: l.dbID,
         }
   legacyRowByMsg.set(l, row)
   return row
@@ -331,6 +335,7 @@ function assistantRow(t: Turn): Row | null {
         // 更早未下发的展示区域数（D1 线的 RegionsDivider 消费；>0 渲染分隔条）。
         regionsBefore: t.phase.payload.regionsBefore,
         changedFiles: t.phase.payload.changedFiles,
+        dbID: t.phase.payload.dbID,
       }
     }
   }

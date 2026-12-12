@@ -34,6 +34,17 @@ describe('UserMessage — inline edit mode (Spec C §2)', () => {
     expect(screen.getByText('Hello world')).toBeInTheDocument()
   })
 
+  it('uses theme-native bubble tokens rather than hardcoded accent cobalt fill or glow', () => {
+    renderWithProviders(
+      <UserMessage content="Theme check" />,
+    )
+    const bubble = screen.getByTestId('user-bubble')
+    expect(bubble.className).toContain('v4-user-bubble')
+    expect(bubble.className).not.toContain('bg-accent')
+    expect(bubble.className).not.toContain('text-white')
+    expect(bubble.style.boxShadow).toBe('')
+  })
+
   it('shows pencil edit button when onRewind and onStartEdit are provided', () => {
     const onRewind = vi.fn()
     const onStartEdit = vi.fn()
