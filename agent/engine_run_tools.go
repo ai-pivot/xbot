@@ -182,6 +182,22 @@ func (s *runState) execOneTool(ctx context.Context, entry toolCallEntry, batch *
 		s.notifyProgress("")
 	}
 	execCtx = tools.WithContextEditHandler(execCtx, s.cfg.ContextEditor)
+	execCtx = tools.WithToolOutputCallback(execCtx, func(tail string) {
+		s.progressMu.Lock()
+		updated := false
+		if s.structuredProgress != nil &&
+			entry.index < len(s.structuredProgress.ActiveTools) &&
+			s.structuredProgress.ActiveTools[entry.index].Status == ToolRunning {
+			if s.structuredProgress.ActiveTools[entry.index].Detail != tail {
+				s.structuredProgress.ActiveTools[entry.index].Detail = tail
+				updated = true
+			}
+		}
+		s.progressMu.Unlock()
+		if updated && s.autoNotify {
+			s.notifyProgress("")
+		}
+	})
 	result, execErr := s.toolExecutor(execCtx, tc)
 	elapsed := time.Since(start)
 	cancel()

@@ -15,7 +15,7 @@
  * 等"气泡之外"的形态已彻底删除。
  * GenUI 工具（uiMode）永不折叠，直接渲染为顶层卡片。
  */
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { AnsiText } from './AnsiText'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -889,6 +889,45 @@ function ToolCard({ tool }: { tool: WebToolProgress }) {
   )
 }
 
+const LiveShellPreview = memo(function LiveShellPreview({ tool }: { tool: WebToolProgress }) {
+  const preRef = useRef<HTMLPreElement | null>(null)
+  const tail = useMemo(() => {
+    const raw = (tool.detail || '').replace(/\r\n/g, '\n').trimEnd()
+    if (!raw) return ''
+    const lines = raw.split('\n')
+    return lines.length > 12 ? lines.slice(-12).join('\n') : raw
+  }, [tool.detail])
+
+  useEffect(() => {
+    const el = preRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [tail])
+
+  if (!tail) return null
+  const cmdLabel = tool.label?.replace(/^Shell:\s*/, '') || ''
+
+  return (
+    <div
+      data-testid="shell-live-output"
+      className="ml-3 overflow-hidden rounded-lg border border-accent/25 bg-bg-primary/90 shadow-xs"
+    >
+      <div className="flex items-center gap-1.5 border-b border-border-subtle bg-bg-secondary/70 px-2.5 py-1 text-[10px]">
+        <span className="size-1.5 shrink-0 rounded-full bg-accent" style={{ animation: 'pulse-blue 1.2s infinite' }} />
+        <span className="shrink-0 font-mono font-semibold uppercase tracking-wider text-accent">live</span>
+        {cmdLabel && (
+          <span className="min-w-0 flex-1 truncate font-mono text-text-muted">{cmdLabel}</span>
+        )}
+      </div>
+      <pre
+        ref={preRef}
+        className="max-h-36 overflow-y-auto px-2.5 py-1.5 font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-text-secondary"
+      >
+        <AnsiText text={tail} />
+      </pre>
+    </div>
+  )
+})
+
 export const FoldedToolGroup = memo(function FoldedToolGroup({
   tools,
   toolsFolded,
@@ -911,6 +950,10 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
   // 行级失败告警与语义时间线节点：cobalt 运行中 / rose 失败 / emerald 完成。
   const failedCount = useMemo(() => otherTools.filter((x) => isFailed(x.status)).length, [otherTools])
   const hasRunning = useMemo(() => otherTools.some((x) => isToolInProgress(x.status)), [otherTools])
+  const liveShellTools = useMemo(
+    () => otherTools.filter((x) => x.name === 'Shell' && isToolInProgress(x.status) && Boolean(x.detail)),
+    [otherTools],
+  )
   const groupNodeStatus: 'running' | 'error' | 'done' = hasRunning ? 'running' : failedCount > 0 ? 'error' : 'done'
 
   if (!tools.length) return null
@@ -965,6 +1008,9 @@ export const FoldedToolGroup = memo(function FoldedToolGroup({
         />
         <div data-testid="tool-pill-row" className={ROW_ROW_CLASS}>{pillsRow}</div>
       </div>
+      {liveShellTools.map((t, i) => (
+        <LiveShellPreview key={t.callID || `live-shell-${t.label}-${i}`} tool={t} />
+      ))}
     </div>
   )
 })

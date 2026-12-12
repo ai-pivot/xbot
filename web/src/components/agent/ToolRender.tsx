@@ -511,6 +511,12 @@ function ShellRender({ tool, summary, detail }: { tool: WebToolProgress; summary
   //（用户 2026-09-14：「我确定是 running，没渲染转后台按钮」）。
   const inProgress = isToolInProgress(tool.status)
   const isRunning = tool.status === 'running'
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!isRunning || !output) return
+    const el = scrollBodyRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [isRunning, output])
 
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
@@ -532,6 +538,7 @@ function ShellRender({ tool, summary, detail }: { tool: WebToolProgress; summary
         </div>
         {/* Body: $ command echo + output — running commands carry a scanning sheen */}
         <div
+          ref={scrollBodyRef}
           className={`relative max-h-64 overflow-auto px-2.5 py-1.5 ${isRunning ? 'shell-run-body' : ''}`}
           style={{ backgroundColor: 'var(--bg-primary)' }}
         >

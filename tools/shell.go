@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"xbot/internal/sessionaddr"
 	"xbot/llm"
@@ -54,6 +55,7 @@ func (t *ShellTool) Parameters() []llm.ToolParam {
 		{Name: "command", Type: "string", Description: "The command to execute", Required: true},
 		{Name: "timeout", Type: "number", Description: "Timeout in seconds (default: 60 = 1 min, max: 600). On timeout the command is auto-promoted to a background task (it keeps running; you get a notification when it finishes).", Required: false},
 		{Name: "background", Type: "boolean", Description: "Run command in background (for long-running tasks like dev servers). Returns task ID immediately.", Required: false},
+		{Name: "pty", Type: "boolean", Description: "Optional (Unix local mode): allocate a real pseudo-terminal (PTY) so programs checking isatty() flush output immediately instead of block-buffering.", Required: false},
 		{Name: "run_as", Type: "string", Description: "OS username to execute as. Requires permission control to be enabled. Only effective in none sandbox mode.", Required: false},
 		{Name: "reason", Type: "string", Description: "Optional human-readable reason shown in approval requests when approval is required.", Required: false},
 	}
@@ -64,6 +66,7 @@ func (t *ShellTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, er
 		Command    string  `json:"command"`
 		Timeout    float64 `json:"timeout"`
 		Background bool    `json:"background"`
+		PTY        bool    `json:"pty"`
 		RunAs      string  `json:"run_as"`
 		Reason     string  `json:"reason"`
 	}](input)
@@ -175,10 +178,19 @@ func (t *ShellTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, er
 				SessionKey: userID,
 			}
 		default:
-			// None sandbox: use platform-aware shell args.
-			// Unix: bash -l -c "command" (login shell, loads profile)
-			// Windows: powershell.exe -Command "command" (loads profile by default)
-			args := LoginShellArgs(shell, shellCmd)
+			// None sandbox: use per-session persistent shell env snapshot on Unix
+			// (preserves export/PATH/conda/venv across calls and avoids slow login
+			// rc re-sourcing on 2nd+ calls), falling back to LoginShellArgs when
+			// unavailable (Windows, run_as, non-bash/zsh, or empty sessionKey).
+			var args []string
+			if params.RunAs == "" {
+				if wrappedArgs, ok := wrapWithPersistentShellEnv(shell, shellCmd, userID, !params.Background); ok {
+					args = wrappedArgs
+				}
+			}
+			if len(args) == 0 {
+				args = LoginShellArgs(shell, shellCmd)
+			}
 			return ExecSpec{
 				Command:    shell,
 				Args:       args,
@@ -187,6 +199,7 @@ func (t *ShellTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, er
 				Timeout:    timeout,
 				SessionKey: userID,
 				RunAsUser:  params.RunAs,
+				PTY:        params.PTY,
 			}
 		}
 	}
@@ -286,9 +299,9 @@ func (t *ShellTool) executeForeground(
 	// running under BgTaskManager after this tool call returns). On every
 	// non-promote exit path the deferred cancel kills the process group.
 	execCtx, cancelExec := context.WithCancel(context.Background())
-	promoted := false
+	var promoted atomic.Bool
 	defer func() {
-		if !promoted {
+		if !promoted.Load() {
 			cancelExec()
 		}
 	}()
@@ -312,6 +325,12 @@ func (t *ShellTool) executeForeground(
 		return r.exitCode, r.err
 	}
 
+	const liveOutputThrottle = 150 * time.Millisecond
+	const liveOutputMaxBytes = 8 * 1024
+	liveCb := ToolOutputCallbackFromCtx(parentCtx)
+	var livePushMu sync.Mutex
+	var lastLivePush time.Time
+
 	outputBuf := func(s string) {
 		if s == "" {
 			return
@@ -332,7 +351,20 @@ func (t *ShellTool) executeForeground(
 			outBuf.Reset()
 			outBuf.WriteString(trimmed)
 		}
+		var liveSnap string
+		if liveCb != nil && !promoted.Load() {
+			now := time.Now()
+			livePushMu.Lock()
+			if lastLivePush.IsZero() || now.Sub(lastLivePush) >= liveOutputThrottle {
+				lastLivePush = now
+				liveSnap = TruncateTailPreview(outBuf.String(), liveOutputMaxBytes)
+			}
+			livePushMu.Unlock()
+		}
 		outMu.Unlock()
+		if liveSnap != "" {
+			liveCb(liveSnap)
+		}
 		execHandle.fireDelta(s)
 	}
 
@@ -369,7 +401,7 @@ func (t *ShellTool) executeForeground(
 	// the tool result for the LLM. manual=true is the user action, false is
 	// the timeout auto-promote.
 	promote := func(manual bool) (*ToolResult, error) {
-		promoted = true
+		promoted.Store(true)
 		task := mgr.AdoptRunning(sessionKey, senderID, command, startedAt, execHandle)
 		// Stream subsequent output to the web task panel (bg_task_output SSE).
 		taskID := task.ID
@@ -430,7 +462,7 @@ func (t *ShellTool) executeForeground(
 		if r.exitCode != 0 {
 			errMsg := fmt.Sprintf("[EXIT %d] %s", r.exitCode, command)
 			if output != "" {
-				errMsg += "\n" + output
+				errMsg += "\n" + formatShellOutput(output)
 			}
 			log.WithFields(log.Fields{
 				"command":  command,
@@ -441,7 +473,7 @@ func (t *ShellTool) executeForeground(
 		if output == "" {
 			return NewResult("Command executed successfully (no output)"), nil
 		}
-		res := NewResult(output)
+		res := NewResult(formatShellOutput(output))
 		if tip := detectCdTip(command); tip != "" {
 			res = res.WithTips(tip)
 		}

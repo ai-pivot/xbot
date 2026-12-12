@@ -520,6 +520,9 @@ func (s *NoneSandbox) DownloadFile(ctx context.Context, url, outputPath, userID 
 // noneSandboxExecAsync runs a command asynchronously with streaming output.
 // Uses Setpgid to ensure all child processes are killed on context cancel.
 func noneSandboxExecAsync(ctx context.Context, spec ExecSpec, outputBuf func(string)) (int, error) {
+	if spec.PTY && shellPTYSupported() {
+		return noneSandboxExecAsyncPTY(ctx, spec, outputBuf)
+	}
 	// managedCtx=false (plain exec.Command): the CommandContext internal
 	// watcher leaks here too (see buildCmdFromSpec comment) because we wait
 	// via cmd.Process.Wait() below. Cancellation is enforced by the explicit

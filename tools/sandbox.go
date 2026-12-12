@@ -35,6 +35,11 @@ type ExecSpec struct {
 	// Only effective in NoneSandbox (remote ignores this field).
 	// Requires NOPASSWD sudoers entry for the target user.
 	RunAsUser string
+
+	// PTY allocates a real Unix pseudo-terminal for the command when true
+	// (supported in NoneSandbox on Unix). Gives programs isatty()==true so
+	// progress bars, color output, and line-buffered CLIs stream immediately.
+	PTY bool
 }
 
 // ExecResult holds the result of a sandbox command execution.
