@@ -874,7 +874,7 @@ func getHistoryFromWith(queryer historyQueryer, tenantID, fromHistoryID, toHisto
 		SELECT id, record_type, COALESCE(target_history_id, 0), COALESCE(record_data, ''),
 		       role, content, tool_call_id, tool_name, tool_arguments, tool_calls, detail,
 		       reasoning_content, reasoning_items, display_only, internal_only, created_at, turn_id,
-		       COALESCE(iteration, 0),
+		       COALESCE(iteration, 0), COALESCE(context_tokens, 0),
 		       COALESCE(kind, ''), COALESCE(correlation_id, ''), COALESCE(reply_to, ''),
 		       COALESCE(structured_json, ''), COALESCE(direction, ''),
 		       COALESCE(answered, 0), COALESCE(cancelled, 0)
@@ -903,14 +903,16 @@ func getHistoryFromWith(queryer historyQueryer, tenantID, fromHistoryID, toHisto
 		var internalOnly int
 		var turnID sql.NullInt64
 		var iterCol int
+		var ctxTokCol int64
 		var kind, correlationID, replyTo, structuredJSON, direction string
 		var answered, cancelled int
 		if err := rows.Scan(&record.HistoryID, &record.Type, &record.TargetHistoryID, &rawData,
 			&role, &content, &toolCallID, &toolName, &toolArguments, &toolCallsJSON, &detail,
-			&reasoning, &reasoningItems, &displayOnly, &internalOnly, &createdAt, &turnID, &iterCol,
+			&reasoning, &reasoningItems, &displayOnly, &internalOnly, &createdAt, &turnID, &iterCol, &ctxTokCol,
 			&kind, &correlationID, &replyTo, &structuredJSON, &direction, &answered, &cancelled); err != nil {
 			return nil, fmt.Errorf("scan history record: %w", err)
 		}
+		record.ContextTokens = ctxTokCol
 		record.CreatedAt = internal.ParseTimestamp(createdAt)
 		record.Data = json.RawMessage(rawData)
 		if turnID.Valid && turnID.Int64 > 0 {
@@ -1156,6 +1158,12 @@ func replayForDisplay(queryer historyQueryer, tenantID int64) (*ReplayResult, er
 	if err != nil {
 		return nil, err
 	}
+	return replayDisplayRecords(records)
+}
+
+// ReplayDisplayRecords folds history records into the display message list
+// (pre-compression messages included, [Compacted context] markers inserted).
+func ReplayDisplayRecords(records []HistoryRecord) (*ReplayResult, error) {
 	return replayDisplayRecords(records)
 }
 
@@ -1872,4 +1880,72 @@ func (mi *messageIndex) last(historyID int64) int {
 		return -1
 	}
 	return idxs[len(idxs)-1]
+}
+
+// SeedHistorySequence guarantees that subsequent INSERTs into session_messages
+// receive autoincrement IDs strictly greater than minHistoryID (so pointer-forked
+// child DBs never collide with inherited ancestor history IDs).
+func (s *SessionService) SeedHistorySequence(tenantID, minHistoryID int64) error {
+	if minHistoryID <= 0 {
+		return nil
+	}
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	return s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		if _, err := store.Exec(
+			`UPDATE sqlite_sequence SET seq = ? WHERE name = 'session_messages' AND seq < ?`,
+			minHistoryID, minHistoryID,
+		); err != nil {
+			return fmt.Errorf("update sqlite_sequence: %w", err)
+		}
+		if _, err := store.Exec(
+			`INSERT INTO sqlite_sequence(name, seq)
+			 SELECT 'session_messages', ?
+			 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'session_messages')`,
+			minHistoryID,
+		); err != nil {
+			return fmt.Errorf("insert sqlite_sequence: %w", err)
+		}
+		return nil
+	})
+}
+
+// MaxRawHistoryID returns the highest raw session_messages.id stored directly
+// inside this DB for tenantID (0 when empty).
+func (s *SessionService) MaxRawHistoryID(tenantID int64) (int64, error) {
+	conn, err := s.conn()
+	if err != nil {
+		return 0, err
+	}
+	var maxID sql.NullInt64
+	if err := conn.QueryRow(
+		`SELECT COALESCE(MAX(id), 0) FROM session_messages WHERE tenant_id = ?`,
+		tenantID,
+	).Scan(&maxID); err != nil {
+		return 0, fmt.Errorf("query max raw history id: %w", err)
+	}
+	return maxID.Int64, nil
+}
+
+// RewriteAllRowsTenantID reassigns all session tables in this DB from oldTenantID
+// to newTenantID inside a single transaction (used during non-destructive rewind archival).
+func (s *SessionService) RewriteAllRowsTenantID(oldTenantID, newTenantID int64) error {
+	if oldTenantID == newTenantID {
+		return nil
+	}
+	lock := s.db.historyLock(oldTenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	return s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		for _, table := range []string{"session_messages", "iteration_history", "session_timeline"} {
+			if _, err := store.Exec(
+				fmt.Sprintf(`UPDATE %s SET tenant_id = ? WHERE tenant_id = ?`, table),
+				newTenantID, oldTenantID,
+			); err != nil {
+				return fmt.Errorf("rewrite %s tenant_id: %w", table, err)
+			}
+		}
+		return nil
+	})
 }

@@ -158,25 +158,45 @@ func (s *sessionCatalogStore) Upsert(entry SessionCatalogEntry) error {
 	pinned := entry.Pinned || entry.SortOrder > 0
 	searchText := pgCatalogSearchText(entry.Channel, entry.ChatID, label, firstPrompt, lastPreview, workDir)
 
+	vis := strings.TrimSpace(entry.Visibility)
+	if vis == "" {
+		vis = common.VisibilityNormal
+	}
+
 	_, err := s.pool.Exec(context.Background(), `
 		INSERT INTO session_catalog (
 			channel, chat_id, tenant_id, sender_id, label, first_prompt, last_preview,
 			work_dir, model, pinned, sort_order, archived_at, message_count,
-			created_at_ns, last_active_ns, search_text
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			created_at_ns, last_active_ns, search_text,
+			parent_tenant_id, parent_channel, parent_chat_id,
+			fork_upto_history_id, fork_turn_id, fork_kind, visibility,
+			lineage_root_id, lineage_depth
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
 		ON CONFLICT (channel, chat_id) DO UPDATE SET
-			tenant_id      = CASE WHEN EXCLUDED.tenant_id > 0 THEN EXCLUDED.tenant_id ELSE session_catalog.tenant_id END,
-			sender_id      = CASE WHEN EXCLUDED.sender_id <> '' THEN EXCLUDED.sender_id ELSE session_catalog.sender_id END,
-			label          = CASE WHEN EXCLUDED.label <> '' AND EXCLUDED.label <> EXCLUDED.chat_id THEN EXCLUDED.label ELSE session_catalog.label END,
-			first_prompt   = CASE WHEN session_catalog.first_prompt = '' AND EXCLUDED.first_prompt <> '' THEN EXCLUDED.first_prompt ELSE session_catalog.first_prompt END,
-			last_preview   = CASE WHEN EXCLUDED.last_preview <> '' THEN EXCLUDED.last_preview ELSE session_catalog.last_preview END,
-			work_dir       = CASE WHEN EXCLUDED.work_dir <> '' THEN EXCLUDED.work_dir ELSE session_catalog.work_dir END,
-			model          = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE session_catalog.model END,
-			last_active_ns = GREATEST(session_catalog.last_active_ns, EXCLUDED.last_active_ns),
-			search_text    = EXCLUDED.search_text
+			tenant_id             = CASE WHEN EXCLUDED.tenant_id > 0 THEN EXCLUDED.tenant_id ELSE session_catalog.tenant_id END,
+			sender_id             = CASE WHEN EXCLUDED.sender_id <> '' THEN EXCLUDED.sender_id ELSE session_catalog.sender_id END,
+			label                 = CASE WHEN EXCLUDED.label <> '' AND EXCLUDED.label <> EXCLUDED.chat_id THEN EXCLUDED.label ELSE session_catalog.label END,
+			first_prompt          = CASE WHEN session_catalog.first_prompt = '' AND EXCLUDED.first_prompt <> '' THEN EXCLUDED.first_prompt ELSE session_catalog.first_prompt END,
+			last_preview          = CASE WHEN EXCLUDED.last_preview <> '' THEN EXCLUDED.last_preview ELSE session_catalog.last_preview END,
+			work_dir              = CASE WHEN EXCLUDED.work_dir <> '' THEN EXCLUDED.work_dir ELSE session_catalog.work_dir END,
+			model                 = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE session_catalog.model END,
+			last_active_ns        = GREATEST(session_catalog.last_active_ns, EXCLUDED.last_active_ns),
+			search_text           = EXCLUDED.search_text,
+			parent_tenant_id      = CASE WHEN EXCLUDED.parent_tenant_id > 0 THEN EXCLUDED.parent_tenant_id ELSE session_catalog.parent_tenant_id END,
+			parent_channel        = CASE WHEN EXCLUDED.parent_channel <> '' THEN EXCLUDED.parent_channel ELSE session_catalog.parent_channel END,
+			parent_chat_id        = CASE WHEN EXCLUDED.parent_chat_id <> '' THEN EXCLUDED.parent_chat_id ELSE session_catalog.parent_chat_id END,
+			fork_upto_history_id  = CASE WHEN EXCLUDED.fork_upto_history_id > 0 THEN EXCLUDED.fork_upto_history_id ELSE session_catalog.fork_upto_history_id END,
+			fork_turn_id          = CASE WHEN EXCLUDED.fork_turn_id > 0 THEN EXCLUDED.fork_turn_id ELSE session_catalog.fork_turn_id END,
+			fork_kind             = CASE WHEN EXCLUDED.fork_kind <> '' THEN EXCLUDED.fork_kind ELSE session_catalog.fork_kind END,
+			visibility            = COALESCE(NULLIF($26, ''), NULLIF(session_catalog.visibility, ''), 'normal'),
+			lineage_root_id       = CASE WHEN EXCLUDED.lineage_root_id > 0 THEN EXCLUDED.lineage_root_id ELSE session_catalog.lineage_root_id END,
+			lineage_depth         = CASE WHEN EXCLUDED.lineage_depth > 0 THEN EXCLUDED.lineage_depth ELSE session_catalog.lineage_depth END
 	`, sanitizeText(entry.Channel), sanitizeText(entry.ChatID), entry.TenantID, sanitizeText(entry.SenderID),
 		label, firstPrompt, lastPreview, workDir, model, pinned, entry.SortOrder,
-		entry.ArchivedAt, entry.MessageCount, entry.CreatedAtNs, entry.LastActiveNs, searchText)
+		entry.ArchivedAt, entry.MessageCount, entry.CreatedAtNs, entry.LastActiveNs, searchText,
+		entry.ParentTenantID, sanitizeText(entry.ParentChannel), sanitizeText(entry.ParentChatID),
+		entry.ForkUpToHistoryID, int64(entry.ForkTurnID), sanitizeText(entry.ForkKind), vis,
+		entry.LineageRootID, entry.LineageDepth, strings.TrimSpace(entry.Visibility))
 	return err
 }
 
@@ -424,17 +444,29 @@ func (s *sessionCatalogStore) Delete(channel, chatID string) error {
 const pgCatalogCols = `
 	tenant_id, channel, chat_id, sender_id, label, first_prompt, last_preview,
 	work_dir, model, pinned, sort_order, archived_at, message_count,
-	created_at_ns, last_active_ns
+	created_at_ns, last_active_ns,
+	COALESCE(parent_tenant_id, 0), COALESCE(parent_channel, ''), COALESCE(parent_chat_id, ''),
+	COALESCE(fork_upto_history_id, 0), COALESCE(fork_turn_id, 0),
+	COALESCE(fork_kind, ''), COALESCE(visibility, 'normal'),
+	COALESCE(lineage_root_id, 0), COALESCE(lineage_depth, 0)
 `
 
 func scanPGCatalogEntry(scanner interface{ Scan(dest ...any) error }) (SessionCatalogEntry, error) {
 	var e SessionCatalogEntry
+	var forkTurnID int64
 	err := scanner.Scan(
 		&e.TenantID, &e.Channel, &e.ChatID, &e.SenderID, &e.Label,
 		&e.FirstPrompt, &e.LastPreview, &e.WorkDir, &e.Model,
 		&e.Pinned, &e.SortOrder, &e.ArchivedAt, &e.MessageCount,
 		&e.CreatedAtNs, &e.LastActiveNs,
+		&e.ParentTenantID, &e.ParentChannel, &e.ParentChatID,
+		&e.ForkUpToHistoryID, &forkTurnID,
+		&e.ForkKind, &e.Visibility,
+		&e.LineageRootID, &e.LineageDepth,
 	)
+	if forkTurnID > 0 {
+		e.ForkTurnID = uint64(forkTurnID)
+	}
 	if e.SortOrder > 0 {
 		e.Pinned = true
 	}
@@ -482,9 +514,9 @@ func (s *sessionCatalogStore) List(q SessionCatalogListQuery) (SessionCatalogLis
 		return "$" + strconv.Itoa(len(args))
 	}
 	if q.Archived {
-		conds = append(conds, "archived_at > 0")
+		conds = append(conds, "archived_at > 0 AND COALESCE(visibility, 'normal') = 'normal'")
 	} else {
-		conds = append(conds, "archived_at = 0")
+		conds = append(conds, "archived_at = 0 AND COALESCE(visibility, 'normal') = 'normal'")
 	}
 	if q.Channel != "" {
 		conds = append(conds, "channel = "+nextArg(q.Channel))
@@ -587,11 +619,11 @@ func (s *sessionCatalogStore) Search(q SessionCatalogSearchQuery) ([]SessionCata
 	}
 	switch {
 	case q.ArchivedOnly:
-		conds = append(conds, "archived_at > 0")
+		conds = append(conds, "archived_at > 0 AND COALESCE(visibility, 'normal') = 'normal'")
 	case q.IncludeArchived:
-		conds = append(conds, "TRUE")
+		conds = append(conds, "COALESCE(visibility, 'normal') = 'normal'")
 	default:
-		conds = append(conds, "archived_at = 0")
+		conds = append(conds, "archived_at = 0 AND COALESCE(visibility, 'normal') = 'normal'")
 	}
 	if q.Channel != "" {
 		conds = append(conds, "channel = "+nextArg(q.Channel))
@@ -660,7 +692,7 @@ func (s *sessionCatalogStore) ListCandidatesForDeepSearch(
 	if maxCandidates <= 0 {
 		maxCandidates = 120
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+pgCatalogCols+` FROM session_catalog WHERE tenant_id > 0 ORDER BY last_active_ns DESC LIMIT $1`, maxCandidates+len(exclude))
+	rows, err := s.pool.Query(ctx, `SELECT `+pgCatalogCols+` FROM session_catalog WHERE tenant_id > 0 AND COALESCE(visibility, 'normal') = 'normal' ORDER BY last_active_ns DESC LIMIT $1`, maxCandidates+len(exclude))
 	if err != nil {
 		return nil, err
 	}

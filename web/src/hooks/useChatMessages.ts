@@ -32,6 +32,7 @@ import { assertIterationContinuity } from '@/components/agent/progressStore'
 import { postAPI } from '@/lib/api'
 import { getProgressGeneration, getServerEpoch, resetLastSeq, sessionCacheKey, setServerEpoch } from '@/lib/webCache'
 import { matchesChatID } from '@/hooks/useProgressStream'
+import type { SessionLineageMeta } from '@/types/shared'
 import type { WSConnection } from '@/types/ws'
 import type { ChatMessage, WebIteration } from '@/types/shared'
 import type { WSMessage } from '@/types/shared'
@@ -121,6 +122,8 @@ export interface UseChatMessagesResult {
   loadingMore: boolean
   /** True while loadNewer is fetching. */
   loadingNewer: boolean
+  /** Pointer-DAG inherited horizon metadata for the loaded session. */
+  lineageMeta: SessionLineageMeta | null
   /** Cancel a queued message by msg_id (REST RPC queue_cancel). */
   cancelQueued: (msgID: string) => void
   /** Convert a queued message to an interjection: cancel it from the queue,
@@ -393,6 +396,7 @@ export function useChatMessages({
   const [error, setError] = useState<string | null>(null)
   const [initialProgress, setInitialProgress] = useState<HistProgress | null>(null)
   const [resolvedChatID, setResolvedChatID] = useState<string | null>(null)
+  const [lineageMeta, setLineageMeta] = useState<SessionLineageMeta | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [hasNewer, setHasNewer] = useState(false)
   const hasNewerRef = useRef(false)
@@ -516,6 +520,7 @@ export function useChatMessages({
     setError(null)
     lastReloadKeyRef.current = reloadKey
     if (!sameTarget) setInitialProgress(null)
+    if (!sameTarget) setLineageMeta(null)
     try {
       // SubAgent 会话通过 fullKey（agentChatID）打开时，它是一个真实的
       // "agent" tenant session —— 与主 agent 走完全相同的 fetchHistory 路径
@@ -605,6 +610,24 @@ export function useChatMessages({
       // during reload) — that's exactly when we need the full snapshot most,
       // because the delta only has 0-1 iterations while the server has all.
       setInitialProgress(data.active_progress ?? null)
+      if (
+        data.fork_upto_history_id ||
+        data.parent_chat_id ||
+        data.fork_kind ||
+        data.visibility
+      ) {
+        setLineageMeta({
+          forkUpToHistoryID: data.fork_upto_history_id,
+          forkTurnID: data.fork_turn_id,
+          parentChannel: data.parent_channel,
+          parentChatID: data.parent_chat_id,
+          parentLabel: data.parent_label,
+          forkKind: data.fork_kind,
+          visibility: data.visibility,
+        })
+      } else {
+        setLineageMeta(null)
+      }
       if (data.chat_id) setResolvedChatID(data.chat_id)
       // history ready：committed（mergeHistory）已写入、hydration（initialProgress）
       // 已触发 —— 之后的 SSE live 事件恢复写入 MessageStore，与 history 一起渲染。
@@ -1122,6 +1145,7 @@ export function useChatMessages({
     hasNewer,
     loadingMore,
     loadingNewer,
+    lineageMeta,
     cancelQueued,
     interjectQueued,
   }

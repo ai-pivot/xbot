@@ -54,10 +54,13 @@ func (s *ChatService) ListUserChats(channel, senderID, currentChatID string, off
 	// Default chat (chat_id == senderID) is always first and not paginated.
 	chatIDs := []string{senderID}
 
-	// Count user_chats rows (excluding the default chat) for hasMore.
+	// Count user_chats rows (excluding the default chat and hidden side/archived/tombstone tenants) for hasMore.
 	var totalRows int
 	if err := conn.QueryRow(
-		"SELECT COUNT(*) FROM user_chats WHERE channel = ? AND sender_id = ? AND chat_id != ?",
+		`SELECT COUNT(*) FROM user_chats uc
+		 LEFT JOIN tenants t ON t.channel = uc.channel AND t.chat_id = uc.chat_id
+		 WHERE uc.channel = ? AND uc.sender_id = ? AND uc.chat_id != ?
+		   AND COALESCE(t.visibility, 'normal') = 'normal'`,
 		channel, senderID, senderID,
 	).Scan(&totalRows); err != nil {
 		return nil, false, fmt.Errorf("count user chats: %w", err)
@@ -68,6 +71,7 @@ func (s *ChatService) ListUserChats(channel, senderID, currentChatID string, off
 		 FROM user_chats uc
 		 LEFT JOIN tenants t ON t.channel = uc.channel AND t.chat_id = uc.chat_id
 		 WHERE uc.channel = ? AND uc.sender_id = ? AND uc.chat_id != ?
+		   AND COALESCE(t.visibility, 'normal') = 'normal'
 		 ORDER BY
 		   t.last_active_at DESC,
 		   CASE WHEN uc.sort_order > 0 THEN 0 ELSE 1 END,

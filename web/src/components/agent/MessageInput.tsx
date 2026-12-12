@@ -26,6 +26,8 @@ import { ArrowUp, Loader2, Mail, Paperclip, Square, Target, X, Zap, Clock, Termi
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { SideQuestionIcon } from './SideQuestionDeck'
 import { useI18n } from '@/providers/i18n'
 import { useCwd } from '@/providers/CwdProvider'
 import { useWSConnection } from '@/hooks/useWSConnection'
@@ -121,6 +123,16 @@ interface MessageInputProps {
   modelVision?: boolean
   /** Centered Spotlight Stage mode on empty conversations (glides to bottom dock once messages exist). */
   spotlight?: boolean
+  /** Number of active Side Questions (/btw) anchored to this session. */
+  sideCount?: number
+  /** True when at least one Side Question branch is currently streaming/running. */
+  sideRunning?: boolean
+  /** True when the Side Question deck is currently expanded above the composer. */
+  sideOpen?: boolean
+  /** Toggle Side Question floating deck. */
+  onToggleSideDeck?: () => void
+  /** Trigger Side Question via /btw or /side command (with optional inline prompt text). */
+  onTriggerSideQuestion?: (question: string) => void
 }
 
 interface PendingAttachment {
@@ -206,7 +218,7 @@ function selectWordAtCursor(editor: Editor): boolean {
   return editor.commands.setTextSelection({ from: base + start, to: base + end })
 }
 
-export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false }: MessageInputProps) {
+export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false, sideCount = 0, sideRunning = false, sideOpen = false, onToggleSideDeck, onTriggerSideQuestion }: MessageInputProps) {
   const { t } = useI18n()
   const ws = useWSConnection()
   const { cwd } = useCwd()
@@ -514,6 +526,18 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       return
     }
     const hasCompletedAttachments = pending.some((p) => !p.uploading && p.uploadKey)
+    if ((text === '/btw' || text === '/side' || text.startsWith('/btw ') || text.startsWith('/side ')) && !hasCompletedAttachments && (onTriggerSideQuestion || onToggleSideDeck)) {
+      const sideText = text.replace(/^\/(?:btw|side)\b/, '').trim()
+      if (sideText && onTriggerSideQuestion) {
+        onTriggerSideQuestion(sideText)
+      } else if (onToggleSideDeck) {
+        onToggleSideDeck()
+      } else if (onTriggerSideQuestion) {
+        onTriggerSideQuestion('')
+      }
+      editor.commands.clearContent()
+      return
+    }
     if (text === '/rewind' && !hasCompletedAttachments && onRewindLatest) {
       if (!busy) onRewindLatest()
       editor.commands.clearContent()
@@ -583,7 +607,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       submittingRef.current = false
       if (mountedRef.current) setSubmitting(false)
     }
-  }, [editor, getText, pending, onCancel, onRewindLatest, onOpenTasks, onSend, busy, goalMode, interruptMode, onInterruptModeChange, modelVision, t, annotations, annotationDraft, uploading])
+  }, [editor, getText, pending, onCancel, onRewindLatest, onOpenTasks, onSend, onToggleSideDeck, onTriggerSideQuestion, busy, goalMode, interruptMode, onInterruptModeChange, modelVision, t, annotations, annotationDraft, uploading])
 
   // Update submit ref (so handleKeyDown always calls the latest submit)
   submitRef.current = submit
@@ -1033,6 +1057,44 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               has input → Send (queue/interject depending on mode). Single slot,
               no overflow — icon only. */}
           <div className="flex min-w-0 items-center gap-1.5">
+            {(onToggleSideDeck || sideCount > 0) && (
+              <TooltipProvider delayDuration={180}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid="composer-side-trigger"
+                      aria-pressed={sideOpen}
+                      aria-label={sideCount > 0 ? `Side Questions (${sideCount})` : 'Side Question'}
+                      onClick={() => onToggleSideDeck?.()}
+                      className={cn(
+                        'inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-all active:scale-95',
+                        sideCount > 0
+                          ? cn(
+                              'h-7 gap-1 px-2 font-mono text-[11px] tabular-nums',
+                              sideOpen
+                                ? 'border-accent/55 bg-accent/14 text-accent'
+                                : 'border-border/80 bg-bg-tertiary/65 text-text-secondary hover:border-border-strong hover:text-text-primary',
+                              sideRunning && 'mission-shimmer',
+                            )
+                          : cn(
+                              'size-7 border-transparent',
+                              sideOpen
+                                ? 'bg-accent/12 text-accent'
+                                : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
+                            ),
+                      )}
+                    >
+                      <SideQuestionIcon className="size-3.5" />
+                      {sideCount > 0 && <span>{sideCount}</span>}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" sideOffset={6}>
+                    Side Question · /btw · Alt+/
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            )}
             {trailingControls}
             {/* ⛔ 运行中必须有独立、永远可点的「停止」（P0，2026-10-12 用户报告
                 「cancel 之后会话还显示 busy」）。主按钮的 `canSend || !busy` 语义会在

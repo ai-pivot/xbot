@@ -218,9 +218,47 @@ func (s *sqliteTenantStore) ListPendingResumes() ([]PendingResume, error) {
 func (s *sqliteTenantStore) ClearPendingResume(channel, chatID string) error {
 	return s.db.ClearPendingResume(channel, chatID)
 }
+func (s *sqliteTenantStore) GetTenantLineage(tenantID int64) (TenantLineage, error) {
+	return s.tenants.GetTenantLineage(tenantID)
+}
+func (s *sqliteTenantStore) SetTenantLineage(lin TenantLineage) error {
+	err := s.tenants.SetTenantLineage(lin)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetLineage(lin)
+	}
+	return err
+}
+func (s *sqliteTenantStore) SetTenantVisibility(tenantID int64, visibility, forkKind string) error {
+	err := s.tenants.SetTenantVisibility(tenantID, visibility, forkKind)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.SetVisibility(tenantID, visibility, forkKind)
+	}
+	return err
+}
+func (s *sqliteTenantStore) ListLineageFamily(lineageRootID int64) ([]TenantLineage, error) {
+	return s.tenants.ListLineageFamily(lineageRootID)
+}
+func (s *sqliteTenantStore) ListDirectChildren(parentTenantID int64) ([]TenantLineage, error) {
+	return s.tenants.ListDirectChildren(parentTenantID)
+}
+func (s *sqliteTenantStore) RepointChildren(oldParentTenantID, newParentTenantID int64, newParentChannel, newParentChatID string) error {
+	err := s.tenants.RepointChildren(oldParentTenantID, newParentTenantID)
+	if err == nil && s.catalog != nil {
+		_ = s.catalog.RepointChildren(oldParentTenantID, newParentTenantID, newParentChannel, newParentChatID)
+	}
+	return err
+}
+func (s *sqliteTenantStore) CountLiveChildren(parentTenantID int64) (int, error) {
+	return s.tenants.CountLiveChildren(parentTenantID)
+}
+func (s *sqliteTenantStore) CreateSyntheticTenant(channel, chatID string) (int64, error) {
+	return s.tenants.CreateSyntheticTenant(channel, chatID)
+}
 
-// Compile-time check.
+// Compile-time checks.
 var _ TenantStore = (*sqliteTenantStore)(nil)
+var _ TenantLineageStore = (*sqliteTenantStore)(nil)
+var _ HistorySequenceSeeder = (*sqliteSessionStore)(nil)
 
 // ─── MemoryStore ───
 

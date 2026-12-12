@@ -16,6 +16,8 @@ export interface PanelParams {
   sessionId?: string
   /** Session channel for agent tabs (web/cli/feishu/...). */
   channel?: string
+  /** Right-split companion session panel (independent of single main stage). */
+  splitCompanion?: boolean
   filePath?: string
   /** Frontend terminal id (TerminalSession.id) for terminal tabs. */
   terminalId?: string

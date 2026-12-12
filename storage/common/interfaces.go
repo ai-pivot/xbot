@@ -241,6 +241,28 @@ type TenantStore interface {
 	ClearPendingResume(channel, chatID string) error
 }
 
+// TenantLineageStore manages O(1) pointer-DAG branching, non-destructive rewind
+// archiving, and tombstone refcount GC metadata for tenants.
+type TenantLineageStore interface {
+	GetTenantLineage(tenantID int64) (TenantLineage, error)
+	SetTenantLineage(lin TenantLineage) error
+	SetTenantVisibility(tenantID int64, visibility, forkKind string) error
+	ListLineageFamily(lineageRootID int64) ([]TenantLineage, error)
+	ListDirectChildren(parentTenantID int64) ([]TenantLineage, error)
+	RepointChildren(oldParentTenantID, newParentTenantID int64, newParentChannel, newParentChatID string) error
+	CountLiveChildren(parentTenantID int64) (int, error)
+	CreateSyntheticTenant(channel, chatID string) (int64, error)
+}
+
+// HistorySequenceSeeder allows child pointer-forked session DBs to seed their
+// autoincrement history ID sequence above inherited ancestor IDs, and allows
+// non-destructive rewind to reassign rows when archiving a leaf DB.
+type HistorySequenceSeeder interface {
+	SeedHistorySequence(tenantID, minHistoryID int64) error
+	MaxRawHistoryID(tenantID int64) (int64, error)
+	RewriteAllRowsTenantID(oldTenantID, newTenantID int64) error
+}
+
 // MemoryStore manages the memory domain: core memory blocks, long-term
 // memory, and event history. Conceptually independent — could use its
 // own backend (e.g., a dedicated memory DB or vector store).

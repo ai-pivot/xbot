@@ -50,6 +50,7 @@ type HistoryRecord struct {
 	TargetHistoryID int64
 	TurnID          uint64
 	Iteration       int
+	ContextTokens   int64
 	Message         llm.ChatMessage
 	Data            json.RawMessage
 	CreatedAt       time.Time
@@ -346,6 +347,38 @@ type TenantInfo struct {
 type TenantDBInfo struct {
 	DBPath   string
 	Migrated bool
+}
+
+const (
+	VisibilityNormal         = "normal"
+	VisibilitySide           = "side"
+	VisibilityRewindArchived = "rewind_archived"
+	VisibilityTombstone      = "tombstone"
+
+	ForkKindNone           = ""
+	ForkKindFork           = "fork"
+	ForkKindSide           = "side"
+	ForkKindRewind         = "rewind"
+	ForkKindRewindArchived = "rewind_archived"
+)
+
+// TenantLineage stores pointer-DAG branching and visibility metadata for a tenant.
+type TenantLineage struct {
+	TenantID          int64  `json:"tenant_id"`
+	Channel           string `json:"channel"`
+	ChatID            string `json:"chat_id"`
+	Label             string `json:"label,omitempty"`
+	ParentTenantID    int64  `json:"parent_tenant_id"`
+	ParentChannel     string `json:"parent_channel,omitempty"`
+	ParentChatID      string `json:"parent_chat_id,omitempty"`
+	ForkUpToHistoryID int64  `json:"fork_upto_history_id"`
+	ForkTurnID        uint64 `json:"fork_turn_id"`
+	ForkKind          string `json:"fork_kind"`
+	Visibility        string `json:"visibility"`
+	LineageRootID     int64  `json:"lineage_root_id"`
+	LineageDepth      int    `json:"lineage_depth"`
+	Preview           string `json:"preview,omitempty"`
+	LastActive        int64  `json:"last_active,omitempty"`
 }
 
 type PendingResume struct {

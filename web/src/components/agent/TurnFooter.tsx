@@ -12,14 +12,20 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  Columns2,
   Copy,
   FileCode2,
   FileDiff,
+  GitFork,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react'
-import type { ChatMessage } from '@/types/shared'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { useI18n } from '@/providers/i18n'
+import type { ChatMessage, LineageNode, TurnBranchPoint } from '@/types/shared'
 import { useCwd } from '@/providers/CwdProvider'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { resolveCopyText } from './MessageActions'
@@ -35,6 +41,10 @@ export interface TurnFooterProps {
   message: ChatMessage
   /** Preceding user prompt excerpt for "For Turn ..." header & DPO feedback storage. */
   promptText?: string
+  /** Optional rewind siblings & child forks anchored at this turn. */
+  branchPoint?: TurnBranchPoint
+  onSwitchBranch?: (targetTenantID: number) => void
+  onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
 
 /** Format an ISO timestamp as compact relative time ("刚刚", "4m ago", "2h ago", "3d ago"). */
@@ -68,7 +78,13 @@ function formatAbsoluteTime(iso: string | undefined): string {
 export const TurnFooter = memo(function TurnFooter({
   message,
   promptText,
+  branchPoint,
+  onSwitchBranch,
+  onOpenFork,
 }: TurnFooterProps) {
+  const { locale } = useI18n()
+  const isZh = (locale ?? 'zh-CN').startsWith('zh')
+  const [forksOpen, setForksOpen] = useState(false)
   const { cwd } = useCwd()
   const { channel, chatID } = useToolSession()
   const wsActions = useWorkspaceActions()
@@ -302,6 +318,111 @@ export const TurnFooter = memo(function TurnFooter({
           >
             {relTime}
           </span>
+        )}
+
+        {(branchPoint?.rewind_siblings?.length ?? 0) > 1 && onSwitchBranch && (() => {
+          const sibs = branchPoint!.rewind_siblings!
+          const curIdx = Math.max(0, sibs.findIndex((s) => s.active))
+          const prevSib = sibs[(curIdx - 1 + sibs.length) % sibs.length]
+          const nextSib = sibs[(curIdx + 1) % sibs.length]
+          return (
+            <TooltipProvider delayDuration={180}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <div
+                    data-testid="turn-branch-stepper"
+                    className="ml-1 inline-flex h-5 items-center rounded-md border border-border/60 bg-bg-tertiary/45 px-0.5 font-mono text-[10.5px] tabular-nums text-text-muted"
+                  >
+                    <button
+                      type="button"
+                      aria-label={isZh ? '上一分支' : 'Previous branch'}
+                      onClick={() => prevSib && onSwitchBranch(prevSib.tenant_id)}
+                      className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
+                    >
+                      <ChevronLeft className="size-3" />
+                    </button>
+                    <span className="px-0.5 select-none">{curIdx + 1}/{sibs.length}</span>
+                    <button
+                      type="button"
+                      aria-label={isZh ? '下一分支' : 'Next branch'}
+                      onClick={() => nextSib && onSwitchBranch(nextSib.tenant_id)}
+                      className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
+                    >
+                      <ChevronRight className="size-3" />
+                    </button>
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent side="top" sideOffset={6}>
+                  {isZh
+                    ? `此处有 ${sibs.length} 条回退历史时间线，点击 ‹ › 切换（非破坏性）`
+                    : `${sibs.length} non-destructive rewind timelines`}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )
+        })()}
+
+        {(branchPoint?.forks?.length ?? 0) > 0 && (
+          <TooltipProvider delayDuration={180}>
+            <Popover open={forksOpen} onOpenChange={setForksOpen}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid="turn-forks-chip"
+                      className="ml-1 inline-flex h-5 cursor-pointer items-center gap-1 rounded-md border border-border/60 bg-bg-tertiary/45 px-1.5 font-mono text-[10.5px] tabular-nums text-text-muted transition-colors hover:border-border-strong hover:text-text-primary"
+                    >
+                      <GitFork className="size-2.5 text-accent" />
+                      <span>{branchPoint!.forks!.length}</span>
+                    </button>
+                  </PopoverTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="top" sideOffset={6}>
+                  {isZh
+                    ? `${branchPoint!.forks!.length} 个由此轮分叉出的独立/旁白会话`
+                    : `${branchPoint!.forks!.length} branched sessions from this turn`}
+                </TooltipContent>
+              </Tooltip>
+              <PopoverContent align="start" sideOffset={6} className="w-64 p-1.5">
+                <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                  {branchPoint!.forks!.map((f) => (
+                    <div
+                      key={`${f.channel}:${f.chat_id}`}
+                      className="group flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs hover:bg-bg-tertiary/75"
+                    >
+                      <span className="shrink-0 font-mono text-[10px] text-accent">
+                        {f.visibility === 'side' ? '?' : '○'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForksOpen(false)
+                          onOpenFork?.(f, false)
+                        }}
+                        className="min-w-0 flex-1 cursor-pointer truncate text-left text-text-secondary hover:text-text-primary"
+                      >
+                        {f.label || f.preview || f.chat_id.slice(0, 12)}
+                      </button>
+                      {f.visibility !== 'rewind_archived' && (
+                        <button
+                          type="button"
+                          title={isZh ? '右侧分屏对照' : 'Open in right split'}
+                          onClick={() => {
+                            setForksOpen(false)
+                            onOpenFork?.(f, true)
+                          }}
+                          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 hover:bg-bg-elevated hover:text-text-primary group-hover:opacity-100"
+                        >
+                          <Columns2 className="size-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </TooltipProvider>
         )}
       </div>
     </div>

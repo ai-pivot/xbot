@@ -1095,7 +1095,8 @@ CREATE TABLE tenants (
   chat_id TEXT NOT NULL,
   last_active_at TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT '',
-  preview TEXT NOT NULL DEFAULT ''
+  preview TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'normal'
 );
 CREATE TABLE user_chats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

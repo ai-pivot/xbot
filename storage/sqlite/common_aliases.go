@@ -22,6 +22,23 @@ type Storage = common.Storage
 type SessionStore = common.SessionStore
 type TenantBackend = common.TenantBackend
 type TenantStore = common.TenantStore
+type TenantLineageStore = common.TenantLineageStore
+type HistorySequenceSeeder = common.HistorySequenceSeeder
+type TenantLineage = common.TenantLineage
+
+const (
+	VisibilityNormal         = common.VisibilityNormal
+	VisibilitySide           = common.VisibilitySide
+	VisibilityRewindArchived = common.VisibilityRewindArchived
+	VisibilityTombstone      = common.VisibilityTombstone
+
+	ForkKindNone           = common.ForkKindNone
+	ForkKindFork           = common.ForkKindFork
+	ForkKindSide           = common.ForkKindSide
+	ForkKindRewind         = common.ForkKindRewind
+	ForkKindRewindArchived = common.ForkKindRewindArchived
+)
+
 type MemoryStore = common.MemoryStore
 type AgentMemoryStore = common.AgentMemoryStore
 type CronStore = common.CronStore

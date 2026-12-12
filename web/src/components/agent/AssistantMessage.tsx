@@ -21,6 +21,7 @@ import { TurnIDContext } from './RegionActionsContext'
 import { useRegionWindow } from '@/hooks/useRegionWindow'
 import { useI18n } from '@/providers/i18n'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
+import type { LineageNode, TurnBranchPoint } from '@/types/shared'
 
 interface AssistantMessageProps {
   message: ChatMessage
@@ -30,9 +31,12 @@ interface AssistantMessageProps {
   heightScope?: string
   /** Preceding user prompt text for TurnFooter ("For Turn ..." pill & DPO feedback). */
   promptText?: string
+  branchPoint?: TurnBranchPoint
+  onSwitchBranch?: (targetTenantID: number) => void
+  onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
 
-function AssistantMessageImpl({ message, progress, heightScope, promptText }: AssistantMessageProps) {
+function AssistantMessageImpl({ message, progress, heightScope, promptText, branchPoint, onSwitchBranch, onOpenFork }: AssistantMessageProps) {
   const { t } = useI18n()
   // ── Single source of truth ──────────────────────────────────────────
   // When a LIVE progress snapshot exists (phase != "done"), the snapshot is
@@ -184,7 +188,13 @@ function AssistantMessageImpl({ message, progress, heightScope, promptText }: As
           </div>
         )}
         {!isStreaming && !message.displayOnly && (finalContent || iterations.length > 0) && (
-          <TurnFooter message={message} promptText={promptText} />
+          <TurnFooter
+            message={message}
+            promptText={promptText}
+            branchPoint={branchPoint}
+            onSwitchBranch={onSwitchBranch}
+            onOpenFork={onOpenFork}
+          />
         )}
       </TurnIDContext.Provider>
     </CopyTarget>

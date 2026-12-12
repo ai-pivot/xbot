@@ -413,6 +413,16 @@ func (s *TenantSession) appendCachedMessage(msg llm.ChatMessage, id int64) {
 		s.invalidateHistoryCacheLocked()
 		return
 	}
+	// On pointer-branched sessions whose inherited tail ended mid-turn (unanswered
+	// user message or dangling tool calls), invalidate once so the next GetMessages()
+	// rebuilds the sanitized / bridged prefix via lineageSessionStore.
+	if len(s.cachedMessages) > 0 && msg.Role == "user" && !msg.DisplayOnly {
+		last := s.cachedMessages[len(s.cachedMessages)-1]
+		if last.Role == "user" || len(last.ToolCalls) > 0 {
+			s.invalidateHistoryCacheLocked()
+			return
+		}
+	}
 	s.cachedMaxID = id
 	s.cachedRowCount++
 	if !msg.DisplayOnly {
@@ -433,6 +443,13 @@ func (s *TenantSession) appendCachedMessages(msgs []llm.ChatMessage, ids []int64
 	if len(ids) != len(msgs) {
 		s.invalidateHistoryCacheLocked()
 		return
+	}
+	if len(s.cachedMessages) > 0 && msgs[0].Role == "user" && !msgs[0].DisplayOnly {
+		last := s.cachedMessages[len(s.cachedMessages)-1]
+		if last.Role == "user" || len(last.ToolCalls) > 0 {
+			s.invalidateHistoryCacheLocked()
+			return
+		}
 	}
 	for i, msg := range msgs {
 		id := ids[i]
@@ -634,7 +651,10 @@ func (s *TenantSession) Clear() error {
 	if err := s.sessionStore.Clear(s.tenantID); err != nil {
 		return err
 	}
-	s.invalidateHistoryCache()
+	s.historyCacheMu.Lock()
+	s.sessionStore = unwrapRawSessionStore(s.sessionStore)
+	s.invalidateHistoryCacheLocked()
+	s.historyCacheMu.Unlock()
 	s.recomputePreview()
 	return nil
 }

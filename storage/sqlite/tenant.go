@@ -167,7 +167,7 @@ func (s *TenantService) ListTenants() ([]TenantInfo, error) {
 										COALESCE(c.sort_order, 0) as sort_order
 		FROM tenants t
 		LEFT JOIN user_chats c ON c.channel = t.channel AND c.chat_id = t.chat_id
-		WHERE t.channel != '_shared'
+		WHERE t.channel != '_shared' AND COALESCE(t.visibility, 'normal') = 'normal'
 		ORDER BY t.last_active_at DESC`,
 	)
 	if err != nil {
@@ -490,4 +490,241 @@ func (s *TenantService) GetTenantCWD(tenantID int64) (string, error) {
 		return cwd.String, nil
 	}
 	return "", nil
+}
+
+// GetTenantLineage reads pointer-DAG branching and visibility metadata for tenantID.
+func (s *TenantService) GetTenantLineage(tenantID int64) (TenantLineage, error) {
+	if s == nil || s.db == nil {
+		return TenantLineage{}, fmt.Errorf("tenant service not initialized")
+	}
+	conn := s.db.Conn()
+	if conn == nil {
+		return TenantLineage{}, fmt.Errorf("main db is closed")
+	}
+	var lin TenantLineage
+	var forkTurnID int64
+	var lastActiveStr string
+	err := conn.QueryRow(`
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), COALESCE(CAST(t.last_active_at AS TEXT), '')
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.id = ?
+	`, tenantID).Scan(
+		&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
+		&lin.ParentTenantID, &lin.ParentChannel, &lin.ParentChatID,
+		&lin.ForkUpToHistoryID, &forkTurnID,
+		&lin.ForkKind, &lin.Visibility,
+		&lin.LineageRootID, &lin.LineageDepth,
+		&lin.Preview, &lastActiveStr,
+	)
+	if err != nil {
+		return TenantLineage{}, err
+	}
+	if forkTurnID > 0 {
+		lin.ForkTurnID = uint64(forkTurnID)
+	}
+	lin.LastActive = parseAnyTimeNs(lastActiveStr)
+	return lin, nil
+}
+
+// SetTenantLineage updates pointer-DAG metadata on a tenant row.
+func (s *TenantService) SetTenantLineage(lin TenantLineage) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("tenant service not initialized")
+	}
+	vis := lin.Visibility
+	if vis == "" {
+		vis = VisibilityNormal
+	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := s.db.Conn().Exec(`
+		UPDATE tenants
+		   SET parent_tenant_id = ?,
+		       fork_upto_history_id = ?,
+		       fork_turn_id = ?,
+		       fork_kind = ?,
+		       visibility = ?,
+		       lineage_root_id = ?,
+		       lineage_depth = ?
+		 WHERE id = ?
+	`, lin.ParentTenantID, lin.ForkUpToHistoryID, int64(lin.ForkTurnID),
+		lin.ForkKind, vis, lin.LineageRootID, lin.LineageDepth, lin.TenantID)
+	return err
+}
+
+// SetTenantVisibility updates visibility and fork_kind for a tenant row.
+func (s *TenantService) SetTenantVisibility(tenantID int64, visibility, forkKind string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("tenant service not initialized")
+	}
+	if visibility == "" {
+		visibility = VisibilityNormal
+	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := s.db.Conn().Exec(`
+		UPDATE tenants SET visibility = ?, fork_kind = ? WHERE id = ?
+	`, visibility, forkKind, tenantID)
+	return err
+}
+
+// ListLineageFamily lists every tenant in the same lineage family (root + descendants).
+func (s *TenantService) ListLineageFamily(lineageRootID int64) ([]TenantLineage, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("tenant service not initialized")
+	}
+	conn := s.db.Conn()
+	if conn == nil || lineageRootID <= 0 {
+		return nil, nil
+	}
+	rows, err := conn.Query(`
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), COALESCE(CAST(t.last_active_at AS TEXT), '')
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.lineage_root_id = ? OR t.id = ?
+		 ORDER BY t.lineage_depth ASC, t.id ASC
+	`, lineageRootID, lineageRootID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []TenantLineage
+	for rows.Next() {
+		var lin TenantLineage
+		var forkTurnID int64
+		var lastActiveStr string
+		if scanErr := rows.Scan(
+			&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
+			&lin.ParentTenantID, &lin.ParentChannel, &lin.ParentChatID,
+			&lin.ForkUpToHistoryID, &forkTurnID,
+			&lin.ForkKind, &lin.Visibility,
+			&lin.LineageRootID, &lin.LineageDepth,
+			&lin.Preview, &lastActiveStr,
+		); scanErr != nil {
+			continue
+		}
+		if forkTurnID > 0 {
+			lin.ForkTurnID = uint64(forkTurnID)
+		}
+		lin.LastActive = parseAnyTimeNs(lastActiveStr)
+		out = append(out, lin)
+	}
+	return out, rows.Err()
+}
+
+// ListDirectChildren lists all direct pointer-children of parentTenantID.
+func (s *TenantService) ListDirectChildren(parentTenantID int64) ([]TenantLineage, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("tenant service not initialized")
+	}
+	conn := s.db.Conn()
+	if conn == nil || parentTenantID <= 0 {
+		return nil, nil
+	}
+	rows, err := conn.Query(`
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), COALESCE(CAST(t.last_active_at AS TEXT), '')
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.parent_tenant_id = ?
+		 ORDER BY t.id ASC
+	`, parentTenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []TenantLineage
+	for rows.Next() {
+		var lin TenantLineage
+		var forkTurnID int64
+		var lastActiveStr string
+		if scanErr := rows.Scan(
+			&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
+			&lin.ParentTenantID, &lin.ParentChannel, &lin.ParentChatID,
+			&lin.ForkUpToHistoryID, &forkTurnID,
+			&lin.ForkKind, &lin.Visibility,
+			&lin.LineageRootID, &lin.LineageDepth,
+			&lin.Preview, &lastActiveStr,
+		); scanErr != nil {
+			continue
+		}
+		if forkTurnID > 0 {
+			lin.ForkTurnID = uint64(forkTurnID)
+		}
+		lin.LastActive = parseAnyTimeNs(lastActiveStr)
+		out = append(out, lin)
+	}
+	return out, rows.Err()
+}
+
+// RepointChildren moves direct children of oldParentTenantID to newParentTenantID
+// (excluding newParentTenantID itself).
+func (s *TenantService) RepointChildren(oldParentTenantID, newParentTenantID int64) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("tenant service not initialized")
+	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	_, err := s.db.Conn().Exec(`
+		UPDATE tenants SET parent_tenant_id = ? WHERE parent_tenant_id = ? AND id != ?
+	`, newParentTenantID, oldParentTenantID, newParentTenantID)
+	return err
+}
+
+// CountLiveChildren returns the number of child tenants pointing to parentTenantID.
+func (s *TenantService) CountLiveChildren(parentTenantID int64) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("tenant service not initialized")
+	}
+	var cnt int
+	err := s.db.Conn().QueryRow(`SELECT COUNT(*) FROM tenants WHERE parent_tenant_id = ?`, parentTenantID).Scan(&cnt)
+	return cnt, err
+}
+
+// CreateSyntheticTenant creates an archived/internal tenant row (hidden from user_chats & catalog).
+func (s *TenantService) CreateSyntheticTenant(channel, chatID string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("tenant service not initialized")
+	}
+	mu := s.db.writeMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	now := time.Now()
+	res, err := s.db.Conn().Exec(
+		`INSERT INTO tenants (channel, chat_id, visibility, fork_kind, created_at, last_active_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		channel, chatID, VisibilityRewindArchived, ForkKindRewindArchived, now, now,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert synthetic tenant: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("read synthetic tenant id: %w", err)
+	}
+	return id, nil
 }

@@ -33,6 +33,7 @@ import { WelcomePromptDeck } from './WelcomePromptDeck'
 export { WelcomePromptDeck }
 
 import { MessageItem } from './MessageItem'
+import { InheritedHorizonDivider } from './InheritedHorizonDivider'
 import { MessageUserNav } from './MessageUserNav'
 import { ShimmerThinking } from './ShimmerThinking'
 import { liveIterationInFlight } from './progressStore'
@@ -41,6 +42,7 @@ import { bindTurnIDs, orderMessageRows } from './messageOrder'
 import { useI18n } from '@/providers/i18n'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
+import type { LineageNode, SessionLineageMeta, TurnBranchPoint } from '@/types/shared'
 
 interface MessageListProps {
   /** Stable chat/session identity; changing it forces initial scroll to bottom. */
@@ -88,6 +90,13 @@ interface MessageListProps {
   spotlightComposer?: boolean
   /** Optional footer rendered after the message list (e.g. AskUserPanel). */
   footer?: ReactNode
+  /** Pointer-DAG inherited prefix boundary metadata. */
+  lineageMeta?: SessionLineageMeta | null
+  /** Rewind siblings + child forks keyed by TurnID. */
+  branchPoints?: Record<number, TurnBranchPoint>
+  onSwitchBranch?: (targetTenantID: number) => void
+  onOpenFork?: (node: LineageNode, split?: boolean) => void
+  onOpenParent?: (split?: boolean) => void
 }
 
 const ESTIMATE = 120
@@ -544,6 +553,11 @@ export const MessageList = memo(function MessageList({
   onJumpToTurn,
   spotlightComposer = false,
   footer,
+  lineageMeta,
+  branchPoints,
+  onSwitchBranch,
+  onOpenFork,
+  onOpenParent,
 }: MessageListProps) {
   // PERF（Trace-20260912T100816）：行级回调必须引用稳定。inline 箭头
   // （`(c) => onRewind(c, row)`）在每个流式帧都换引用 → MessageItem 的 memo
@@ -624,6 +638,22 @@ export const MessageList = memo(function MessageList({
     () => orderMessageRows(bindTurnIDs(messages)),
     [messages],
   )
+  const horizonRowIndex = useMemo(() => {
+    const cutoff = lineageMeta?.forkUpToHistoryID ?? 0
+    if (!cutoff) return -1
+    let lastIdx = -1
+    for (let i = 0; i < rows.length; i++) {
+      const id = rows[i]?.dbID
+      if (id !== undefined && id > 0 && id <= cutoff) {
+        lastIdx = i
+      }
+    }
+    if (lastIdx < 0) return -1
+    if (lastIdx < rows.length - 1 || lineageMeta?.forkKind === 'fork' || lineageMeta?.forkKind === 'side') {
+      return lastIdx
+    }
+    return -1
+  }, [rows, lineageMeta])
   // ⛔ 虚拟列表行键必须全表唯一（2026-09-24 生产崩溃 React #185 根治）：两行共享
   // 同一个 getItemKey 键时，TanStack 的 itemSizeCache 互相覆盖 ⇒ resizeItem 每轮
   // delta≠0 ⇒ notify ⇒ 无限嵌套重渲染（50 层后 #185）。见 buildUniqueRowKeys。
@@ -2272,6 +2302,7 @@ export const MessageList = memo(function MessageList({
                     }}
                     className={`virt-row py-1.5${row.id === liveId ? ' animate-msg-in' : ''}${highlightedTurnID !== null && row.turnID === highlightedTurnID ? ' rounded-xl bg-accent/8 ring-1 ring-accent/45 transition-colors duration-500' : ''}`}
                     data-turn-id={row.turnID || undefined}
+                    data-message-db-id={row.dbID || undefined}
                     data-message-id={row.id}
                     data-role={row.role}
                     data-iter-count={row.iterations?.length ?? 0}
@@ -2299,7 +2330,16 @@ export const MessageList = memo(function MessageList({
                       onStartEdit={onStartEdit ? handleStartEditRow : undefined}
                       onEndEdit={onEndEdit}
                       editDisabled={editDisabled || !canRewind || busy}
+                      branchPoint={row.role === 'assistant' && row.turnID > 0 ? branchPoints?.[row.turnID] : undefined}
+                      onSwitchBranch={onSwitchBranch}
+                      onOpenFork={onOpenFork}
                     />
+                    {item.index === horizonRowIndex && lineageMeta && (
+                      <InheritedHorizonDivider
+                        lineageMeta={lineageMeta}
+                        onOpenParent={onOpenParent}
+                      />
+                    )}
                   </div>
                 )
               })}

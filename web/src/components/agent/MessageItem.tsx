@@ -13,6 +13,7 @@ import { memo } from 'react'
 import { AssistantMessage } from './AssistantMessage'
 import { UserMessage } from './UserMessage'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
+import type { LineageNode, TurnBranchPoint } from '@/types/shared'
 
 interface MessageItemProps {
   message: ChatMessage
@@ -38,6 +39,12 @@ interface MessageItemProps {
   heightScope?: string
   /** Preceding user prompt text for completed assistant TurnFooter. */
   promptText?: string
+  /** Turn branch point (rewind siblings + child forks) for completed assistant TurnFooter. */
+  branchPoint?: TurnBranchPoint
+  /** Switch non-destructive rewind timeline branch. */
+  onSwitchBranch?: (targetTenantID: number) => void
+  /** Navigate to or right-split a child fork session. */
+  onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -50,6 +57,9 @@ export const MessageItem = memo(function MessageItem({
   editDisabled = false,
   heightScope,
   promptText,
+  branchPoint,
+  onSwitchBranch,
+  onOpenFork,
 }: MessageItemProps) {
   if (message.role === 'user') {
     return (
@@ -72,6 +82,9 @@ export const MessageItem = memo(function MessageItem({
       progress={liveProgress}
       heightScope={heightScope}
       promptText={promptText}
+      branchPoint={branchPoint}
+      onSwitchBranch={onSwitchBranch}
+      onOpenFork={onOpenFork}
     />
   )
 })

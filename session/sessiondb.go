@@ -217,7 +217,11 @@ func (m *MultiTenantSession) refreshTenantPreview(tenantID int64) {
 // （usage 统计 / rewind / replay / AskUser 控制记录）的调用方用
 // SessionServiceForSQLite。
 func (m *MultiTenantSession) SessionServiceFor(tenantID int64) (storage.SessionStore, error) {
-	return m.store.Session(tenantID)
+	raw, err := m.store.Session(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return m.wrapLineageSessionStore(tenantID, raw), nil
 }
 
 // sessionDBAsSessionStore 是 SQLite storage.Storage 的会话工厂：打开（含惰性迁移）

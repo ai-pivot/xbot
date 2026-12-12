@@ -109,21 +109,28 @@ func catalogEntryToWebRow(entry common.SessionCatalogEntry) web.UserChatWithPrev
 		createdAt = time.Unix(0, entry.CreatedAtNs).UTC().Format(time.RFC3339)
 	}
 	return web.UserChatWithPreview{
-		ChatID:       entry.ChatID,
-		Channel:      entry.Channel,
-		Label:        displayLabelForTenant(entry.Channel, entry.ChatID, entry.Label),
-		FirstPrompt:  entry.FirstPrompt,
-		WorkDir:      entry.WorkDir,
-		Model:        entry.Model,
-		LastActive:   lastActive,
-		LastActiveNs: entry.LastActiveNs,
-		Preview:      entry.LastPreview,
-		CreatedAt:    createdAt,
-		CreatedAtNs:  entry.CreatedAtNs,
-		SortOrder:    entry.SortOrder,
-		Pinned:       entry.Pinned,
-		ArchivedAt:   entry.ArchivedAt,
-		MessageCount: entry.MessageCount,
+		ChatID:            entry.ChatID,
+		Channel:           entry.Channel,
+		Label:             displayLabelForTenant(entry.Channel, entry.ChatID, entry.Label),
+		FirstPrompt:       entry.FirstPrompt,
+		WorkDir:           entry.WorkDir,
+		Model:             entry.Model,
+		LastActive:        lastActive,
+		LastActiveNs:      entry.LastActiveNs,
+		Preview:           entry.LastPreview,
+		CreatedAt:         createdAt,
+		CreatedAtNs:       entry.CreatedAtNs,
+		SortOrder:         entry.SortOrder,
+		Pinned:            entry.Pinned,
+		ArchivedAt:        entry.ArchivedAt,
+		MessageCount:      entry.MessageCount,
+		ParentChannel:     entry.ParentChannel,
+		ParentChatID:      entry.ParentChatID,
+		ForkUpToHistoryID: entry.ForkUpToHistoryID,
+		ForkTurnID:        entry.ForkTurnID,
+		ForkKind:          entry.ForkKind,
+		LineageRootID:     entry.LineageRootID,
+		LineageDepth:      entry.LineageDepth,
 	}
 }
 
@@ -345,7 +352,19 @@ func collectLiveMainCandidates(store storage.Storage, ag *agent.Agent, channelFi
 	}
 	var out []web.UserChatWithPreview
 	cat := store.SessionCatalog()
+	var ls storage.TenantLineageStore
+	if store != nil {
+		ls, _ = store.Tenant().(storage.TenantLineageStore)
+	}
 	for _, sel := range liveKeys {
+		// Hide active 'side' / 'rewind_archived' / 'tombstone' sessions from normal sidebar live list.
+		if ls != nil {
+			if tid, err := store.Tenant().GetTenantIDByChannelChatID(sel.Channel, sel.ChatID); err == nil && tid > 0 {
+				if lin, lErr := ls.GetTenantLineage(tid); lErr == nil && lin.Visibility != "" && lin.Visibility != common.VisibilityNormal {
+					continue
+				}
+			}
+		}
 		var row web.UserChatWithPreview
 		if cat != nil {
 			if entry, err := cat.Get(sel.Channel, sel.ChatID); err == nil && entry != nil {
@@ -447,8 +466,18 @@ func wireSessionCatalogCallbacks(callbacks *web.WebCallbacks, store storage.Stor
 			combinedMains = append(combinedMains, row)
 		}
 
+		ls, _ := store.Tenant().(storage.TenantLineageStore)
 		for i := range combinedMains {
 			combinedMains[i].WorkDir = webSessionCWDWithPersisted(ag, combinedMains[i].Channel, combinedMains[i].ChatID, combinedMains[i].WorkDir)
+			if strings.HasPrefix(combinedMains[i].ParentChatID, "rewind_") && ls != nil {
+				var ownerID int64
+				if _, sErr := fmt.Sscanf(combinedMains[i].ParentChatID, "rewind_%d_", &ownerID); sErr == nil && ownerID > 0 {
+					if ownerLin, lErr := ls.GetTenantLineage(ownerID); lErr == nil && ownerLin.Visibility != common.VisibilityTombstone {
+						combinedMains[i].ParentChannel = ownerLin.Channel
+						combinedMains[i].ParentChatID = ownerLin.ChatID
+					}
+				}
+			}
 		}
 		markCurrentSession(combinedMains, current)
 		applyWebRunningStatusesFast(ag, combinedMains)

@@ -1093,6 +1093,34 @@ func (a *Agent) RewindHistory(channel, chatID string, historyID int64) (protocol
 	return result, nil
 }
 
+// SwitchRewindBranch switches a session onto another preserved branch within its lineage tree.
+func (a *Agent) SwitchRewindBranch(channel, chatID string, targetTenantID int64) error {
+	if a.multiSession == nil {
+		return fmt.Errorf("multi-session not available")
+	}
+	gate := a.sessionOperationGate(channel, chatID)
+	if !gate.tryLock() {
+		return fmt.Errorf("cannot switch branch while session is processing")
+	}
+	defer gate.unlock()
+	if a.IsProcessingByChannel(channel, chatID) {
+		return fmt.Errorf("cannot switch branch while session is processing")
+	}
+	if err := a.multiSession.SwitchRewindBranch(channel, chatID, targetTenantID); err != nil {
+		return err
+	}
+	progressKey := qualifyChatID(channel, chatID)
+	a.lastProgressSnapshot.Delete(progressKey)
+	a.iterationHistories.Delete(progressKey)
+	a.activeTurnCompactions.Delete(progressKey)
+	a.clearStreamState(progressKey)
+	a.resolvePendingAskUser(channel, chatID, "branch_switched")
+	a.emitSessionState(protocol.SessionEvent{
+		Channel: channel, ChatID: chatID, Action: "history_rewound",
+	})
+	return nil
+}
+
 func checkpointOutcome(checkpoint *protocol.RewindResult, err error) (bool, string) {
 	if err != nil {
 		return false, err.Error()

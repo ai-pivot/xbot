@@ -1,0 +1,771 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"xbot/llm"
+	log "xbot/logger"
+	"xbot/storage"
+	"xbot/storage/sqlite"
+	"xbot/tools"
+)
+
+// PointerForkOptions controls O(1) pointer branching behavior.
+type PointerForkOptions struct {
+	// UpToHistoryID branches at or before this history row (0 = latest persisted row of source).
+	UpToHistoryID int64
+	// Mode selects "fork" (visible in sidebar) or "side" (hidden Side Question deck).
+	Mode string
+}
+
+func normalizeForkMode(mode string) (forkKind, visibility string) {
+	if mode == storage.ForkKindSide {
+		return storage.ForkKindSide, storage.VisibilitySide
+	}
+	return storage.ForkKindFork, storage.VisibilityNormal
+}
+
+func (m *MultiTenantSession) maxFamilyHistoryID(lineageStore storage.TenantLineageStore, rootID int64, extras ...int64) int64 {
+	var maxID int64
+	for _, x := range extras {
+		if x > maxID {
+			maxID = x
+		}
+	}
+	if lineageStore != nil && rootID > 0 {
+		if family, err := lineageStore.ListLineageFamily(rootID); err == nil {
+			for _, member := range family {
+				if member.ForkUpToHistoryID > maxID {
+					maxID = member.ForkUpToHistoryID
+				}
+				if raw, rErr := m.rawSessionStoreFor(member.TenantID); rErr == nil {
+					if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+						if rMax, mErr := seeder.MaxRawHistoryID(member.TenantID); mErr == nil && rMax > maxID {
+							maxID = rMax
+						}
+					}
+				}
+			}
+		}
+	}
+	return maxID
+}
+
+// resolveCompressedAncestor walks srcTenantID's segment chain to find the earliest
+// segment whose own DB actually owns uptoID, avoiding deeper chains when branching
+// at an older turn or from an empty leaf that already points to an archive.
+func (m *MultiTenantSession) resolveCompressedAncestor(
+	lineageStore storage.TenantLineageStore,
+	srcTenantID, uptoID int64,
+) (parentTenantID int64, parentChannel, parentChatID string, depth int) {
+	ls := lineageSessionStore{mt: m, leafTenantID: srcTenantID}
+	segs, err := ls.resolveSegments()
+	if err != nil || len(segs) == 0 {
+		lin, _ := lineageStore.GetTenantLineage(srcTenantID)
+		return srcTenantID, lin.Channel, lin.ChatID, lin.LineageDepth + 1
+	}
+	for idx, seg := range segs {
+		var segMax int64
+		if raw, rErr := m.rawSessionStoreFor(seg.tenantID); rErr == nil {
+			if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+				segMax, _ = seeder.MaxRawHistoryID(seg.tenantID)
+			}
+		}
+		// If this segment owns rows up to uptoID (or is the root segment), point here.
+		limit := seg.uptoID
+		if segMax > 0 && (uptoID <= limit && uptoID <= segMax) {
+			lin, _ := lineageStore.GetTenantLineage(seg.tenantID)
+			return seg.tenantID, lin.Channel, lin.ChatID, idx + 1
+		}
+	}
+	lin, _ := lineageStore.GetTenantLineage(srcTenantID)
+	return srcTenantID, lin.Channel, lin.ChatID, len(segs)
+}
+
+func computeTurnMetadataUpTo(recs []storage.HistoryRecord, uptoID int64) (maxTurnID uint64, promptTokens int64) {
+	for _, r := range recs {
+		if uptoID > 0 && r.HistoryID > uptoID {
+			break
+		}
+		if r.TurnID > maxTurnID {
+			maxTurnID = r.TurnID
+		}
+		if r.Type == storage.HistoryRecordMessage && r.Message.Role == "user" && !r.Message.DisplayOnly && r.ContextTokens > 0 {
+			promptTokens = r.ContextTokens
+		}
+	}
+	return maxTurnID, promptTokens
+}
+
+// PointerForkSession branches (srcChannel, srcChatID) into (dstChannel, dstChatID)
+// using an O(1) read-only parent pointer instead of copying session_messages or
+// iteration_history. Preserves full tool fidelity, KV-cache prefix, CWD, and shell env.
+func (m *MultiTenantSession) PointerForkSession(
+	srcChannel, srcChatID, dstChannel, dstChatID string,
+	opts PointerForkOptions,
+) (storage.TenantLineage, error) {
+	if m == nil || m.store == nil {
+		return storage.TenantLineage{}, fmt.Errorf("multi-session store not initialized")
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return storage.TenantLineage{}, fmt.Errorf("storage backend does not support pointer fork")
+	}
+
+	// Reject nonexistent source without materializing a phantom tenant.
+	if _, cached := m.GetSession(srcChannel, srcChatID); !cached {
+		id, err := m.store.Tenant().GetTenantIDByChannelChatID(srcChannel, srcChatID)
+		if err != nil || id == 0 {
+			return storage.TenantLineage{}, fmt.Errorf("source session %s:%s not found", srcChannel, srcChatID)
+		}
+	}
+
+	srcSess, err := m.GetOrCreateSession(srcChannel, srcChatID)
+	if err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("open source session %s:%s: %w", srcChannel, srcChatID, err)
+	}
+	dstSess, err := m.GetOrCreateSession(dstChannel, dstChatID)
+	if err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("open destination session %s:%s: %w", dstChannel, dstChatID, err)
+	}
+
+	srcTenantID := srcSess.TenantID()
+	dstTenantID := dstSess.TenantID()
+
+	srcLin, err := lineageStore.GetTenantLineage(srcTenantID)
+	if err != nil {
+		srcLin = storage.TenantLineage{TenantID: srcTenantID, Channel: srcChannel, ChatID: srcChatID}
+	}
+	rootID := srcLin.LineageRootID
+	if rootID == 0 {
+		rootID = srcTenantID
+		srcLin.LineageRootID = rootID
+		_ = lineageStore.SetTenantLineage(srcLin)
+	}
+
+	forkKind, visibility := normalizeForkMode(opts.Mode)
+
+	// Inspect source's stitched records to anchor exact uptoID and forkTurnID.
+	srcRecs, err := srcSess.SessionService().GetFullHistory(srcTenantID)
+	if err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("read source history %s:%s: %w", srcChannel, srcChatID, err)
+	}
+
+	var uptoID int64
+	var forkTurnID uint64
+	for _, r := range srcRecs {
+		if opts.UpToHistoryID > 0 && r.HistoryID > opts.UpToHistoryID {
+			break
+		}
+		if r.HistoryID > uptoID {
+			uptoID = r.HistoryID
+		}
+		if r.TurnID > forkTurnID {
+			forkTurnID = r.TurnID
+		}
+	}
+
+	dstLin := storage.TenantLineage{
+		TenantID:          dstTenantID,
+		Channel:           dstChannel,
+		ChatID:            dstChatID,
+		ParentChannel:     srcChannel,
+		ParentChatID:      srcChatID,
+		ForkUpToHistoryID: uptoID,
+		ForkTurnID:        forkTurnID,
+		ForkKind:          forkKind,
+		Visibility:        visibility,
+		LineageRootID:     rootID,
+	}
+
+	if uptoID > 0 {
+		effParentID, effParentCh, effParentCID, effDepth := m.resolveCompressedAncestor(lineageStore, srcTenantID, uptoID)
+		maxFamID := m.maxFamilyHistoryID(lineageStore, rootID, uptoID)
+		if seeder, ok := dstSess.SessionService().(storage.HistorySequenceSeeder); ok {
+			if sErr := seeder.SeedHistorySequence(dstTenantID, maxFamID); sErr != nil {
+				return storage.TenantLineage{}, fmt.Errorf("seed child sequence: %w", sErr)
+			}
+		}
+
+		if effDepth > maxPointerForkDepth {
+			// Depth cap: materialize flattened base once so lookup never exceeds maxPointerForkDepth.
+			srcStore := lineageSessionStore{SessionStore: dstSess.SessionService(), mt: m, leafTenantID: effParentID}
+			_ = srcStore
+			msgs, gErr := srcSess.GetMessages()
+			if gErr == nil && len(msgs) > 0 {
+				var uptoMsgs []llm.ChatMessage
+				for _, msg := range msgs {
+					if msg.ID == 0 || msg.ID <= uptoID {
+						msg.ID = 0
+						if len(msg.ToolCalls) > 0 {
+							msg.ToolCalls = append([]llm.ToolCall(nil), msg.ToolCalls...)
+						}
+						uptoMsgs = append(uptoMsgs, msg)
+					}
+				}
+				uptoMsgs = llm.SanitizeMessages(uptoMsgs)
+				if len(uptoMsgs) > 0 {
+					_, _ = dstSess.AppendMessages(uptoMsgs)
+				}
+			}
+			dstLin.ParentTenantID = 0
+			dstLin.LineageDepth = 0
+		} else {
+			dstLin.ParentTenantID = effParentID
+			dstLin.ParentChannel = effParentCh
+			dstLin.ParentChatID = effParentCID
+			dstLin.LineageDepth = effDepth
+		}
+	}
+
+	if err := lineageStore.SetTenantLineage(dstLin); err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("persist pointer lineage: %w", err)
+	}
+	m.syncCachedSessionStore(dstChannel, dstChatID, dstTenantID)
+
+	// Inherit CWD and shell env snapshot (isolated copy, future mutations stay local).
+	if cwd := srcSess.GetCurrentDir(); cwd != "" {
+		dstSess.SetCurrentDir(cwd)
+	}
+	tools.CloneShellEnv(sessKey(srcChannel, srcChatID), sessKey(dstChannel, dstChatID))
+
+	dstSess.invalidateHistoryCache()
+	m.refreshTenantPreview(dstTenantID)
+	return dstLin, nil
+}
+
+// archiveLeafSessionDB moves tenantID's own leaf rows into a new rewind_archived
+// synthetic tenant and gives tenantID a fresh empty leaf DB seeded above maxFamilyID.
+// Any existing pointer-children pointing directly to tenantID are repointed to the archive.
+func (m *MultiTenantSession) archiveLeafSessionDB(
+	lineageStore storage.TenantLineageStore,
+	channel, chatID string,
+	tenantID int64,
+	oldLin storage.TenantLineage,
+	maxFamilyID int64,
+) (int64, string, error) {
+	archChatID := fmt.Sprintf("rewind_%d_%x", tenantID, time.Now().UnixNano()&0xfffffff)
+	archTenantID, err := lineageStore.CreateSyntheticTenant(channel, archChatID)
+	if err != nil {
+		return 0, "", fmt.Errorf("create rewind archive tenant: %w", err)
+	}
+
+	rootID := oldLin.LineageRootID
+	if rootID == 0 {
+		rootID = tenantID
+	}
+
+	if m.db != nil {
+		key := sessKey(channel, chatID)
+		m.mu.Lock()
+		oldInfo, infoErr := m.tenantSvc.GetTenantDBInfo(tenantID)
+		oldDBPath := ""
+		if infoErr == nil {
+			oldDBPath = oldInfo.DBPath
+		}
+		if oldDBPath == "" {
+			oldDBPath = sqlite.SessionDBRelPath(channel, chatID)
+		}
+		m.closeSessionDB(tenantID)
+
+		if err := m.tenantSvc.SetTenantDBPath(archTenantID, oldDBPath); err != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("assign archive db_path: %w", err)
+		}
+		if err := m.tenantSvc.SetTenantMigrated(archTenantID); err != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("mark archive migrated: %w", err)
+		}
+
+		archDB, aErr := m.sessionDB(archTenantID)
+		if aErr != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("open archive db: %w", aErr)
+		}
+		if err := sqlite.NewSessionService(archDB).RewriteAllRowsTenantID(tenantID, archTenantID); err != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("rewrite archive tenant_id: %w", err)
+		}
+
+		newRelPath := sqlite.SessionDBRelPath(channel, fmt.Sprintf("%s__r%d", chatID, archTenantID))
+		if err := m.tenantSvc.SetTenantDBPath(tenantID, newRelPath); err != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("assign fresh db_path: %w", err)
+		}
+		if err := m.tenantSvc.SetTenantMigrated(tenantID); err != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("mark fresh db migrated: %w", err)
+		}
+		newDB, nErr := m.sessionDB(tenantID)
+		if nErr != nil {
+			m.mu.Unlock()
+			return 0, "", fmt.Errorf("open fresh session db: %w", nErr)
+		}
+		newSvc := sqlite.NewSessionService(newDB)
+		if maxFamilyID > 0 {
+			_ = newSvc.SeedHistorySequence(tenantID, maxFamilyID)
+		}
+		if sess, ok := m.tenantCache[key]; ok && sess != nil {
+			sess.historyCacheMu.Lock()
+			sess.sessionDB = newDB
+			sess.sessionStore = m.wrapLineageSessionStore(tenantID, newSvc)
+			sess.invalidateHistoryCacheLocked()
+			sess.historyCacheMu.Unlock()
+		}
+		m.mu.Unlock()
+	} else {
+		raw, rErr := m.rawSessionStoreFor(tenantID)
+		if rErr != nil {
+			return 0, "", rErr
+		}
+		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+			if err := seeder.RewriteAllRowsTenantID(tenantID, archTenantID); err != nil {
+				return 0, "", err
+			}
+			if maxFamilyID > 0 {
+				_ = seeder.SeedHistorySequence(tenantID, maxFamilyID)
+			}
+		}
+		if sess, ok := m.GetSession(channel, chatID); ok {
+			sess.invalidateHistoryCache()
+		}
+	}
+
+	archLin := storage.TenantLineage{
+		TenantID:          archTenantID,
+		Channel:           channel,
+		ChatID:            archChatID,
+		ParentTenantID:    oldLin.ParentTenantID,
+		ParentChannel:     oldLin.ParentChannel,
+		ParentChatID:      oldLin.ParentChatID,
+		ForkUpToHistoryID: oldLin.ForkUpToHistoryID,
+		ForkTurnID:        oldLin.ForkTurnID,
+		ForkKind:          storage.ForkKindRewindArchived,
+		Visibility:        storage.VisibilityRewindArchived,
+		LineageRootID:     rootID,
+		LineageDepth:      oldLin.LineageDepth,
+	}
+	if err := lineageStore.SetTenantLineage(archLin); err != nil {
+		return 0, "", fmt.Errorf("persist archive lineage: %w", err)
+	}
+	if oldLin.Preview != "" {
+		_ = m.store.Tenant().SetTenantPreview(archTenantID, oldLin.Preview)
+	}
+	if err := lineageStore.RepointChildren(tenantID, archTenantID, channel, archChatID); err != nil {
+		return 0, "", fmt.Errorf("repoint children to archive: %w", err)
+	}
+	return archTenantID, archChatID, nil
+}
+
+// treeRewindHistory performs a non-destructive rewind: archives any pre-rewind leaf
+// timeline (and repoints all child forks / side questions onto the archive) before
+// moving the session pointer to prevHistoryID (the row immediately preceding historyID).
+func (m *MultiTenantSession) treeRewindHistory(channel, chatID string, historyID int64) (llm.ChatMessage, int, error) {
+	if historyID <= 0 {
+		return llm.ChatMessage{}, 0, fmt.Errorf("history_id is required")
+	}
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("get tenant: %w", err)
+	}
+	if tenantID == 0 {
+		return llm.ChatMessage{}, 0, fmt.Errorf("session %s:%s not found", channel, chatID)
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return m.legacyDestructiveRewind(channel, chatID, tenantID, historyID)
+	}
+
+	svc, err := m.SessionServiceFor(tenantID)
+	if err != nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("open session store for rewind: %w", err)
+	}
+	records, err := svc.GetFullHistory(tenantID)
+	if err != nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("load history for rewind: %w", err)
+	}
+
+	var targetRec *storage.HistoryRecord
+	turnIdx := 0
+	prevHistoryID := int64(0)
+	prevTurnID := uint64(0)
+	restoredPromptTokens := int64(0)
+
+	for i := range records {
+		r := &records[i]
+		if r.HistoryID == historyID {
+			targetRec = r
+			if r.Type != storage.HistoryRecordMessage || r.Message.DisplayOnly || r.Message.Role != "user" {
+				return llm.ChatMessage{}, 0, fmt.Errorf("history_id %d is not a rewindable user message", historyID)
+			}
+			turnIdx++
+			break
+		}
+		if r.HistoryID < historyID {
+			prevHistoryID = r.HistoryID
+			if r.TurnID > prevTurnID {
+				prevTurnID = r.TurnID
+			}
+			if r.Type == storage.HistoryRecordMessage && !r.Message.DisplayOnly && r.Message.Role == "user" {
+				turnIdx++
+				if r.ContextTokens > 0 {
+					restoredPromptTokens = r.ContextTokens
+				}
+			}
+		}
+	}
+	if targetRec == nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("rewind target history_id %d not found", historyID)
+	}
+
+	oldLin, err := lineageStore.GetTenantLineage(tenantID)
+	if err != nil {
+		oldLin = storage.TenantLineage{TenantID: tenantID, Channel: channel, ChatID: chatID, Visibility: storage.VisibilityNormal}
+	}
+	rootID := oldLin.LineageRootID
+	if rootID == 0 {
+		rootID = tenantID
+	}
+
+	var maxRaw int64
+	if raw, rErr := m.rawSessionStoreFor(tenantID); rErr == nil {
+		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+			maxRaw, _ = seeder.MaxRawHistoryID(tenantID)
+		}
+	}
+	famMaxID := m.maxFamilyHistoryID(lineageStore, rootID, maxRaw)
+	if len(records) > 0 && records[len(records)-1].HistoryID > famMaxID {
+		famMaxID = records[len(records)-1].HistoryID
+	}
+
+	var parentCandidateID int64
+	if maxRaw > 0 {
+		archID, _, aErr := m.archiveLeafSessionDB(lineageStore, channel, chatID, tenantID, oldLin, famMaxID)
+		if aErr != nil {
+			return llm.ChatMessage{}, 0, aErr
+		}
+		parentCandidateID = archID
+	} else {
+		// Leaf DB had 0 own rows (e.g. rewinding deeper into an ancestor). Preserve any children first.
+		if oldLin.ParentTenantID > 0 {
+			_ = lineageStore.RepointChildren(tenantID, oldLin.ParentTenantID, oldLin.ParentChannel, oldLin.ParentChatID)
+		}
+		parentCandidateID = oldLin.ParentTenantID
+	}
+
+	newLin := storage.TenantLineage{
+		TenantID:      tenantID,
+		Channel:       channel,
+		ChatID:        chatID,
+		ForkKind:      storage.ForkKindRewind,
+		Visibility:    oldLin.Visibility,
+		LineageRootID: rootID,
+	}
+	if newLin.Visibility == "" {
+		newLin.Visibility = storage.VisibilityNormal
+	}
+	if prevHistoryID > 0 && parentCandidateID > 0 {
+		effID, effCh, effCID, effDepth := m.resolveCompressedAncestor(lineageStore, parentCandidateID, prevHistoryID)
+		newLin.ParentTenantID = effID
+		newLin.ParentChannel = effCh
+		newLin.ParentChatID = effCID
+		newLin.ForkUpToHistoryID = prevHistoryID
+		newLin.ForkTurnID = prevTurnID
+		newLin.LineageDepth = effDepth
+	}
+	if err := lineageStore.SetTenantLineage(newLin); err != nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("update rewound lineage: %w", err)
+	}
+	m.syncCachedSessionStore(channel, chatID, tenantID)
+
+	if sess, ok := m.GetSession(channel, chatID); ok {
+		sess.invalidateHistoryCache()
+	}
+	if err := m.store.Memory().SetTokenState(context.Background(), tenantID, restoredPromptTokens, 0); err != nil {
+		log.WithError(err).WithField("tenant_id", tenantID).Warn("rewind: restore tenant_state token watermark failed")
+	}
+	m.refreshTenantPreview(tenantID)
+
+	target := llm.ChatMessage{
+		ID:        targetRec.HistoryID,
+		Role:      targetRec.Message.Role,
+		Content:   targetRec.Message.Content,
+		Timestamp: targetRec.CreatedAt,
+		TurnID:    targetRec.TurnID,
+	}
+	return target, turnIdx, nil
+}
+
+func (m *MultiTenantSession) legacyDestructiveRewind(channel, chatID string, tenantID, historyID int64) (llm.ChatMessage, int, error) {
+	svc, err := m.SessionServiceFor(tenantID)
+	if err != nil {
+		return llm.ChatMessage{}, 0, fmt.Errorf("open session store for rewind: %w", err)
+	}
+	target, turnIdx, promptTokens, err := svc.RewindToHistoryID(tenantID, historyID)
+	if err != nil {
+		return llm.ChatMessage{}, 0, err
+	}
+	if sess, ok := m.GetSession(channel, chatID); ok {
+		sess.invalidateHistoryCache()
+	}
+	if err := m.store.Memory().SetTokenState(context.Background(), tenantID, promptTokens, 0); err != nil {
+		log.WithError(err).WithField("tenant_id", tenantID).Warn("rewind: restore tenant_state token watermark failed")
+	}
+	m.refreshTenantPreview(tenantID)
+	return target, turnIdx, nil
+}
+
+// SwitchRewindBranch switches (channel, chatID) onto another timeline branch within
+// its lineage family (archiving any non-empty current leaf first so nothing is lost).
+func (m *MultiTenantSession) SwitchRewindBranch(channel, chatID string, targetBranchTenantID int64) error {
+	if m == nil || m.store == nil {
+		return fmt.Errorf("multi-session store not initialized")
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return fmt.Errorf("storage backend does not support branch switching")
+	}
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || tenantID == 0 {
+		return fmt.Errorf("session %s:%s not found", channel, chatID)
+	}
+	if targetBranchTenantID == tenantID || targetBranchTenantID <= 0 {
+		return nil
+	}
+
+	curLin, err := lineageStore.GetTenantLineage(tenantID)
+	if err != nil {
+		return fmt.Errorf("read current lineage: %w", err)
+	}
+	targetLin, err := lineageStore.GetTenantLineage(targetBranchTenantID)
+	if err != nil {
+		return fmt.Errorf("target branch %d not found: %w", targetBranchTenantID, err)
+	}
+
+	curRoot := curLin.LineageRootID
+	if curRoot == 0 {
+		curRoot = curLin.TenantID
+	}
+	targetRoot := targetLin.LineageRootID
+	if targetRoot == 0 {
+		targetRoot = targetLin.TenantID
+	}
+	if curRoot != targetRoot {
+		return fmt.Errorf("target branch %d does not belong to session lineage root %d", targetBranchTenantID, curRoot)
+	}
+
+	var maxRaw int64
+	if raw, rErr := m.rawSessionStoreFor(tenantID); rErr == nil {
+		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+			maxRaw, _ = seeder.MaxRawHistoryID(tenantID)
+		}
+	}
+	famMaxID := m.maxFamilyHistoryID(lineageStore, curRoot, maxRaw)
+
+	if maxRaw > 0 {
+		if _, _, aErr := m.archiveLeafSessionDB(lineageStore, channel, chatID, tenantID, curLin, famMaxID); aErr != nil {
+			return aErr
+		}
+	}
+
+	// Resolve target branch's full stitched tail (history_id & turn_id & tokens).
+	targetStore, err := m.SessionServiceFor(targetBranchTenantID)
+	if err != nil {
+		return fmt.Errorf("open target branch %d: %w", targetBranchTenantID, err)
+	}
+	targetRecs, err := targetStore.GetFullHistory(targetBranchTenantID)
+	if err != nil {
+		return fmt.Errorf("read target branch %d history: %w", targetBranchTenantID, err)
+	}
+
+	var targetMaxID int64
+	if len(targetRecs) > 0 {
+		targetMaxID = targetRecs[len(targetRecs)-1].HistoryID
+	}
+	targetMaxTurn, restoredPromptTokens := computeTurnMetadataUpTo(targetRecs, targetMaxID)
+
+	if raw, rErr := m.rawSessionStoreFor(tenantID); rErr == nil {
+		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok && famMaxID > 0 {
+			_ = seeder.SeedHistorySequence(tenantID, famMaxID)
+		}
+	}
+
+	vis := curLin.Visibility
+	if vis == "" {
+		vis = storage.VisibilityNormal
+	}
+	newLin := storage.TenantLineage{
+		TenantID:          tenantID,
+		Channel:           channel,
+		ChatID:            chatID,
+		ParentTenantID:    targetBranchTenantID,
+		ParentChannel:     targetLin.Channel,
+		ParentChatID:      targetLin.ChatID,
+		ForkUpToHistoryID: targetMaxID,
+		ForkTurnID:        targetMaxTurn,
+		ForkKind:          storage.ForkKindRewind,
+		Visibility:        vis,
+		LineageRootID:     curRoot,
+		LineageDepth:      targetLin.LineageDepth + 1,
+	}
+	if err := lineageStore.SetTenantLineage(newLin); err != nil {
+		return fmt.Errorf("update switched branch lineage: %w", err)
+	}
+	m.syncCachedSessionStore(channel, chatID, tenantID)
+
+	if sess, ok := m.GetSession(channel, chatID); ok {
+		sess.invalidateHistoryCache()
+	}
+	_ = m.store.Memory().SetTokenState(context.Background(), tenantID, restoredPromptTokens, 0)
+	m.refreshTenantPreview(tenantID)
+	return nil
+}
+
+// DeleteOrTombstoneSession hides and preserves a deleted session as a tombstone if
+// live pointer-children still depend on it, and garbage-collects unreachable tombstone
+// or orphaned rewind_archived ancestors bottom-up once their last child is deleted.
+func (m *MultiTenantSession) DeleteOrTombstoneSession(channel, chatID string) error {
+	if m == nil || m.store == nil {
+		return nil
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return m.DestroySession(channel, chatID)
+	}
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || tenantID == 0 {
+		return nil
+	}
+
+	childrenCnt, err := lineageStore.CountLiveChildren(tenantID)
+	if err == nil && childrenCnt > 0 {
+		lin, _ := lineageStore.GetTenantLineage(tenantID)
+		m.evictCachedSession(sessKey(channel, chatID))
+		if err := lineageStore.SetTenantVisibility(tenantID, storage.VisibilityTombstone, lin.ForkKind); err != nil {
+			return err
+		}
+		if cat := m.store.SessionCatalog(); cat != nil {
+			_ = cat.Delete(channel, chatID)
+		}
+		return nil
+	}
+
+	lin, linErr := lineageStore.GetTenantLineage(tenantID)
+	if err := m.DestroySession(channel, chatID); err != nil {
+		return err
+	}
+	if cat := m.store.SessionCatalog(); cat != nil {
+		_ = cat.Delete(channel, chatID)
+	}
+	if linErr != nil {
+		return nil
+	}
+
+	// Bottom-up tombstone / unreachable-archive refcount GC.
+	currParent := lin.ParentTenantID
+	for steps := 0; steps < maxLineageChainWalk && currParent > 0; steps++ {
+		pLin, pErr := lineageStore.GetTenantLineage(currParent)
+		if pErr != nil {
+			break
+		}
+		if pLin.Visibility != storage.VisibilityTombstone && pLin.Visibility != storage.VisibilityRewindArchived {
+			break
+		}
+		cnt, cErr := lineageStore.CountLiveChildren(currParent)
+		if cErr != nil || cnt > 0 {
+			break
+		}
+		nextParent := pLin.ParentTenantID
+		_ = m.DestroySession(pLin.Channel, pLin.ChatID)
+		if cat := m.store.SessionCatalog(); cat != nil {
+			_ = cat.Delete(pLin.Channel, pLin.ChatID)
+		}
+		currParent = nextParent
+	}
+
+	// Also clean up any orphaned rewind_archived nodes in the family when zero live normal/side sessions remain.
+	if lin.LineageRootID > 0 {
+		if fam, fErr := lineageStore.ListLineageFamily(lin.LineageRootID); fErr == nil {
+			hasLive := false
+			for _, f := range fam {
+				if f.Visibility == storage.VisibilityNormal || f.Visibility == storage.VisibilitySide {
+					hasLive = true
+					break
+				}
+			}
+			if !hasLive {
+				// Destroy deepest nodes first so leaf-to-root children count drops cleanly.
+				slices.Reverse(fam)
+				for _, f := range fam {
+					if f.Visibility == storage.VisibilityTombstone || f.Visibility == storage.VisibilityRewindArchived {
+						if cnt, _ := lineageStore.CountLiveChildren(f.TenantID); cnt == 0 {
+							_ = m.DestroySession(f.Channel, f.ChatID)
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// GetLineageChain returns the resolved lineage metadata and optional family nodes for (channel, chatID).
+func (m *MultiTenantSession) GetLineageChain(channel, chatID string) (current storage.TenantLineage, family []storage.TenantLineage, err error) {
+	if m == nil || m.store == nil {
+		return storage.TenantLineage{}, nil, nil
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return storage.TenantLineage{}, nil, nil
+	}
+	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || tenantID == 0 {
+		return storage.TenantLineage{}, nil, nil
+	}
+	current, err = lineageStore.GetTenantLineage(tenantID)
+	if err != nil {
+		return storage.TenantLineage{}, nil, nil
+	}
+	rootID := current.LineageRootID
+	if rootID == 0 {
+		rootID = current.TenantID
+	}
+	family, _ = lineageStore.ListLineageFamily(rootID)
+	if len(family) == 0 {
+		family = []storage.TenantLineage{current}
+	}
+	// Resolve nearest non-archived ancestor as user-facing parent for UI navigation.
+	if current.ParentTenantID > 0 {
+		visited := map[int64]bool{current.TenantID: true}
+		pID := current.ParentTenantID
+		for steps := 0; steps < maxLineageChainWalk && pID > 0; steps++ {
+			if visited[pID] {
+				break
+			}
+			visited[pID] = true
+			pLin, pErr := lineageStore.GetTenantLineage(pID)
+			if pErr != nil {
+				break
+			}
+			if pLin.Visibility == storage.VisibilityNormal || pLin.Visibility == storage.VisibilitySide {
+				current.ParentChannel = pLin.Channel
+				current.ParentChatID = pLin.ChatID
+				current.ParentTenantID = pLin.TenantID
+				break
+			}
+			// If an archive has no remaining normal session above it, point parent_channel/chat_id to sibling live node with same root if it matches.
+			if pLin.ParentTenantID == 0 {
+				break
+			}
+			pID = pLin.ParentTenantID
+		}
+	}
+	return current, family, nil
+}
+
+// unused math guard
+var _ = math.MaxInt64

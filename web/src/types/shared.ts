@@ -90,6 +90,8 @@ export interface TabData {
   reviewTotalAdded?: number
   reviewTotalRemoved?: number
   reviewFocusPath?: string
+  /** Right-split companion panel for viewing a parent/side/fork session alongside the main pane. */
+  splitCompanion?: boolean
 }
 
 export interface SessionInfo {
@@ -144,6 +146,20 @@ export interface SessionInfo {
   synthetic?: boolean
   /** Backend-attached SubAgent children. Web renders this tree directly. */
   children?: SessionInfo[]
+  /** Pointer-DAG parent chatID for forked/rewound main sessions (distinct from SubAgent parentChatID). */
+  forkParentChatID?: string
+  /** Pointer-DAG parent channel for forked/rewound main sessions. */
+  forkParentChannel?: string
+  /** Inclusive parent history_id cutoff inherited by this pointer fork/side/rewind. */
+  forkUpToHistoryID?: number
+  /** Parent turn index at which this pointer fork diverged. */
+  forkTurnID?: number
+  /** Pointer fork mode ('fork' | 'side' | 'rewind'). */
+  forkKind?: string
+  /** Root tenant id of the session lineage DAG. */
+  lineageRootID?: number
+  /** Depth in the pointer DAG (0 = root). */
+  lineageDepth?: number
 }
 
 export interface SessionSelector {
@@ -815,4 +831,73 @@ export interface WebWidgetsPayload {
   zones?: WebWidgetZones
   components?: WebUIComponentDecl[]
   revision?: number
+}
+
+// ---------------------------------------------------------------------------
+// Pointer-DAG Lineage, Side Question (/btw) & Non-Destructive Rewind types.
+// ---------------------------------------------------------------------------
+
+export interface ChatForkResponse {
+  chat_id: string
+  channel: string
+  mode: string
+  fork_upto_history_id: number
+  fork_turn_id: number
+  lineage_root_id: number
+  parent_channel?: string
+  parent_chat_id?: string
+}
+
+export interface LineageNode {
+  tenant_id: number
+  channel: string
+  chat_id: string
+  label: string
+  parent_tenant_id?: number
+  parent_channel?: string
+  parent_chat_id?: string
+  fork_upto_history_id?: number
+  fork_turn_id?: number
+  fork_kind?: string
+  visibility: string
+  lineage_root_id?: number
+  lineage_depth?: number
+  preview?: string
+  last_active_ns?: number
+  running?: boolean
+  is_current?: boolean
+  deleted?: boolean
+}
+
+export interface RewindSibling {
+  tenant_id: number
+  chat_id: string
+  label: string
+  preview?: string
+  active: boolean
+}
+
+export interface TurnBranchPoint {
+  turn_id: number
+  rewind_siblings?: RewindSibling[]
+  forks?: LineageNode[]
+}
+
+export interface ChatLineageResponse {
+  root_id: number
+  current?: LineageNode
+  parent_label?: string
+  nodes: LineageNode[]
+  side_sessions?: LineageNode[]
+  branch_points?: Record<number, TurnBranchPoint>
+}
+
+export interface SessionLineageMeta {
+  forkUpToHistoryID?: number
+  forkTurnID?: number
+  parentChannel?: string
+  parentChatID?: string
+  parentLabel?: string
+  forkKind?: string
+  visibility?: string
 }

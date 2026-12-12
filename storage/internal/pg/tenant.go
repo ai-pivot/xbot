@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 )
 
@@ -197,6 +198,7 @@ func (s *tenantStore) ListUserChats(channel, senderID, currentChatID string, off
 		 FROM user_chats uc
 		 LEFT JOIN tenants t ON t.channel = uc.channel AND t.chat_id = uc.chat_id
 		 WHERE uc.channel = $1 AND uc.sender_id = $2
+		   AND COALESCE(t.visibility, 'normal') = 'normal'
 		 ORDER BY last_active DESC NULLS LAST, uc.sort_order ASC, uc.created_at ASC
 		 LIMIT $3 OFFSET $4`,
 		channel, senderID, limit+1, offset)
@@ -269,7 +271,7 @@ func (s *tenantStore) ListTenants() ([]sqlite.TenantInfo, error) {
 		        COALESCE(t.preview, '') AS preview, COALESCE(c.sort_order, 0) AS sort_order
 		 FROM tenants t
 		 LEFT JOIN user_chats c ON c.channel = t.channel AND c.chat_id = t.chat_id
-		 WHERE t.channel != '_shared'
+		 WHERE t.channel != '_shared' AND COALESCE(t.visibility, 'normal') = 'normal'
 		 ORDER BY t.last_active_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list tenants: %w", err)
@@ -381,3 +383,184 @@ func (s *tenantStore) ClearPendingResume(channel, chatID string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM pending_resumes WHERE channel = $1 AND chat_id = $2`, channel, chatID)
 	return err
 }
+
+func (s *tenantStore) GetTenantLineage(tenantID int64) (TenantLineage, error) {
+	ctx := context.Background()
+	var lin TenantLineage
+	var forkTurnID int64
+	var lastActive time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), t.last_active_at
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.id = $1
+	`, tenantID).Scan(
+		&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
+		&lin.ParentTenantID, &lin.ParentChannel, &lin.ParentChatID,
+		&lin.ForkUpToHistoryID, &forkTurnID,
+		&lin.ForkKind, &lin.Visibility,
+		&lin.LineageRootID, &lin.LineageDepth,
+		&lin.Preview, &lastActive,
+	)
+	if err != nil {
+		return TenantLineage{}, err
+	}
+	if forkTurnID > 0 {
+		lin.ForkTurnID = uint64(forkTurnID)
+	}
+	lin.LastActive = lastActive.UnixNano()
+	return lin, nil
+}
+
+func (s *tenantStore) SetTenantLineage(lin TenantLineage) error {
+	ctx := context.Background()
+	vis := lin.Visibility
+	if vis == "" {
+		vis = common.VisibilityNormal
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE tenants
+		   SET parent_tenant_id = $1, fork_upto_history_id = $2, fork_turn_id = $3,
+		       fork_kind = $4, visibility = $5, lineage_root_id = $6, lineage_depth = $7
+		 WHERE id = $8
+	`, lin.ParentTenantID, lin.ForkUpToHistoryID, int64(lin.ForkTurnID),
+		lin.ForkKind, vis, lin.LineageRootID, lin.LineageDepth, lin.TenantID); err != nil {
+		return err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE session_catalog
+		   SET parent_tenant_id = $1, parent_channel = $2, parent_chat_id = $3,
+		       fork_upto_history_id = $4, fork_turn_id = $5, fork_kind = $6,
+		       visibility = $7, lineage_root_id = $8, lineage_depth = $9
+		 WHERE tenant_id = $10 OR (channel = $11 AND chat_id = $12)
+	`, lin.ParentTenantID, lin.ParentChannel, lin.ParentChatID,
+		lin.ForkUpToHistoryID, int64(lin.ForkTurnID), lin.ForkKind,
+		vis, lin.LineageRootID, lin.LineageDepth,
+		lin.TenantID, lin.Channel, lin.ChatID)
+	return nil
+}
+
+func (s *tenantStore) SetTenantVisibility(tenantID int64, visibility, forkKind string) error {
+	ctx := context.Background()
+	if visibility == "" {
+		visibility = common.VisibilityNormal
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE tenants SET visibility = $1, fork_kind = $2 WHERE id = $3`, visibility, forkKind, tenantID); err != nil {
+		return err
+	}
+	_, _ = s.pool.Exec(ctx, `UPDATE session_catalog SET visibility = $1, fork_kind = $2 WHERE tenant_id = $3`, visibility, forkKind, tenantID)
+	return nil
+}
+
+func (s *tenantStore) ListLineageFamily(lineageRootID int64) ([]TenantLineage, error) {
+	if lineageRootID <= 0 {
+		return nil, nil
+	}
+	ctx := context.Background()
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), t.last_active_at
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.lineage_root_id = $1 OR t.id = $1
+		 ORDER BY t.lineage_depth ASC, t.id ASC
+	`, lineageRootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanPGLineages(rows)
+}
+
+func (s *tenantStore) ListDirectChildren(parentTenantID int64) ([]TenantLineage, error) {
+	if parentTenantID <= 0 {
+		return nil, nil
+	}
+	ctx := context.Background()
+	rows, err := s.pool.Query(ctx, `
+		SELECT t.id, t.channel, t.chat_id,
+		       COALESCE((SELECT uc.label FROM user_chats uc WHERE uc.channel = t.channel AND uc.chat_id = t.chat_id AND uc.label != '' ORDER BY uc.id DESC LIMIT 1), ''),
+		       COALESCE(t.parent_tenant_id, 0),
+		       COALESCE(p.channel, ''), COALESCE(p.chat_id, ''),
+		       COALESCE(t.fork_upto_history_id, 0), COALESCE(t.fork_turn_id, 0),
+		       COALESCE(t.fork_kind, ''), COALESCE(t.visibility, 'normal'),
+		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
+		       COALESCE(t.preview, ''), t.last_active_at
+		  FROM tenants t
+		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		 WHERE t.parent_tenant_id = $1
+		 ORDER BY t.id ASC
+	`, parentTenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanPGLineages(rows)
+}
+
+func scanPGLineages(rows pgx.Rows) ([]TenantLineage, error) {
+	var out []TenantLineage
+	for rows.Next() {
+		var lin TenantLineage
+		var forkTurnID int64
+		var lastActive time.Time
+		if scanErr := rows.Scan(
+			&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
+			&lin.ParentTenantID, &lin.ParentChannel, &lin.ParentChatID,
+			&lin.ForkUpToHistoryID, &forkTurnID,
+			&lin.ForkKind, &lin.Visibility,
+			&lin.LineageRootID, &lin.LineageDepth,
+			&lin.Preview, &lastActive,
+		); scanErr != nil {
+			continue
+		}
+		if forkTurnID > 0 {
+			lin.ForkTurnID = uint64(forkTurnID)
+		}
+		lin.LastActive = lastActive.UnixNano()
+		out = append(out, lin)
+	}
+	return out, rows.Err()
+}
+
+func (s *tenantStore) RepointChildren(oldParentTenantID, newParentTenantID int64, newParentChannel, newParentChatID string) error {
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `UPDATE tenants SET parent_tenant_id = $1 WHERE parent_tenant_id = $2 AND id != $1`, newParentTenantID, oldParentTenantID); err != nil {
+		return err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE session_catalog SET parent_tenant_id = $1, parent_channel = $2, parent_chat_id = $3 WHERE parent_tenant_id = $4
+	`, newParentTenantID, newParentChannel, newParentChatID, oldParentTenantID)
+	return nil
+}
+
+func (s *tenantStore) CountLiveChildren(parentTenantID int64) (int, error) {
+	var cnt int
+	err := s.pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM tenants WHERE parent_tenant_id = $1`, parentTenantID).Scan(&cnt)
+	return cnt, err
+}
+
+func (s *tenantStore) CreateSyntheticTenant(channel, chatID string) (int64, error) {
+	var id int64
+	err := s.pool.QueryRow(context.Background(), `
+		INSERT INTO tenants (channel, chat_id, visibility, fork_kind)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id
+	`, channel, chatID, common.VisibilityRewindArchived, common.ForkKindRewindArchived).Scan(&id)
+	return id, err
+}
+
+var _ TenantLineageStore = (*tenantStore)(nil)

@@ -23,8 +23,9 @@ import { useTodos } from '@/hooks/useTodos'
 import { usePendingEdit, goalEqual, todosListEqual } from '@/hooks/usePendingEdit'
 import { useActiveSSESubscription } from '@/hooks/useActiveSSESubscription'
 import { useSessionContext } from '@/hooks/useSessionContext'
+import { useSessionLineage } from '@/hooks/useSessionLineage'
 import { subscribeLLMConfigChanged, useLLMSettings } from '@/hooks/useLLMSettings'
-import { rewindHistory, fetchHistory, setGoal, clearGoal, getGoal, updateTodos, fetchRegions, fetchIterationDetail } from '@/components/agent/api'
+import { rewindHistory, switchRewindBranch, fetchHistory, setGoal, clearGoal, getGoal, updateTodos, fetchRegions, fetchIterationDetail } from '@/components/agent/api'
 import { resolveUserMessageDBIDFromHistMsgs } from '@/components/agent/rewind'
 import { postAPI } from '@/lib/api'
 import { sendStartsTurn } from '@/lib/sendTurn'
@@ -35,6 +36,7 @@ import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { ToolSessionContext } from '@/components/agent/ToolSessionContext'
 import { RegionActionsContext, type IterationsLoadedEvent, type RegionActions } from '@/components/agent/RegionActionsContext'
 import { MessageInput } from '@/components/agent/MessageInput'
+import { SideQuestionDeck, type SideSeedRequest } from '@/components/agent/SideQuestionDeck'
 import { AskUserFooter } from '@/components/agent/AskUserFooter'
 import { RetryLastTurnContext } from '@/components/agent/retryContext'
 import { MessageAnnotationsProvider } from '@/components/agent/MessageAnnotations'
@@ -43,7 +45,7 @@ import { MessageList } from '@/components/agent/MessageList'
 import { WelcomePromptDeck } from '@/components/agent/WelcomePromptDeck'
 import { latestCompactBoundaryIndex } from '@/components/agent/MessageList'
 import { ModelSelector } from '@/components/agent/ModelSelector'
-import { consumePendingFocusTurn, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
+import { consumePendingFocusTurn, notifyLineageChanged, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { MissionStrip } from '@/components/agent/MissionStrip'
@@ -53,7 +55,7 @@ import { useDeveloperMode } from '@/hooks/useDeveloperMode'
 import { gateGapReload, type GapReloadSeen } from '@/workspace/panels/gapReloadGate'
 import type { PanelProps } from '@/workspace/panels/types'
 import type { PanelParams } from '@/types/tab'
-import type { ChatMessage, GoalInfo, TodoItem } from '@/types/shared'
+import type { ChatMessage, GoalInfo, LineageNode, TodoItem } from '@/types/shared'
 import { useI18n } from '@/providers/i18n'
 // import { useOptionalPluginRuntime } from '@/plugin-runtime'
 
@@ -84,6 +86,9 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   const [followResetToken, setFollowResetToken] = useState(0)
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [interruptMode, setInterruptMode] = useState(false)
+  const [sideDeckOpen, setSideDeckOpen] = useState(false)
+  const [selectedSideChatID, setSelectedSideChatID] = useState<string | null>(null)
+  const [sideSeed, setSideSeed] = useState<SideSeedRequest | null>(null)
 
   // 面板是否是该 group 的**激活 tab**：dockview 会把多个 panel 同时挂载
   // （隐藏 tab / split view），而"待答提问"是全页唯一入口 —— 若每个挂载实例都
@@ -997,6 +1002,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         return
       }
       await rewindHistory<RewindHistoryResponse>({ channel: messageChannel, chatID }, dbID)
+      notifyLineageChanged()
       // Exit edit mode
       setEditingMessageId(null)
       // Rewind is destructive: clear the visible/cache rows before reload so
@@ -1065,6 +1071,106 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     () => (!isSubAgent && chatID ? { channel: messageChannel, chatID } : null),
     [isSubAgent, chatID, messageChannel],
   )
+  const isSideCapable = !isSubAgent && !params.splitCompanion && Boolean(chatID)
+  const { lineage } = useSessionLineage(isSideCapable || Boolean(params.splitCompanion) ? navSession : null)
+  const sideSessions = useMemo(() => lineage.side_sessions ?? [], [lineage.side_sessions])
+  const sideRunning = sideSessions.some((s) => s.running)
+
+  useEffect(() => {
+    setSideDeckOpen(false)
+    setSelectedSideChatID(null)
+    setSideSeed(null)
+  }, [messageChannel, chatID])
+
+  useEffect(() => {
+    if (!isSideCapable || !isActive || !isVisible) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat) return
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === '/') {
+        e.preventDefault()
+        setSideDeckOpen((v) => !v)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isSideCapable, isActive, isVisible])
+
+  const handleToggleSideDeck = useCallback(() => {
+    setSideDeckOpen((v) => !v)
+  }, [])
+
+  const handleTriggerSideQuestion = useCallback((question: string) => {
+    setSideDeckOpen(true)
+    if (question.trim()) {
+      setSelectedSideChatID('__new__')
+      setSideSeed({
+        text: question.trim(),
+        autoSend: true,
+        token: Date.now() + Math.random(),
+      })
+    } else {
+      setSelectedSideChatID(null)
+    }
+  }, [])
+
+  const handleSelectionSideQuestion = useCallback((payload: { quote: string; anchorHistoryID?: number }) => {
+    setSideDeckOpen(true)
+    setSelectedSideChatID('__new__')
+    setSideSeed({
+      quote: payload.quote,
+      anchorHistoryID: payload.anchorHistoryID,
+      token: Date.now() + Math.random(),
+    })
+  }, [])
+
+  const consumeSideSeed = useCallback(() => setSideSeed(null), [])
+
+  const handleSwitchBranch = useCallback(async (targetTenantID: number) => {
+    if (!chatID || isSubAgent) return
+    try {
+      await switchRewindBranch({ channel: messageChannel, chatID }, targetTenantID)
+      setEditingMessageId(null)
+      chatRef.current.clearMessages()
+      resetAgentChatRef.current()
+      await chatRef.current.reload()
+      notifyLineageChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Switch branch failed')
+    }
+  }, [chatID, isSubAgent, messageChannel])
+
+  const handleOpenFork = useCallback((node: LineageNode, split = false) => {
+    const ch = node.channel || 'web'
+    if (split && ctx.tabManager) {
+      ctx.tabManager.openTab({
+        type: 'agent',
+        title: node.label || node.chat_id,
+        icon: 'bot',
+        closable: true,
+        data: { filePath: node.chat_id, channel: ch, splitCompanion: true },
+      })
+      return
+    }
+    void store.switchSession(node.chat_id, ch)
+  }, [ctx.tabManager, store])
+
+  const lineageCurrent = lineage.current
+  const handleOpenParent = useCallback((split = false) => {
+    const pChat = chat.lineageMeta?.parentChatID || lineageCurrent?.parent_chat_id
+    const pCh = chat.lineageMeta?.parentChannel || lineageCurrent?.parent_channel || 'web'
+    if (!pChat) return
+    if (split && ctx.tabManager) {
+      ctx.tabManager.openTab({
+        type: 'agent',
+        title: chat.lineageMeta?.parentLabel || pChat,
+        icon: 'bot',
+        closable: true,
+        data: { filePath: pChat, channel: pCh, splitCompanion: true },
+      })
+      return
+    }
+    void store.switchSession(pChat, pCh)
+  }, [chat.lineageMeta, lineageCurrent, ctx.tabManager, store])
   const handleJumpToTurn = useCallback(
     (target: { turnID: number; dbID?: number }) => {
       // Load ONLY a localized 40-message window around the distant turn (1 request,
@@ -1124,6 +1230,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       sessionKey={`${messageChannel}:${chatID ?? ''}`}
       visible={isVisible && !(showLoadingScreen || switchSplash)}
       enabled={!isSubAgent && !!chatID}
+      onSideQuestionSelection={isSideCapable ? handleSelectionSideQuestion : undefined}
     >
       {!isSubAgent && devMode && (
         <DebugToolbar
@@ -1187,6 +1294,11 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         session={navSession}
         onJumpToTurn={isSubAgent ? undefined : handleJumpToTurn}
         spotlightComposer={isSpotlightStage}
+        lineageMeta={chat.lineageMeta}
+        branchPoints={lineage.branch_points}
+        onSwitchBranch={isSubAgent ? undefined : handleSwitchBranch}
+        onOpenFork={isSubAgent ? undefined : handleOpenFork}
+        onOpenParent={isSubAgent ? undefined : handleOpenParent}
       />
       </RetryLastTurnContext.Provider>
       ) : null}
@@ -1225,6 +1337,25 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           spotlight={isSpotlightStage}
         />
       )}
+      {isSideCapable && isVisible && !(sessionLoading || switchSplash) && chatID && (
+        <SideQuestionDeck
+          open={sideDeckOpen}
+          parentChannel={messageChannel}
+          parentChatID={chatID}
+          ws={ws}
+          sideSessions={sideSessions}
+          selectedSideChatID={selectedSideChatID}
+          onSelectSide={setSelectedSideChatID}
+          onClose={() => setSideDeckOpen(false)}
+          onSplitSide={(side) => handleOpenFork(side, true)}
+          onPromoted={() => {
+            setSideDeckOpen(false)
+            void store.refresh()
+          }}
+          seedRequest={sideSeed}
+          onConsumeSeed={consumeSideSeed}
+        />
+      )}
       {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (
         <MessageInput
           key={`${messageChannel}:${chatID ?? ''}`}
@@ -1244,6 +1375,11 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           interruptMode={interruptMode}
           onInterruptModeChange={setInterruptMode}
           modelVision={currentModelVision}
+          sideCount={isSideCapable ? sideSessions.length : 0}
+          sideRunning={isSideCapable && sideRunning}
+          sideOpen={sideDeckOpen}
+          onToggleSideDeck={isSideCapable ? handleToggleSideDeck : undefined}
+          onTriggerSideQuestion={isSideCapable ? handleTriggerSideQuestion : undefined}
           trailingControls={
             chatID ? (
               <>

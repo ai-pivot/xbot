@@ -308,6 +308,15 @@ type WebCallbacks struct {
 	// new chatID. The new session inherits the source's active message history
 	// (post-Replay state) + iteration_history, and can continue independently.
 	ChatFork func(senderID, sourceChannel, sourceChatID, label string) (newChatID string, err error)
+	// ChatForkWithOptions creates an O(1) pointer-branched session (mode: "fork" | "side")
+	// anchored at UpToHistoryID (0 = latest row).
+	ChatForkWithOptions func(senderID string, req ChatForkRequest) (ChatForkResponse, error)
+	// ChatPromote promotes a hidden side-question session to a normal sidebar session.
+	ChatPromote func(senderID, channel, chatID, label string) error
+	// ChatLineage returns the session lineage DAG, side sessions, and per-turn branch points.
+	ChatLineage func(senderID string, sel SessionSelector) (ChatLineageResponse, error)
+	// ChatSwitchBranch switches a session to another branch in its lineage family.
+	ChatSwitchBranch func(senderID string, sel SessionSelector, targetTenantID int64) error
 	// SessionsCatalogList returns keyset-paginated sessions from session_catalog
 	// with live/pinned headers, scoped SubAgent children, and project counters.
 	SessionsCatalogList func(senderID string, current SessionSelector, req SessionsListRequest) (SessionsListResponse, error)
@@ -473,29 +482,34 @@ type PushEvent struct {
 // UserChatWithPreview is a chatroom with metadata for API responses.
 // This mirrors storage/sqlite.UserChatWithPreview to avoid channel→storage dependency.
 type UserChatWithPreview struct {
-	ChatID        string `json:"chat_id"`
-	Channel       string `json:"channel,omitempty"` // channel name (e.g. "web", "cli", "feishu")
-	Label         string `json:"label"`
-	FirstPrompt   string `json:"first_prompt,omitempty"`
-	WorkDir       string `json:"work_dir,omitempty"`
-	Model         string `json:"model,omitempty"`
-	LastActive    string `json:"last_active"` // RFC3339
-	LastActiveNs  int64  `json:"last_active_ns,omitempty"`
-	Preview       string `json:"preview"`
-	IsCurrent     bool   `json:"is_current"`
-	CreatedAt     string `json:"created_at,omitempty"` // RFC3339
-	CreatedAtNs   int64  `json:"created_at_ns,omitempty"`
-	SortOrder     int    `json:"sort_order,omitempty"`
-	Pinned        bool   `json:"pinned,omitempty"`
-	ArchivedAt    int64  `json:"archived_at,omitempty"`
-	MessageCount  int    `json:"message_count,omitempty"`
-	Type          string `json:"type,omitempty"` // "agent" for historical SubAgent tenant rows
-	FullKey       string `json:"full_key,omitempty"`
-	Role          string `json:"role,omitempty"`
-	Instance      string `json:"instance,omitempty"`
-	ParentChatID  string `json:"parent_chat_id,omitempty"`
-	ParentChannel string `json:"parent_channel,omitempty"`
-	Historical    bool   `json:"historical,omitempty"`
+	ChatID            string `json:"chat_id"`
+	Channel           string `json:"channel,omitempty"` // channel name (e.g. "web", "cli", "feishu")
+	Label             string `json:"label"`
+	FirstPrompt       string `json:"first_prompt,omitempty"`
+	WorkDir           string `json:"work_dir,omitempty"`
+	Model             string `json:"model,omitempty"`
+	LastActive        string `json:"last_active"` // RFC3339
+	LastActiveNs      int64  `json:"last_active_ns,omitempty"`
+	Preview           string `json:"preview"`
+	IsCurrent         bool   `json:"is_current"`
+	CreatedAt         string `json:"created_at,omitempty"` // RFC3339
+	CreatedAtNs       int64  `json:"created_at_ns,omitempty"`
+	SortOrder         int    `json:"sort_order,omitempty"`
+	Pinned            bool   `json:"pinned,omitempty"`
+	ArchivedAt        int64  `json:"archived_at,omitempty"`
+	MessageCount      int    `json:"message_count,omitempty"`
+	Type              string `json:"type,omitempty"` // "agent" for historical SubAgent tenant rows
+	FullKey           string `json:"full_key,omitempty"`
+	Role              string `json:"role,omitempty"`
+	Instance          string `json:"instance,omitempty"`
+	ParentChatID      string `json:"parent_chat_id,omitempty"`
+	ParentChannel     string `json:"parent_channel,omitempty"`
+	ForkUpToHistoryID int64  `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID        uint64 `json:"fork_turn_id,omitempty"`
+	ForkKind          string `json:"fork_kind,omitempty"`
+	LineageRootID     int64  `json:"lineage_root_id,omitempty"`
+	LineageDepth      int    `json:"lineage_depth,omitempty"`
+	Historical        bool   `json:"historical,omitempty"`
 	// Running 必须**总是**序列化（false 也要在）：客户端用 `/api/session-tree`
 	// 的 running 做权威对账；`omitempty` 会让 false 缺字段 ⇒ 客户端只能猜
 	// "unknown"（丢一条 idle 就永久卡 busy）。缺字段 ≠ false 的历史口径已废弃。
@@ -624,15 +638,91 @@ type SessionTreeResult struct {
 
 // HistorySnapshot is the Web-only /api/history response payload.
 type HistorySnapshot struct {
-	Messages       []protocol.HistoryMessage `json:"messages,omitempty"`
-	Processing     bool                      `json:"processing,omitempty"`
-	ActiveProgress *protocol.ProgressEvent   `json:"active_progress,omitempty"`
-	LastSeq        uint64                    `json:"last_seq,omitempty"`
-	ChatID         string                    `json:"chat_id,omitempty"`
-	Channel        string                    `json:"channel,omitempty"`
-	HasMore        bool                      `json:"has_more,omitempty"`
-	HasNewer       bool                      `json:"has_newer,omitempty"`
-	OldestID       int64                     `json:"oldest_id,omitempty"`
+	Messages          []protocol.HistoryMessage `json:"messages,omitempty"`
+	Processing        bool                      `json:"processing,omitempty"`
+	ActiveProgress    *protocol.ProgressEvent   `json:"active_progress,omitempty"`
+	LastSeq           uint64                    `json:"last_seq,omitempty"`
+	ChatID            string                    `json:"chat_id,omitempty"`
+	Channel           string                    `json:"channel,omitempty"`
+	HasMore           bool                      `json:"has_more,omitempty"`
+	HasNewer          bool                      `json:"has_newer,omitempty"`
+	OldestID          int64                     `json:"oldest_id,omitempty"`
+	ForkUpToHistoryID int64                     `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID        uint64                    `json:"fork_turn_id,omitempty"`
+	ParentChannel     string                    `json:"parent_channel,omitempty"`
+	ParentChatID      string                    `json:"parent_chat_id,omitempty"`
+	ParentLabel       string                    `json:"parent_label,omitempty"`
+	ForkKind          string                    `json:"fork_kind,omitempty"`
+	Visibility        string                    `json:"visibility,omitempty"`
+}
+
+// ChatForkRequest extends /api/chats/fork with optional branch point and mode ("fork" | "side").
+type ChatForkRequest struct {
+	SourceChannel string `json:"source_channel,omitempty"`
+	SourceChatID  string `json:"source_chat_id"`
+	Label         string `json:"label,omitempty"`
+	UpToHistoryID int64  `json:"upto_history_id,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+}
+
+// ChatForkResponse is returned by /api/chats/fork.
+type ChatForkResponse struct {
+	ChatID            string `json:"chat_id"`
+	Channel           string `json:"channel"`
+	Mode              string `json:"mode,omitempty"`
+	ForkUpToHistoryID int64  `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID        uint64 `json:"fork_turn_id,omitempty"`
+	LineageRootID     int64  `json:"lineage_root_id,omitempty"`
+	ParentChannel     string `json:"parent_channel,omitempty"`
+	ParentChatID      string `json:"parent_chat_id,omitempty"`
+}
+
+// LineageNode represents one node in a session lineage DAG.
+type LineageNode struct {
+	TenantID          int64  `json:"tenant_id"`
+	Channel           string `json:"channel"`
+	ChatID            string `json:"chat_id"`
+	Label             string `json:"label,omitempty"`
+	ParentTenantID    int64  `json:"parent_tenant_id,omitempty"`
+	ParentChannel     string `json:"parent_channel,omitempty"`
+	ParentChatID      string `json:"parent_chat_id,omitempty"`
+	ForkUpToHistoryID int64  `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID        uint64 `json:"fork_turn_id,omitempty"`
+	ForkKind          string `json:"fork_kind,omitempty"`
+	Visibility        string `json:"visibility"`
+	LineageRootID     int64  `json:"lineage_root_id,omitempty"`
+	LineageDepth      int    `json:"lineage_depth,omitempty"`
+	Preview           string `json:"preview,omitempty"`
+	LastActiveNs      int64  `json:"last_active_ns,omitempty"`
+	Running           bool   `json:"running"`
+	IsCurrent         bool   `json:"is_current,omitempty"`
+	Deleted           bool   `json:"deleted,omitempty"`
+}
+
+// RewindSibling represents one timeline option at a rewound turn branch point.
+type RewindSibling struct {
+	TenantID int64  `json:"tenant_id"`
+	ChatID   string `json:"chat_id"`
+	Label    string `json:"label,omitempty"`
+	Preview  string `json:"preview,omitempty"`
+	Active   bool   `json:"active"`
+}
+
+// TurnBranchPoint aggregates branches (rewind timelines & child forks/sides) diverging from a turn.
+type TurnBranchPoint struct {
+	TurnID         uint64          `json:"turn_id"`
+	RewindSiblings []RewindSibling `json:"rewind_siblings,omitempty"`
+	Forks          []LineageNode   `json:"forks,omitempty"`
+}
+
+// ChatLineageResponse is returned by /api/chats/lineage.
+type ChatLineageResponse struct {
+	RootID       int64                      `json:"root_id"`
+	Current      *LineageNode               `json:"current,omitempty"`
+	ParentLabel  string                     `json:"parent_label,omitempty"`
+	Nodes        []LineageNode              `json:"nodes"`
+	SideSessions []LineageNode              `json:"side_sessions,omitempty"`
+	BranchPoints map[uint64]TurnBranchPoint `json:"branch_points,omitempty"`
 }
 
 // RewindHistoryResult is the Web-only /api/history/rewind response payload.
@@ -1356,6 +1446,9 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/chats/list", wc.authenticatedPOST(wc.handleChatsListPOST))
 	mux.HandleFunc("/api/chats/create", wc.authenticatedPOST(wc.handleChatsCreatePOST))
 	mux.HandleFunc("/api/chats/fork", wc.authenticatedPOST(wc.handleChatsForkPOST))
+	mux.HandleFunc("/api/chats/promote", wc.authenticatedPOST(wc.handleChatsPromotePOST))
+	mux.HandleFunc("/api/chats/lineage", wc.authenticatedPOST(wc.handleChatsLineagePOST))
+	mux.HandleFunc("/api/chats/switch-branch", wc.authenticatedPOST(wc.handleChatsSwitchBranchPOST))
 	mux.HandleFunc("/api/chats/reorder", wc.authenticatedPOST(wc.handleChatsReorderPOST))
 	mux.HandleFunc("/api/chats/{chatID}/switch", wc.authenticatedPOST(wc.handleChatSwitchPOST))
 	mux.HandleFunc("/api/chats/{chatID}/rename", wc.authenticatedPOST(wc.handleChatRename))

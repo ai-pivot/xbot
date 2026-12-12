@@ -10,10 +10,11 @@ import { useKeyboardInset } from '@/hooks/useKeyboardInset'
 import { annotationStorageKey, loadAnnotations, validateAnnotations, type AnnotationSource, type MessageAnnotation } from '@/lib/messageAnnotations'
 import { getWebCacheEpoch } from '@/lib/webCache'
 import { frameScheduler } from '@/lib/frameScheduler'
+import { SideQuestionIcon } from './SideQuestionDeck'
 
 export type AnnotationPosition = { x: number; y: number }
 type EditingAnnotation = { id: string; source: AnnotationSource; quote: string; comment: string; position: AnnotationPosition }
-type SelectedAnnotation = { source: AnnotationSource; quote: string; position: AnnotationPosition; live: boolean }
+type SelectedAnnotation = { source: AnnotationSource; quote: string; position: AnnotationPosition; live: boolean; anchorHistoryID?: number }
 type CaptureComposer = () => (() => void)
 
 interface AnnotationActions {
@@ -52,8 +53,8 @@ export function annotationSelection(body: HTMLElement): { quote: string; startOf
 }
 
 /** One provider per authenticated session panel, outside virtual message rows. */
-export function MessageAnnotationsProvider({ username, sessionKey, visible, enabled = true, children }: {
-  username: string; sessionKey: string; visible: boolean; enabled?: boolean; children: ReactNode
+export function MessageAnnotationsProvider({ username, sessionKey, visible, enabled = true, onSideQuestionSelection, children }: {
+  username: string; sessionKey: string; visible: boolean; enabled?: boolean; onSideQuestionSelection?: (payload: { quote: string; anchorHistoryID?: number }) => void; children: ReactNode
 }) {
   const { t } = useI18n()
   const touch = useIsTouch()
@@ -125,15 +126,19 @@ export function MessageAnnotationsProvider({ username, sessionKey, visible, enab
       const anchorX = mouseAnchor?.x ?? rect.right - 44
       const anchorTop = mouseAnchor?.y ?? rect.top
       const anchorBottom = mouseAnchor?.y ?? rect.bottom
-      setSelected({ source: { ...annotationSource, startOffset: snapshot.startOffset, endOffset: snapshot.endOffset }, quote: snapshot.quote, live: body.hasAttribute('data-annotation-live'), position: {
-        x: Math.max(left + 8, Math.min(anchorX, right - 52)),
+      const anchorMsgEl = body.closest<HTMLElement>('[data-message-db-id]')
+      const parsedDbID = anchorMsgEl ? Number(anchorMsgEl.getAttribute('data-message-db-id')) : 0
+      const anchorHistoryID = Number.isFinite(parsedDbID) && parsedDbID > 0 ? parsedDbID : undefined
+      setSelected({ source: { ...annotationSource, startOffset: snapshot.startOffset, endOffset: snapshot.endOffset }, quote: snapshot.quote, live: body.hasAttribute('data-annotation-live'), anchorHistoryID, position: {
+        x: Math.max(left + 8, Math.min(anchorX, right - (onSideQuestionSelection ? 96 : 52))),
         y: Math.max(top + 8, Math.min(anchorTop - 52 >= top + 8 ? anchorTop - 52 : anchorBottom + 8, bottom - 52)),
       } })
     }
     const schedule = () => frameScheduler.schedule(update)
     const down = (event: PointerEvent) => {
       if (event.button !== 0) return
-      if ((event.target as HTMLElement)?.closest('[data-testid="annotation-selection-action"]')) return
+      const targetEl = event.target as HTMLElement | null
+      if (targetEl?.closest('[data-testid="annotation-selection-action"], [data-testid="side-question-selection-action"]')) return
       dragging = true
       mouseAnchor = null
       selectionGesture = true
@@ -189,7 +194,7 @@ export function MessageAnnotationsProvider({ username, sessionKey, visible, enab
       document.removeEventListener('keydown', key)
       window.visualViewport?.removeEventListener('resize', dismiss)
     }
-  }, [enabled, visible, editing, listPosition, touch, storageKey])
+  }, [enabled, visible, editing, listPosition, touch, storageKey, onSideQuestionSelection])
 
   const persist = useCallback((next: MessageAnnotation[]): boolean => {
     if (getWebCacheEpoch() !== authEpoch) return false
@@ -255,11 +260,45 @@ export function MessageAnnotationsProvider({ username, sessionKey, visible, enab
       <DraftContext.Provider value={draft}>
         <div ref={rootRef} className="contents">{children}</div>
         {selected && enabled && visible && !editing && !listPosition && createPortal(
-          <button type="button" data-testid="annotation-selection-action" aria-label={t('agent.annotations.add')} title={t('agent.annotations.add')}
-            className="fixed z-40 inline-flex size-11 select-none items-center justify-center rounded-md border border-border bg-bg-secondary text-text-primary shadow-lg hover:bg-bg-tertiary"
-            style={{ left: selected.position.x, top: selected.position.y }}
-            onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}
-            onClick={() => begin(selected)}><MessageSquareText className="size-4" /></button>, document.body)}
+          <>
+            <button
+              type="button"
+              data-testid="annotation-selection-action"
+              aria-label={t('agent.annotations.add')}
+              title={t('agent.annotations.add')}
+              className={
+                onSideQuestionSelection
+                  ? 'fixed z-40 inline-flex size-11 select-none items-center justify-center rounded-l-md border border-border bg-bg-secondary text-text-primary shadow-lg hover:bg-bg-tertiary'
+                  : 'fixed z-40 inline-flex size-11 select-none items-center justify-center rounded-md border border-border bg-bg-secondary text-text-primary shadow-lg hover:bg-bg-tertiary'
+              }
+              style={{ left: selected.position.x, top: selected.position.y }}
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => begin(selected)}
+            >
+              <MessageSquareText className="size-4" />
+            </button>
+            {onSideQuestionSelection && (
+              <button
+                type="button"
+                data-testid="side-question-selection-action"
+                aria-label="Side Question (/btw)"
+                title="Side Question · /btw"
+                className="fixed z-40 inline-flex size-11 select-none items-center justify-center rounded-r-md border border-l-0 border-border bg-bg-secondary text-accent shadow-lg hover:bg-bg-tertiary"
+                style={{ left: selected.position.x + 44, top: selected.position.y }}
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const snap = selected
+                  setSelected(null)
+                  selectedRef.current = null
+                  onSideQuestionSelection({ quote: snap.quote, anchorHistoryID: snap.anchorHistoryID })
+                }}
+              >
+                <SideQuestionIcon className="size-4" />
+              </button>
+            )}
+          </>, document.body)}
         {editing && <AnnotationEditor key={editing.id} editing={editing} visible={visible} onClose={closeEditor} onSave={save} onAfterClose={restoreComposer} />}
         {listPosition && <AnnotationSurface position={listPosition} visible={visible} title={t('agent.annotations.count', { count: items.length })} testID="annotation-list" onClose={() => setListPosition(null)}>
           <div className="min-h-0 overflow-y-auto overscroll-contain">

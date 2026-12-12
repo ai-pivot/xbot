@@ -1527,8 +1527,8 @@ func registerSessionHandlers(t RPCTable, h *RPCContext) {
 		// Clean up persisted CWD so a future session with the same chatID
 		// does not inherit a stale directory.
 		session.DeletePersistedCWD(p.Channel, p.ChatID)
-		// Destroy tenant session (closes MCP, removes from cache).
-		_ = h.Ag.MultiSession().DestroySession(p.Channel, p.ChatID)
+		// Soft-tombstone if child pointer branches depend on it; otherwise destroy physically.
+		_ = h.Ag.MultiSession().DeleteOrTombstoneSession(p.Channel, p.ChatID)
 		log.WithFields(log.Fields{"channel": p.Channel, "chat_id": p.ChatID}).Info("RPC delete_chat")
 		return map[string]string{"status": "ok"}, nil
 	})

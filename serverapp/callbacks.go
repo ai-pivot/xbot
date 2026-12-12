@@ -578,7 +578,7 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 				}
 			}
 		}
-		return web.HistorySnapshot{
+		snap := web.HistorySnapshot{
 			// REST 历史走**折叠视图**（区域窗口 + 工具轻字段化，方案 §3.2/§3.3）：
 			// 每个 turn 只下发尾部 HistoryRegionWindow 个区域 + RegionsBefore 声明，
 			// 详情经 /api/iteration_detail 按需取回。CLI/RPC（get_history）仍走
@@ -590,7 +590,20 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 			Channel:        sel.Channel,
 			HasMore:        hasMore,
 			OldestID:       oldestID,
-		}, nil
+		}
+		if ag.MultiSession() != nil {
+			if lin, fam, lErr := ag.MultiSession().GetLineageChain(sel.Channel, sel.ChatID); lErr == nil && lin.TenantID > 0 {
+				snap.ForkUpToHistoryID = lin.ForkUpToHistoryID
+				snap.ForkTurnID = lin.ForkTurnID
+				snap.ForkKind = lin.ForkKind
+				snap.Visibility = lin.Visibility
+				pCh, pCID, pLabel := resolveVisibleParentForLineage(store, lin, fam)
+				snap.ParentChannel = pCh
+				snap.ParentChatID = pCID
+				snap.ParentLabel = pLabel
+			}
+		}
+		return snap, nil
 	}
 	// POST /api/regions —— 内层区域分页取回（方案 §3.2 D2）：返回 `iteration < beforeIter`
 	// 的记录中**尾部 regionLimit 个展示区域**组成的段（区域原子 ⇒ 段边界永不对齐到
@@ -1242,7 +1255,7 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		}
 		ag.CleanupSessionFiles(channel, chatID)
 		session.DeletePersistedCWD(channel, chatID)
-		_ = ag.MultiSession().DestroySession(channel, chatID)
+		_ = ag.MultiSession().DeleteOrTombstoneSession(channel, chatID)
 		return nil
 	}
 	callbacks.ChatRename = func(senderID, channel, chatID, label string) error {
@@ -1257,43 +1270,120 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 	callbacks.ChatReorder = func(senderID, channel string, orders map[string]int) error {
 		return store.Tenant().UpdateChatSortOrders(channel, senderID, orders)
 	}
-	callbacks.ChatFork = func(senderID, sourceChannel, sourceChatID, label string) (string, error) {
+	forkWithOpts := func(senderID string, req web.ChatForkRequest) (web.ChatForkResponse, error) {
 		tenantStore := store.Tenant()
+		sourceChannel := req.SourceChannel
+		if sourceChannel == "" {
+			sourceChannel = "web"
+		}
+		mode := req.Mode
+		if mode != common.ForkKindSide {
+			mode = common.ForkKindFork
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" && mode == common.ForkKindSide {
+			label = "Side"
+		}
 		newChatID, err := tenantStore.CreateChat("web", senderID, label)
 		if err != nil {
-			return "", fmt.Errorf("create fork session: %w", err)
+			return web.ChatForkResponse{}, fmt.Errorf("create fork session: %w", err)
 		}
-		// Bind a model for the new session (Balance tier fallback — model
-		// inheritance from the source session is a future enhancement; the
-		// user can switch the model in the new session after fork).
-		ag.LLMFactory().EnsureSessionModelBinding(senderID, newChatID, "web")
-		// Copy the source session's active conversation context (post-Replay
-		// messages + iteration_history) into the new session. On failure,
-		// roll back: delete the just-created empty chat so the user doesn't
-		// get a "successful fork" that's actually empty.
-		if err := ag.ForkSessionMessages(sourceChannel, sourceChatID, "web", newChatID); err != nil {
-			log.WithError(err).Error("ChatFork: message copy failed — rolling back")
+		// Inherit source session's model/subscription binding cleanly (preserves KV-cache!).
+		if subID, model, gErr := tenantStore.GetTenantSubscription(sourceChannel, req.SourceChatID); gErr == nil && subID != "" && model != "" {
+			if serr := ag.LLMFactory().SelectModel(senderID, newChatID, "web", subID, model); serr != nil {
+				ag.LLMFactory().EnsureSessionModelBinding(senderID, newChatID, "web")
+			}
+		} else {
+			ag.LLMFactory().EnsureSessionModelBinding(senderID, newChatID, "web")
+		}
+		lin, err := ag.ForkSessionWithOptions(sourceChannel, req.SourceChatID, "web", newChatID, session.PointerForkOptions{
+			UpToHistoryID: req.UpToHistoryID,
+			Mode:          mode,
+		})
+		if err != nil {
+			log.WithError(err).Error("ChatFork: pointer fork failed — rolling back")
 			_ = tenantStore.DeleteChat("web", senderID, newChatID)
-			return "", fmt.Errorf("fork failed: %w", err)
+			return web.ChatForkResponse{}, fmt.Errorf("fork failed: %w", err)
 		}
 		if cat := store.SessionCatalog(); cat != nil {
-			if srcEntry, srcErr := cat.Get(sourceChannel, sourceChatID); srcErr == nil && srcEntry != nil {
-				nowNs := time.Now().UnixNano()
-				_ = cat.Upsert(common.SessionCatalogEntry{
-					Channel:      "web",
-					ChatID:       newChatID,
-					SenderID:     senderID,
-					Label:        label,
-					FirstPrompt:  srcEntry.FirstPrompt,
-					LastPreview:  srcEntry.LastPreview,
-					WorkDir:      srcEntry.WorkDir,
-					MessageCount: srcEntry.MessageCount,
-					CreatedAtNs:  nowNs,
-					LastActiveNs: nowNs,
-				})
+			nowNs := time.Now().UnixNano()
+			var fp, lp, wd, mdl string
+			var mc int
+			if srcEntry, srcErr := cat.Get(sourceChannel, req.SourceChatID); srcErr == nil && srcEntry != nil {
+				fp = srcEntry.FirstPrompt
+				lp = srcEntry.LastPreview
+				wd = srcEntry.WorkDir
+				mc = srcEntry.MessageCount
+				mdl = srcEntry.Model
 			}
+			_ = cat.Upsert(common.SessionCatalogEntry{
+				TenantID:          lin.TenantID,
+				Channel:           "web",
+				ChatID:            newChatID,
+				SenderID:          senderID,
+				Label:             label,
+				FirstPrompt:       fp,
+				LastPreview:       lp,
+				WorkDir:           wd,
+				Model:             mdl,
+				MessageCount:      mc,
+				CreatedAtNs:       nowNs,
+				LastActiveNs:      nowNs,
+				ParentTenantID:    lin.ParentTenantID,
+				ParentChannel:     lin.ParentChannel,
+				ParentChatID:      lin.ParentChatID,
+				ForkUpToHistoryID: lin.ForkUpToHistoryID,
+				ForkTurnID:        lin.ForkTurnID,
+				ForkKind:          lin.ForkKind,
+				Visibility:        lin.Visibility,
+				LineageRootID:     lin.LineageRootID,
+				LineageDepth:      lin.LineageDepth,
+			})
 		}
-		return newChatID, nil
+		return web.ChatForkResponse{
+			ChatID:            newChatID,
+			Channel:           "web",
+			Mode:              mode,
+			ForkUpToHistoryID: lin.ForkUpToHistoryID,
+			ForkTurnID:        lin.ForkTurnID,
+			LineageRootID:     lin.LineageRootID,
+			ParentChannel:     lin.ParentChannel,
+			ParentChatID:      lin.ParentChatID,
+		}, nil
+	}
+	callbacks.ChatForkWithOptions = forkWithOpts
+	callbacks.ChatFork = func(senderID, sourceChannel, sourceChatID, label string) (string, error) {
+		resp, err := forkWithOpts(senderID, web.ChatForkRequest{
+			SourceChannel: sourceChannel,
+			SourceChatID:  sourceChatID,
+			Label:         label,
+			Mode:          common.ForkKindFork,
+		})
+		return resp.ChatID, err
+	}
+	callbacks.ChatPromote = func(senderID, channelName, chatID, label string) error {
+		tenantStore := store.Tenant()
+		tenantID, err := tenantStore.GetTenantIDByChannelChatID(channelName, chatID)
+		if err != nil || tenantID == 0 {
+			return fmt.Errorf("session %s:%s not found", channelName, chatID)
+		}
+		ls, ok := tenantStore.(storage.TenantLineageStore)
+		if !ok {
+			return fmt.Errorf("lineage store not available")
+		}
+		if err := ls.SetTenantVisibility(tenantID, common.VisibilityNormal, common.ForkKindFork); err != nil {
+			return err
+		}
+		if label != "" {
+			_ = tenantStore.RenameChat(channelName, senderID, chatID, label)
+		}
+		return nil
+	}
+	callbacks.ChatSwitchBranch = func(_ string, sel web.SessionSelector, targetTenantID int64) error {
+		return ag.SwitchRewindBranch(sel.Channel, sel.ChatID, targetTenantID)
+	}
+	callbacks.ChatLineage = func(_ string, sel web.SessionSelector) (web.ChatLineageResponse, error) {
+		return buildChatLineageResponse(store, ag, sel)
 	}
 	wireSessionCatalogCallbacks(&callbacks, store, webSQL, ag)
 	callbacks.LocalSessionExists = func(channel, chatID string) bool {
@@ -1778,7 +1868,7 @@ const listTenantsByChannelSQL = userChatsLatestCTE + `
 SELECT t.id, t.chat_id, t.created_at, t.last_active_at,` + userChatsLabelColumns + `,
        COALESCE(t.preview, '') AS preview
 FROM tenants t` + userChatsJoinCTE + `
-WHERE t.channel = ? AND t.chat_id != '_shared'
+WHERE t.channel = ? AND t.chat_id != '_shared' AND COALESCE(t.visibility, 'normal') = 'normal'
 ORDER BY t.last_active_at DESC`
 
 // listTenantsByChannelsSQLTemplate 是 listTenantsByChannels 的多 channel 形式，
@@ -1787,7 +1877,7 @@ const listTenantsByChannelsSQLTemplate = userChatsLatestCTE + `
 SELECT t.channel, t.id, t.chat_id, t.created_at, t.last_active_at,` + userChatsLabelColumns + `,
        COALESCE(t.preview, '') AS preview
 FROM tenants t` + userChatsJoinCTE + `
-WHERE t.channel IN (%s) AND t.chat_id != '_shared'
+WHERE t.channel IN (%s) AND t.chat_id != '_shared' AND COALESCE(t.visibility, 'normal') = 'normal'
 ORDER BY t.last_active_at DESC`
 
 // listTenantsByChannelsQuery 渲染 n 个 channel 的 IN 列表查询及其参数。
@@ -2326,6 +2416,9 @@ func agentTreeDepth(row web.UserChatWithPreview) int {
 func rowLooksLikeSubAgent(row web.UserChatWithPreview) bool {
 	if row.Channel == "agent" || row.Type == "agent" || row.Type == "subagent" {
 		return true
+	}
+	if (row.Role == "" && row.Instance == "") && (row.ForkKind != "" || row.ForkUpToHistoryID > 0 || row.LineageDepth > 0 || row.LineageRootID > 0) {
+		return false
 	}
 	if row.ParentChannel != "" || row.ParentChatID != "" || row.Role != "" || row.Instance != "" {
 		return true

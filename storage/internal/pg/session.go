@@ -1273,7 +1273,7 @@ func (s *sessionStore) historyRecords(ctx context.Context, tenantID, fromHistory
 	query := `SELECT id, record_type, COALESCE(target_history_id, 0), COALESCE(record_data, ''),
 		       role, content, COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), COALESCE(tool_arguments, ''),
 		       COALESCE(tool_calls, ''), COALESCE(detail, ''), reasoning_content, reasoning_items,
-		       display_only, internal_only, created_at, turn_id, iteration
+		       display_only, internal_only, created_at, turn_id, iteration, COALESCE(context_tokens, 0)
 		FROM session_messages WHERE tenant_id = $1`
 	args := []any{tenantID}
 	if fromHistoryID > 0 {
@@ -1293,12 +1293,13 @@ func (s *sessionStore) historyRecords(ctx context.Context, tenantID, fromHistory
 		var toolCallID, toolName, toolArguments, toolCallsJSON, detail, reasoning, reasoningItems string
 		var displayOnly, internalOnly bool
 		var createdAt time.Time
-		var turnID, iteration int64
+		var turnID, iteration, ctxTok int64
 		if err := rows.Scan(&record.HistoryID, &record.Type, &record.TargetHistoryID, &rawData,
 			&role, &content, &toolCallID, &toolName, &toolArguments, &toolCallsJSON, &detail,
-			&reasoning, &reasoningItems, &displayOnly, &internalOnly, &createdAt, &turnID, &iteration); err != nil {
+			&reasoning, &reasoningItems, &displayOnly, &internalOnly, &createdAt, &turnID, &iteration, &ctxTok); err != nil {
 			return nil, fmt.Errorf("scan history record: %w", err)
 		}
+		record.ContextTokens = ctxTok
 		record.CreatedAt = createdAt
 		record.Data = json.RawMessage(rawData)
 		if turnID > 0 {
@@ -1702,3 +1703,39 @@ func (s *sessionStore) GetTenantUsageBuckets(tenantID int64, bucketSeconds int64
 	}
 	return buckets, rows.Err()
 }
+
+func (s *sessionStore) SeedHistorySequence(_ int64, minHistoryID int64) error {
+	if minHistoryID <= 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(context.Background(),
+		`SELECT setval(pg_get_serial_sequence('session_messages', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM session_messages), $1), true)`,
+		minHistoryID)
+	return err
+}
+
+func (s *sessionStore) MaxRawHistoryID(tenantID int64) (int64, error) {
+	var maxID int64
+	err := s.pool.QueryRow(context.Background(), `SELECT COALESCE(MAX(id), 0) FROM session_messages WHERE tenant_id = $1`, tenantID).Scan(&maxID)
+	return maxID, err
+}
+
+func (s *sessionStore) RewriteAllRowsTenantID(oldTenantID, newTenantID int64) error {
+	if oldTenantID == newTenantID {
+		return nil
+	}
+	ctx := context.Background()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, table := range []string{"session_messages", "iteration_history", "session_timeline"} {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET tenant_id = $1 WHERE tenant_id = $2`, table), newTenantID, oldTenantID); err != nil {
+			return fmt.Errorf("rewrite %s tenant_id: %w", table, err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+var _ HistorySequenceSeeder = (*sessionStore)(nil)

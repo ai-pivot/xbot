@@ -695,11 +695,7 @@ func (wc *WebChannel) handleChatsForkPOST(w http.ResponseWriter, r *http.Request
 		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	var body struct {
-		SourceChannel string `json:"source_channel,omitempty"`
-		SourceChatID  string `json:"source_chat_id"`
-		Label         string `json:"label,omitempty"`
-	}
+	var body ChatForkRequest
 	if err := decodeJSONBody(r, &body, false); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -711,6 +707,15 @@ func (wc *WebChannel) handleChatsForkPOST(w http.ResponseWriter, r *http.Request
 	if body.SourceChannel == "" {
 		body.SourceChannel = "web"
 	}
+	if wc.callbacks.ChatForkWithOptions != nil {
+		resp, err := wc.callbacks.ChatForkWithOptions(senderID, body)
+		if err != nil {
+			jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	if wc.callbacks.ChatFork == nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, "fork not available")
 		return
@@ -720,7 +725,101 @@ func (wc *WebChannel) handleChatsForkPOST(w http.ResponseWriter, r *http.Request
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"chat_id": newChatID, "channel": "web"})
+	writeJSON(w, http.StatusOK, ChatForkResponse{ChatID: newChatID, Channel: "web", Mode: body.Mode})
+}
+
+func (wc *WebChannel) handleChatsPromotePOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel string `json:"channel,omitempty"`
+		ChatID  string `json:"chat_id"`
+		Label   string `json:"label,omitempty"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatPromote == nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "promote not available")
+		return
+	}
+	if err := wc.callbacks.ChatPromote(senderID, sel.Channel, sel.ChatID, body.Label); err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": sel.Channel, "chat_id": sel.ChatID})
+}
+
+func (wc *WebChannel) handleChatsLineagePOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body sessionBody
+	if err := decodeJSONBody(r, &body, true); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatLineage == nil {
+		writeJSON(w, http.StatusOK, ChatLineageResponse{Nodes: []LineageNode{}})
+		return
+	}
+	resp, err := wc.callbacks.ChatLineage(senderID, sel)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if resp.Nodes == nil {
+		resp.Nodes = []LineageNode{}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (wc *WebChannel) handleChatsSwitchBranchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel        string `json:"channel,omitempty"`
+		ChatID         string `json:"chat_id,omitempty"`
+		TargetTenantID int64  `json:"target_tenant_id"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.TargetTenantID <= 0 {
+		jsonErrorResponse(w, http.StatusBadRequest, "target_tenant_id is required")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatSwitchBranch == nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "switch branch not available")
+		return
+	}
+	if err := wc.callbacks.ChatSwitchBranch(senderID, sel, body.TargetTenantID); err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": sel.Channel, "chat_id": sel.ChatID})
 }
 
 func (wc *WebChannel) handleChatsReorderPOST(w http.ResponseWriter, r *http.Request) {

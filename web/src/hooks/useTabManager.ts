@@ -64,6 +64,7 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
               parentChatID: params.parentChatID,
               parentChannel: params.parentChannel,
               agentChatID: params.agentChatID,
+              splitCompanion: params.splitCompanion,
             }
           : params.type === 'terminal'
             ? { terminalId: params.terminalId }
@@ -268,12 +269,12 @@ function useTabManagerImpl(): TabManager {
         }
       }
     }
-    // V3 单主对话舞台：主会话（非 SubAgent）永远复用唯一的主 agent 面板，原地切换
+    // V3 单主对话舞台：主会话（非 SubAgent、非右侧分屏伴随面板）永远复用唯一的主 agent 面板，原地切换
     // sessionId 与标题，彻底消除顶部堆叠 6 个重复 🤖 会话标签条的噪音。
-    if (input.type === 'agent' && input.data?.filePath && !input.data?.subAgentRole && !input.data?.agentChatID) {
+    if (input.type === 'agent' && input.data?.filePath && !input.data?.subAgentRole && !input.data?.agentChatID && !input.data?.splitCompanion) {
       const existingMain = api.panels.find((p) => {
         const pp = p.params as PanelParams | undefined
-        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
+        return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
       })
       if (existingMain) {
         const base = existingMain.params as PanelParams
@@ -305,6 +306,7 @@ function useTabManagerImpl(): TabManager {
       parentChatID: input.type === 'agent' ? input.data?.parentChatID : undefined,
       parentChannel: input.type === 'agent' ? input.data?.parentChannel : undefined,
       agentChatID: input.type === 'agent' ? input.data?.agentChatID : undefined,
+      splitCompanion: input.type === 'agent' ? input.data?.splitCompanion : undefined,
       taskID: input.type === 'background' ? input.data?.taskID : undefined,
       command: input.type === 'background' ? input.data?.command : undefined,
       taskChannel: input.type === 'background' ? input.data?.taskChannel : undefined,
@@ -354,7 +356,7 @@ function useTabManagerImpl(): TabManager {
     // 契约：**开 tab 永不改变布局**（所有 tab 都是同组兄弟）。
     // V3 按需右侧工作分屏：文件 / Diff / 终端 / 后台任务 / 插件打开在右侧复用工作分屏；
     // 若右侧工作分屏尚未打开，则从主对话面板右侧优雅分出；SubAgent 仍可在同组或右侧打开。
-    const isWorkTab = input.type !== 'agent'
+    const isWorkTab = input.type !== 'agent' || Boolean(input.data?.splitCompanion)
     let position: { referencePanel: string; direction: 'within' | 'right' } | undefined
     if (isWorkTab) {
       const existingRight = rightGroupPanelIdRef.current
@@ -365,7 +367,7 @@ function useTabManagerImpl(): TabManager {
       } else {
         const mainAgent = api.panels.find((p) => {
           const pp = p.params as PanelParams | undefined
-          return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID
+          return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
         })
         const fallbackRef = mainAgent ?? api.activePanel ?? api.panels[api.panels.length - 1] ?? null
         if (fallbackRef) {
@@ -543,6 +545,9 @@ export function tabLogicalKey(input: Pick<Tab, 'type' | 'data'>): string {
       ? `agent-history:${input.data.agentChatID}`
       : `agent-subagent:${input.data.parentChannel ?? 'web'}:${input.data.parentChatID ?? ''}:${input.data.subAgentRole}:${input.data.subAgentInstance ?? ''}`
   }
+  if (input.type === 'agent' && input.data?.splitCompanion && input.data?.filePath) {
+    return `agent-split:${input.data.channel ?? 'web'}:${input.data.filePath}`
+  }
   if (input.type === 'agent' && input.data?.filePath) return `agent:${input.data.channel ?? 'web'}:${input.data.filePath}`
   // Terminal tabs key on their unique frontend terminal id so each terminal
   // gets its own tab (multi-terminal). A missing terminalId → no dedup.
@@ -567,6 +572,7 @@ export function tabLogicalKeyFromParams(p: PanelParams): string {
       ? `agent-history:${p.agentChatID}`
       : `agent-subagent:${p.parentChannel ?? 'web'}:${p.parentChatID ?? ''}:${p.subAgentRole}:${p.subAgentInstance ?? ''}`
   }
+  if (p.type === 'agent' && p.splitCompanion) return p.sessionId ? `agent-split:${p.channel ?? 'web'}:${p.sessionId}` : ''
   if (p.type === 'agent') return p.sessionId ? `agent:${p.channel ?? 'web'}:${p.sessionId}` : ''
   if (p.type === 'terminal') return p.terminalId ? `terminal:${p.terminalId}` : ''
   if (p.type === 'background') return p.taskID ? `background:${p.taskID}` : ''

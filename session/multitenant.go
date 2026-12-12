@@ -640,9 +640,9 @@ func (m *MultiTenantSession) GetOrCreateSession(channel, chatID string) (*Tenant
 		tenantID:     tenantID,
 		channel:      channel,
 		chatID:       chatID,
-		sessionStore: sessionStore, // 会话数据（SQLite 会话库 / PG 共享连接）
-		sessionDB:    sessionDB,    // SQLite 会话库句柄（仅用于历史缓存 O(1) 探针）
-		tenantStore:  tenantStore,  // 主库（tenants 注册表：CWD/preview）
+		sessionStore: m.wrapLineageSessionStore(tenantID, sessionStore), // 会话数据（含指针树回溯）
+		sessionDB:    sessionDB,                                         // SQLite 会话库句柄（仅用于历史缓存 O(1) 探针）
+		tenantStore:  tenantStore,                                       // 主库（tenants 注册表：CWD/preview）
 		catalogStore: m.store.SessionCatalog(),
 		memorySvc:    m.getMemoryStore(),
 		memory:       memProvider,
@@ -1422,37 +1422,8 @@ func (m *MultiTenantSession) GetSessionUsageBuckets(channel, chatID string, buck
 	return svc.GetTenantUsageBuckets(tenantID, bucketSeconds, count, tzOffsetMinutes)
 }
 
-// RewindHistory truncates a session at a stable user history node.
+// RewindHistory performs a non-destructive rewind at a stable user history node
+// (preserving pre-rewind branches for existing pointer forks and branch switching).
 func (m *MultiTenantSession) RewindHistory(channel, chatID string, historyID int64) (llm.ChatMessage, int, error) {
-	tenantID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
-	if err != nil {
-		return llm.ChatMessage{}, 0, fmt.Errorf("get tenant: %w", err)
-	}
-	if tenantID == 0 {
-		return llm.ChatMessage{}, 0, fmt.Errorf("session %s:%s not found", channel, chatID)
-	}
-	// 每会话一个 DB（v71）：rewind 操作会话库（session_messages/iteration_history
-	// 截断）。tenant_state（主库）的 token 水位恢复由 TenantSession 层完成（跨库
-	// 无法原子 —— token 水位是派生缓存，下一条用户消息的 SaveContextTokens 自愈）。
-	svc, err := m.SessionServiceFor(tenantID)
-	if err != nil {
-		return llm.ChatMessage{}, 0, fmt.Errorf("open session store for rewind: %w", err)
-	}
-	target, turnIdx, promptTokens, err := svc.RewindToHistoryID(tenantID, historyID)
-	if err != nil {
-		return llm.ChatMessage{}, 0, err
-	}
-	if sess, ok := m.GetSession(channel, chatID); ok {
-		sess.invalidateHistoryCache()
-	}
-	// tenant_state 恢复（主库，尽力而为）：截断后剩余历史的最后一条用户消息的
-	// context_tokens。失败只 Warn —— 水位是派生缓存（GetLastContextTokens 从会话库
-	// session_messages.context_tokens 读，截断已一致），不阻塞 rewind。
-	if err := m.store.Memory().SetTokenState(context.Background(), tenantID, promptTokens, 0); err != nil {
-		log.WithError(err).WithField("tenant_id", tenantID).Warn("rewind: restore tenant_state token watermark failed (derived cache; self-heals on next message)")
-	}
-	// preview 重算（主库 tenants.preview）：截断后最新一条 user/assistant 消息变化。
-	// 走接口实现（SQLite / PG 通用），绝不依赖会话库文件句柄。
-	m.refreshTenantPreview(tenantID)
-	return target, turnIdx, nil
+	return m.treeRewindHistory(channel, chatID, historyID)
 }

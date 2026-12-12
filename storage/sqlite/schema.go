@@ -35,8 +35,17 @@ CREATE TABLE tenants (
     db_path TEXT NOT NULL DEFAULT '',
     migrated INTEGER NOT NULL DEFAULT 0,
     preview TEXT NOT NULL DEFAULT '',
+    parent_tenant_id INTEGER NOT NULL DEFAULT 0,
+    fork_upto_history_id INTEGER NOT NULL DEFAULT 0,
+    fork_turn_id INTEGER NOT NULL DEFAULT 0,
+    fork_kind TEXT NOT NULL DEFAULT '',
+    visibility TEXT NOT NULL DEFAULT 'normal',
+    lineage_root_id INTEGER NOT NULL DEFAULT 0,
+    lineage_depth INTEGER NOT NULL DEFAULT 0,
     UNIQUE(channel, chat_id)
 );
+CREATE INDEX IF NOT EXISTS idx_tenants_parent_tenant_id ON tenants(parent_tenant_id);
+CREATE INDEX IF NOT EXISTS idx_tenants_lineage_root_id ON tenants(lineage_root_id);
 
 CREATE TABLE session_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -596,5 +605,72 @@ func ensureStartupSchema(ctx context.Context, db *DB) {
 	}
 	if _, err := db.Conn().ExecContext(ctx, messageFeedbackTableDDL); err != nil {
 		log.WithError(err).Warn("Ensure message_feedback schema failed; continuing without it")
+	}
+	ensureLineageSchema(ctx, db)
+}
+
+func ensureLineageSchema(ctx context.Context, db *DB) {
+	if db == nil {
+		return
+	}
+	conn := db.Conn()
+	if conn == nil {
+		return
+	}
+	tenantCols := []struct{ name, ddl string }{
+		{"parent_tenant_id", "ALTER TABLE tenants ADD COLUMN parent_tenant_id INTEGER NOT NULL DEFAULT 0"},
+		{"fork_upto_history_id", "ALTER TABLE tenants ADD COLUMN fork_upto_history_id INTEGER NOT NULL DEFAULT 0"},
+		{"fork_turn_id", "ALTER TABLE tenants ADD COLUMN fork_turn_id INTEGER NOT NULL DEFAULT 0"},
+		{"fork_kind", "ALTER TABLE tenants ADD COLUMN fork_kind TEXT NOT NULL DEFAULT ''"},
+		{"visibility", "ALTER TABLE tenants ADD COLUMN visibility TEXT NOT NULL DEFAULT 'normal'"},
+		{"lineage_root_id", "ALTER TABLE tenants ADD COLUMN lineage_root_id INTEGER NOT NULL DEFAULT 0"},
+		{"lineage_depth", "ALTER TABLE tenants ADD COLUMN lineage_depth INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, c := range tenantCols {
+		ok, err := columnExists(conn, "tenants", c.name)
+		if err != nil {
+			log.WithError(err).Warnf("Check tenants.%s failed", c.name)
+			continue
+		}
+		if !ok {
+			if _, err := conn.ExecContext(ctx, c.ddl); err != nil {
+				log.WithError(err).Warnf("Add tenants.%s failed; continuing", c.name)
+			}
+		}
+	}
+	for _, idxSQL := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_tenants_parent_tenant_id ON tenants(parent_tenant_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_tenants_lineage_root_id ON tenants(lineage_root_id)`,
+	} {
+		if _, err := conn.ExecContext(ctx, idxSQL); err != nil {
+			log.WithError(err).Warn("Ensure tenants lineage index failed; continuing")
+		}
+	}
+
+	catalogCols := []struct{ name, ddl string }{
+		{"parent_tenant_id", "ALTER TABLE session_catalog ADD COLUMN parent_tenant_id INTEGER NOT NULL DEFAULT 0"},
+		{"parent_channel", "ALTER TABLE session_catalog ADD COLUMN parent_channel TEXT NOT NULL DEFAULT ''"},
+		{"parent_chat_id", "ALTER TABLE session_catalog ADD COLUMN parent_chat_id TEXT NOT NULL DEFAULT ''"},
+		{"fork_upto_history_id", "ALTER TABLE session_catalog ADD COLUMN fork_upto_history_id INTEGER NOT NULL DEFAULT 0"},
+		{"fork_turn_id", "ALTER TABLE session_catalog ADD COLUMN fork_turn_id INTEGER NOT NULL DEFAULT 0"},
+		{"fork_kind", "ALTER TABLE session_catalog ADD COLUMN fork_kind TEXT NOT NULL DEFAULT ''"},
+		{"visibility", "ALTER TABLE session_catalog ADD COLUMN visibility TEXT NOT NULL DEFAULT 'normal'"},
+		{"lineage_root_id", "ALTER TABLE session_catalog ADD COLUMN lineage_root_id INTEGER NOT NULL DEFAULT 0"},
+		{"lineage_depth", "ALTER TABLE session_catalog ADD COLUMN lineage_depth INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, c := range catalogCols {
+		ok, err := columnExists(conn, "session_catalog", c.name)
+		if err != nil {
+			log.WithError(err).Warnf("Check session_catalog.%s failed", c.name)
+			continue
+		}
+		if !ok {
+			if _, err := conn.ExecContext(ctx, c.ddl); err != nil {
+				log.WithError(err).Warnf("Add session_catalog.%s failed; continuing", c.name)
+			}
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_session_catalog_lineage_root ON session_catalog(lineage_root_id)`); err != nil {
+		log.WithError(err).Warn("Ensure idx_session_catalog_lineage_root failed; continuing")
 	}
 }

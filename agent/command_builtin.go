@@ -13,6 +13,8 @@ import (
 	"xbot/internal/textutil"
 	log "xbot/logger"
 	"xbot/plugin"
+	"xbot/session"
+	"xbot/storage"
 	"xbot/tools"
 	"xbot/version"
 )
@@ -602,6 +604,92 @@ func registerBuiltinCommands(r *CommandRegistry) {
 	r.Register(&infoCmd{}, CommandInfo{Usage: "/info", Description: "查看当前会话信息"})
 	r.Register(&exportCmd{}, CommandInfo{Usage: "/export [native|openai|codex]", Description: "导出当前会话"})
 	r.Register(&diffCmd{}, CommandInfo{Usage: "/diff [list | <turn> | <from> <to>]", Description: "查看工作区 Checkpoint Diff"})
+	r.Register(&btwCmd{}, CommandInfo{Usage: "/btw <question>", Description: "开启全功能旁白分支会话并并发提问"})
+}
+
+// --- /btw (Side Question built on pointer fork) ---
+
+type btwCmd struct{}
+
+func (c *btwCmd) Name() string      { return "/btw" }
+func (c *btwCmd) Aliases() []string { return []string{"/side"} }
+func (c *btwCmd) Concurrent() bool  { return true }
+func (c *btwCmd) Match(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return lower == "/btw" || strings.HasPrefix(lower, "/btw ") ||
+		lower == "/side" || strings.HasPrefix(lower, "/side ")
+}
+
+func (c *btwCmd) Execute(ctx context.Context, a *Agent, msg bus.InboundMessage) (*channel.OutboundMsg, error) {
+	trimmed := strings.TrimSpace(msg.Content)
+	question := ""
+	for _, pfx := range []string{"/btw ", "/BTW ", "/Btw ", "/side ", "/SIDE ", "/Side "} {
+		if strings.HasPrefix(trimmed, pfx) {
+			question = strings.TrimSpace(strings.TrimPrefix(trimmed, pfx))
+			break
+		}
+	}
+	if question == "" {
+		return &channel.OutboundMsg{
+			Channel: msg.Channel,
+			ChatID:  msg.ChatID,
+			Content: "Usage: `/btw <question>`",
+		}, nil
+	}
+	if a == nil || a.multiSession == nil || a.multiSession.Store() == nil {
+		return nil, fmt.Errorf("multi-session not available")
+	}
+	tenantStore := a.multiSession.Store().Tenant()
+	targetCh := msg.Channel
+	if targetCh == "" {
+		targetCh = "web"
+	}
+	label := question
+	if r := []rune(label); len(r) > 36 {
+		label = string(r[:36]) + "…"
+	}
+	sideChatID, err := tenantStore.CreateChat(targetCh, msg.SenderID, label)
+	if err != nil {
+		return nil, fmt.Errorf("create side session: %w", err)
+	}
+	if a.userSys.llmFactory != nil {
+		if subID, model, gErr := tenantStore.GetTenantSubscription(msg.Channel, msg.ChatID); gErr == nil && subID != "" && model != "" {
+			_ = a.userSys.llmFactory.SelectModel(msg.SenderID, sideChatID, targetCh, subID, model)
+		} else {
+			a.userSys.llmFactory.EnsureSessionModelBinding(msg.SenderID, sideChatID, targetCh)
+		}
+	}
+	if _, err := a.ForkSessionWithOptions(msg.Channel, msg.ChatID, targetCh, sideChatID, session.PointerForkOptions{
+		Mode: storage.ForkKindSide,
+	}); err != nil {
+		_ = tenantStore.DeleteChat(targetCh, msg.SenderID, sideChatID)
+		return nil, fmt.Errorf("fork side session: %w", err)
+	}
+	if a.bus != nil {
+		subMsg := msg
+		subMsg.Channel = targetCh
+		subMsg.ChatID = sideChatID
+		subMsg.Content = question
+		subMsg.Metadata = map[string]string{
+			"side_parent_channel": msg.Channel,
+			"side_parent_chat_id": msg.ChatID,
+		}
+		select {
+		case a.bus.Inbound <- subMsg:
+		default:
+			go func() {
+				select {
+				case a.bus.Inbound <- subMsg:
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
+	return &channel.OutboundMsg{
+		Channel: msg.Channel,
+		ChatID:  msg.ChatID,
+		Content: fmt.Sprintf("Side thread `%s` branched from current context.", sideChatID),
+	}, nil
 }
 
 // --- /info ---

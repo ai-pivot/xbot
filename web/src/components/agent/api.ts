@@ -9,7 +9,18 @@
  */
 import { backendUrl, getPreviewToken, previewEnabled } from '@/lib/previewConnection'
 import type { WSConnection } from '@/types/ws'
-import type { ContextUsage, ModelEntry, PerModelConfig, ProgressEvent, SessionSelector, Subscription, TodoItem, WebIteration } from '@/types/shared'
+import type {
+  ChatForkResponse,
+  ChatLineageResponse,
+  ContextUsage,
+  ModelEntry,
+  PerModelConfig,
+  ProgressEvent,
+  SessionSelector,
+  Subscription,
+  TodoItem,
+  WebIteration,
+} from '@/types/shared'
 import { createStoredZip, type ZipFile } from '@/lib/zipStore'
 import { sessionKey } from '@/lib/session-grouping'
 import { APIError, postAPI } from '@/lib/api'
@@ -89,6 +100,13 @@ export interface HistoryResponse {
   has_more?: boolean
   has_newer?: boolean
   oldest_id?: number
+  fork_upto_history_id?: number
+  fork_turn_id?: number
+  parent_channel?: string
+  parent_chat_id?: string
+  parent_label?: string
+  fork_kind?: string
+  visibility?: string
 }
 
 /** Canonical timeline block returned by POST /api/timeline and /api/timeline/detail. */
@@ -387,6 +405,45 @@ export async function rewindHistory<T>(session: SessionSelector, historyID: numb
     channel: session.channel,
     chat_id: session.chatID,
     history_id: historyID,
+  })
+}
+
+export async function forkChatSession(req: {
+  sourceChannel: string
+  sourceChatID: string
+  label?: string
+  uptoHistoryID?: number
+  mode?: 'fork' | 'side'
+}): Promise<ChatForkResponse> {
+  return postAPI<ChatForkResponse>('/api/chats/fork', {
+    source_channel: req.sourceChannel,
+    source_chat_id: req.sourceChatID,
+    label: req.label ?? '',
+    ...(req.uptoHistoryID && req.uptoHistoryID > 0 ? { upto_history_id: req.uptoHistoryID } : {}),
+    ...(req.mode ? { mode: req.mode } : {}),
+  })
+}
+
+export async function promoteSideSession(session: SessionSelector, label?: string): Promise<void> {
+  await postAPI<{ ok?: boolean }>('/api/chats/promote', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    ...(label ? { label } : {}),
+  })
+}
+
+export async function fetchChatLineage(session: SessionSelector): Promise<ChatLineageResponse> {
+  return postAPI<ChatLineageResponse>('/api/chats/lineage', {
+    channel: session.channel,
+    chat_id: session.chatID,
+  })
+}
+
+export async function switchRewindBranch(session: SessionSelector, targetTenantID: number): Promise<void> {
+  await postAPI<{ ok?: boolean }>('/api/chats/switch-branch', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    target_tenant_id: targetTenantID,
   })
 }
 

@@ -26,6 +26,27 @@ func ClearShellEnv(sessionKey string) {
 	_ = os.Remove(shellEnvSnapshotPath(sessionKey))
 }
 
+// CloneShellEnv copies the persisted shell environment snapshot from srcKey to
+// dstKey (if srcKey has one) so forked / side-question sessions start with the
+// parent's exported env vars, venv, PATH, etc. without sharing future mutations.
+func CloneShellEnv(srcKey, dstKey string) {
+	if srcKey == "" || dstKey == "" || srcKey == dstKey {
+		return
+	}
+	data, err := os.ReadFile(shellEnvSnapshotPath(srcKey))
+	if err != nil || len(data) == 0 {
+		return
+	}
+	dst := shellEnvSnapshotPath(dstKey)
+	tmp := fmt.Sprintf("%s.tmp.%d", dst, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
 // wrapWithPersistentShellEnv builds shell args that:
 //  1. On first run in a session (no snapshot yet): runs a login shell so the user's
 //     profile (~/.bash_profile, ~/.bashrc, ~/.zshrc, conda/nvm/PATH) initializes once.

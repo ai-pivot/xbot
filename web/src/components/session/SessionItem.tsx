@@ -52,6 +52,8 @@ export interface SessionItemProps {
   active: boolean
   /** True for SubAgent items (indented, curved connector + bot icon). */
   isSubAgent?: boolean
+  /** True for pointer-forked main sessions nested beneath a visible parent row. */
+  isForkChild?: boolean
   depth?: number
   onSelect: (id: string) => void
   onToggleStar: (id: string) => void
@@ -214,6 +216,7 @@ export const SessionItem = memo(function SessionItem({
   unread,
   active,
   isSubAgent,
+  isForkChild,
   depth = isSubAgent ? 1 : 0,
   onSelect,
   onToggleStar,
@@ -353,7 +356,13 @@ export const SessionItem = memo(function SessionItem({
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
-      style={isSubAgent ? { marginLeft: `${depth}rem` } : undefined}
+      style={
+        isSubAgent
+          ? { marginLeft: `${depth}rem` }
+          : isForkChild
+            ? { marginLeft: `${Math.min(depth, 2) * 0.85}rem` }
+            : undefined
+      }
     >
       {/* V4 Precision Active Card — elevated porcelain card + 3px cobalt left indicator */}
       {active && !multiSelectMode && (
@@ -378,13 +387,16 @@ export const SessionItem = memo(function SessionItem({
         )
       )}
 
-      {/* Curved ╰─ SVG connector for SubAgent child rows */}
-      {isSubAgent && (
+      {/* Curved ╰─ SVG connector for SubAgent & nested Fork child rows */}
+      {(isSubAgent || isForkChild) && (
         <svg
           aria-hidden
           viewBox="0 0 16 16"
           fill="none"
-          className="relative z-10 -ml-1 size-3.5 shrink-0 text-text-muted/65"
+          className={cn(
+            'relative z-10 -ml-1 size-3.5 shrink-0',
+            isForkChild ? 'text-accent/70' : 'text-text-muted/65',
+          )}
         >
           <path
             d="M4 1.5v7.5a4 4 0 0 0 4 4h6"
@@ -504,9 +516,20 @@ export const SessionItem = memo(function SessionItem({
         </span>
       )}
 
-      {/* Right slot: relative time at rest; quick-action capsule on hover */}
+      {/* Right slot: relative time at rest (with subtle #turn tag for fork rows); quick-action capsule on hover */}
       {!isSubAgent && !session.synthetic && !multiSelectMode && (
-        <div className="relative z-10 flex shrink-0 items-center">
+        <div className="relative z-10 flex shrink-0 items-center gap-1">
+          {session.forkKind && (session.forkTurnID ?? 0) > 0 && (
+            <span
+              data-testid="session-fork-turn"
+              className={cn(
+                'font-mono text-[9.5px] tabular-nums text-text-muted/75 transition-opacity duration-150',
+                !isTouch && 'group-hover:opacity-0',
+              )}
+            >
+              #{session.forkTurnID}
+            </span>
+          )}
           <span
             className={cn(
               'text-[10px] tabular-nums transition-opacity duration-150',

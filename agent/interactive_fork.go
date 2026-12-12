@@ -9,6 +9,7 @@ import (
 	"xbot/llm"
 	log "xbot/logger"
 	"xbot/session"
+	"xbot/storage"
 )
 
 // splitRoleInstance splits a "role:instance" / "role/instance" reference into
@@ -222,41 +223,29 @@ func copyForkMessages(src, dst *session.TenantSession) ([]llm.ChatMessage, error
 	return copied, nil
 }
 
-// ForkSessionMessages copies the active conversation state (post-Replay messages
-// + iteration_history) from the source session to the destination session. Used
-// by the user-level fork REST API (POST /api/chats/fork) to clone a session's
-// context into a freshly created session. Both sessions must be resolvable via
-// GetOrCreateSession (the destination is always a freshly created tenant).
-//
-// Message IDs are re-assigned by the destination; turn IDs are preserved so the
-// forked turns keep their grouping. SanitizeMessages strips dangling tool_calls
-// so the forked context is a valid prefix for the LLM.
+// ForkSessionMessages forks the source session into the destination session using
+// O(1) zero-copy pointer branching (preserves full history, iteration detail, CWD, and env).
 func (a *Agent) ForkSessionMessages(srcChannel, srcChatID, dstChannel, dstChatID string) error {
-	// Validate source session exists WITHOUT creating an empty tenant — a
-	// non-existent source (typo'd chat_id, or a deleted session) must NOT
-	// silently create a garbage tenant row. GetSession is cache-only; if the
-	// source is not in cache it must be re-activated first (the REST fork path
-	// operates on sessions visible in the session tree, which are cached).
-	if _, found := a.multiSession.GetSession(srcChannel, srcChatID); !found {
-		return fmt.Errorf("source session %s:%s not found (it must exist and be active)", srcChannel, srcChatID)
+	_, err := a.ForkSessionWithOptions(srcChannel, srcChatID, dstChannel, dstChatID, session.PointerForkOptions{
+		Mode: storage.ForkKindFork,
+	})
+	return err
+}
+
+// ForkSessionWithOptions creates a pointer-forked session (normal fork or hidden side question)
+// anchored at opts.UpToHistoryID (or latest persisted row when 0).
+func (a *Agent) ForkSessionWithOptions(srcChannel, srcChatID, dstChannel, dstChatID string, opts session.PointerForkOptions) (storage.TenantLineage, error) {
+	if a.multiSession == nil {
+		return storage.TenantLineage{}, fmt.Errorf("multi-session not available")
 	}
-	srcSess, err := a.multiSession.GetOrCreateSession(srcChannel, srcChatID)
+	if opts.Mode != storage.ForkKindSide {
+		opts.Mode = storage.ForkKindFork
+	}
+	lin, err := a.multiSession.PointerForkSession(srcChannel, srcChatID, dstChannel, dstChatID, opts)
 	if err != nil {
-		return fmt.Errorf("open source session %s:%s: %w", srcChannel, srcChatID, err)
+		return storage.TenantLineage{}, err
 	}
-	dstSess, err := a.multiSession.GetOrCreateSession(dstChannel, dstChatID)
-	if err != nil {
-		return fmt.Errorf("open destination session %s:%s: %w", dstChannel, dstChatID, err)
-	}
-	// This path only needs the copy to happen — it discards the messages — so ask
-	// the storage layer to do it server-side instead of reading every row into
-	// memory and writing it straight back. On PG that is two `INSERT … SELECT`
-	// statements and no payload transfer at all. (The SubAgent fork below keeps
-	// the read-in-memory path because it needs the messages as this Run's context.)
-	if _, err := a.multiSession.Store().CopySessionFrom(dstSess.TenantID(), srcSess.TenantID()); err != nil {
-		return fmt.Errorf("copy session %s:%s -> %s:%s: %w", srcChannel, srcChatID, dstChannel, dstChatID, err)
-	}
-	return nil
+	return lin, nil
 }
 
 // forkContextNote returns the system-prompt section explaining the inherited

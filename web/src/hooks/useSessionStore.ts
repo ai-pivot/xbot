@@ -33,6 +33,7 @@ import { rememberRecentWorkDir } from '@/lib/recent-workdirs'
 import { initialActiveSession, isEmbeddedHostPage, readHostIdentity } from '@/plugin-runtime/sessionIdentity'
 import { askUserResolvedTip, shouldTipAskUserResolved } from '@/lib/askUserResolved'
 import { applyStructuredDeletedToInbox, applyStructuredMessageToInbox } from '@/structured/inboxStore'
+import { notifyLineageChanged } from '@/lib/sessionEvents'
 import type { SessionCategory, SessionEvent, SessionInfo, SessionSelector, SessionStatus, TodoItem } from '@/types/shared'
 import type { AskUserPrompt, AskUserQuestion } from '@/types/agent'
 
@@ -169,8 +170,8 @@ export interface SessionStore {
   loadMore: () => Promise<void>
   toggleStar: (id: string) => void
   createSession: (label?: string, workPath?: string, model?: string, subscriptionId?: string) => Promise<string | null>
-  /** Fork: copy a session's conversation context into a new session. Returns new chatID or null. */
-  forkSession: (sourceChatID: string, sourceChannel?: string, label?: string) => Promise<string | null>
+  /** Fork: copy/pointer a session's conversation context into a new session. Returns new chatID or null. */
+  forkSession: (sourceChatID: string, sourceChannel?: string, label?: string, uptoHistoryID?: number) => Promise<string | null>
   switchSession: (id: string, channel: string) => Promise<void>
   /** Lightweight session activation (no cache clearing, no async wait).
    * Used when switching active tabs — each tab keeps its own state, so we
@@ -365,6 +366,13 @@ export interface RawChat {
   instance?: string
   parent_chat_id?: string
   parent_channel?: string
+  fork_parent_chat_id?: string
+  fork_parent_channel?: string
+  fork_upto_history_id?: number
+  fork_turn_id?: number
+  fork_kind?: string
+  lineage_root_id?: number
+  lineage_depth?: number
   historical?: boolean
   running?: boolean
   status?: SessionStatus
@@ -425,6 +433,13 @@ function toSessionInfo(c: RawChat, channel: string, children?: SessionInfo[]): S
     parentChannel,
     historical: isHistoricalAgent,
     agentChatID: isAgent ? fullKey : undefined,
+    forkParentChatID: !isAgent ? (c.fork_parent_chat_id || c.parent_chat_id) : undefined,
+    forkParentChannel: !isAgent ? (c.fork_parent_channel || c.parent_channel) : undefined,
+    forkUpToHistoryID: !isAgent ? c.fork_upto_history_id : undefined,
+    forkTurnID: !isAgent ? c.fork_turn_id : undefined,
+    forkKind: !isAgent ? c.fork_kind : undefined,
+    lineageRootID: !isAgent ? c.lineage_root_id : undefined,
+    lineageDepth: !isAgent ? c.lineage_depth : undefined,
     // waiting_input (AskUser pending) is mutually exclusive with running: the
     // turn is PAUSED, not executing. The backend tree historically sent
     // running=true for such rows (the pause keeps ss.busy server-side); wave A
@@ -505,6 +520,8 @@ export function normalizeSessionTree(rows: RawTreeNode[], orphanRows: RawChat[] 
       channel: parentChannel,
       parent_chat_id: undefined,
       parent_channel: undefined,
+      fork_parent_chat_id: node.fork_parent_chat_id ?? node.parent_chat_id,
+      fork_parent_channel: node.fork_parent_channel ?? node.parent_channel,
     }, parentChannel, childAgents)
     const existing = mainByKey.get(sessionKey(main))
     if (existing?.children?.length) {
@@ -553,6 +570,8 @@ export function normalizeCanonicalSessionTree(rows: RawTreeNode[], orphanRows: R
       channel: parentChannel,
       parent_chat_id: undefined,
       parent_channel: undefined,
+      fork_parent_chat_id: node.fork_parent_chat_id ?? node.parent_chat_id,
+      fork_parent_channel: node.fork_parent_channel ?? node.parent_channel,
     }, parentChannel, normalizeAgentChildren(node.children || [], parentChannel, node.chat_id))
     mainSessions.push(main)
   }
@@ -574,14 +593,20 @@ export function normalizeCanonicalSessionTree(rows: RawTreeNode[], orphanRows: R
   return { mainSessions: merged, agents: flattenTreeAgents(merged) }
 }
 
+function isLineageForkRow(row: RawChat): boolean {
+  return Boolean(
+    row.fork_kind ||
+    (row.fork_upto_history_id && row.fork_upto_history_id > 0) ||
+    (row.lineage_depth && row.lineage_depth > 0),
+  )
+}
+
 function isRawAgentRow(row: RawChat, channel = row.channel, parsed = parseAgentChatID(row.full_key || row.chat_id)): boolean {
-  return row.type === 'agent' ||
-    row.type === 'subagent' ||
-    channel === 'agent' ||
-    !!row.parent_chat_id ||
-    !!parsed ||
-    !!row.role ||
-    !!row.instance
+  if (row.type === 'agent' || row.type === 'subagent' || channel === 'agent' || !!parsed || !!row.role || !!row.instance) {
+    return true
+  }
+  if (isLineageForkRow(row)) return false
+  return !!row.parent_chat_id
 }
 
 function attachOrphanAgent(
@@ -1674,15 +1699,22 @@ export function useSessionStoreImpl(): SessionStore {
    * name BEFORE creating — no silent auto-fork).
    */
   const forkSession = useCallback(
-    async (sourceChatID: string, sourceChannel: string = DEFAULT_CHANNEL, label?: string): Promise<string | null> => {
+    async (
+      sourceChatID: string,
+      sourceChannel: string = DEFAULT_CHANNEL,
+      label?: string,
+      uptoHistoryID?: number,
+    ): Promise<string | null> => {
       try {
         const data = await postAPI<{ chat_id: string }>('/api/chats/fork', {
           source_channel: sourceChannel,
           source_chat_id: sourceChatID,
           label: label ?? '',
+          ...(uptoHistoryID && uptoHistoryID > 0 ? { upto_history_id: uptoHistoryID } : {}),
         })
         if (!data.chat_id) return null
         const chatID = data.chat_id
+        notifyLineageChanged()
         // Optimistic insert so the new session appears immediately in the
         // tree; the switchSession below reconciles isCurrent via markCurrent
         // and refresh() brings the real label/preview from the server.
@@ -2272,6 +2304,11 @@ function sameSessionNode(a: SessionInfo, b: SessionInfo): boolean {
     a.instance !== b.instance ||
     a.parentChatID !== b.parentChatID ||
     a.parentChannel !== b.parentChannel ||
+    a.forkParentChatID !== b.forkParentChatID ||
+    a.forkParentChannel !== b.forkParentChannel ||
+    a.forkUpToHistoryID !== b.forkUpToHistoryID ||
+    a.forkTurnID !== b.forkTurnID ||
+    a.forkKind !== b.forkKind ||
     a.running !== b.running ||
     a.historical !== b.historical ||
     a.agentChatID !== b.agentChatID ||

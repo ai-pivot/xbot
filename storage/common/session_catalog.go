@@ -28,21 +28,30 @@ type SessionCatalogKey struct {
 // this table stores bounded metadata (~400B/row) for O(log N) keyset pagination
 // and <5ms full-history FTS5 recall.
 type SessionCatalogEntry struct {
-	TenantID     int64  `json:"tenant_id,omitempty"`
-	Channel      string `json:"channel"`
-	ChatID       string `json:"chat_id"`
-	SenderID     string `json:"sender_id,omitempty"`
-	Label        string `json:"label"`
-	FirstPrompt  string `json:"first_prompt,omitempty"`
-	LastPreview  string `json:"last_preview,omitempty"`
-	WorkDir      string `json:"work_dir,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Pinned       bool   `json:"pinned,omitempty"`
-	SortOrder    int    `json:"sort_order,omitempty"`
-	ArchivedAt   int64  `json:"archived_at,omitempty"` // Unix nanos; 0 = active
-	MessageCount int    `json:"message_count,omitempty"`
-	CreatedAtNs  int64  `json:"created_at_ns"`
-	LastActiveNs int64  `json:"last_active_ns"`
+	TenantID          int64  `json:"tenant_id,omitempty"`
+	Channel           string `json:"channel"`
+	ChatID            string `json:"chat_id"`
+	SenderID          string `json:"sender_id,omitempty"`
+	Label             string `json:"label"`
+	FirstPrompt       string `json:"first_prompt,omitempty"`
+	LastPreview       string `json:"last_preview,omitempty"`
+	WorkDir           string `json:"work_dir,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Pinned            bool   `json:"pinned,omitempty"`
+	SortOrder         int    `json:"sort_order,omitempty"`
+	ArchivedAt        int64  `json:"archived_at,omitempty"` // Unix nanos; 0 = active
+	MessageCount      int    `json:"message_count,omitempty"`
+	CreatedAtNs       int64  `json:"created_at_ns"`
+	LastActiveNs      int64  `json:"last_active_ns"`
+	ParentTenantID    int64  `json:"parent_tenant_id,omitempty"`
+	ParentChannel     string `json:"parent_channel,omitempty"`
+	ParentChatID      string `json:"parent_chat_id,omitempty"`
+	ForkUpToHistoryID int64  `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID        uint64 `json:"fork_turn_id,omitempty"`
+	ForkKind          string `json:"fork_kind,omitempty"`
+	Visibility        string `json:"visibility,omitempty"`
+	LineageRootID     int64  `json:"lineage_root_id,omitempty"`
+	LineageDepth      int    `json:"lineage_depth,omitempty"`
 }
 
 // SessionCatalogCursor is the composite keyset cursor for drift-free pagination

@@ -94,6 +94,7 @@ type FlatSessionRow =
       key: string
       session: SessionInfo
       isSubAgent: boolean
+      isForkChild?: boolean
       depth: number
       inPinnedGroup?: boolean
     }
@@ -291,16 +292,48 @@ export function SessionList({
           const isPinnedGroup = g.key === 'pinned'
           const shouldCapPinned = isPinnedGroup && !pinnedExpanded && g.sessions.length > PINNED_DEFAULT_VISIBLE
           const visibleList = shouldCapPinned ? g.sessions.slice(0, PINNED_DEFAULT_VISIBLE) : g.sessions
+          const visibleMainKeys = new Set(visibleList.map(sessionKey))
+          const forkKidsByParent = new Map<string, SessionInfo[]>()
+          const topMains: SessionInfo[] = []
           for (const s of visibleList) {
+            const pKey = s.forkParentChatID
+              ? `${s.forkParentChannel || s.channel || 'web'}:${s.forkParentChatID}`
+              : ''
+            if (pKey && pKey !== sessionKey(s) && visibleMainKeys.has(pKey)) {
+              const bucket = forkKidsByParent.get(pKey) ?? []
+              bucket.push(s)
+              forkKidsByParent.set(pKey, bucket)
+            } else {
+              topMains.push(s)
+            }
+          }
+          const pushedMainKeys = new Set<string>()
+          const pushMainTree = (s: SessionInfo, depth: number, isForkChild: boolean) => {
+            const sk = sessionKey(s)
+            if (pushedMainKeys.has(sk)) return
+            pushedMainKeys.add(sk)
             rows.push({
               kind: 'item',
-              key: `main:${g.key}:${sessionKey(s)}`,
+              key: `main:${g.key}:${sk}`,
               session: s,
               isSubAgent: false,
-              depth: 0,
+              isForkChild,
+              depth,
               inPinnedGroup: isPinnedGroup,
             })
-            pushDescendants(s, 1, false)
+            pushDescendants(s, depth + 1, false)
+            const forkKids = forkKidsByParent.get(sk)
+            if (forkKids) {
+              for (const child of forkKids) {
+                pushMainTree(child, Math.min(depth + 1, 2), true)
+              }
+            }
+          }
+          for (const s of topMains) {
+            pushMainTree(s, 0, false)
+          }
+          for (const s of visibleList) {
+            if (!pushedMainKeys.has(sessionKey(s))) pushMainTree(s, 0, false)
           }
           if (isPinnedGroup && g.sessions.length > PINNED_DEFAULT_VISIBLE) {
             rows.push({
@@ -575,6 +608,7 @@ export function SessionList({
         pendingAsk={!row.isSubAgent && (pendingAskIds?.has(sKey) ?? false)}
         active={sameSession(activeSession, s)}
         isSubAgent={row.isSubAgent}
+        isForkChild={row.isForkChild}
         depth={row.depth}
         hideStarIcon={Boolean(row.inPinnedGroup)}
         onSelect={(id) => onSelect(id, s.channel)}

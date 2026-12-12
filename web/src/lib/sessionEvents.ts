@@ -183,3 +183,13 @@ export function subscribeOpenInboxDrawer(handler: () => void): () => void {
   window.addEventListener('open-inbox-drawer', listener)
   return () => window.removeEventListener('open-inbox-drawer', listener)
 }
+
+export function notifyLineageChanged(): void {
+  window.dispatchEvent(new CustomEvent('xbot:lineage-changed'))
+}
+
+export function subscribeLineageChanged(handler: () => void): () => void {
+  const listener = (): void => handler()
+  window.addEventListener('xbot:lineage-changed', listener)
+  return () => window.removeEventListener('xbot:lineage-changed', listener)
+}

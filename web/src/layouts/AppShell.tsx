@@ -20,6 +20,7 @@ import { TopRail, BottomRailBadges } from '@/components/panel/rails'
 import { SidebarMiniDock } from '@/components/panel/SidebarMiniDock'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
 import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
+import { LineagePopover } from '@/components/session/LineagePopover'
 import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
 import { dispatchOpenSessionTimeMachine, subscribeOpenInboxDrawer } from '@/lib/sessionEvents'
 import { InboxSlideDrawer } from '@/structured/InboxSlideDrawer'
@@ -525,6 +526,11 @@ export function AppShell() {
                   {activeSessionTitle}
                 </span>
               )}
+              <LineagePopover
+                session={sessionStore.activeSession}
+                sessionStore={sessionStore}
+                tabManager={tabManager}
+              />
               <span
                 className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
                 title={connected ? t('layout.connected') : t('layout.connecting')}

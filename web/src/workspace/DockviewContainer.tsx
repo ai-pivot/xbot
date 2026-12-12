@@ -228,9 +228,9 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
       if (!e.panel) return
       const params = e.panel.params as PanelParams | undefined
       if (!params || params.type !== 'agent') return
-      // Only update for main agent tabs (not SubAgent tabs — those have their
-      // own parentChatID and don't represent a main session).
-      if (params.subAgentRole || params.agentChatID) return
+      // Only update for main agent tabs (not SubAgent or split companion tabs —
+      // those don't hijack the primary sidebar highlight).
+      if (params.subAgentRole || params.agentChatID || params.splitCompanion) return
       if (params.sessionId) {
         ctxRef.current.sessionStore.activateSession(params.sessionId, params.channel ?? 'web')
       }
