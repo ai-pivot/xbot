@@ -362,12 +362,14 @@ export function RightContextDrawer({
   }, [allBgTasks, nowMs, query])
 
   const visibleHistoryTasks = useMemo(() => {
-    const source = historyTasks.length > 0
+    const activeIds = new Set(defaultBgTasks.map((tItem) => tItem.id))
+    const source = (historyTasks.length > 0
       ? historyTasks
       : allBgTasks.filter((tItem) => !isRunningBgTask(tItem))
+    ).filter((tItem) => !activeIds.has(tItem.id))
     if (!query) return source
     return source.filter((task) => `${task.command} ${task.error ?? ''}`.toLowerCase().includes(query))
-  }, [allBgTasks, historyTasks, query])
+  }, [allBgTasks, defaultBgTasks, historyTasks, query])
 
   const visibleCronTasks = useMemo(() => {
     if (!query) return cronTasks

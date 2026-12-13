@@ -467,17 +467,33 @@ function useTabManagerImpl(): TabManager {
     const panel = panelId ? api?.getPanel(panelId) : undefined
     if (!api || !panel) return
 
-    // Reuse an existing right-hand work group so repeated Split-Right clicks
-    // keep a clean 2-column (Agent || Workspace) layout instead of creating N columns.
+    const mainAgent = api.panels.find((p) => {
+      const pp = p.params as PanelParams | undefined
+      return !!pp && pp.type === 'agent' && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
+    })
+    const mainGroup = mainAgent?.group
+    const groups = Array.isArray(api.groups) ? api.groups : []
+
+    // Panel is already inside a dedicated right-hand split group (distinct from mainGroup).
+    if (groups.length > 1 && mainGroup && panel.group && panel.group !== mainGroup) {
+      rightGroupPanelIdRef.current = panel.id
+      panel.api.setActive()
+      return
+    }
+
+    // Reuse an existing right-hand work group (never target mainGroup) so repeated
+    // Split-Right clicks keep a clean 2-column (Agent || Workspace) layout.
     const existingRightPanel = rightGroupPanelIdRef.current
       ? api.getPanel(rightGroupPanelIdRef.current)
       : undefined
-    const groups = Array.isArray(api.groups) ? api.groups : []
     const fallbackRightGroup = groups.length > 1
-      ? groups.find((g) => g !== panel.group)
+      ? groups.find((g) => g !== panel.group && g !== mainGroup)
       : undefined
     const targetRightGroup =
-      existingRightPanel && existingRightPanel.group && existingRightPanel.group !== panel.group
+      existingRightPanel &&
+      existingRightPanel.group &&
+      existingRightPanel.group !== panel.group &&
+      existingRightPanel.group !== mainGroup
         ? existingRightPanel.group
         : fallbackRightGroup
 

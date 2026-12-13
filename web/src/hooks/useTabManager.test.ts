@@ -532,4 +532,81 @@ describe('openTab: 认领未绑定会话的占位 agent tab', () => {
     expect(panels).toHaveLength(2)
     expect(addCalls[1].position).toEqual({ referencePanel: panels[0].id, direction: 'right' })
   })
+
+  it('splitRight after openTab(background) keeps the panel in its right group without moving it back to mainGroup', () => {
+    const { result } = renderHook(() => useTabManager())
+    type G = { id: string; panels: unknown[] }
+    const gLeft: G = { id: 'gLeft', panels: [] }
+    const gRight: G = { id: 'gRight', panels: [] }
+    const groups: G[] = [gLeft]
+    const panels: Array<{
+      id: string
+      group: G
+      params: Record<string, unknown>
+      update: (p: { params: Record<string, unknown> }) => void
+      api: { setActive: () => void; setTitle: () => void; moveTo: (o: { group: G; position: string }) => void }
+    }> = []
+    const moveToCalls: Array<{ panelId: string; targetGroup: string; position: string }> = []
+
+    const fakeApi = {
+      panels,
+      groups,
+      activePanel: undefined as unknown,
+      onDidAddPanel: () => ({ dispose: () => {} }),
+      onDidRemovePanel: () => ({ dispose: () => {} }),
+      onDidActivePanelChange: () => ({ dispose: () => {} }),
+      addPanel: (opts: { id: string; params: Record<string, unknown>; position?: { direction: string } }) => {
+        const group = opts.position?.direction === 'right' ? gRight : gLeft
+        if (group === gRight && !groups.includes(gRight)) groups.push(gRight)
+        const panel = {
+          id: opts.id,
+          group,
+          params: opts.params,
+          update: (p: { params: Record<string, unknown> }) => { panel.params = p.params },
+          api: {
+            setActive: () => { fakeApi.activePanel = panel },
+            setTitle: () => {},
+            moveTo: (o: { group: G; position: string }) => {
+              moveToCalls.push({ panelId: panel.id, targetGroup: o.group.id, position: o.position })
+              panel.group = o.group
+            },
+          },
+        }
+        panels.push(panel)
+        group.panels.push(panel)
+        return panel
+      },
+      getPanel: (id: string) => panels.find((p) => p.id === id),
+      toJSON: () => ({}),
+      fromJSON: () => {},
+    }
+    act(() => result.current.bindApi(fakeApi as never))
+
+    act(() => {
+      result.current.openTab({
+        type: 'agent',
+        title: 'Main Chat',
+        icon: 'bot',
+        closable: true,
+        data: { filePath: 'main-chat', channel: 'web' },
+      })
+    })
+    let bgTabId = ''
+    act(() => {
+      bgTabId = result.current.openTab({
+        type: 'background',
+        title: 'Task Log',
+        icon: 'background',
+        closable: true,
+        data: { taskID: 'bg_1' },
+      })
+    })
+    expect(panels[1].group.id).toBe('gRight')
+
+    act(() => {
+      result.current.splitRight(bgTabId)
+    })
+    expect(moveToCalls).toEqual([])
+    expect(panels[1].group.id).toBe('gRight')
+  })
 })

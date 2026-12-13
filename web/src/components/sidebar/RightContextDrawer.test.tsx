@@ -111,7 +111,10 @@ describe('RightContextDrawer', () => {
             ok: true,
             data: {
               background_tasks: [],
-              history_tasks: [{ id: 'bg-hist-1', command: 'npm run build', status: 'done', started_at: '2026-12-13T10:00:00Z', finished_at: '2026-12-13T10:01:00Z', exit_code: 0 }],
+              history_tasks: [
+                { id: 'bg-int-1', command: 'dev server', status: 'interrupted', started_at: new Date().toISOString(), exit_code: -1 },
+                { id: 'bg-hist-1', command: 'npm run build', status: 'done', started_at: '2026-12-13T10:00:00Z', finished_at: '2026-12-13T10:01:00Z', exit_code: 0 },
+              ],
               has_more: true,
               next_cursor: 'task-page-2',
             },
@@ -194,9 +197,10 @@ describe('RightContextDrawer', () => {
     expect(mocks.openTab).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent', title: 'research/1' }))
     expect(mocks.splitRight).toHaveBeenCalledWith('tab-new')
 
-    // Click Background Tasks "See all" -> queries paginated history + Load more
+    // Click Background Tasks "See all" -> queries paginated history + Load more, deduplicating active/interrupted items already surfaced above
     fireEvent.click(screen.getByTestId('right-drawer-tasks-see-all'))
     await waitFor(() => expect(screen.getByTestId('drawer-bg-history-bg-hist-1')).toBeInTheDocument())
+    expect(screen.queryByTestId('drawer-bg-history-bg-int-1')).toBeNull()
     fireEvent.click(screen.getByTestId('tasks-load-more'))
     await waitFor(() => expect(screen.getByTestId('drawer-bg-history-bg-hist-2')).toBeInTheDocument())
 
