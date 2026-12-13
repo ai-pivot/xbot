@@ -2548,7 +2548,7 @@ func rowLooksLikeSubAgent(row web.UserChatWithPreview) bool {
 	if (row.Role == "" && row.Instance == "") && (row.ForkKind != "" || row.ForkUpToHistoryID > 0 || row.LineageDepth > 0 || row.LineageRootID > 0) {
 		return false
 	}
-	if row.ParentChannel != "" || row.ParentChatID != "" || row.Role != "" || row.Instance != "" {
+	if (row.ParentChannel != "" && row.ParentChannel != "_shared") || (row.ParentChatID != "" && row.ParentChatID != "_shared") || row.Role != "" || row.Instance != "" {
 		return true
 	}
 	fullKey := row.FullKey

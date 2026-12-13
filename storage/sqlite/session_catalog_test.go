@@ -68,6 +68,13 @@ func TestSessionCatalog_BackfillAndExclusions(t *testing.T) {
 	if alpha.Label != "Alpha Architecture" || alpha.WorkDir != "/workspace/alpha" || alpha.LastPreview != "assistant summary alpha" || !alpha.Pinned {
 		t.Fatalf("unexpected backfilled alpha entry: %+v", *alpha)
 	}
+	if alpha.ParentChannel != "" || alpha.ParentChatID != "" {
+		t.Fatalf("root session (parent_tenant_id=0) must not join _shared sentinel as parent, got %q/%q", alpha.ParentChannel, alpha.ParentChatID)
+	}
+	ts := NewTenantService(db)
+	if lin, lerr := ts.GetTenantLineage(alpha.TenantID); lerr != nil || lin.ParentChannel != "" || lin.ParentChatID != "" {
+		t.Fatalf("GetTenantLineage(%d) leaked parent (%q/%q) err=%v", alpha.TenantID, lin.ParentChannel, lin.ParentChatID, lerr)
+	}
 
 	cliEntry, err := cat.Get("cli", "/workspace/beta:refactor")
 	if err != nil || cliEntry == nil {

@@ -399,7 +399,7 @@ func (s *tenantStore) GetTenantLineage(tenantID int64) (TenantLineage, error) {
 		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
 		       COALESCE(t.preview, ''), t.last_active_at
 		  FROM tenants t
-		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		  LEFT JOIN tenants p ON t.parent_tenant_id > 0 AND p.id = t.parent_tenant_id AND p.channel <> '_shared' AND p.chat_id <> '_shared'
 		 WHERE t.id = $1
 	`, tenantID).Scan(
 		&lin.TenantID, &lin.Channel, &lin.ChatID, &lin.Label,
@@ -474,7 +474,7 @@ func (s *tenantStore) ListLineageFamily(lineageRootID int64) ([]TenantLineage, e
 		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
 		       COALESCE(t.preview, ''), t.last_active_at
 		  FROM tenants t
-		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		  LEFT JOIN tenants p ON t.parent_tenant_id > 0 AND p.id = t.parent_tenant_id AND p.channel <> '_shared' AND p.chat_id <> '_shared'
 		 WHERE t.lineage_root_id = $1 OR t.id = $1
 		 ORDER BY t.lineage_depth ASC, t.id ASC
 	`, lineageRootID)
@@ -500,7 +500,7 @@ func (s *tenantStore) ListDirectChildren(parentTenantID int64) ([]TenantLineage,
 		       COALESCE(t.lineage_root_id, 0), COALESCE(t.lineage_depth, 0),
 		       COALESCE(t.preview, ''), t.last_active_at
 		  FROM tenants t
-		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		  LEFT JOIN tenants p ON t.parent_tenant_id > 0 AND p.id = t.parent_tenant_id AND p.channel <> '_shared' AND p.chat_id <> '_shared'
 		 WHERE t.parent_tenant_id = $1
 		 ORDER BY t.id ASC
 	`, parentTenantID)

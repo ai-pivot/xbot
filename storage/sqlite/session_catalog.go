@@ -267,6 +267,10 @@ func (c *SessionCatalog) Sync(ctx context.Context) error {
 	if err := c.backfillMissing(ctx, conn, fullSync, fromTenantID, fromChatID); err != nil {
 		return err
 	}
+	if fullSync {
+		defer c.writeLock()()
+		_, _ = conn.ExecContext(ctx, `UPDATE session_catalog SET parent_channel = '', parent_chat_id = '' WHERE parent_tenant_id = 0 AND (parent_channel = '_shared' OR parent_chat_id = '_shared')`)
+	}
 
 	c.syncMu.Lock()
 	c.initialSyncDone = true
@@ -331,7 +335,7 @@ func (c *SessionCatalog) backfillMissing(ctx context.Context, conn *sql.DB, full
 		       COALESCE(t.lineage_root_id, 0),
 		       COALESCE(t.lineage_depth, 0)
 		  FROM tenants t
-		  LEFT JOIN tenants p ON p.id = t.parent_tenant_id
+		  LEFT JOIN tenants p ON t.parent_tenant_id > 0 AND p.id = t.parent_tenant_id AND p.channel != '_shared' AND p.chat_id != '_shared'
 		 WHERE t.channel != '_shared' AND t.chat_id != '_shared' AND t.channel != 'agent'
 		   AND COALESCE(t.visibility, 'normal') = 'normal'`
 	var tenantArgs []any
@@ -368,6 +372,10 @@ func (c *SessionCatalog) backfillMissing(ctx context.Context, conn *sql.DB, full
 		}
 		if s.createdAtNs == 0 {
 			s.createdAtNs = s.lastActiveNs
+		}
+		if s.parentChannel == "_shared" || s.parentChatID == "_shared" {
+			s.parentChannel = ""
+			s.parentChatID = ""
 		}
 		if s.lastActiveNs == 0 {
 			now := time.Now().UnixNano()
@@ -502,6 +510,10 @@ func (c *SessionCatalog) Upsert(entry SessionCatalogEntry) error {
 	conn := c.conn()
 	if c == nil || conn == nil || isCatalogExcludedRow(entry.Channel, entry.ChatID) {
 		return nil
+	}
+	if entry.ParentChannel == "_shared" || entry.ParentChatID == "_shared" {
+		entry.ParentChannel = ""
+		entry.ParentChatID = ""
 	}
 	now := time.Now().UnixNano()
 	if entry.CreatedAtNs <= 0 {
