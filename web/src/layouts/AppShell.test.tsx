@@ -20,7 +20,7 @@ const sessionMocks = vi.hoisted(() => ({
   openTab: vi.fn(),
 }))
 
-vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false }))
+vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false, useIsTouch: () => false }))
 vi.mock('@/hooks/useTabManager', () => ({
   useTabManager: () => ({
     tabs: [],
@@ -201,20 +201,25 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(dockview.className).toContain('w-full')
     expect(dockview.className).not.toContain('h-full')
 
-    // Unified single-column sidebar with frosted bottom Mini-Dock (no legacy 48px vertical ActivityBar).
+    // Persistent left sidebar with clean footer (Mini-Dock moved to RightContextDrawer).
     expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
-    expect(screen.getByTestId('sidebar-mini-dock')).toBeInTheDocument()
+    expect(screen.getByTestId('studio-sidebar-footer')).toBeInTheDocument()
+    expect(screen.queryByTestId('sidebar-mini-dock')).toBeNull()
+    expect(screen.getByTestId('right-drawer-toggle')).toBeInTheDocument()
     expect(document.querySelector('nav.w-12')).toBeNull()
   })
 
-  it('toggles Zen Mode via ⌘B / Ctrl+B and reveals EdgePeekDrawer on left-edge hover', async () => {
+  it('toggles Zen Mode via ⌘B / Ctrl+B with persistent sidebar and reveals EdgePeekDrawer on left-edge hover', async () => {
     renderWithProviders(<AppShell />)
-    expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
+    const sidebar = screen.getByTestId('studio-sidebar')
+    const clip = screen.getByTestId('studio-sidebar-clip')
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
     expect(screen.queryByTestId('edge-peek-drawer')).toBeNull()
 
-    // Collapse into Zen Mode via Ctrl+B
+    // Collapse into Zen Mode via Ctrl+B -> outer clip shrinks to 0 without unmounting sidebar
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true })
-    expect(screen.queryByTestId('studio-sidebar')).toBeNull()
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true')
+    expect(clip.style.width).toBe('0px')
     const drawer = screen.getByTestId('edge-peek-drawer')
     expect(drawer).toHaveAttribute('data-peek-open', 'false')
 
@@ -224,8 +229,34 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
 
     // Click pin-open button inside EdgePeekDrawer -> restores main sidebar
     fireEvent.click(screen.getByTestId('edge-peek-pin-open'))
-    expect(screen.getByTestId('studio-sidebar')).toBeInTheDocument()
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false')
     expect(screen.queryByTestId('edge-peek-drawer')).toBeNull()
+  })
+
+  it('toggles RightContextDrawer via topbar toggle button and ⌘J / Ctrl+J', () => {
+    renderWithProviders(<AppShell />)
+    const drawer = screen.getByTestId('right-context-drawer')
+    const clip = screen.getByTestId('right-context-drawer-clip')
+    expect(drawer).toHaveAttribute('data-open', 'false')
+    expect(clip.style.width).toBe('0px')
+
+    fireEvent.click(screen.getByTestId('right-drawer-toggle'))
+    expect(drawer).toHaveAttribute('data-open', 'true')
+    expect(clip.style.width).toBe('300px')
+
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true })
+    expect(drawer).toHaveAttribute('data-open', 'false')
+    expect(clip.style.width).toBe('0px')
+  })
+
+  it('keeps REC and DUMP LLM tucked inside topbar overflow menu until active', async () => {
+    renderWithProviders(<AppShell />)
+    expect(screen.queryByTestId('topbar-rec-badge')).toBeNull()
+    expect(screen.queryByTestId('topbar-dump-badge')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('topbar-more-menu'))
+    expect(await screen.findByTestId('debug-menu-rec')).toBeInTheDocument()
+    expect(screen.getByTestId('debug-menu-dump-llm')).toBeInTheDocument()
   })
 
   it('opens Session Time Machine from the studio top bar trigger', () => {

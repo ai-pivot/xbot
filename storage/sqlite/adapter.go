@@ -924,6 +924,8 @@ type sqliteStorage struct {
 	runners   RunnerStore
 	mailbox   MailboxStore
 	catalog   SessionCatalogStore
+	bgtasks   BackgroundTaskStore
+	llmFiles  LLMFileStore
 	sessionFn func(int64) (SessionStore, error)
 	closeFn   func() error
 }
@@ -951,6 +953,8 @@ func NewSQLiteStorage(
 		runners:   newSQLiteRunnerStore(mainDB),
 		mailbox:   NewMailboxService(mainDB),
 		catalog:   &sqliteSessionCatalogStore{SessionCatalog: cat},
+		bgtasks:   NewBackgroundTaskServiceFromDB(mainDB),
+		llmFiles:  NewLLMFileServiceFromDB(mainDB),
 		sessionFn: sessionFactory,
 		closeFn:   close,
 	}
@@ -974,6 +978,8 @@ func (s *sqliteStorage) Activity() ActivityStore                  { return s.act
 func (s *sqliteStorage) Runners() RunnerStore                     { return s.runners }
 func (s *sqliteStorage) Mailbox() MailboxStore                    { return s.mailbox }
 func (s *sqliteStorage) SessionCatalog() SessionCatalogStore      { return s.catalog }
+func (s *sqliteStorage) BackgroundTasks() BackgroundTaskStore     { return s.bgtasks }
+func (s *sqliteStorage) LLMFiles() LLMFileStore                   { return s.llmFiles }
 func (s *sqliteStorage) Close() error                             { return s.closeFn() }
 
 // CopySessionFrom copies a session's conversation into another session.

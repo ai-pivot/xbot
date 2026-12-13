@@ -4,7 +4,7 @@
  * Refreshes every 30 seconds and on session switch.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchCronTasks, fetchBackgroundTasks, removeCronTask as removeCronTaskAPI } from '@/components/agent/api'
+import { fetchCronTasks, fetchTasksList, removeCronTask as removeCronTaskAPI } from '@/components/agent/api'
 import { seedBgTaskSnapshot } from '@/lib/bgTaskLiveStore'
 import type { WSConnection } from '@/types/ws'
 import type { SessionSelector } from '@/types/shared'
@@ -27,13 +27,16 @@ export interface CronTask {
 /** Background shell task (mirrors Go serverapp/rpc_table.go bgTaskJSON). */
 export interface BgTask {
   id: string
+  kind?: string
   command: string
   status: string
   startedAt: string
   finishedAt?: string
   exitCode: number
   error?: string
+  outputPreview?: string
   output?: string
+  logBytes?: number
 }
 
 export interface TasksState {
@@ -42,6 +45,12 @@ export interface TasksState {
   bgTasks: BgTask[]
   /** All background tasks in session (running + recently completed/failed) for MissionStrip & BackgroundPanel switcher. */
   allBgTasks: BgTask[]
+  /** Paginated historical background tasks for RightContextDrawer "See all". */
+  historyTasks: BgTask[]
+  totalHistory: number
+  hasMoreHistory: boolean
+  loadingHistory: boolean
+  loadMoreHistory: () => Promise<void>
   loading: boolean
   error: string | null
   refresh: () => void
@@ -51,11 +60,16 @@ export interface TasksState {
 }
 
 const REFRESH_INTERVAL_MS = 30_000
+const DEFAULT_TASKS_LIMIT = 20
 
 export function useTasks(ws: WSConnection, session: SessionSelector | null): TasksState {
   const [cronTasks, setCronTasks] = useState<CronTask[]>([])
   const [bgTasks, setBgTasks] = useState<BgTask[]>([])
   const [allBgTasks, setAllBgTasks] = useState<BgTask[]>([])
+  const [historyTasks, setHistoryTasks] = useState<BgTask[]>([])
+  const [totalHistory, setTotalHistory] = useState(0)
+  const [hasMoreHistory, setHasMoreHistory] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -65,6 +79,10 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
   const lastSessionKeyRef = useRef<string | null>(null)
   const hasLoadedRef = useRef(false)
   const refreshSeqRef = useRef(0)
+  const historyCursorRef = useRef<string | undefined>(undefined)
+  const extraHistoryRef = useRef<BgTask[]>([])
+  const bgTasksRef = useRef<BgTask[]>([])
+  const historyTasksRef = useRef<BgTask[]>([])
 
   const refresh = useCallback(async () => {
     const current = sessionRef.current
@@ -76,25 +94,52 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
       setCronTasks([])
       setBgTasks([])
       setAllBgTasks([])
+      setHistoryTasks([])
+      setTotalHistory(0)
+      setHasMoreHistory(false)
+      historyCursorRef.current = undefined
+      extraHistoryRef.current = []
       hasLoadedRef.current = false
     }
     lastSessionKeyRef.current = sessionKey
     setLoading(firstLoadForSession)
     setError(null)
     try {
-      const [cron, bg] = await Promise.all([
+      const [cron, tasksResp] = await Promise.all([
         fetchCronTasks<CronTask>(current),
-        fetchBackgroundTasks<unknown>(current),
+        fetchTasksList<unknown>(current, { status: 'all', limit: DEFAULT_TASKS_LIMIT, include_output: false }),
       ])
       const latest = sessionRef.current
       if (seq !== refreshSeqRef.current || !latest || `${latest.channel}:${latest.chatID}` !== sessionKey) return
       setCronTasks(cron.map(normalizeCronTask))
-      const normalizedBg = bg.map(normalizeBgTask)
-      for (const item of normalizedBg) {
+
+      const combinedRaw = [
+        ...(tasksResp.running_tasks ?? []),
+        ...(tasksResp.history_tasks ?? []),
+        ...(tasksResp.background_tasks ?? []),
+      ]
+      const normalizedAll = dedupeBgTasks(combinedRaw.map(normalizeBgTask))
+      for (const item of normalizedAll) {
         if (item.output) seedBgTaskSnapshot(item.id, item.output)
       }
-      setAllBgTasks(normalizedBg)
-      setBgTasks(normalizedBg.filter(isRunningBgTask))
+      const running = tasksResp.running_tasks
+        ? dedupeBgTasks(tasksResp.running_tasks.map(normalizeBgTask))
+        : normalizedAll.filter(isRunningBgTask)
+      const firstPageHistory = tasksResp.history_tasks
+        ? dedupeBgTasks(tasksResp.history_tasks.map(normalizeBgTask))
+        : normalizedAll.filter((item) => !isRunningBgTask(item))
+
+      const mergedHistory = dedupeBgTasks([...firstPageHistory, ...extraHistoryRef.current])
+      bgTasksRef.current = running
+      historyTasksRef.current = mergedHistory
+      setBgTasks(running)
+      setHistoryTasks(mergedHistory)
+      setAllBgTasks(dedupeBgTasks([...running, ...mergedHistory]))
+      setTotalHistory(tasksResp.total_history ?? mergedHistory.length)
+      if (!extraHistoryRef.current.length) {
+        historyCursorRef.current = tasksResp.next_cursor
+        setHasMoreHistory(Boolean(tasksResp.has_more && tasksResp.next_cursor))
+      }
       hasLoadedRef.current = true
     } catch (e) {
       if (seq !== refreshSeqRef.current) return
@@ -103,6 +148,40 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
       if (seq === refreshSeqRef.current) setLoading(false)
     }
   }, [])
+
+  const loadMoreHistory = useCallback(async () => {
+    const current = sessionRef.current
+    const cursor = historyCursorRef.current
+    if (!current || !cursor || loadingHistory) return
+    const sessionKey = `${current.channel}:${current.chatID}`
+    setLoadingHistory(true)
+    try {
+      const resp = await fetchTasksList<unknown>(current, {
+        status: 'history',
+        limit: DEFAULT_TASKS_LIMIT,
+        cursor,
+        include_output: false,
+      })
+      const latest = sessionRef.current
+      if (!latest || `${latest.channel}:${latest.chatID}` !== sessionKey) return
+      const pageItems = (resp.history_tasks ?? resp.background_tasks ?? []).map(normalizeBgTask)
+      const nextExtra = dedupeBgTasks([...extraHistoryRef.current, ...pageItems])
+      extraHistoryRef.current = nextExtra
+      historyCursorRef.current = resp.next_cursor
+      setHasMoreHistory(Boolean(resp.has_more && resp.next_cursor))
+      if (resp.total_history !== undefined) {
+        setTotalHistory(resp.total_history)
+      }
+      const merged = dedupeBgTasks([...historyTasksRef.current, ...pageItems])
+      historyTasksRef.current = merged
+      setHistoryTasks(merged)
+      setAllBgTasks(dedupeBgTasks([...bgTasksRef.current, ...merged]))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'fetch failed')
+    } finally {
+      setLoadingHistory(false)
+    }
+  }, [loadingHistory])
 
   const killBgTask = useCallback(async (taskID: string) => {
     if (!taskID) return
@@ -147,24 +226,51 @@ export function useTasks(ws: WSConnection, session: SessionSelector | null): Tas
     }
   }, [refresh])
 
-  return { cronTasks, bgTasks, allBgTasks, loading, error, refresh, killBgTask, removeCronTask }
+  return {
+    cronTasks,
+    bgTasks,
+    allBgTasks,
+    historyTasks,
+    totalHistory,
+    hasMoreHistory,
+    loadingHistory,
+    loadMoreHistory,
+    loading,
+    error,
+    refresh,
+    killBgTask,
+    removeCronTask,
+  }
 }
 
 export function isRunningBgTask(task: Pick<BgTask, 'status'>): boolean {
   return task.status === 'running' || task.status === 'started' || task.status === 'pending'
 }
 
-function normalizeBgTask(raw: unknown): BgTask {
+export function dedupeBgTasks(tasks: BgTask[]): BgTask[] {
+  const map = new Map<string, BgTask>()
+  for (const t of tasks) {
+    if (!t.id) continue
+    const prev = map.get(t.id)
+    map.set(t.id, prev ? { ...prev, ...t, output: t.output ?? prev.output, outputPreview: t.outputPreview ?? prev.outputPreview } : t)
+  }
+  return Array.from(map.values())
+}
+
+export function normalizeBgTask(raw: unknown): BgTask {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   return {
     id: stringField(r.id),
+    kind: optionalString(r.kind),
     command: stringField(r.command),
     status: stringField(r.status),
     startedAt: stringField(r.startedAt ?? r.started_at),
     finishedAt: optionalString(r.finishedAt ?? r.finished_at),
     exitCode: numberField(r.exitCode ?? r.exit_code),
     error: optionalString(r.error),
+    outputPreview: optionalString(r.outputPreview ?? r.output_preview),
     output: optionalString(r.output),
+    logBytes: optionalNumber(r.logBytes ?? r.log_bytes),
   }
 }
 
@@ -201,5 +307,9 @@ function optionalString(v: unknown): string | undefined {
 }
 
 function numberField(v: unknown): number {
-  return typeof v === 'number' ? v : 0
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+function optionalNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
 }

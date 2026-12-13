@@ -57,6 +57,18 @@ type PushStore = common.PushStore
 type OAuthToken = common.OAuthToken
 type OAuthTokenStore = common.OAuthTokenStore
 type InteractiveAgentStore = common.InteractiveAgentStore
+type SessionAgentItem = common.SessionAgentItem
+type SessionAgentsQuery = common.SessionAgentsQuery
+type SessionAgentsPage = common.SessionAgentsPage
+type BackgroundTaskStore = common.BackgroundTaskStore
+type BackgroundTaskRecord = common.BackgroundTaskRecord
+type BackgroundTaskListQuery = common.BackgroundTaskListQuery
+type BackgroundTaskPage = common.BackgroundTaskPage
+type LLMFileStore = common.LLMFileStore
+type LLMFileHandle = common.LLMFileHandle
+
+const BgTaskTimeLayout = common.BgTaskTimeLayout
+
 type GroupStore = common.GroupStore
 type ActivityStore = common.ActivityStore
 type RunnerStore = common.RunnerStore

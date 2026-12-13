@@ -22,12 +22,10 @@ import { previewEnabled } from '@/lib/previewConnection'
 import { usePreviewResource } from '@/hooks/usePreviewResource'
 import { Placeholder } from '@tiptap/extension-placeholder'
 import { Markdown } from 'tiptap-markdown'
-import { ArrowUp, Loader2, Mail, Paperclip, Square, Target, X, Zap, Clock, Terminal } from 'lucide-react'
+import { ArrowUp, FileText, Film, Image as ImageIcon, Loader2, Mail, Music, Paperclip, Square, Target, Terminal, X, Zap, Clock } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { SideQuestionIcon } from './SideQuestionDeck'
 import { useI18n } from '@/providers/i18n'
 import { useCwd } from '@/providers/CwdProvider'
 import { useWSConnection } from '@/hooks/useWSConnection'
@@ -35,6 +33,7 @@ import { useSendKeyMode, isSendKey } from '@/hooks/useSendKeyMode'
 import type { Attachments } from '@/hooks/useChatMessages'
 import { cn } from '@/lib/utils'
 import { setChatInsertHandler } from '@/lib/chatInputBridge'
+import { formatMediaSize } from '@/lib/mediaTags'
 import { TodoPullOut } from './TodoPullOut'
 import { GoalBanner } from './GoalBanner'
 import { AnnotationChip, useAnnotationActions, useAnnotationDraft } from './MessageAnnotations'
@@ -66,11 +65,9 @@ function ComposerImageNodeView({ node }: NodeViewProps) {
   )
 }
 
-// Server-side size cap (web_file.go maxFileSize = 10 << 20). Client-side
-// pre-check gives instant feedback — no upload round-trip just to be
-// rejected with 413 (CR note: handleDrop/handlePaste previously uploaded
-// oversized files blindly). Size-only: uploads stay type-unrestricted.
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+// Client-side size pre-check (200MB multimodal ceiling).
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+const MAX_UPLOAD_LABEL = '200MB'
 
 interface MessageInputProps {
   /** True while the agent is producing output; shows the cancel button. */
@@ -92,6 +89,8 @@ interface MessageInputProps {
     name?: string
     size?: number
     mime?: string
+    kind?: MediaKind
+    duration_sec?: number
   }>
   /** TODO state from the progress snapshot; null hides the inset TODO toolbar. */
   todoState?: TodoState | null
@@ -135,25 +134,57 @@ interface MessageInputProps {
   onTriggerSideQuestion?: (question: string) => void
 }
 
+export type MediaKind = 'image' | 'video' | 'audio' | 'pdf' | 'file'
+
 interface PendingAttachment {
   name: string
   size: number
   uploadKey: string
   mime: string
+  kind?: MediaKind
+  durationSec?: number
   /** Upload-in-progress state（乐观 chip：上传中渲染进度条，完成前 uploadKey 为空）。 */
   uploading?: boolean
   /** 0..1 — XHR upload.onprogress（驱动 chip 进度条）。 */
   progress?: number
 }
 
-/** Image attachment detection (matches insertUploadedMedia's mime/extension
- * test — an attachment is an image when the pending chip carries it). */
 function imageAttachmentURL(uploadKey: string): string {
   return `/api/files/download?key=${encodeURIComponent(uploadKey)}&inline=1`
 }
 
-function isImageAttachment(p: PendingAttachment): boolean {
-  return p.mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(p.name)
+function detectAttachmentKind(mime: string, name: string, serverKind?: MediaKind): MediaKind {
+  if (serverKind && serverKind !== 'file') return serverKind
+  const lowerMime = (mime || '').toLowerCase()
+  if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(name)) return 'image'
+  if (lowerMime.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi|m4v|ogv)$/i.test(name)) return 'video'
+  if (lowerMime.startsWith('audio/') || /\.(mp3|wav|flac|ogg|m4a|aac|opus|weba)$/i.test(name)) return 'audio'
+  if (lowerMime === 'application/pdf' || /\.pdf$/i.test(name)) return 'pdf'
+  return serverKind ?? 'file'
+}
+
+function isImageAttachment(p: Pick<PendingAttachment, 'mime' | 'name' | 'kind'>): boolean {
+  return detectAttachmentKind(p.mime, p.name, p.kind) === 'image'
+}
+
+function isRichMediaAttachment(p: Pick<PendingAttachment, 'mime' | 'name' | 'kind'>): boolean {
+  const k = detectAttachmentKind(p.mime, p.name, p.kind)
+  return k === 'video' || k === 'audio' || k === 'pdf'
+}
+
+function escapeMediaAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r?\n/g, ' ')
+}
+
+function buildMediaTag(p: PendingAttachment): string {
+  const kind = detectAttachmentKind(p.mime, p.name, p.kind)
+  const url = imageAttachmentURL(p.uploadKey)
+  return `<media kind="${kind}" name="${escapeMediaAttr(p.name)}" url="${url}" mime="${escapeMediaAttr(p.mime || '')}" size="${p.size}" />`
 }
 
 /** Module-level editor instance ref for test access. */
@@ -218,7 +249,7 @@ function selectWordAtCursor(editor: Editor): boolean {
   return editor.commands.setTextSelection({ from: base + start, to: base + end })
 }
 
-export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false, sideCount = 0, sideRunning = false, sideOpen = false, onToggleSideDeck, onTriggerSideQuestion }: MessageInputProps) {
+export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRewindLatest, onOpenTasks, onUpload, todoState, goal, onSetGoal, onClearGoal, onUpdateTodos, onSetGoalTodo, trailingControls, draft, onDraftConsumed, sessionKey, interruptMode = false, onInterruptModeChange, modelVision, spotlight = false, onToggleSideDeck, onTriggerSideQuestion }: MessageInputProps) {
   const { t } = useI18n()
   const ws = useWSConnection()
   const { cwd } = useCwd()
@@ -503,7 +534,22 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
   }, [editor])
 
   // --- Completion (wired to tiptap editor) ---
-  const completion = useCompletion({ editor, ws, cwd })
+  const onCommandCompleted = useCallback(
+    (command: string, range: { from: number; to: number }) => {
+      if (!editor) return false
+      if (command === '/goal') {
+        const before = editor.getText().trim()
+        if (before.startsWith('/')) {
+          editor.chain().focus().deleteRange(range).run()
+          setGoalMode(true)
+          return true
+        }
+      }
+      return false
+    },
+    [editor],
+  )
+  const completion = useCompletion({ editor, ws, cwd, onCommandCompleted })
   completionHandlerRef.current = completion.handleKeyDown
 
   // --- Get markdown text from editor ---
@@ -548,6 +594,11 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       editor.commands.clearContent()
       return
     }
+    if (text === '/goal' && !hasCompletedAttachments) {
+      setGoalMode(true)
+      editor.commands.clearContent()
+      return
+    }
     if (text === '/tasks' && !hasCompletedAttachments && onOpenTasks) {
       onOpenTasks()
       editor.commands.clearContent()
@@ -574,9 +625,16 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       const n = completed.filter(isImageAttachment).length
       toast.success(t('agent.visionImagesAttached', { count: String(n) }))
     }
-    // When goalMode is on, send as /goal command (sets goal + starts working).
-    // When interruptMode is on, pass interrupt=true (⚡ interject into active turn).
-    const content = goalMode ? `/goal ${text}` : formatAnnotatedMessage(text, annotations, t)
+    const baseText = goalMode
+      ? (text === '/goal' || text.startsWith('/goal ') ? text : `/goal ${text}`)
+      : formatAnnotatedMessage(text, annotations, t)
+    const mediaTags = completed
+      .filter(isRichMediaAttachment)
+      .filter((p) => !baseText.includes(imageAttachmentURL(p.uploadKey)))
+      .map(buildMediaTag)
+    const content = mediaTags.length > 0
+      ? (baseText ? `${baseText}\n\n${mediaTags.join('\n')}` : mediaTags.join('\n'))
+      : baseText
     const sentRevision = contentRevisionRef.current
     let annotationRequestID: string | undefined
     if (annotations.length) {
@@ -701,10 +759,15 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
    * URL 是同源相对路径（cookie 认证）—— 302 到签名 OSS URL；attachment upload_key
    * 随消息单独发送（agent 的语义载荷），编辑器里的链接仅供用户浏览。 */
   const insertUploadedMedia = useCallback(
-    (res: { upload_key?: string; name?: string }, file: File) => {
+    (res: { upload_key?: string; name?: string; mime?: string; kind?: MediaKind }, file: File) => {
       if (!editor || !res.upload_key) return
       const fileName = res.name ?? file.name
-      const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(fileName)
+      const mime = res.mime ?? file.type
+      const kind = detectAttachmentKind(mime, fileName, res.kind)
+      // Non-image rich media (video/audio/pdf) stay as structured composer chips
+      // and serialize cleanly as <media .../> on submit so tiptap-markdown never escapes them.
+      if (kind === 'video' || kind === 'audio' || kind === 'pdf') return
+      const isImage = kind === 'image'
       const url = `/api/files/download?key=${encodeURIComponent(res.upload_key)}${isImage ? '&inline=1' : ''}`
       // alt 文本里的 markdown 特殊字符（] / 换行）会破坏解析 —— 清洗
       const safeAlt = fileName.replace(/[[\]\n]/g, ' ')
@@ -724,18 +787,20 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       const oversized = all.filter((f) => f.size > MAX_UPLOAD_BYTES)
       const valid = all.filter((f) => f.size <= MAX_UPLOAD_BYTES)
       if (oversized.length > 0) {
-        toast.error(t('agent.uploadTooLarge', { names: oversized.map((f) => f.name).join('、'), size: '10MB' }))
+        toast.error(t('agent.uploadTooLarge', { names: oversized.map((f) => f.name).join('、'), size: MAX_UPLOAD_LABEL }))
       }
       if (valid.length === 0) return
       setUploading(true)
       try {
         // 顺序上传（每个文件一个乐观 chip：上传中渲染进度条，完成后写 uploadKey + 插入编辑器媒体引用）
         for (const file of valid) {
+          const initialKind = detectAttachmentKind(file.type, file.name)
           setPending((prev) => [...prev, {
             name: file.name,
             size: file.size,
             uploadKey: '',
             mime: file.type,
+            kind: initialKind,
             uploading: true,
             progress: 0,
           }])
@@ -745,6 +810,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 ? { ...p, progress: total > 0 ? loaded / total : 0 }
                 : p))
             })
+            const resolvedName = res.name ?? file.name
+            const resolvedMime = res.mime ?? file.type
+            const resolvedKind = detectAttachmentKind(resolvedMime, resolvedName, res.kind)
             // finalize：chip 落定（uploadKey 填充，进度 100%）
             setPending((prev) => prev.map((p) => (p.uploading && p.name === file.name)
               ? {
@@ -752,12 +820,14 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                 uploading: false,
                 progress: 1,
                 uploadKey: res.upload_key ?? '',
-                name: res.name ?? file.name,
+                name: resolvedName,
                 size: res.size ?? file.size,
-                mime: res.mime ?? file.type,
+                mime: resolvedMime,
+                kind: resolvedKind,
+                durationSec: res.duration_sec,
               }
               : p))
-            // 编辑器插入媒体引用（图片 → 内联渲染；文件 → 引用链接）
+            // 编辑器插入媒体引用（图片 → 内联渲染；普通文件 → 引用链接；音视频/PDF → chip + submit 序列化 <media>）
             insertUploadedMedia(res, file)
           } catch (e) {
             // 失败：移除该文件的乐观 chip + toast（其他文件继续）
@@ -803,12 +873,19 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
       data-testid="message-input-shell"
       data-spotlight={spotlight ? 'true' : undefined}
       className={cn(
-        'w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+        'relative w-full transition-[max-width,padding] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
         spotlight
           ? 'mx-auto max-w-2xl bg-transparent px-3 py-1 sm:px-6'
           : 'mx-auto max-w-[828px] bg-transparent px-3 pb-3.5 pt-1.5 sm:px-6 sm:pb-4',
       )}
     >
+      {!spotlight && (
+        <div
+          aria-hidden
+          data-testid="composer-top-fade"
+          className="pointer-events-none absolute inset-x-0 -top-6 h-6 bg-gradient-to-t from-bg-primary to-transparent"
+        />
+      )}
       {goal ? <GoalBanner goal={goal} onEdit={onSetGoal ?? (() => {})} onClear={onClearGoal ?? (() => {})} /> : null}
       {addingGoal && (
         <div className="mx-1 mb-2 flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-3 py-1.5">
@@ -924,14 +1001,32 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         {(pending.length > 0 || annotations.length > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5 px-1">
             <AnnotationChip />
-            {pending.map((p, i) => (              <span
+            {pending.map((p, i) => {
+              const kind = detectAttachmentKind(p.mime, p.name, p.kind)
+              const ChipIcon = p.uploading
+                ? Loader2
+                : kind === 'video'
+                  ? Film
+                  : kind === 'audio'
+                    ? Music
+                    : kind === 'pdf'
+                      ? FileText
+                      : kind === 'image'
+                        ? ImageIcon
+                        : Paperclip
+              return (
+              <span
                 key={`${p.uploadKey}-${i}`}
+                data-testid={`upload-chip-${p.name}`}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary/75 px-2.5 py-1 text-xs text-text-secondary"
               >
-                {p.uploading
-                  ? <Loader2 className="size-3 animate-spin shrink-0" />
-                  : <Paperclip className="size-3 shrink-0" />}
+                <ChipIcon className={cn('size-3 shrink-0', p.uploading && 'animate-spin')} />
                 <span className="max-w-[20ch] truncate">{p.name}</span>
+                {!p.uploading && p.size > 0 && (
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-text-muted">
+                    {formatMediaSize(p.size)}
+                  </span>
+                )}
                 {p.uploading && (
                   <span
                     data-testid={`upload-progress-${p.name}`}
@@ -959,7 +1054,8 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                   <X className="size-3" />
                 </button>
               </span>
-            ))}
+              )
+            })}
           </div>
         )}
 
@@ -986,6 +1082,7 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               ref={fileRef}
               type="file"
               multiple
+              accept="image/*,video/*,audio/*,application/pdf"
               className="hidden"
               onChange={(e) => {
                 onPickFiles(e.target.files)
@@ -1003,32 +1100,23 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Paperclip className="size-4" />}
             </Button>
-            {/* Goal toggle button — when active, message is sent as /goal with warm amber-gold aura */}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="goal-mode-toggle"
-              disabled={submitting}
-              aria-label={t('agent.goalModeAria')}
-              onClick={() => setGoalMode((v) => !v)}
-              className={cn(
-                'size-8 rounded-lg transition-all',
-                goalMode
-                  ? 'bg-amber-500/18 text-amber-600 ring-1 ring-amber-500/45 shadow-[0_0_12px_rgba(245,158,11,0.28)] dark:text-amber-400'
-                  : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
-              )}
-              title={goalMode ? t('agent.goalModeOn') : t('agent.goalModeOff')}
-            >
-              <Target className={cn('size-4', goalMode && 'animate-pulse [animation-duration:2s]')} />
-            </Button>
+            {/* Goal aura pill — rendered only when goalMode is active via /goal */}
             {goalMode && (
               <span
                 data-testid="goal-aura-badge"
-                className="hidden items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-600 sm:inline-flex dark:text-amber-400"
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-600 dark:text-amber-400"
               >
                 <span className="size-1.5 rounded-full bg-amber-500" />
-                {t('session.goalAuraActive')}
+                <span>{t('session.goalAuraActive')}</span>
+                <button
+                  type="button"
+                  data-testid="goal-mode-dismiss"
+                  aria-label={t('agent.goalModeOff')}
+                  onClick={() => setGoalMode(false)}
+                  className="ml-0.5 inline-flex size-3.5 cursor-pointer items-center justify-center rounded-full text-amber-600/80 hover:bg-amber-500/20 hover:text-amber-700 dark:text-amber-300"
+                >
+                  <X className="size-2.5" />
+                </button>
               </span>
             )}
             {/* ⚡ Interject / 💬 Queue mode toggle — icon-only on narrow screens
@@ -1057,44 +1145,6 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               has input → Send (queue/interject depending on mode). Single slot,
               no overflow — icon only. */}
           <div className="flex min-w-0 items-center gap-1.5">
-            {(onToggleSideDeck || sideCount > 0) && (
-              <TooltipProvider delayDuration={180}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      data-testid="composer-side-trigger"
-                      aria-pressed={sideOpen}
-                      aria-label={sideCount > 0 ? `Side Questions (${sideCount})` : 'Side Question'}
-                      onClick={() => onToggleSideDeck?.()}
-                      className={cn(
-                        'inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-all active:scale-95',
-                        sideCount > 0
-                          ? cn(
-                              'h-7 gap-1 px-2 font-mono text-[11px] tabular-nums',
-                              sideOpen
-                                ? 'border-accent/55 bg-accent/14 text-accent'
-                                : 'border-border/80 bg-bg-tertiary/65 text-text-secondary hover:border-border-strong hover:text-text-primary',
-                              sideRunning && 'mission-shimmer',
-                            )
-                          : cn(
-                              'size-7 border-transparent',
-                              sideOpen
-                                ? 'bg-accent/12 text-accent'
-                                : 'text-text-muted hover:bg-bg-tertiary/80 hover:text-text-primary',
-                            ),
-                      )}
-                    >
-                      <SideQuestionIcon className="size-3.5" />
-                      {sideCount > 0 && <span>{sideCount}</span>}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top" sideOffset={6}>
-                    Side Question · /btw · Alt+/
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            )}
             {trailingControls}
             {/* ⛔ 运行中必须有独立、永远可点的「停止」（P0，2026-10-12 用户报告
                 「cancel 之后会话还显示 busy」）。主按钮的 `canSend || !busy` 语义会在
@@ -1142,17 +1192,19 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
                   : undefined
               }
               className={cn(
-                'size-8 shrink-0 rounded-full shadow-[var(--shadow-sm)] transition-all duration-150 hover:brightness-110 active:scale-95',
+                'size-8 shrink-0 rounded-full transition-all duration-150 active:scale-95',
                 canSend || !busy
-                  ? goalMode
-                    ? 'bg-amber-500 text-slate-950'
-                    : interruptMode
-                      ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.4)] dark:bg-violet-500'
-                      : busy
-                        ? 'bg-indigo-500/90 text-white shadow-[0_0_10px_rgba(99,102,241,0.32)] dark:bg-indigo-500'
-                        : 'bg-accent text-accent-foreground'
-                  : cn('bg-destructive text-destructive-foreground hover:bg-destructive/90', !cancelling && 'composer-stop-pulse'),
-                sendDisabled && 'opacity-40 shadow-none hover:brightness-100',
+                  ? sendDisabled
+                    ? 'bg-text-primary/[0.08] text-text-muted/60 shadow-none'
+                    : goalMode
+                      ? 'bg-amber-500 text-slate-950 shadow-[var(--shadow-sm)] hover:brightness-110'
+                      : interruptMode
+                        ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.4)] hover:brightness-110 dark:bg-violet-500'
+                        : busy
+                          ? 'bg-indigo-500/90 text-white shadow-[0_0_10px_rgba(99,102,241,0.32)] hover:brightness-110 dark:bg-indigo-500'
+                          : 'bg-accent text-accent-foreground shadow-[var(--shadow-sm)] hover:brightness-110'
+                  : cn('bg-destructive text-destructive-foreground shadow-[var(--shadow-sm)] hover:bg-destructive/90', !cancelling && 'composer-stop-pulse'),
+                sendDisabled && !(!canSend && !busy) && 'opacity-40 shadow-none hover:brightness-100',
               )}
             >
               {(submitting || (cancelling && !canSend && busy)) ? (

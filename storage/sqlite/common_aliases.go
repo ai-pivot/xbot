@@ -57,6 +57,15 @@ type RunnerStore = common.RunnerStore
 type MailboxStore = common.MailboxStore
 type MailboxItem = common.MailboxItem
 type MailboxDestination = common.MailboxDestination
+type BackgroundTaskStore = common.BackgroundTaskStore
+type BackgroundTaskRecord = common.BackgroundTaskRecord
+type BackgroundTaskListQuery = common.BackgroundTaskListQuery
+type BackgroundTaskPage = common.BackgroundTaskPage
+type LLMFileStore = common.LLMFileStore
+type LLMFileHandle = common.LLMFileHandle
+type SessionAgentItem = common.SessionAgentItem
+type SessionAgentsQuery = common.SessionAgentsQuery
+type SessionAgentsPage = common.SessionAgentsPage
 type TimelineStore = common.TimelineStore
 type TimelineBlock = common.TimelineBlock
 type TimelineBlockKind = common.TimelineBlockKind
@@ -70,6 +79,7 @@ const (
 
 	MailboxStatusPending = common.MailboxStatusPending
 	MailboxStatusAcked   = common.MailboxStatusAcked
+	BgTaskTimeLayout     = common.BgTaskTimeLayout
 )
 
 type HistoryRecordType = common.HistoryRecordType

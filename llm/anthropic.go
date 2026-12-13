@@ -156,10 +156,16 @@ type anthropicImageBlock struct {
 	Source anthropicImageSource `json:"source"`
 }
 
+type anthropicDocumentBlock struct {
+	Type   string               `json:"type"` // "document"
+	Source anthropicImageSource `json:"source"`
+}
+
 type anthropicImageSource struct {
-	Type      string `json:"type"`       // "base64"
-	MediaType string `json:"media_type"` // "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-	Data      string `json:"data"`       // base64 payload (no data: prefix)
+	Type      string `json:"type"`                 // "base64" | "file"
+	MediaType string `json:"media_type,omitempty"` // "image/png" | "image/jpeg" | "application/pdf" | ...
+	Data      string `json:"data,omitempty"`       // base64 payload (no data: prefix)
+	FileID    string `json:"file_id,omitempty"`    // Anthropic Files API file_id
 }
 type anthropicToolChoice struct {
 	Type string `json:"type"` // "auto" | "any" | "none" | "tool"
@@ -209,7 +215,13 @@ type anthropicResp struct {
 // user messages become image blocks (base64 source) when vision is enabled;
 // otherwise they degrade to text placeholders. nil mc = vision off.
 func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEnabled bool, mc *MultimodalConfig) []anthropicMessage {
+	msgs, _ := toAnthropicMessagesWithMeta(ctx, messages, thinkingEnabled, mc)
+	return msgs
+}
+
+func toAnthropicMessagesWithMeta(ctx context.Context, messages []ChatMessage, thinkingEnabled bool, mc *MultimodalConfig) ([]anthropicMessage, bool) {
 	var msgs []anthropicMessage
+	usedFilesAPI := false
 	// anthropicThinkingBlock represents a thinking content block in assistant messages.
 	type anthropicThinkingBlock struct {
 		Type      string `json:"type"`
@@ -244,6 +256,51 @@ func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEn
 					if p.Type == "text" {
 						if p.Text != "" {
 							blocks = append(blocks, anthropicTextBlock{Type: "text", Text: p.Text})
+						}
+						continue
+					}
+					if p.Type == "media" {
+						switch p.Kind {
+						case "image":
+							if p.FileID != "" {
+								usedFilesAPI = true
+								blocks = append(blocks, anthropicImageBlock{
+									Type: "image",
+									Source: anthropicImageSource{
+										Type:   "file",
+										FileID: p.FileID,
+									},
+								})
+							} else if mediaType, data, ok := splitDataURL(p.URL); ok {
+								blocks = append(blocks, anthropicImageBlock{
+									Type: "image",
+									Source: anthropicImageSource{
+										Type:      "base64",
+										MediaType: mediaType,
+										Data:      data,
+									},
+								})
+							}
+						case "pdf":
+							if p.FileID != "" {
+								usedFilesAPI = true
+								blocks = append(blocks, anthropicDocumentBlock{
+									Type: "document",
+									Source: anthropicImageSource{
+										Type:   "file",
+										FileID: p.FileID,
+									},
+								})
+							} else if mediaType, data, ok := splitDataURL(p.URL); ok {
+								blocks = append(blocks, anthropicDocumentBlock{
+									Type: "document",
+									Source: anthropicImageSource{
+										Type:      "base64",
+										MediaType: mediaType,
+										Data:      data,
+									},
+								})
+							}
 						}
 						continue
 					}
@@ -339,7 +396,7 @@ func toAnthropicMessages(ctx context.Context, messages []ChatMessage, thinkingEn
 			i++
 		}
 	}
-	return msgs
+	return msgs, usedFilesAPI
 }
 
 // toAnthropicTools 将工具定义转为 Anthropic tools（input_schema 为 JSON Schema）
@@ -460,7 +517,7 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 		"msg_count":   len(messages),
 		"tools_count": len(tools),
 	}).Debug("[LLM] Starting non-stream request")
-	anthropicMsgs := toAnthropicMessages(ctx, messages, thinkingMode != "" && thinkingMode != "disabled", a.mm)
+	anthropicMsgs, usedFilesAPI := toAnthropicMessagesWithMeta(ctx, messages, thinkingMode != "" && thinkingMode != "disabled", a.mm)
 	body := anthropicReq{
 		Model:     model,
 		MaxTokens: a.getMaxTokens(),
@@ -485,6 +542,9 @@ func (a *AnthropicLLM) Generate(ctx context.Context, model string, messages []Ch
 		return nil, fmt.Errorf("anthropic: create request: %w", err)
 	}
 	a.setHeaders(httpReq)
+	if usedFilesAPI {
+		httpReq.Header.Add("anthropic-beta", "files-api-2025-04-14")
+	}
 	// Attach observability headers (X-Session-Id / X-Request-Id / ...) from ctx
 	// so provider dashboards can attribute this call to a session/turn.
 	if o, ok := ObservabilityFromContext(ctx); ok {
@@ -586,7 +646,7 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 		"msg_count":   len(messages),
 		"tools_count": len(tools),
 	}).Debug("[LLM] Starting stream request")
-	anthropicMsgs := toAnthropicMessages(ctx, messages, thinkingMode != "" && thinkingMode != "disabled", a.mm)
+	anthropicMsgs, usedFilesAPI := toAnthropicMessagesWithMeta(ctx, messages, thinkingMode != "" && thinkingMode != "disabled", a.mm)
 	body := anthropicReq{
 		Model:     model,
 		MaxTokens: a.getMaxTokens(),
@@ -611,6 +671,9 @@ func (a *AnthropicLLM) GenerateStream(ctx context.Context, model string, message
 		return nil, fmt.Errorf("anthropic: create request: %w", err)
 	}
 	a.setHeaders(httpReq)
+	if usedFilesAPI {
+		httpReq.Header.Add("anthropic-beta", "files-api-2025-04-14")
+	}
 	// Attach observability headers (X-Session-Id / X-Request-Id / ...) from ctx
 	// so provider dashboards can attribute this call to a session/turn.
 	if o, ok := ObservabilityFromContext(ctx); ok {

@@ -439,6 +439,9 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 	// cfg.Web.Enable 分支内注册). imgProvider is nil when web+OSS are off — the
 	// resolver still handles view_images refs and data: URLs.
 	resolver := NewImageResolver(imgProvider, config.XbotHome(), workDir)
+	if store != nil {
+		resolver.SetFileStore(store.LLMFiles())
+	}
 	SetImageResolver(resolver)
 	ag.LLMFactory().SetImageResolver(resolver)
 
@@ -454,6 +457,9 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 			webCh.SetOSSProvider(p)
 		}
 		r := NewImageResolver(p, config.XbotHome(), workDir)
+		if store != nil {
+			r.SetFileStore(store.LLMFiles())
+		}
 		SetImageResolver(r)
 		ag.LLMFactory().SetImageResolver(r)
 		SetActiveStorageProvider(name)

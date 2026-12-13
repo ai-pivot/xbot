@@ -2985,11 +2985,22 @@ func createLLM(cfg config.LLMConfig, vision config.VisionConfig, workDir string,
 		if workDir != "" {
 			roots = append(roots, workDir)
 		}
+		hintProvider := "openai"
+		switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
+		case "anthropic":
+			hintProvider = "anthropic"
+		case "google", "gemini":
+			hintProvider = "google"
+		}
 		mm = &llm.MultimodalConfig{
 			VisionEnabled: true,
 			VisionDetail:  vision.Detail,
-			MaxImages:     vision.MaxImages,
 			ImageResolver: serverapp.NewImageResolver(nil, config.XbotHome(), roots...),
+			ProviderHint: &llm.MediaProviderHint{
+				Provider: hintProvider,
+				BaseURL:  cfg.BaseURL,
+				APIKey:   cfg.APIKey,
+			},
 		}
 	}
 	modelsLoadErrCb := func(err error) {

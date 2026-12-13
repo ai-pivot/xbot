@@ -455,6 +455,35 @@ func toOpenAIMessages(ctx context.Context, messages []ChatMessage, thinkingMode 
 							imgParam.Detail = p.Detail
 						}
 						contentParts = append(contentParts, openai.ImageContentPart(imgParam))
+					case "media":
+						switch p.Kind {
+						case "image":
+							if p.URL != "" {
+								imgParam := openai.ChatCompletionContentPartImageImageURLParam{URL: p.URL}
+								if p.Detail != "" {
+									imgParam.Detail = p.Detail
+								}
+								contentParts = append(contentParts, openai.ImageContentPart(imgParam))
+							}
+						case "audio":
+							format := ""
+							switch strings.ToLower(p.MIMEType) {
+							case "audio/wav", "audio/x-wav":
+								format = "wav"
+							case "audio/mpeg", "audio/mp3":
+								format = "mp3"
+							}
+							if format != "" && p.RawBase64 != "" {
+								contentParts = append(contentParts, openai.InputAudioContentPart(openai.ChatCompletionContentPartInputAudioInputAudioParam{
+									Data:   p.RawBase64,
+									Format: format,
+								}))
+							} else {
+								contentParts = append(contentParts, openai.TextContentPart(fmt.Sprintf("[attached %s: %s (%s)]", p.Kind, p.Name, p.MIMEType)))
+							}
+						default:
+							contentParts = append(contentParts, openai.TextContentPart(fmt.Sprintf("[attached %s: %s (%s)]", p.Kind, p.Name, p.MIMEType)))
+						}
 					}
 				}
 				result = append(result, openai.ChatCompletionMessageParamUnion{
@@ -534,13 +563,21 @@ func buildToolCallsParamForJSON(toolCalls []ToolCall) []map[string]any {
 	return result
 }
 
-// imageContentPart represents a parsed content segment (text or image).
+// imageContentPart represents a parsed content segment (text, image, or media).
 type imageContentPart struct {
-	Type string // "text" or "image"
+	Type string // "text" | "image" | "media"
 	Text string // for text parts
-	URL  string // for image parts (data: URL after resolve; raw ref before)
+	URL  string // for image/inline media parts (data: URL after resolve; raw ref before)
 	// Detail is the OpenAI image_url.detail hint ("low"|"high"|"" = auto).
-	Detail string
+	Detail      string
+	Kind        string // "image" | "audio" | "video" | "pdf"
+	Name        string
+	FileID      string
+	FileURI     string
+	MIMEType    string
+	RawBase64   string
+	LocalPath   string
+	MetaSummary string
 }
 
 // parseMultimodalContent (llm/multimodal.go) supersedes the old data:-only

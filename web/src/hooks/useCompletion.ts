@@ -51,6 +51,7 @@ interface UseCompletionOptions {
   editor: Editor | null
   ws: WSConnection
   cwd: string | null
+  onCommandCompleted?: (command: string, range: { from: number; to: number }) => boolean
 }
 
 interface CommandInfo {
@@ -66,6 +67,7 @@ interface FsEntry {
 
 const MAX_CANDIDATES = 20
 export const WEB_LOCAL_COMMANDS: CommandInfo[] = [
+  { name: '/btw', description: 'Side Question · Alt+/' },
   { name: '/cancel' },
   { name: '/channel' },
   { name: '/chat' },
@@ -74,6 +76,7 @@ export const WEB_LOCAL_COMMANDS: CommandInfo[] = [
   { name: '/compress' },
   { name: '/context' },
   { name: '/exit' },
+  { name: '/goal', description: 'Goal Mode' },
   { name: '/help' },
   { name: '/list-sessions' },
   { name: '/llm' },
@@ -149,6 +152,7 @@ export function useCompletion({
   editor,
   ws,
   cwd,
+  onCommandCompleted,
 }: UseCompletionOptions): CompletionState & {
   handleKeyDown: (e: CompletionKeyEvent) => boolean
 } {
@@ -346,6 +350,12 @@ export function useCompletion({
         : `${trigger}${candidate.insertText}`
       const suffix = trigger === '@' && candidate.isDir ? '' : ' '
 
+      if (trigger === '/' && onCommandCompleted?.(completed, { from: word.from, to: cursorPos })) {
+        setCandidates([])
+        setTriggerType(null)
+        return
+      }
+
       // Replace the trigger word with the completed text + suffix
       editor
         .chain()
@@ -363,7 +373,7 @@ export function useCompletion({
         setTriggerType(null)
       }
     },
-    [candidates, editor, triggerType],
+    [candidates, editor, onCommandCompleted, triggerType],
   )
 
   const handleKeyDown = useCallback(

@@ -10,15 +10,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"xbot/config"
+	"xbot/llm"
+	"xbot/storage/sqlite"
 )
 
 // fakeOSS is a minimal web.OSSProvider that serves keys from an httptest server.
@@ -448,5 +455,235 @@ func TestWebImageResolver_LocalPath(t *testing.T) {
 	r2 := &webImageResolver{viewDir: viewDir, workspaceRoots: []string{ws}}
 	if got, ok := r2.LocalPath("/api/files/download?key=uploads%2Fu1%2Fab.png"); ok {
 		t.Fatalf("no uploadDir must not map, got %q", got)
+	}
+
+	// Bare local upload paths (from <file url="/.../.xbot/uploads/uploads/u1/report.pdf" />)
+	// are accepted ONLY when inside uploadDir; arbitrary paths like /etc/shadow are rejected.
+	pdfInUploads := filepath.Join(uploadDir, "uploads", "u1", "report.pdf")
+	if got, ok := r.LocalPath(pdfInUploads); !ok || got != pdfInUploads {
+		t.Fatalf("LocalPath(%q) = (%q, %v), want (%q, true)", pdfInUploads, got, ok, pdfInUploads)
+	}
+	if got, ok := r.LocalPath("/etc/shadow"); ok {
+		t.Fatalf("LocalPath(/etc/shadow) must be rejected, got %q", got)
+	}
+}
+
+func makeNoisyPNG(w, h int, semiTransparent bool) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	var state uint32 = 0x12345678
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Deterministic high-entropy pseudo-random pixels mixed with smooth gradients
+			// so PNG encoding stays >1MB while JPEG compresses cleanly below 25%.
+			state = state*1664525 + 1013904223
+			a := uint8(255)
+			if semiTransparent && (x+y)%17 == 0 {
+				a = 128
+			}
+			r := uint8((x*3 + int(state>>24)&0x3f) & 0xff)
+			g := uint8((y*5 + int(state>>16)&0x3f) & 0xff)
+			b := uint8(((x ^ y) + int(state>>8)&0x3f) & 0xff)
+			img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestProcessImage_OpaqueRetinaPNGCompressesToJPEG(t *testing.T) {
+	// 1400x1050 (under 1568px resize threshold) opaque NRGBA PNG with >1MB raw bytes:
+	// previously had hasAlphaChannel() == true and skipped JPEG re-encoding.
+	rawOpaque := makeNoisyPNG(1400, 1050, false)
+	if len(rawOpaque) <= 512*1024 {
+		t.Fatalf("expected noisy opaque PNG > 512KB, got %d bytes", len(rawOpaque))
+	}
+	proc, mime, changed, err := processImage(rawOpaque, "image/png")
+	if err != nil {
+		t.Fatalf("processImage opaque PNG: %v", err)
+	}
+	if !changed || mime != "image/jpeg" {
+		t.Fatalf("opaque >128KB PNG must re-encode to image/jpeg, got changed=%v mime=%s", changed, mime)
+	}
+	if len(proc)*4 >= len(rawOpaque) {
+		t.Fatalf("expected JPEG <25%% of raw PNG size: raw=%d proc=%d", len(rawOpaque), len(proc))
+	}
+
+	// Genuine semi-transparent PNG preserves alpha channel as image/png.
+	rawAlpha := makeNoisyPNG(256, 256, true)
+	_, alphaMime, _, err := processImage(rawAlpha, "image/png")
+	if err != nil {
+		t.Fatalf("processImage alpha PNG: %v", err)
+	}
+	if alphaMime != "image/png" {
+		t.Fatalf("semi-transparent PNG must stay image/png, got %s", alphaMime)
+	}
+}
+
+func TestMediaResolver_ProviderFilesAPIAndSQLiteCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XBOT_HOME", home)
+	db, err := sqlite.Open(config.DBFilePath())
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	fileStore := sqlite.NewLLMFileServiceFromDB(db)
+
+	uploadRoot := filepath.Join(home, "uploads")
+	pdfKey := "uploads/u1/spec.pdf"
+	pdfPath := filepath.Join(uploadRoot, filepath.FromSlash(pdfKey))
+	if err := os.MkdirAll(filepath.Dir(pdfPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n")
+	if err := os.WriteFile(pdfPath, pdfBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var anthUploads atomic.Int32
+	var geminiUploads atomic.Int32
+	var geminiPolls atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/v1/files":
+			if req.Header.Get("anthropic-beta") != "files-api-2025-04-14" {
+				http.Error(w, "missing beta header", http.StatusBadRequest)
+				return
+			}
+			anthUploads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "file_anth_001"})
+		case req.Method == http.MethodPost && req.URL.Path == "/upload/v1beta/files" && req.Header.Get("X-Goog-Upload-Command") == "start":
+			w.Header().Set("X-Goog-Upload-URL", srv.URL+"/upload/session/123")
+			w.WriteHeader(http.StatusOK)
+		case req.Method == http.MethodPost && req.URL.Path == "/upload/session/123":
+			_, _ = io.ReadAll(req.Body)
+			geminiUploads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"file": map[string]any{
+					"name":     "files/gem123",
+					"uri":      srv.URL + "/v1beta/files/gem123",
+					"mimeType": "video/mp4",
+					"state":    "PROCESSING",
+				},
+			})
+		case req.Method == http.MethodGet && req.URL.Path == "/v1beta/files/gem123":
+			geminiPolls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "files/gem123",
+				"uri":      srv.URL + "/v1beta/files/gem123",
+				"mimeType": "video/mp4",
+				"state":    "ACTIVE",
+			})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	r := NewImageResolver(nil, home)
+	r.SetFileStore(fileStore)
+
+	anthHint := &llm.MediaProviderHint{
+		Provider:       "anthropic",
+		SubscriptionID: "sub-anth",
+		BaseURL:        srv.URL,
+		APIKey:         "sk-ant-test",
+	}
+	res1, err := r.ResolveMedia(context.Background(), "pdf", "/api/files/download?key=uploads%2Fu1%2Fspec.pdf&inline=1", "application/pdf", anthHint)
+	if err != nil {
+		t.Fatalf("anthropic ResolveMedia #1: %v", err)
+	}
+	if res1.FileID != "file_anth_001" {
+		t.Fatalf("expected file_anth_001, got %+v", res1)
+	}
+	// Second call (even across a fresh resolver sharing SQLite) must hit LLMFileStore cache.
+	rFresh := NewImageResolver(nil, home)
+	rFresh.SetFileStore(fileStore)
+	res2, err := rFresh.ResolveMedia(context.Background(), "pdf", pdfPath, "application/pdf", anthHint)
+	if err != nil {
+		t.Fatalf("anthropic ResolveMedia #2 (cache): %v", err)
+	}
+	if res2.FileID != "file_anth_001" || anthUploads.Load() != 1 {
+		t.Fatalf("expected cache hit with 1 upload, got res=%+v uploads=%d", res2, anthUploads.Load())
+	}
+
+	// Google Gemini resumable upload + PROCESSING -> ACTIVE poll + cache.
+	vidPath := filepath.Join(uploadRoot, "uploads", "u1", "clip.mp4")
+	if err := os.WriteFile(vidPath, []byte("fake-mp4-stream"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gemHint := &llm.MediaProviderHint{
+		Provider:       "google",
+		SubscriptionID: "sub-gem",
+		BaseURL:        srv.URL,
+		APIKey:         "AIza-test",
+	}
+	gRes, err := rFresh.ResolveMedia(context.Background(), "video", "/api/files/download?key=uploads%2Fu1%2Fclip.mp4&inline=1", "video/mp4", gemHint)
+	if err != nil {
+		t.Fatalf("google ResolveMedia #1: %v", err)
+	}
+	if !strings.HasSuffix(gRes.FileURI, "/v1beta/files/gem123") || geminiPolls.Load() < 1 {
+		t.Fatalf("expected ACTIVE FileURI after polling, got res=%+v polls=%d", gRes, geminiPolls.Load())
+	}
+	_, err = rFresh.ResolveMedia(context.Background(), "video", "/api/files/download?key=uploads%2Fu1%2Fclip.mp4&inline=1", "video/mp4", gemHint)
+	if err != nil {
+		t.Fatalf("google ResolveMedia #2: %v", err)
+	}
+	if geminiUploads.Load() != 1 {
+		t.Fatalf("expected 1 google resumable upload with cache hit, got %d", geminiUploads.Load())
+	}
+}
+
+func TestMediaResolver_CircuitBreakerOn404Relay(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XBOT_HOME", home)
+	uploadRoot := filepath.Join(home, "uploads")
+	pdfPath := filepath.Join(uploadRoot, "uploads", "u1", "relay.pdf")
+	if err := os.MkdirAll(filepath.Dir(pdfPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4\n%%EOF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var hits atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, req)
+	}))
+	t.Cleanup(relay.Close)
+
+	r := NewImageResolver(nil, home)
+	hint := &llm.MediaProviderHint{
+		Provider:       "anthropic",
+		SubscriptionID: "sub-relay",
+		BaseURL:        relay.URL,
+		APIKey:         "sk-relay",
+	}
+
+	// First call probes /v1/files, hits 404, trips circuit breaker, and falls back to inline base64 DataURL.
+	res1, err := r.ResolveMedia(context.Background(), "pdf", pdfPath, "application/pdf", hint)
+	if err != nil {
+		t.Fatalf("ResolveMedia #1 fallback failed: %v", err)
+	}
+	if res1.FileID != "" || !strings.HasPrefix(res1.DataURL, "data:application/pdf;base64,") {
+		t.Fatalf("expected inline PDF fallback after 404, got %+v", res1)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 /v1/files probe on first call, got %d", hits.Load())
+	}
+
+	// Second call sees tripped breaker and makes 0 HTTP requests to the relay.
+	res2, err := r.ResolveMedia(context.Background(), "pdf", pdfPath, "application/pdf", hint)
+	if err != nil {
+		t.Fatalf("ResolveMedia #2 failed: %v", err)
+	}
+	if !strings.HasPrefix(res2.DataURL, "data:application/pdf;base64,") || hits.Load() != 1 {
+		t.Fatalf("expected tripped circuit breaker (0 extra HTTP probes), got hits=%d res=%+v", hits.Load(), res2)
 	}
 }

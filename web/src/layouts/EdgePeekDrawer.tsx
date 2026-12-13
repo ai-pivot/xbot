@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PanelLeftOpen } from 'lucide-react'
 
 import { PanelDock } from '@/components/panel/PanelLayout'
-import { SidebarMiniDock } from '@/components/panel/SidebarMiniDock'
 import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
 import { useI18n } from '@/providers/i18n'
 import { cn } from '@/lib/utils'
@@ -29,7 +28,6 @@ export function EdgePeekDrawer({
   const { t } = useI18n()
   const [peeking, setPeeking] = useState(false)
   const [hasPeeked, setHasPeeked] = useState(false)
-  const [popoverPinned, setPopoverPinned] = useState(false)
   const closeTimerRef = useRef<number | null>(null)
 
   const clearCloseTimer = useCallback(() => {
@@ -56,17 +54,17 @@ export function EdgePeekDrawer({
   useEffect(() => () => clearCloseTimer(), [clearCloseTimer])
 
   useEffect(() => {
-    if (!peeking && !popoverPinned) return
+    if (!peeking) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !popoverPinned) {
+      if (e.key === 'Escape') {
         setPeeking(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [peeking, popoverPinned])
+  }, [peeking])
 
-  const isVisible = peeking || popoverPinned
+  const isVisible = peeking
   const drawerWidth = Math.max(256, Math.min(360, width))
 
   return (
@@ -117,12 +115,7 @@ export function EdgePeekDrawer({
           </button>
         </div>
 
-        {hasPeeked && (
-          <>
-            <PanelDock />
-            <SidebarMiniDock scope="peek" onPopoverOpenChange={setPopoverPinned} />
-          </>
-        )}
+        {hasPeeked && <PanelDock />}
       </aside>
     </>
   )

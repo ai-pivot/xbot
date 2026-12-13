@@ -2935,6 +2935,8 @@ func (s *runState) drainAndInjectBgNotifications(ctx context.Context, iteration 
 		switch n := notif.(type) {
 		case *tools.BackgroundTask:
 			err = s.injectBgTaskNotification(ctx, iteration, n)
+		case *tools.InterruptedTaskNotice:
+			err = s.injectInterruptedTaskNotification(ctx, iteration, n)
 		case *tools.SubAgentBgNotify:
 			err = s.injectSubAgentBgNotification(ctx, iteration, n)
 		case *tools.CronFired:
@@ -3198,6 +3200,24 @@ func (s *runState) injectBgTaskNotification(ctx context.Context, iteration int, 
 	)
 	if err == nil {
 		log.Ctx(ctx).WithField("task_id", bgTask.ID).Info("Injected bg task completion into Run loop")
+	}
+	return err
+}
+
+func (s *runState) injectInterruptedTaskNotification(ctx context.Context, iteration int, n *tools.InterruptedTaskNotice) error {
+	if n == nil {
+		return nil
+	}
+	content := n.FormatNotification()
+	err := s.injectSyntheticToolPair(ctx, iteration,
+		"background_task_result", "bg_"+n.Record.ID,
+		content, fmt.Sprintf("bg:%s", n.Record.ID),
+		fmt.Sprintf("后台任务 %s · interrupted", n.Record.ID),
+		tools.EncodeSyntheticToolHints(tools.InterruptedTaskHints(n)),
+		0,
+	)
+	if err == nil {
+		log.Ctx(ctx).WithField("task_id", n.Record.ID).Info("Injected restart-interrupted task notification into Run loop")
 	}
 	return err
 }

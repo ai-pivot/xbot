@@ -25,7 +25,7 @@ import (
 func (a *Agent) injectSystemNotes(messages []llm.ChatMessage, channel, chatID string) []llm.ChatMessage {
 	var systemNotes []string
 
-	// Background tasks
+	// Background tasks (live running + any interrupted by previous server restart)
 	if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
 		sessionKey := qualifyChatID(channel, chatID)
 		running := bgMgr.ListRunning(sessionKey)
@@ -35,6 +35,13 @@ func (a *Agent) injectSystemNotes(messages []llm.ChatMessage, channel, chatID st
 				ids = append(ids, t.ID)
 			}
 			systemNotes = append(systemNotes, fmt.Sprintf("Running background tasks: %s", strings.Join(ids, ", ")))
+		}
+		if interrupted := bgMgr.ClaimInterruptedNotices(channel, chatID); len(interrupted) > 0 {
+			for _, n := range interrupted {
+				if it, ok := n.(*tools.InterruptedTaskNotice); ok && it != nil {
+					systemNotes = append(systemNotes, it.FormatNotification())
+				}
+			}
 		}
 	}
 
@@ -258,6 +265,13 @@ func backgroundNotificationSyntheticTool(notif tools.BgNotification, seq int) (l
 		label = "async_message"
 		summary = "收到异步消息"
 		hints = tools.EncodeSyntheticToolHints(tools.MessageHints("async", n.Content))
+	case *tools.InterruptedTaskNotice:
+		toolName = "background_task_result"
+		toolID = "bg_" + n.Record.ID
+		toolContent = n.FormatNotification()
+		label = fmt.Sprintf("bg:%s", n.Record.ID)
+		summary = fmt.Sprintf("后台任务 %s · interrupted", n.Record.ID)
+		hints = tools.EncodeSyntheticToolHints(tools.InterruptedTaskHints(n))
 	default:
 		return llm.ChatMessage{}, llm.ChatMessage{}, IterationToolSnapshot{}, false
 	}
@@ -304,7 +318,16 @@ func (a *Agent) wireBgNotificationDrain(sessionKey string) func() []tools.BgNoti
 		// 插队优先队列优先：结构化消息（answer/decision/普通插话）在同一个
 		// iteration 边界被消费，且排在后台通知之前（设计 §9.2 严格优先）。
 		structured := a.drainStructuredQueue(sessionKey)
+		var interrupted []tools.BgNotification
+		if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
+			if ch, chatID, ok := strings.Cut(sessionKey, ":"); ok && ch != "" && chatID != "" {
+				interrupted = bgMgr.ClaimInterruptedNotices(ch, chatID)
+			}
+		}
 		mine := a.takePendingBgNotifications(sessionKey)
+		if len(interrupted) > 0 {
+			mine = append(interrupted, mine...)
+		}
 		// Track drained notifications so cancel can persist them explicitly. If the
 		// Run is cancelled after draining, these notifications were consumed from
 		// bgRunPending and must be recorded in the interrupted turn instead of

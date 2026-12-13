@@ -13,15 +13,16 @@
  * header（☰ + 连接点 + 会话名 / TopRail / 上下文环 + ⚙）承担折叠与设置入口。
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { History, Loader2, PanelLeft, Search, Settings } from 'lucide-react'
+import { History, Loader2, PanelLeft, PanelRight, Search, Settings } from 'lucide-react'
 
 import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
-import { SidebarMiniDock } from '@/components/panel/SidebarMiniDock'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
 import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
 import { LineagePopover } from '@/components/session/LineagePopover'
 import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
+import { RightContextDrawer, type RightDrawerView } from '@/components/sidebar/RightContextDrawer'
+import { DebugToolbar } from '@/workspace/panels/DebugToolbar'
 import { dispatchOpenSessionTimeMachine, subscribeOpenInboxDrawer } from '@/lib/sessionEvents'
 import { InboxSlideDrawer } from '@/structured/InboxSlideDrawer'
 import type { SidebarPanel } from '@/components/sidebar/RightSidebar'
@@ -64,6 +65,7 @@ import {
   registerWorkspaceActionHandler,
 } from '@/workspace/workspaceActions'
 import { useI18n } from '@/providers/i18n'
+import { cn } from '@/lib/utils'
 import { useLayoutPersistence } from '@/hooks/useLayoutPersistence'
 import { syncSettingToServer, SETTINGS_SYNCED_EVENT } from '@/lib/userSettings'
 import { commands } from '@/lib/commandRouter'
@@ -88,6 +90,12 @@ const MAX_LEFT_WIDTH = 460
 const LEFT_RATIO = 0.22
 const LEFT_WIDTH_KEY = 'xbot:leftSidebarWidth'
 const LEFT_COLLAPSED_KEY = 'xbot:leftSidebarCollapsed'
+
+const MIN_RIGHT_WIDTH = 240
+const MAX_RIGHT_WIDTH = 460
+const DEFAULT_RIGHT_WIDTH = 300
+const RIGHT_WIDTH_KEY = 'xbot:rightDrawerWidth'
+const RIGHT_OPEN_KEY = 'xbot:rightDrawerOpen'
 
 export function AppShell() {
   const isMobile = useIsMobile()
@@ -141,10 +149,42 @@ export function AppShell() {
       return false
     }
   })
-  // header 上下文环：当前会话的上下文用量（get_context_usage）。
+  const [leftResizing, setLeftResizing] = useState(false)
   const leftDragging = useRef(false)
   const leftUserSized = useRef(localStorage.getItem(LEFT_WIDTH_KEY) !== null)
   const leftWidthRef = useRef(leftWidth)
+
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(() => {
+    try {
+      return localStorage.getItem(RIGHT_OPEN_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const [rightWidth, setRightWidth] = useState(() => {
+    try {
+      const stored = localStorage.getItem(RIGHT_WIDTH_KEY)
+      if (stored) {
+        const w = Number(stored)
+        if (!Number.isNaN(w)) return clampRightWidth(w)
+      }
+    } catch {
+      /* ignore */
+    }
+    return DEFAULT_RIGHT_WIDTH
+  })
+  const [rightResizing, setRightResizing] = useState(false)
+  const [rightDrawerView, setRightDrawerView] = useState<RightDrawerView>('overview')
+  const rightDragging = useRef(false)
+  const rightWidthRef = useRef(rightWidth)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_OPEN_KEY, rightDrawerOpen ? '1' : '0')
+    } catch {
+      /* storage unavailable */
+    }
+  }, [rightDrawerOpen])
 
   // 侧栏收起状态持久化（刷新后保持）——收起时 ActivityBar 常驻，点任意图标即展开。
   useEffect(() => {
@@ -260,6 +300,9 @@ export function AppShell() {
         if (inRichEditor && hasSelection) return
         e.preventDefault()
         setSidebarCollapsed((prev) => !prev)
+      } else if (key === 'j') {
+        e.preventDefault()
+        setRightDrawerOpen((prev) => !prev)
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -377,6 +420,14 @@ export function AppShell() {
   // 布局 v4：openPanel 展开对应 core.* 面板（停靠/浮动归 PanelLayout 持有，
   // 经轻量事件请求展开——面板已展开时 no-op）。
   const openPanel = useCallback((panel: SidebarPanel) => {
+    setRightDrawerOpen(true)
+    if (panel === 'files') {
+      setRightDrawerView('files')
+    } else if (panel === 'terminal') {
+      setRightDrawerView('terminal')
+    } else {
+      setRightDrawerView('overview')
+    }
     window.dispatchEvent(new CustomEvent('xbot:panel-request', { detail: { id: `core.${panel}` } }))
   }, [])
   // Memoize so the context value is stable — prevents DockviewContainer's
@@ -405,26 +456,46 @@ export function AppShell() {
   const onLeftResizeStart = useCallback((e: React.PointerEvent) => {
     e.preventDefault()
     leftDragging.current = true
+    setLeftResizing(true)
+    document.body.style.userSelect = 'none'
+  }, [])
+
+  const onRightResizeStart = useCallback((e: React.PointerEvent) => {
+    e.preventDefault()
+    rightDragging.current = true
+    setRightResizing(true)
     document.body.style.userSelect = 'none'
   }, [])
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
-      if (!leftDragging.current) return
-      leftUserSized.current = true
-      // Zero-G Canvas-in-Frame：外框左内边距 8px（p-2），指针 x - 8 即侧栏宽度。
-      const next = clampLeftWidth(e.clientX - 8)
-      leftWidthRef.current = Math.round(next)
-      setLeftWidth(leftWidthRef.current)
+      if (leftDragging.current) {
+        leftUserSized.current = true
+        const next = clampLeftWidth(e.clientX - 8)
+        leftWidthRef.current = Math.round(next)
+        setLeftWidth(leftWidthRef.current)
+      }
+      if (rightDragging.current) {
+        const next = clampRightWidth(window.innerWidth - e.clientX)
+        rightWidthRef.current = Math.round(next)
+        setRightWidth(rightWidthRef.current)
+      }
     }
     const onUp = () => {
-      if (!leftDragging.current) return
-      leftDragging.current = false
-      document.body.style.userSelect = ''
-      // Persist the user-chosen width so it survives refresh.
-      const w = leftWidthRef.current
-      localStorage.setItem(LEFT_WIDTH_KEY, String(w))
-      syncSettingToServer(LEFT_WIDTH_KEY, String(w))
+      if (leftDragging.current) {
+        leftDragging.current = false
+        setLeftResizing(false)
+        document.body.style.userSelect = ''
+        const w = leftWidthRef.current
+        localStorage.setItem(LEFT_WIDTH_KEY, String(w))
+        syncSettingToServer(LEFT_WIDTH_KEY, String(w))
+      }
+      if (rightDragging.current) {
+        rightDragging.current = false
+        setRightResizing(false)
+        document.body.style.userSelect = ''
+        localStorage.setItem(RIGHT_WIDTH_KEY, String(rightWidthRef.current))
+      }
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
@@ -472,16 +543,48 @@ export function AppShell() {
       {/* Ambience 壁纸层（z:0，pointer-events:none）——第一子元素 */}
       <AmbienceBackground />
 
-      {/* V3 Warm Editorial Layout: 温暖浅石侧栏 + 单线分隔 + 纸感主画布（零框套框外框） */}
+      {/* V3 Warm Editorial Layout: 120fps zero-reflow persistent sidebars + borderless studio stage */}
       <div className="relative z-10 flex min-h-0 flex-1">
-        {!sidebarCollapsed ? (
+        <div
+          data-testid="studio-sidebar-clip"
+          style={{ width: sidebarCollapsed ? 0 : leftWidth }}
+          className={cn(
+            'relative h-full shrink-0 overflow-hidden',
+            leftResizing
+              ? 'transition-none'
+              : 'transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          )}
+        >
           <aside
             data-testid="studio-sidebar"
-            className="relative flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-bg-secondary"
+            data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+            aria-hidden={sidebarCollapsed}
+            className={cn(
+              'relative flex h-full flex-col overflow-hidden border-r border-border bg-bg-secondary will-change-[transform,opacity]',
+              leftResizing
+                ? 'transition-none'
+                : 'transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+              sidebarCollapsed ? 'pointer-events-none -translate-x-3 opacity-0' : 'pointer-events-auto translate-x-0 opacity-100',
+            )}
             style={{ width: leftWidth }}
           >
             <PanelDock />
-            <SidebarMiniDock scope="main" />
+            <div
+              data-testid="studio-sidebar-footer"
+              className="flex h-10 shrink-0 items-center justify-between border-t border-border/55 px-3"
+            >
+              <button
+                type="button"
+                data-testid="sidebar-settings-trigger"
+                aria-label={t('layout.openSettings')}
+                title={t('settings.title')}
+                onClick={() => setSettingsOpen(true)}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[12px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:scale-95"
+              >
+                <Settings className="size-3.5 text-text-muted" />
+                <span>{t('settings.title')}</span>
+              </button>
+            </div>
             <div
               role="separator"
               aria-orientation="vertical"
@@ -490,7 +593,9 @@ export function AppShell() {
               className="absolute top-3 right-0 bottom-3 w-1.5 cursor-col-resize rounded-full bg-transparent transition-colors hover:bg-app-accent/45"
             />
           </aside>
-        ) : (
+        </div>
+
+        {sidebarCollapsed && (
           <EdgePeekDrawer
             width={leftWidth}
             onExpandSidebar={() => setSidebarCollapsed(false)}
@@ -563,6 +668,7 @@ export function AppShell() {
               <Suspense fallback={null}>
                 <SWUpdateButton />
               </Suspense>
+              <DebugToolbar />
               <button
                 type="button"
                 data-testid="studio-time-machine-trigger"
@@ -592,7 +698,21 @@ export function AppShell() {
               </button>
               <button
                 type="button"
-                aria-label={t('layout.openSettings')}
+                data-testid="right-drawer-toggle"
+                aria-label={t('drawer.toggle')}
+                aria-expanded={rightDrawerOpen}
+                title={`${t('drawer.toggle')} (⌘J)`}
+                onClick={() => setRightDrawerOpen((v) => !v)}
+                className={cn(
+                  'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+                  rightDrawerOpen ? 'bg-text-primary/[0.08] text-text-primary' : 'text-text-secondary',
+                )}
+              >
+                <PanelRight className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label={t('settings.title')}
                 title={t('settings.title')}
                 onClick={() => setSettingsOpen(true)}
                 className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
@@ -603,6 +723,16 @@ export function AppShell() {
 
             <DockviewContainer tabManager={tabManager} />
           </main>
+          <RightContextDrawer
+            open={rightDrawerOpen}
+            width={rightWidth}
+            isResizing={rightResizing}
+            onResizeStart={onRightResizeStart}
+            onClose={() => setRightDrawerOpen(false)}
+            tabManager={tabManager}
+            activeView={rightDrawerView}
+            onChangeView={setRightDrawerView}
+          />
         </RightSidebarControlContext.Provider>
       </div>
 
@@ -638,4 +768,9 @@ function adaptiveLeftWidth(): number {
 function clampLeftWidth(width: number): number {
   const viewportMax = typeof window === 'undefined' ? MAX_LEFT_WIDTH : Math.max(MIN_LEFT_WIDTH, Math.min(MAX_LEFT_WIDTH, window.innerWidth * 0.36))
   return Math.round(Math.max(MIN_LEFT_WIDTH, Math.min(viewportMax, width)))
+}
+
+function clampRightWidth(width: number): number {
+  const viewportMax = typeof window === 'undefined' ? MAX_RIGHT_WIDTH : Math.max(MIN_RIGHT_WIDTH, Math.min(MAX_RIGHT_WIDTH, window.innerWidth * 0.4))
+  return Math.round(Math.max(MIN_RIGHT_WIDTH, Math.min(viewportMax, width)))
 }

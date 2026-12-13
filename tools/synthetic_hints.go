@@ -141,3 +141,20 @@ func MessageHints(kind, message string) SyntheticToolHints {
 		Output:  TruncateHeadPreview(message, maxSyntheticPreviewBytes),
 	}
 }
+
+// InterruptedTaskHints builds the UI payload for a restart-interrupted task notice.
+func InterruptedTaskHints(n *InterruptedTaskNotice) SyntheticToolHints {
+	if n == nil {
+		return SyntheticToolHints{Kind: "bg_task", Status: string(BgTaskInterrupted)}
+	}
+	exit := n.Record.ExitCode
+	return SyntheticToolHints{
+		Kind:     "bg_task",
+		TaskID:   n.Record.ID,
+		Task:     n.Record.Command,
+		Status:   string(BgTaskInterrupted),
+		ExitCode: &exit,
+		Error:    n.Record.Error,
+		Output:   TruncateHeadPreview(n.Record.OutputTail, maxSyntheticPreviewBytes),
+	}
+}

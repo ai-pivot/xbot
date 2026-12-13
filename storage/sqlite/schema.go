@@ -172,7 +172,7 @@ END;
 CREATE TABLE schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT INTO schema_version (version) VALUES (82);
+INSERT INTO schema_version (version) VALUES (83);
 
 -- Token usage statistics (v19 cumulative + v25 daily). Fresh databases skip
 -- historical migrations, so both tables must be part of this schema snapshot.
@@ -514,9 +514,59 @@ CREATE INDEX IF NOT EXISTS idx_activity_kind   ON activity_index(kind, created_a
 	if _, err := db.Conn().Exec(sessionCatalogTableDDL + sessionCatalogIndexesDDL); err != nil {
 		return fmt.Errorf("create session_catalog schema: %w", err)
 	}
+	if _, err := db.Conn().Exec(backgroundTasksTableDDL + backgroundTasksIndexesDDL + llmFileHandlesTableDDL + llmFileHandlesIndexesDDL); err != nil {
+		return fmt.Errorf("create background_tasks/llm_file_handles schema: %w", err)
+	}
 	log.WithField("version", schemaVersion).Info("Database schema initialized")
 	return nil
 }
+
+const backgroundTasksTableDDL = `
+CREATE TABLE IF NOT EXISTS background_tasks (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL DEFAULT 'shell',
+    channel        TEXT NOT NULL,
+    chat_id        TEXT NOT NULL,
+    sender_id      TEXT NOT NULL DEFAULT '',
+    command        TEXT NOT NULL DEFAULT '',
+    subagent_key   TEXT NOT NULL DEFAULT '',
+    role_name      TEXT NOT NULL DEFAULT '',
+    instance       TEXT NOT NULL DEFAULT '',
+    pid            INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'running',
+    exit_code      INTEGER NOT NULL DEFAULT -1,
+    error          TEXT NOT NULL DEFAULT '',
+    output_preview TEXT NOT NULL DEFAULT '',
+    output_tail    TEXT NOT NULL DEFAULT '',
+    log_path       TEXT NOT NULL DEFAULT '',
+    log_bytes      INTEGER NOT NULL DEFAULT 0,
+    notified_agent INTEGER NOT NULL DEFAULT 0,
+    started_at     TEXT NOT NULL,
+    finished_at    TEXT NOT NULL DEFAULT '',
+    updated_at     TEXT NOT NULL
+);`
+
+const backgroundTasksIndexesDDL = `
+CREATE INDEX IF NOT EXISTS ix_bgtask_session_started ON background_tasks(channel, chat_id, started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS ix_bgtask_status ON background_tasks(status);
+CREATE INDEX IF NOT EXISTS ix_bgtask_unnotified ON background_tasks(channel, chat_id, status, notified_agent);`
+
+const llmFileHandlesTableDDL = `
+CREATE TABLE IF NOT EXISTS llm_file_handles (
+    provider        TEXT NOT NULL,
+    subscription_id TEXT NOT NULL,
+    sha256          TEXT NOT NULL,
+    file_id         TEXT NOT NULL,
+    file_uri        TEXT NOT NULL DEFAULT '',
+    mime_type       TEXT NOT NULL DEFAULT '',
+    size_bytes      INTEGER NOT NULL DEFAULT 0,
+    expires_at      INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (provider, subscription_id, sha256)
+);`
+
+const llmFileHandlesIndexesDDL = `
+CREATE INDEX IF NOT EXISTS ix_llm_files_expires ON llm_file_handles(expires_at);`
 
 // oauthTokensSchema is the OAuth token table + expiry index.
 //

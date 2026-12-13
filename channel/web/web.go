@@ -224,7 +224,9 @@ type WebCallbacks struct {
 	// SetCWD sets the current directory for a Web-accessible session.
 	SetCWD func(senderID string, sel SessionSelector, dir string) error
 	// BackgroundTasks returns background shell tasks for a Web-accessible session.
-	BackgroundTasks func(senderID string, sel SessionSelector) (any, error)
+	BackgroundTasks     func(senderID string, sel SessionSelector) (any, error)
+	BackgroundTasksPage func(senderID string, sel SessionSelector, q BackgroundTasksQuery) (BackgroundTasksPageResult, error)
+	BackgroundTaskLog   func(senderID string, sel SessionSelector, taskID string, tail int, beforeOffset int64) (BackgroundTaskLogResult, error)
 	// ─── Agent 通信指挥室（群组可视化最小后端）────────────────────────────
 	// GroupList 返回调用者可见的群（owner 或 alive 成员）。
 	GroupList func(memberAddr string) ([]protocol.Group, error)
@@ -413,6 +415,8 @@ type WebCallbacks struct {
 	ActivityList func(limit int, within time.Duration, kinds []string) ([]ActivityEntry, bool, error)
 	// AgentActivityList 返回活跃子代理（默认排除 unloaded），按 updated_at 倒序。
 	AgentActivityList func(within time.Duration, includeUnloaded bool) ([]AgentActivityEntry, error)
+	// SessionAgentsPage 返回按父会话作用域与游标分页的子代理列表（纯主库 O(1) 查询）。
+	SessionAgentsPage func(q storage.SessionAgentsQuery) (storage.SessionAgentsPage, error)
 
 	// ─── Unified push (system notifications) ───
 	//
@@ -1475,6 +1479,7 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/cron/list", wc.authenticatedPOST(wc.handleCronListPOST))
 	mux.HandleFunc("/api/cron/remove", wc.authenticatedPOST(wc.handleCronRemovePOST))
 	mux.HandleFunc("/api/tasks/list", wc.authenticatedPOST(wc.handleTasksListPOST))
+	mux.HandleFunc("/api/tasks/log", wc.authMiddleware(wc.handleTaskLogGET))
 
 	// Skill & agent install/uninstall
 	mux.HandleFunc("/api/skills/export", wc.authenticatedPOST(wc.handleSkillsExport))

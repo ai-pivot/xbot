@@ -23,7 +23,7 @@ import type {
 } from '@/types/shared'
 import { createStoredZip, type ZipFile } from '@/lib/zipStore'
 import { sessionKey } from '@/lib/session-grouping'
-import { APIError, postAPI } from '@/lib/api'
+import { APIError, backendFetch, postAPI, readEnvelope } from '@/lib/api'
 import { normalizeWebIteration } from '@/components/agent/normalize'
 
 /** History message row (protocol.HistoryMessage). */
@@ -171,6 +171,9 @@ export interface UploadResponse {
   name?: string
   size?: number
   mime?: string
+  sha256?: string
+  kind?: 'image' | 'video' | 'audio' | 'pdf' | 'file'
+  duration_sec?: number
 }
 
 /** Fetch conversation history through the Web-only snapshot API.
@@ -381,8 +384,153 @@ export async function removeCronTask(session: SessionSelector, jobID: string): P
   return data.removed === true
 }
 
-export async function fetchBackgroundTasks<T>(session: SessionSelector): Promise<T[]> {  const data = await postAPI<{ background_tasks?: T[] }>('/api/tasks/list', sessionBody(session))
+export interface RawBgTask {
+  id: string
+  kind?: string
+  command: string
+  status: string
+  started_at: string
+  finished_at?: string
+  exit_code: number
+  error?: string
+  output_preview?: string
+  output?: string
+  log_bytes?: number
+}
+
+export interface TasksListRequest {
+  status?: 'all' | 'running' | 'history'
+  limit?: number
+  cursor?: string
+  include_output?: boolean
+}
+
+export interface TasksListResponse<T = RawBgTask> {
+  background_tasks: T[]
+  running_tasks?: T[]
+  history_tasks?: T[]
+  total_history?: number
+  has_more?: boolean
+  next_cursor?: string
+}
+
+export interface TaskLogResponse {
+  task_id: string
+  command: string
+  status: string
+  exit_code: number
+  error?: string
+  content: string
+  start_offset: number
+  end_offset: number
+  total_bytes: number
+  has_more_before: boolean
+}
+
+export interface SessionAgentItem {
+  agent_key: string
+  parent_channel?: string
+  parent_chat_id?: string
+  role_name: string
+  instance: string
+  task?: string
+  status: string
+  updated_at: string
+  last_reply_at?: string
+  created_at?: string
+  last_reply?: string
+}
+
+export interface AgentsListResponse {
+  items: SessionAgentItem[]
+  active_items?: SessionAgentItem[]
+  active_count?: number
+  total: number
+  total_history?: number
+  has_more?: boolean
+  next_cursor?: string
+  include_unloaded: boolean
+}
+
+async function getAPI<T>(endpoint: string, signal?: AbortSignal): Promise<T> {
+  const response = await backendFetch(endpoint, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal,
+  })
+  const envelope = await readEnvelope<T>(response)
+  if (!response.ok || !envelope.ok) {
+    const error = envelope.error
+    throw new APIError(
+      error?.message || `request failed with status ${response.status}`,
+      error?.code || 'invalid_response',
+      response.status,
+    )
+  }
+  return envelope.data as T
+}
+
+export async function fetchTasksList<T = RawBgTask>(
+  session: SessionSelector,
+  opts?: TasksListRequest,
+): Promise<TasksListResponse<T>> {
+  const data = await postAPI<Partial<TasksListResponse<T>>>('/api/tasks/list', {
+    ...sessionBody(session),
+    ...(opts?.status ? { status: opts.status } : {}),
+    ...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+    ...(opts?.cursor ? { cursor: opts.cursor } : {}),
+    ...(opts?.include_output !== undefined ? { include_output: opts.include_output } : {}),
+  })
+  return {
+    background_tasks: data.background_tasks ?? [],
+    running_tasks: data.running_tasks,
+    history_tasks: data.history_tasks,
+    total_history: data.total_history,
+    has_more: data.has_more,
+    next_cursor: data.next_cursor,
+  }
+}
+
+export async function fetchBackgroundTasks<T>(session: SessionSelector): Promise<T[]> {
+  const data = await postAPI<{ background_tasks?: T[] }>('/api/tasks/list', sessionBody(session))
   return data.background_tasks ?? []
+}
+
+export async function fetchTaskLog(
+  session: SessionSelector,
+  taskID: string,
+  opts?: { tail?: number; beforeOffset?: number; signal?: AbortSignal },
+): Promise<TaskLogResponse> {
+  const qs = new URLSearchParams({
+    channel: session.channel,
+    chat_id: session.chatID,
+    task_id: taskID,
+    tail: String(opts?.tail ?? 131072),
+  })
+  if (opts?.beforeOffset !== undefined) {
+    qs.set('before_offset', String(opts.beforeOffset))
+  }
+  return getAPI<TaskLogResponse>(`/api/tasks/log?${qs.toString()}`, opts?.signal)
+}
+
+export async function fetchSessionAgents(opts?: {
+  parentChannel?: string
+  parentChatID?: string
+  status?: 'all' | 'active' | 'history'
+  includeUnloaded?: boolean
+  limit?: number
+  cursor?: string
+  signal?: AbortSignal
+}): Promise<AgentsListResponse> {
+  const qs = new URLSearchParams()
+  if (opts?.parentChannel) qs.set('parent_channel', opts.parentChannel)
+  if (opts?.parentChatID) qs.set('parent_chat_id', opts.parentChatID)
+  if (opts?.status) qs.set('status', opts.status)
+  if (opts?.includeUnloaded !== undefined) qs.set('include_unloaded', String(opts.includeUnloaded))
+  if (opts?.limit !== undefined) qs.set('limit', String(opts.limit))
+  if (opts?.cursor) qs.set('cursor', opts.cursor)
+  const query = qs.toString()
+  return getAPI<AgentsListResponse>(`/api/agents${query ? `?${query}` : ''}`, opts?.signal)
 }
 
 export async function fetchCommands<T>(): Promise<T[]> {

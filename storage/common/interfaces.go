@@ -46,6 +46,10 @@ type Storage interface {
 	Mailbox() MailboxStore
 	// SessionCatalog is the lightweight cross-session catalog & FTS recall index.
 	SessionCatalog() SessionCatalogStore
+	// BackgroundTasks persists shell & background subagent task metadata for restart recovery & pagination.
+	BackgroundTasks() BackgroundTaskStore
+	// LLMFiles caches uploaded Provider Files API handles keyed by (provider, subscription_id, sha256).
+	LLMFiles() LLMFileStore
 	// CopySessionFrom copies srcTenantID's conversation history (session_messages
 	// + iteration_history) into dstTenantID, returning the message count. This
 	// exists for session fork, which is a data copy — not an application-level
@@ -410,6 +414,28 @@ type InteractiveAgentStore interface {
 	// (and whose key is not live) to unloaded; returns rows changed.
 	MarkOrphanedIdleUnloaded(liveKeys []string) (int64, error)
 	ListActive(cutoff time.Time, includeUnloaded bool) ([]AgentActivity, error)
+	// ListSessionAgentsPage returns cursor-paginated subagents scoped to a parent session (including nested descendants).
+	ListSessionAgentsPage(q SessionAgentsQuery) (SessionAgentsPage, error)
+}
+
+// BackgroundTaskStore persists background task metadata & restart interruption notices.
+type BackgroundTaskStore interface {
+	UpsertBackgroundTask(rec BackgroundTaskRecord) error
+	UpdateBackgroundTaskProgress(id, outputPreview, outputTail string, logBytes int64, updatedAt string) error
+	FinishBackgroundTask(id, status string, exitCode int, errText, outputPreview, outputTail string, logBytes int64, finishedAt string, notified int) error
+	GetBackgroundTask(id string) (*BackgroundTaskRecord, error)
+	ListBackgroundTasks(q BackgroundTaskListQuery) (BackgroundTaskPage, error)
+	MarkAllRunningTasksInterrupted(nowUTC, reason string) ([]BackgroundTaskRecord, error)
+	ClaimInterruptedTaskNotices(channel, chatID string) ([]BackgroundTaskRecord, error)
+	PruneBackgroundTasksBefore(cutoffUTC string) (int64, error)
+}
+
+// LLMFileStore persists Provider Files API uploaded file IDs / URIs across restarts.
+type LLMFileStore interface {
+	GetLLMFileHandle(provider, subID, sha256 string, nowUnix int64) (*LLMFileHandle, error)
+	PutLLMFileHandle(h LLMFileHandle) error
+	DeleteLLMFileHandle(provider, subID, sha256 string) error
+	PruneExpiredLLMFileHandles(nowUnix int64) error
 }
 
 // WebUserInfo describes a web UI user account (for listing).

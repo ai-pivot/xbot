@@ -1761,47 +1761,6 @@
   border-color: var(--border);
 }
 
-/* ── V4 Precision Assistant Turn Continuous 1px Timeline Rail ─────────────── */
-.v4-turn-timeline::before {
-  content: '';
-  pointer-events: none;
-  position: absolute;
-  left: 2px;
-  top: 7px;
-  z-index: 1;
-  width: 9px;
-  height: 9px;
-  border-radius: 9999px;
-  border: 2px solid color-mix(in srgb, var(--accent) 82%, transparent);
-  background: var(--bg-primary);
-}
-
-.v4-turn-timeline--live::before {
-  border-color: var(--accent);
-  animation: v4RailPulse 1.6s ease-in-out infinite;
-}
-
-.v4-turn-timeline::after {
-  content: '';
-  pointer-events: none;
-  position: absolute;
-  left: 6px;
-  top: 16px;
-  bottom: 6px;
-  width: 1px;
-  background: color-mix(in srgb, var(--border-strong) 72%, transparent);
-}
-
-/* Avoid double vertical rails when FoldedToolGroup sits inside an AssistantMessage timeline */
-.v4-turn-timeline .v4-timeline-rail {
-  padding-left: 0;
-}
-
-.v4-turn-timeline .v4-timeline-rail::before,
-.v4-turn-timeline .v4-timeline-node {
-  display: none;
-}
-
 .v4-command-dock .ProseMirror {
   min-height: 40px;
 }

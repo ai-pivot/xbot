@@ -655,14 +655,14 @@ export const MessageUserNav = memo(function MessageUserNav({
                     })
                   }}
                   onClick={() => toggleDateExpanded(node.dateKey)}
-                  className="group flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                  className="group flex h-3 w-5 shrink-0 cursor-pointer items-center justify-end rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                 >
                   <span
                     className={cn(
-                      'block w-[4px] rounded-full transition-all duration-150',
+                      'block h-[1.5px] rounded-full transition-all duration-150',
                       containsActive || isHovered
-                        ? 'h-3.5 bg-text-primary'
-                        : 'h-2.5 bg-text-muted/35 group-hover:h-3 group-hover:bg-text-secondary',
+                        ? 'w-4 bg-text-primary'
+                        : 'w-3 bg-text-muted/35 group-hover:w-4 group-hover:bg-text-secondary',
                     )}
                   />
                 </button>
@@ -690,18 +690,18 @@ export const MessageUserNav = memo(function MessageUserNav({
                   })
                 }}
                 onClick={() => handleSelectTurn(turn)}
-                className="group flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                className="group flex h-2.5 w-5 shrink-0 cursor-pointer items-center justify-end rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
                 <span
                   className={cn(
-                    'block rounded-full transition-all duration-150',
+                    'block h-[1.5px] rounded-full transition-all duration-150',
                     isActive
-                      ? 'size-[7px] bg-text-primary shadow-[0_0_0_2px_var(--bg-primary)]'
+                      ? 'w-4 bg-text-primary'
                       : isHovered
-                        ? 'size-[6px] bg-text-primary/80'
+                        ? 'w-3.5 bg-text-primary/80'
                         : isUnloaded
-                          ? 'size-[4.5px] bg-text-muted/25 group-hover:size-[6px] group-hover:bg-text-secondary'
-                          : 'size-[5px] bg-text-muted/40 group-hover:size-[6px] group-hover:bg-text-secondary',
+                          ? 'w-2 bg-text-muted/25 group-hover:w-3.5 group-hover:bg-text-secondary'
+                          : 'w-2.5 bg-text-muted/40 group-hover:w-3.5 group-hover:bg-text-secondary',
                   )}
                 />
               </button>
@@ -709,8 +709,8 @@ export const MessageUserNav = memo(function MessageUserNav({
           })}
         </div>
 
-        {/* Next (newer) page button + compact page indicator */}
-        {(totalPages > 1 || hasMoreOutline) && (
+        {/* Next (newer) page button + compact page indicator (hidden on single-page rails) */}
+        {totalPages > 1 && (
           <>
             <button
               type="button"

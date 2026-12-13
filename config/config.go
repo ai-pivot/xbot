@@ -125,7 +125,7 @@ type VisionConfig struct {
 	Enabled bool `json:"enabled"`
 	// Detail 是 OpenAI image_url.detail 提示："low" | "high" | ""（自动）。
 	Detail string `json:"detail,omitempty"`
-	// MaxImages 是单次请求的图片预算（0 = 默认 8，最近的优先）。
+	// MaxImages Deprecated: rolling image eviction removed to preserve KV cache.
 	MaxImages int `json:"max_images,omitempty"`
 }
 
@@ -1468,9 +1468,6 @@ func loadEffectiveConfig(cfg *Config) *Config {
 	}
 	if cfg.Agent.LLMRetryAttempts == 0 {
 		cfg.Agent.LLMRetryAttempts = 5
-	}
-	if cfg.Vision.Enabled && cfg.Vision.MaxImages <= 0 {
-		cfg.Vision.MaxImages = 8
 	}
 	if cfg.Agent.LLMRetryDelay == 0 {
 		cfg.Agent.LLMRetryDelay = 1 * Second

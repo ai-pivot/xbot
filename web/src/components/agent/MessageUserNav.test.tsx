@@ -102,8 +102,8 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     expect(onJumpToTurn).toHaveBeenCalledWith({ turnID: 10, dbID: 30 })
     expect(onNavigate).not.toHaveBeenCalled()
 
-    // Clicking prev page at page 0 dynamically fetches older outline with beforeID=30
-    expect(screen.getByTestId('dot-rail-page-indicator')).toHaveTextContent('…1/1')
+    // Single-page outline hides the page counter pill (..1/1), while keeping prev-page loader button
+    expect(screen.queryByTestId('dot-rail-page-indicator')).toBeNull()
     fireEvent.click(screen.getByTestId('dot-rail-prev-page'))
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith({ channel: 'web', chatID: 'chat-1' }, { limit: 60, beforeID: 30 })

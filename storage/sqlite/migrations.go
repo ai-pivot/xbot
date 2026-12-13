@@ -599,6 +599,13 @@ func (db *DB) migrateSchema(from int) error {
 		}
 	}
 
+	// v83: background_tasks（持久化后台任务 + 重启中断恢复）+ llm_file_handles（Provider Files API 句柄缓存）。
+	if from < 83 {
+		if err := migrateV82ToV83(db); err != nil {
+			return fmt.Errorf("migrate to v83: %w", err)
+		}
+	}
+
 	// 迁移链只负责「版本差异」带来的变更；新加入 schema 的表（不伴随版本号变化）
 	// 由 ensureAdditiveTables 补齐，这样老库和刚迁移完的库走的是同一条收尾路径。
 	return db.ensureAdditiveTables()
@@ -764,6 +771,21 @@ func migrateV81ToV82(db *DB) error {
 		return fmt.Errorf("update schema version: %w", err)
 	}
 	log.Info("Database migrated to v82: session_catalog and session_catalog_fts")
+	return nil
+}
+
+func migrateV82ToV83(db *DB) error {
+	conn := db.Conn()
+	if _, err := conn.Exec(backgroundTasksTableDDL + "\n" + llmFileHandlesTableDDL); err != nil {
+		return fmt.Errorf("migrate v82->v83 tables: %w", err)
+	}
+	if _, err := conn.Exec(backgroundTasksIndexesDDL + "\n" + llmFileHandlesIndexesDDL); err != nil {
+		log.WithError(err).Warn("v83 background_tasks/llm_file_handles indexes NOT created; will retry on next open")
+	}
+	if _, err := conn.Exec("UPDATE schema_version SET version = 83"); err != nil {
+		return fmt.Errorf("update schema version: %w", err)
+	}
+	log.Info("Database migrated to v83: background_tasks and llm_file_handles")
 	return nil
 }
 

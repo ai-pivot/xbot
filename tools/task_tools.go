@@ -11,6 +11,7 @@ import (
 	"xbot/internal/textutil"
 	"xbot/llm"
 	log "xbot/logger"
+	"xbot/storage/common"
 )
 
 // TaskStatusTool returns the current status of one or more background tasks.
@@ -64,12 +65,15 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 	if len(taskIDs) == 1 {
 		id := taskIDs[0]
 		if toolCtx.BgTaskManager != nil {
-			// Shell background task first, then background sub-agent task.
+			// Shell background task first, then background sub-agent task, then persisted DB fallback.
 			if task, err := toolCtx.BgTaskManager.Status(id); err == nil && canAccessTask(toolCtx, task.SessionKey(), task.SenderID()) {
 				return NewResult(formatTask(task)), nil
 			}
 			if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 				return NewResult(formatSubAgentTask(subTask)), nil
+			}
+			if rec, err := toolCtx.BgTaskManager.PersistedRecord(id); err == nil && rec != nil && canAccessTask(toolCtx, sessionaddr.Key(rec.Channel, rec.ChatID), rec.SenderID) {
+				return NewResult(formatPersistedTask(rec)), nil
 			}
 		}
 		if it, ok := GetInteractionTask(id); ok && canAccessTask(toolCtx, it.sessionKey, it.senderID) {
@@ -90,6 +94,10 @@ func (t *TaskStatusTool) Execute(toolCtx *ToolContext, input string) (*ToolResul
 			}
 			if subTask, err := toolCtx.BgTaskManager.SubAgentStatus(id); err == nil && canAccessTask(toolCtx, subTask.sessionKey, subTask.senderID) {
 				fmt.Fprintf(&sb, "\n%s\n", formatSubAgentTask(subTask))
+				continue
+			}
+			if rec, err := toolCtx.BgTaskManager.PersistedRecord(id); err == nil && rec != nil && canAccessTask(toolCtx, sessionaddr.Key(rec.Channel, rec.ChatID), rec.SenderID) {
+				fmt.Fprintf(&sb, "\n%s\n", formatPersistedTask(rec))
 				continue
 			}
 		}
@@ -240,11 +248,23 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 			return nil, fmt.Errorf("task %s not found", params.TaskID)
 		}
 		if serr == nil {
-			// CurrentOutput: locked read — the Adopt ticker and Start-path outputBuf
-			// mutate Output under t.mu; a plain field read races them.
-			output := task.CurrentOutput()
-			if params.Tail > 0 && len(output) > params.Tail {
-				output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
+			maxRead := params.Tail
+			if maxRead <= 0 {
+				maxRead = 256 * 1024
+			}
+			// Prefer ReadTaskOutput when disk log is configured so >50KB outputs aren't lost;
+			// fall back cleanly to CurrentOutput for pure in-memory managers.
+			output, _, _, _, hasMore, _, rerr := toolCtx.BgTaskManager.ReadTaskOutput(params.TaskID, maxRead, -1)
+			if rerr != nil || (output == "" && task.CurrentOutput() != "") {
+				output = task.CurrentOutput()
+				if params.Tail > 0 && len(output) > params.Tail {
+					output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
+				}
+			} else if (hasMore || (params.Tail > 0 && len(output) > params.Tail)) && output != "" {
+				if params.Tail > 0 && len(output) > params.Tail {
+					output = truncateTailUTF8(output, params.Tail)
+				}
+				output = "... (truncated) ...\n" + output
 			}
 
 			if output == "" {
@@ -280,6 +300,22 @@ func (t *TaskReadTool) Execute(toolCtx *ToolContext, input string) (*ToolResult,
 			return NewResult(fmt.Sprintf(
 				"Sub-agent task %s: no streaming output — sub-agent progress is read from its interactive session.\nUse task_status %q for status (role %q, status: %s), or SubAgent(action=\"inspect\", role=%q, instance=%q).",
 				params.TaskID, params.TaskID, subTask.Role, subTask.Status, subTask.Role, subTask.Instance)), nil
+		}
+		// Persisted task fallback (completed earlier or interrupted across xbot-server restart).
+		maxRead := params.Tail
+		if maxRead <= 0 {
+			maxRead = 256 * 1024
+		}
+		if output, _, _, totalBytes, hasMore, rec, rerr := toolCtx.BgTaskManager.ReadTaskOutput(params.TaskID, maxRead, -1); rerr == nil && rec != nil && canAccessTask(toolCtx, sessionaddr.Key(rec.Channel, rec.ChatID), rec.SenderID) {
+			if params.Tail > 0 && len(output) > params.Tail {
+				output = "... (truncated) ...\n" + truncateTailUTF8(output, params.Tail)
+			} else if hasMore && output != "" {
+				output = fmt.Sprintf("... (showing tail %d of %d bytes; full log: %s) ...\n", len(output), totalBytes, rec.LogPath) + output
+			}
+			if output == "" {
+				return NewResult(formatPersistedTask(rec)), nil
+			}
+			return NewResult(fmt.Sprintf("[Task %s output (%s, %d bytes)]\n%s", rec.ID, rec.Status, len(output), output)), nil
 		}
 	}
 
@@ -377,6 +413,49 @@ func formatTask(task *BackgroundTask) string {
 		}
 	}
 
+	sb.WriteString(PollingHint)
+	return sb.String()
+}
+
+func formatPersistedTask(rec *common.BackgroundTaskRecord) string {
+	if rec == nil {
+		return "Task: not found\n"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Task: %s\n", rec.ID)
+	if rec.Kind == "subagent" && rec.RoleName != "" {
+		fmt.Fprintf(&sb, "Kind: subagent (%s/%s)\n", rec.RoleName, rec.Instance)
+	}
+	fmt.Fprintf(&sb, "Command: %s\n", rec.Command)
+	fmt.Fprintf(&sb, "Status: %s\n", rec.Status)
+	if st, err := time.Parse(time.RFC3339Nano, rec.StartedAt); err == nil {
+		end := time.Now().UTC()
+		if rec.FinishedAt != "" {
+			if ft, ferr := time.Parse(time.RFC3339Nano, rec.FinishedAt); ferr == nil {
+				end = ft
+			}
+		}
+		fmt.Fprintf(&sb, "Elapsed: %s\n", end.Sub(st).Round(time.Second))
+	}
+	if rec.Status == string(BgTaskInterrupted) {
+		sb.WriteString("Note: This task was interrupted when xbot-server restarted (its OS process no longer exists).\n")
+	}
+	if rec.ExitCode >= 0 {
+		fmt.Fprintf(&sb, "Exit Code: %d\n", rec.ExitCode)
+	}
+	if rec.Error != "" {
+		fmt.Fprintf(&sb, "Error: %s\n", rec.Error)
+	}
+	if rec.OutputTail != "" {
+		preview := rec.OutputTail
+		if len(preview) > 500 {
+			preview = TruncateTailPreview(preview, 500)
+		}
+		fmt.Fprintf(&sb, "Output Preview:\n%s\n", preview)
+		if rec.LogBytes > 500 {
+			fmt.Fprintf(&sb, "[Output truncated — use task_read (task_id=%q) for preserved log output.]\n", rec.ID)
+		}
+	}
 	sb.WriteString(PollingHint)
 	return sb.String()
 }

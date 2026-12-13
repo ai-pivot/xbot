@@ -53,21 +53,22 @@ import (
 	"xbot/channel/web"
 	"xbot/llm"
 	log "xbot/logger"
+	"xbot/storage/common"
 )
 
 const (
 	// maxImageEdgePx caps the longest image side before sending to the API.
-	// Beyond this, vision token cost grows quadratically while detail gain
-	// is negligible (both OpenAI and Anthropic operate around 1568-2048px).
-	maxImageEdgePx = 2048
+	// Beyond 1568px, vision token cost grows quadratically while detail gain
+	// is negligible (Anthropic/OpenAI optimal native vision tile bound).
+	maxImageEdgePx = 1568
 	// maxImageBytes caps the processed inline size (base64 inflates by 4/3 —
 	// 4MB raw ≈ 5.3MB data URL; OpenAI hard limit 20MB, Anthropic 5MB).
 	maxImageBytes = 4 << 20
 	// HTTP fetch limits for reference resolution.
 	resolveHTTPTimeout = 30 * time.Second
-	resolveMaxBody     = 10 << 20 // 10MB download cap (pre-processing)
+	resolveMaxBody     = 200 << 20 // 200MB download cap (supports large video/audio/pdf before Files API)
 	// Local file read limit to prevent OOM when reading unexpectedly huge files.
-	maxLocalFileReadBytes = 50 << 20 // 50MB
+	maxLocalFileReadBytes = 200 << 20 // 200MB
 	// LRU budget.
 	imageCacheMaxEntries = 32
 	imageCacheMaxBytes   = 128 << 20 // 128MB
@@ -94,7 +95,10 @@ type webImageResolver struct {
 	// fails to resolve (degrades to a placeholder, never blocks the request).
 	workspaceRoots []string
 	http           *http.Client
+	uploadHTTP     *http.Client
 	cache          *imageLRU
+	fileStore      common.LLMFileStore
+	filesCircuit   sync.Map // "provider|subID" -> true when provider relay rejects Files API
 }
 
 // NewImageResolver builds the shared resolver. provider may be nil (web
@@ -127,7 +131,23 @@ func NewImageResolver(provider web.OSSProvider, xbotHome string, workspaceRoots 
 				return validateImageHTTPURL(req.URL)
 			},
 		},
+		uploadHTTP: &http.Client{
+			Timeout: 120 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("too many redirects")
+				}
+				return validateImageHTTPURL(req.URL)
+			},
+		},
 		cache: newImageLRU(imageCacheMaxEntries, imageCacheMaxBytes),
+	}
+}
+
+// SetFileStore attaches the persistent Provider Files API handle cache.
+func (r *webImageResolver) SetFileStore(store common.LLMFileStore) {
+	if r != nil {
+		r.fileStore = store
 	}
 }
 
@@ -204,6 +224,10 @@ func (r *webImageResolver) LocalPath(ref string) (string, bool) {
 		return filepath.Join(r.uploadDir, key), true
 	case strings.HasPrefix(ref, "file://"):
 		return r.resolveFileRef(ref)
+	case filepath.IsAbs(ref):
+		if r.uploadDir != "" && isUnderAnyRoot(ref, r.uploadDir) {
+			return filepath.Clean(ref), true
+		}
 	}
 	return "", false
 }
@@ -346,6 +370,21 @@ func (r *webImageResolver) load(ctx context.Context, ref string) ([]byte, string
 
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		return r.httpGet(ctx, ref)
+	}
+
+	if filepath.IsAbs(ref) {
+		if r.uploadDir == "" || !isUnderAnyRoot(ref, r.uploadDir) {
+			return nil, "", fmt.Errorf("local upload path outside uploadDir: %s", truncRef(ref))
+		}
+		data, err := readFileWithLimit(ref, maxLocalFileReadBytes)
+		if err != nil {
+			return nil, "", fmt.Errorf("read local upload path: %w", err)
+		}
+		mime := llm.CanonicalMediaMIME(strings.ToLower(filepath.Ext(ref)), "")
+		if mime == "" || mime == "application/octet-stream" {
+			mime = detectImageMIME(data)
+		}
+		return data, mime, nil
 	}
 
 	return nil, "", fmt.Errorf("unsupported image reference kind: %s", truncRef(ref))
@@ -550,7 +589,7 @@ func processImage(raw []byte, mime string) ([]byte, string, bool, error) {
 
 	var buf bytes.Buffer
 	if outMime == "image/jpeg" {
-		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85})
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: 82})
 	} else {
 		err = png.Encode(&buf, img)
 		outMime = "image/png"
@@ -568,6 +607,15 @@ func processImage(raw []byte, mime string) ([]byte, string, bool, error) {
 				encoded = q70
 			}
 		}
+	}
+
+	// Preserve tiny UI icons / small PNGs verbatim; compress large (>128KB) opaque PNGs
+	// down to compact JPEG whenever JPEG is less than half the original raw size.
+	if !changed && strings.HasPrefix(mime, "image/png") && len(raw) <= 128*1024 {
+		return raw, mime, false, nil
+	}
+	if !hasAlpha && outMime == "image/jpeg" && strings.HasPrefix(mime, "image/png") && len(raw) > 128*1024 && len(encoded)*2 < len(raw) && len(encoded) <= maxImageBytes {
+		return encoded, outMime, true, nil
 	}
 
 	// If the ORIGINAL raw bytes are smaller than what we produced AND the
@@ -675,13 +723,50 @@ func scaleDown(img image.Image, edge int) image.Image {
 }
 
 func hasAlphaChannel(img image.Image) bool {
-	// NRGBA/RGBA always carry alpha. Gray/CMYK have none. Paletted depends
-	// on the palette. Conservatively check concrete types (matches the formats
-	// the preprocess pipeline actually decodes: png→NRGBA/RGBA/Gray/Paletted,
-	// jpeg→YCbCr(never alpha), webp→NRGBA/YCbCr, bmp→RGBA/Gray, tiff→varies).
+	// Scan actual pixel alpha instead of trusting Go's decoded NRGBA/RGBA surface
+	// type: macOS/Linux PNG screenshots are commonly opaque yet decoded as NRGBA.
+	b := img.Bounds()
 	switch img := img.(type) {
-	case *image.NRGBA, *image.RGBA, *image.NRGBA64, *image.RGBA64:
-		return true
+	case *image.NRGBA:
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := img.PixOffset(b.Min.X, y)
+			for x := 0; x < b.Dx(); x++ {
+				if img.Pix[off+x*4+3] != 0xff {
+					return true
+				}
+			}
+		}
+		return false
+	case *image.RGBA:
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := img.PixOffset(b.Min.X, y)
+			for x := 0; x < b.Dx(); x++ {
+				if img.Pix[off+x*4+3] != 0xff {
+					return true
+				}
+			}
+		}
+		return false
+	case *image.NRGBA64:
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := img.PixOffset(b.Min.X, y)
+			for x := 0; x < b.Dx(); x++ {
+				if img.Pix[off+x*8+6] != 0xff || img.Pix[off+x*8+7] != 0xff {
+					return true
+				}
+			}
+		}
+		return false
+	case *image.RGBA64:
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := img.PixOffset(b.Min.X, y)
+			for x := 0; x < b.Dx(); x++ {
+				if img.Pix[off+x*8+6] != 0xff || img.Pix[off+x*8+7] != 0xff {
+					return true
+				}
+			}
+		}
+		return false
 	case *image.Gray, *image.Gray16, *image.YCbCr:
 		return false
 	case *image.Paletted:

@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { flattenSubAgentTree } from '@/components/session/session-tree'
-import { AlarmClock, Bot, Check, Columns2, Inbox, Loader2, Play, Square, Trash2, X } from 'lucide-react'
+import { AlarmClock, Bot, Check, Columns2, Inbox, Loader2, Play, Square, Trash2, X, Zap } from 'lucide-react'
 import { useBgTaskLiveTails } from '@/lib/bgTaskLiveStore'
 import { useI18n } from '@/providers/i18n'
 import { useWSConnection } from '@/hooks/useWSConnection'
@@ -33,7 +33,17 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
     () => sessionForTaskRPC(tabManager, session.activeSession),
     [tabManager, session.activeSession],
   )
-  const { cronTasks, bgTasks, allBgTasks, loading, killBgTask, removeCronTask } = useTasks(ws, taskSession)
+  const {
+    cronTasks,
+    bgTasks,
+    allBgTasks,
+    hasMoreHistory = false,
+    loadingHistory = false,
+    loadMoreHistory,
+    loading,
+    killBgTask,
+    removeCronTask,
+  } = useTasks(ws, taskSession)
   const liveTails = useBgTaskLiveTails()
   const [expandedCronID, setExpandedCronID] = useState<string | null>(null)
   const [showDoneBgTasks, setShowDoneBgTasks] = useState(false)
@@ -361,15 +371,26 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
                           onClick={(e) => openBgTask(task, !e.altKey)}
                         >
                           <p className="truncate font-mono text-xs text-text-primary">{task.command}</p>
-                          <p className="mt-0.5 text-[11px] text-text-muted">
-                            {task.error ? task.error : `exit ${task.exitCode}`}
-                          </p>
-                        </button>
-                      </div>
+                        <p className="mt-0.5 text-[11px] text-text-muted">
+                          {task.error ? task.error : task.status === 'interrupted' ? 'interrupted' : `exit ${task.exitCode}`}
+                        </p>
+                      </button>
                     </div>
-                  ))}
-                </>
-              )}
+                  </div>
+                ))}
+                {showDoneBgTasks && hasMoreHistory && loadMoreHistory && (
+                  <button
+                    type="button"
+                    disabled={loadingHistory}
+                    onClick={() => void loadMoreHistory()}
+                    className="mt-0.5 flex w-full items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover disabled:opacity-50"
+                  >
+                    {loadingHistory && <Loader2 className="size-3 animate-spin" />}
+                    <span>{t('sidebar.loadMore')}</span>
+                  </button>
+                )}
+              </>
+            )}
             </div>
           ) : (
             <p className="text-xs text-text-muted">—</p>
@@ -394,10 +415,13 @@ export function TasksPanel({ tabManager }: TasksPanelProps) {
   )
 }
 
-function BgTaskIcon({ task }: { task: { status: string; exitCode: number; error?: string } }) {
+export function BgTaskIcon({ task }: { task: { status: string; exitCode: number; error?: string } }) {
   const { status } = task
-  if (status === 'running' || status === 'started') {
+  if (status === 'running' || status === 'started' || status === 'pending') {
     return <Play className="mt-0.5 size-3.5 shrink-0 text-status-running" />
+  }
+  if (status === 'interrupted') {
+    return <Zap className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
   }
   if (task.error || (status === 'done' && task.exitCode !== 0)) {
     return <X className="mt-0.5 size-3.5 shrink-0 text-status-error" />
@@ -411,7 +435,7 @@ function BgTaskIcon({ task }: { task: { status: string; exitCode: number; error?
   return <Play className="mt-0.5 size-3.5 shrink-0 text-text-muted" />
 }
 
-function isActiveSubAgent(agent: SessionInfo): boolean {
+export function isActiveSubAgent(agent: SessionInfo): boolean {
   return agent.running === true || agent.status === 'running' || agent.status === 'waiting_input' || agent.status === 'pending'
 }
 
@@ -419,7 +443,7 @@ function sessionForTaskRPC(tabManager: TabManager | undefined, fallback: Session
   return sessionForFocusedAgent(tabManager, fallback)
 }
 
-function subAgentTitle(agent: SessionInfo): string {
+export function subAgentTitle(agent: SessionInfo): string {
   if (agent.role) return agent.instance ? `${agent.role}/${agent.instance}` : agent.role
   const raw = (agent.label || '').trim()
   if (raw && raw !== 'default' && raw !== '默认会话') return agent.label
@@ -428,7 +452,7 @@ function subAgentTitle(agent: SessionInfo): string {
   return agent.agentChatID || agent.fullKey || agent.chatID || 'SubAgent'
 }
 
-function findSessionNode(sessions: SessionInfo[], selector: SessionSelector | null): SessionInfo | null {
+export function findSessionNode(sessions: SessionInfo[], selector: SessionSelector | null): SessionInfo | null {
   if (!selector) return null
   const wantChannel = selector.channel
   const wantChatID = selector.chatID

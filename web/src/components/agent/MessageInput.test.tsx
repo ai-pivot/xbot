@@ -670,11 +670,12 @@ describe('MessageInput links & file paste', () => {
     }
   })
 
-  it('client-side 10MB size pre-check: oversized files are skipped with a toast, valid ones still upload', async () => {
+  it('client-side 200MB size pre-check: oversized files are skipped with a toast, valid ones still upload', async () => {
     const onUpload = vi.fn().mockResolvedValue({ upload_key: 'up-ok', name: 'ok.bin', size: 1, mime: 'application/octet-stream' })
     const { editor } = await renderInput({ onUpload })
-    // 11MB file (> 10MB cap) + a valid 1KB file in the same paste batch
-    const big = new File([new Uint8Array(11 * 1024 * 1024)], 'big.bin', { type: 'application/octet-stream' })
+    // 201MB file (> 200MB cap) + a valid 1KB file in the same paste batch
+    const big = new File([new Uint8Array(1)], 'big.bin', { type: 'application/octet-stream' })
+    Object.defineProperty(big, 'size', { value: 201 * 1024 * 1024 })
     const small = new File([new Uint8Array(1024)], 'small.bin', { type: 'application/octet-stream' })
     fireEvent.paste(editor.view.dom as HTMLElement, {
       clipboardData: { files: [big, small], getData: () => '', types: [] },
@@ -684,6 +685,41 @@ describe('MessageInput links & file paste', () => {
     await waitFor(() => expect(onUpload).toHaveBeenCalledTimes(1))
     // Assert by name — deep File structural equality is ambiguous in jsdom
     expect(onUpload.mock.calls[0][0].name).toBe('small.bin')
+  })
+
+  it('uploads video, audio, and PDF files as chips and emits <media> tags on send without [?] or idle goal buttons', async () => {
+    const onUpload = vi.fn().mockImplementation((file: File) => {
+      if (file.name.endsWith('.mp4')) return Promise.resolve({ upload_key: 'uploads/clip.mp4', name: 'clip.mp4', size: 4096, mime: 'video/mp4', kind: 'video' })
+      if (file.name.endsWith('.mp3')) return Promise.resolve({ upload_key: 'uploads/song.mp3', name: 'song.mp3', size: 2048, mime: 'audio/mpeg', kind: 'audio' })
+      return Promise.resolve({ upload_key: 'uploads/spec.pdf', name: 'spec.pdf', size: 1024, mime: 'application/pdf', kind: 'pdf' })
+    })
+    const { editor, onSend } = await renderInput({ onUpload })
+    expect(screen.queryByTestId('composer-side-trigger')).toBeNull()
+    expect(screen.queryByTestId('goal-mode-toggle')).toBeNull()
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    expect(fileInput.getAttribute('accept')).toBe('image/*,video/*,audio/*,application/pdf')
+
+    const video = new File(['vid'], 'clip.mp4', { type: 'video/mp4' })
+    const audio = new File(['aud'], 'song.mp3', { type: 'audio/mpeg' })
+    const pdf = new File(['pdf'], 'spec.pdf', { type: 'application/pdf' })
+    fireEvent.paste(editor.view.dom as HTMLElement, {
+      clipboardData: { files: [video, audio, pdf], getData: () => '', types: [] },
+    })
+
+    await waitFor(() => expect(onUpload).toHaveBeenCalledTimes(3))
+    expect(screen.getByTestId('upload-chip-clip.mp4')).toBeInTheDocument()
+    expect(screen.getByTestId('upload-chip-song.mp3')).toBeInTheDocument()
+    expect(screen.getByTestId('upload-chip-spec.pdf')).toBeInTheDocument()
+
+    act(() => { editor.commands.setContent('Review these') })
+    fireEvent.keyDown(editor.view.dom, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce())
+    const sentContent = onSend.mock.calls[0][0] as string
+    expect(sentContent).toContain('Review these')
+    expect(sentContent).toContain('<media kind="video" name="clip.mp4" url="/api/files/download?key=uploads%2Fclip.mp4&inline=1" mime="video/mp4"')
+    expect(sentContent).toContain('<media kind="audio" name="song.mp3" url="/api/files/download?key=uploads%2Fsong.mp3&inline=1" mime="audio/mpeg"')
+    expect(sentContent).toContain('<media kind="pdf" name="spec.pdf" url="/api/files/download?key=uploads%2Fspec.pdf&inline=1" mime="application/pdf"')
   })
 
   it('Ctrl/Cmd+K opens the link editor on the word at the cursor and applies the URL', async () => {
@@ -895,7 +931,7 @@ describe('运行中的停止可达性（busy + 有内容 ⇒ 独立停止按钮�
     expect(onSend).not.toHaveBeenCalled()
   })
 
-  it('activates warm amber-gold Goal Mode aura and spotlight shell attribute cleanly', async () => {
+  it('activates warm amber-gold Goal Mode aura via /goal command and supports dismissing', async () => {
     renderWithProviders(
       <MessageInput
         busy={false}
@@ -906,13 +942,20 @@ describe('运行中的停止可达性（busy + 有内容 ⇒ 独立停止按钮�
       />,
     )
     await waitFor(() => expect(__getTestEditor()).not.toBeNull())
+    const editor = __getTestEditor()!
     expect(screen.getByTestId('message-input-shell')).toHaveAttribute('data-spotlight', 'true')
     const card = screen.getByTestId('floating-composer-card')
     expect(card).not.toHaveAttribute('data-goal-aura')
     expect(screen.queryByTestId('goal-aura-badge')).toBeNull()
+    expect(screen.queryByTestId('goal-mode-toggle')).toBeNull()
 
-    fireEvent.click(screen.getByTestId('goal-mode-toggle'))
-    expect(card).toHaveAttribute('data-goal-aura', 'true')
+    act(() => { editor.commands.setContent('/goal') })
+    fireEvent.keyDown(editor.view.dom, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(card).toHaveAttribute('data-goal-aura', 'true'))
     expect(screen.getByTestId('goal-aura-badge')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('goal-mode-dismiss'))
+    expect(card).not.toHaveAttribute('data-goal-aura')
+    expect(screen.queryByTestId('goal-aura-badge')).toBeNull()
   })
 })

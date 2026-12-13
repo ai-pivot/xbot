@@ -290,8 +290,7 @@ export const SessionItem = memo(function SessionItem({
     isSubAgent ||
     session.synthetic ||
     session.status === 'waiting_input' ||
-    session.status === 'error' ||
-    unread
+    session.status === 'error'
 
   const row = (
     <div
@@ -351,8 +350,8 @@ export const SessionItem = memo(function SessionItem({
         }
       }}
       className={cn(
-        'group relative flex w-full items-center gap-2 rounded-[10px] py-2 pl-3.5 pr-2.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
-        active && !multiSelectMode ? '' : !session.synthetic && 'hover:bg-bg-tertiary/55',
+        'group relative flex w-full items-center gap-2 rounded-lg py-2 pl-3.5 pr-2.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        active && !multiSelectMode ? 'font-medium text-text-primary' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
@@ -364,26 +363,20 @@ export const SessionItem = memo(function SessionItem({
             : undefined
       }
     >
-      {/* V4 Precision Active Card — elevated porcelain card + 3px cobalt left indicator */}
+      {/* V5 Quiet Editorial Active Row — soft tonal highlight (no hard border or blue stripe) */}
       {active && !multiSelectMode && (
         disableLayoutAnimation || isMobile || isTouch ? (
           <div
             aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
-            style={{ boxShadow: 'var(--shadow-sm)' }}
-          >
-            <span className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
-          </div>
+            className="pointer-events-none absolute inset-0 rounded-lg bg-text-primary/[0.065]"
+          />
         ) : (
           <motion.div
             layoutId="chrono-active-session-pill"
             aria-hidden
             transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-            className="pointer-events-none absolute inset-0 rounded-[10px] border border-border-subtle/80 bg-bg-elevated"
-            style={{ boxShadow: 'var(--shadow-sm)' }}
-          >
-            <span className="absolute left-1 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
-          </motion.div>
+            className="pointer-events-none absolute inset-0 rounded-lg bg-text-primary/[0.065]"
+          />
         )
       )}
 
@@ -457,12 +450,6 @@ export const SessionItem = memo(function SessionItem({
                 : undefined,
           }}
           title={t(`session.status.${session.status === 'waiting_input' ? 'waiting' : session.status}`)}
-          aria-hidden
-        />
-      ) : unread && !active ? (
-        <span
-          data-testid="session-unread-dot"
-          className="relative z-10 size-1.5 shrink-0 rounded-full bg-accent"
           aria-hidden
         />
       ) : null}

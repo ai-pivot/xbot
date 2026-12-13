@@ -406,7 +406,7 @@ func (t *ShellTool) executeForeground(
 		// Stream subsequent output to the web task panel (bg_task_output SSE).
 		taskID := task.ID
 		execHandle.SetOnDelta(func(delta string) {
-			mgr.fireOutput(sessionKey, taskID, delta)
+			mgr.AppendRunningDelta(sessionKey, taskID, delta)
 		})
 		if fgHandle != nil {
 			if manual {

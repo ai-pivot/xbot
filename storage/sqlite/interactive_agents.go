@@ -433,3 +433,135 @@ func (s *InteractiveAgentService) ListActive(cutoff time.Time, includeUnloaded b
 	}
 	return out, rows.Err()
 }
+
+const (
+	defaultSessionAgentsLimit = 20
+	maxSessionAgentsLimit     = 100
+)
+
+// ListSessionAgentsPage returns cursor-paginated subagents scoped to a parent session
+// (direct children + multi-level descendants), keeping O(1) main-DB cost without touching session DBs.
+func (s *InteractiveAgentService) ListSessionAgentsPage(q SessionAgentsQuery) (SessionAgentsPage, error) {
+	var page SessionAgentsPage
+	conn := s.conn()
+	if s == nil || conn == nil {
+		return page, nil
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultSessionAgentsLimit
+	}
+	if limit > maxSessionAgentsLimit {
+		limit = maxSessionAgentsLimit
+	}
+
+	var scopeCond strings.Builder
+	scopeArgs := make([]any, 0, 5)
+	if q.ParentChatID != "" {
+		parentCh := q.ParentChannel
+		if parentCh == "" {
+			parentCh = "web"
+		}
+		scopeCond.WriteString(`parent_channel = ? AND (parent_chat_id = ? OR substr(parent_chat_id, 1, length(?) + 1) = ? || '/')`)
+		scopeArgs = append(scopeArgs, parentCh, q.ParentChatID, q.ParentChatID, q.ParentChatID)
+	} else {
+		scopeCond.WriteString(`1 = 1`)
+	}
+
+	const activePredicate = `status IN ('running', 'waiting_input', 'pending')`
+
+	const selectCols = `agent_key, parent_channel, parent_chat_id, role_name, instance, task, status, updated_at, COALESCE(last_reply_at,''), created_at, COALESCE(last_reply,'')`
+	scanItem := func(sc interface{ Scan(...any) error }) (SessionAgentItem, error) {
+		var item SessionAgentItem
+		err := sc.Scan(
+			&item.AgentKey, &item.ParentChannel, &item.ParentChatID,
+			&item.RoleName, &item.Instance, &item.Task, &item.Status,
+			&item.UpdatedAt, &item.LastReplyAt, &item.CreatedAt, &item.LastReply,
+		)
+		return item, err
+	}
+
+	// 1. Always fetch active items for the session so UI sees running/waiting subagents even when paginated.
+	activeRows, err := conn.Query(
+		`SELECT `+selectCols+` FROM interactive_agents WHERE `+scopeCond.String()+` AND `+activePredicate+` ORDER BY updated_at DESC, agent_key DESC`,
+		scopeArgs...,
+	)
+	if err != nil {
+		return page, fmt.Errorf("list active session agents: %w", err)
+	}
+	for activeRows.Next() {
+		item, err := scanItem(activeRows)
+		if err != nil {
+			_ = activeRows.Close()
+			return page, err
+		}
+		page.ActiveItems = append(page.ActiveItems, item)
+	}
+	if err := activeRows.Err(); err != nil {
+		_ = activeRows.Close()
+		return page, err
+	}
+	_ = activeRows.Close()
+	page.ActiveCount = len(page.ActiveItems)
+
+	// 2. Build filter clause for counts & paginated items.
+	unloadedClause := ""
+	if !q.IncludeUnloaded {
+		unloadedClause = ` AND status <> '` + InteractiveAgentUnloaded + `'`
+	}
+	if err := conn.QueryRow(
+		`SELECT COUNT(*) FROM interactive_agents WHERE `+scopeCond.String()+unloadedClause,
+		scopeArgs...,
+	).Scan(&page.TotalCount); err != nil {
+		return page, fmt.Errorf("count session agents: %w", err)
+	}
+	if err := conn.QueryRow(
+		`SELECT COUNT(*) FROM interactive_agents WHERE `+scopeCond.String()+unloadedClause+` AND NOT (`+activePredicate+`)`,
+		scopeArgs...,
+	).Scan(&page.TotalHistory); err != nil {
+		return page, fmt.Errorf("count history session agents: %w", err)
+	}
+
+	var listQuery strings.Builder
+	listArgs := append([]any(nil), scopeArgs...)
+	listQuery.WriteString(`SELECT ` + selectCols + ` FROM interactive_agents WHERE ` + scopeCond.String() + unloadedClause)
+	switch q.StatusFilter {
+	case "active":
+		listQuery.WriteString(` AND ` + activePredicate)
+	case "history":
+		listQuery.WriteString(` AND NOT (` + activePredicate + `)`)
+	}
+	if q.CursorUpdatedAt != "" {
+		listQuery.WriteString(` AND (updated_at < ? OR (updated_at = ? AND agent_key < ?))`)
+		listArgs = append(listArgs, q.CursorUpdatedAt, q.CursorUpdatedAt, q.CursorAgentKey)
+	}
+	listQuery.WriteString(` ORDER BY updated_at DESC, agent_key DESC LIMIT ?`)
+	listArgs = append(listArgs, limit+1)
+
+	rows, err := conn.Query(listQuery.String(), listArgs...)
+	if err != nil {
+		return page, fmt.Errorf("list session agents page: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		item, err := scanItem(rows)
+		if err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if len(page.Items) > limit {
+		page.HasMore = true
+		page.Items = page.Items[:limit]
+	}
+	if page.HasMore && len(page.Items) > 0 {
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor = last.UpdatedAt + "|" + last.AgentKey
+	}
+	return page, nil
+}

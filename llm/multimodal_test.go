@@ -1,16 +1,19 @@
 package llm
 
-// Multimodal (vision) message building — parseMultimodalContent + degradation
-// + budget + Anthropic image blocks.
+// Multimodal (vision & rich media) message building — parseMultimodalContent
+// + degradation + historical preservation + provider wire formats.
 //
 // Design contract (see multimodal.go): vision is a PURELY MANUAL per-model
-// switch — no built-in model-name whitelist. Vision off → ALL image references
-// (markdown + legacy <image> tags) degrade to text placeholders so non-vision
-// models never receive image parts. Budget: only the most RECENT MaxImages
-// survive; older ones degrade.
+// switch — no built-in model-name whitelist. Vision off → ALL media references
+// (markdown + legacy <image> + <media> tags) degrade to text placeholders so
+// non-vision models never receive media parts. All historical media references
+// remain intact without rolling eviction so prompt/KV cache prefixes stay stable.
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -127,45 +130,30 @@ func TestParseMultimodalContent_ResolverFailure_Degrades(t *testing.T) {
 	}
 }
 
-func TestParseMultimodalContent_BudgetKeepsMostRecent(t *testing.T) {
+func TestParseMultimodalContent_PreservesAllHistoricalImages(t *testing.T) {
 	r := &fakeResolver{}
-	mc := &MultimodalConfig{VisionEnabled: true, ImageResolver: r, MaxImages: 3}
+	mc := &MultimodalConfig{VisionEnabled: true, ImageResolver: r}
 	var sb strings.Builder
 	sb.WriteString("start ")
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 12; i++ {
 		fmt.Fprintf(&sb, "![img%d](viewimg://%d) ", i, i)
 	}
 	sb.WriteString("end")
 	parts := parseMultimodalContent(context.TODO(), sb.String(), mc)
 	images := 0
-	placeholders := 0
 	for _, p := range parts {
 		if p.Type == "image" {
 			images++
-		} else if strings.Contains(p.Text, "已省略") {
-			placeholders++
+		}
+		if strings.Contains(p.Text, "已省略") {
+			t.Fatalf("must not drop historical images (breaks KV cache): %q", p.Text)
 		}
 	}
-	if images != 3 {
-		t.Fatalf("budget 3 must keep exactly 3 most recent images, got %d", images)
+	if images != 12 {
+		t.Fatalf("expected all 12 images preserved, got %d", images)
 	}
-	if placeholders != 2 {
-		t.Fatalf("oldest 2 images must degrade to placeholders, got %d", placeholders)
-	}
-	// The over-budget placeholders (img0, img1) appear in the parts sequence
-	// (after the leading "start" text) — verify img0 degraded.
-	var img0Degraded bool
-	for _, p := range parts {
-		if p.Type == "text" && strings.Contains(p.Text, "img0") && strings.Contains(p.Text, "已省略") {
-			img0Degraded = true
-		}
-	}
-	if !img0Degraded {
-		t.Fatalf("img0 (over budget) must degrade to placeholder, parts: %+v", parts)
-	}
-	// Verify which refs the resolver actually resolved (calls[0..2] = viewimg://2,3,4 — budget keeps the LAST 3).
-	if len(r.calls) != 3 || r.calls[0] != "viewimg://2" || r.calls[2] != "viewimg://4" {
-		t.Fatalf("budget must resolve only the 3 most recent refs (2,3,4), got calls: %v", r.calls)
+	if len(r.calls) != 12 || r.calls[0] != "viewimg://0" || r.calls[11] != "viewimg://11" {
+		t.Fatalf("expected resolver calls 0..11 in order, got %v", r.calls)
 	}
 }
 
@@ -375,5 +363,158 @@ func TestImageRefText_NoResolverStillAttributes(t *testing.T) {
 	}
 	if strings.Contains(out, "local=") {
 		t.Fatalf("no resolver must not emit local=: %q", out)
+	}
+}
+
+type fakeMediaResolver struct {
+	fakeResolver
+	outputs map[string]ResolvedMedia
+}
+
+func (f *fakeMediaResolver) ResolveMedia(ctx context.Context, kind, ref, mimeHint string, hint *MediaProviderHint) (ResolvedMedia, error) {
+	f.calls = append(f.calls, ref)
+	if out, ok := f.outputs[ref]; ok {
+		return out, nil
+	}
+	return ResolvedMedia{Kind: kind, MIMEType: mimeHint, DataURL: "data:application/octet-stream;base64,QUJD"}, nil
+}
+
+func buildTestWAV(sampleRate, channels int, dataBytes uint32) []byte {
+	var buf bytes.Buffer
+	byteRate := uint32(sampleRate * channels * 2)
+	blockAlign := uint16(channels * 2)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, 36+dataBytes)
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(channels))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, byteRate)
+	_ = binary.Write(&buf, binary.LittleEndian, blockAlign)
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, dataBytes)
+	buf.Write(make([]byte, dataBytes))
+	return buf.Bytes()
+}
+
+func buildTestMP4(timescale, duration uint32) []byte {
+	var mvhd bytes.Buffer
+	_ = binary.Write(&mvhd, binary.BigEndian, uint32(28)) // box size: 8 hdr + 20 payload
+	mvhd.WriteString("mvhd")
+	mvhd.Write([]byte{0, 0, 0, 0}) // version 0 + flags
+	mvhd.Write(make([]byte, 8))    // creation + modification
+	_ = binary.Write(&mvhd, binary.BigEndian, timescale)
+	_ = binary.Write(&mvhd, binary.BigEndian, duration)
+
+	var moov bytes.Buffer
+	_ = binary.Write(&moov, binary.BigEndian, uint32(8+mvhd.Len()))
+	moov.WriteString("moov")
+	moov.Write(mvhd.Bytes())
+
+	var ftyp bytes.Buffer
+	_ = binary.Write(&ftyp, binary.BigEndian, uint32(16))
+	ftyp.WriteString("ftyp")
+	ftyp.WriteString("isom")
+	_ = binary.Write(&ftyp, binary.BigEndian, uint32(512))
+
+	return append(ftyp.Bytes(), moov.Bytes()...)
+}
+
+func TestSniffMediaMetadata_WAVAndMP4(t *testing.T) {
+	// 1 second of 16kHz mono 16-bit PCM = 32000 bytes
+	wav := buildTestWAV(16000, 1, 32000)
+	wm := SniffMediaMetadata(bytes.NewReader(wav), "voice.wav", "audio/wav")
+	if wm.Kind != "audio" || wm.MIMEType != "audio/wav" {
+		t.Fatalf("unexpected wav classification: %+v", wm)
+	}
+	if wm.SampleRate != 16000 || wm.Channels != 1 || wm.DurationSec < 0.99 || wm.DurationSec > 1.01 {
+		t.Fatalf("unexpected wav metadata: %+v", wm)
+	}
+
+	mp4 := buildTestMP4(1000, 5500) // 5.5s
+	vm := SniffMediaMetadata(bytes.NewReader(mp4), "clip.mp4", "")
+	if vm.Kind != "video" || vm.MIMEType != "video/mp4" {
+		t.Fatalf("unexpected mp4 classification: %+v", vm)
+	}
+	if vm.DurationSec < 5.49 || vm.DurationSec > 5.51 {
+		t.Fatalf("expected 5.5s mp4 duration, got %+v", vm)
+	}
+}
+
+func TestParseMultimodalContent_MediaTagsAndFilesAPI(t *testing.T) {
+	mr := &fakeMediaResolver{
+		outputs: map[string]ResolvedMedia{
+			"/api/files/download?key=v1": {
+				Kind:        "video",
+				MIMEType:    "video/mp4",
+				FileURI:     "https://generativelanguage.googleapis.com/v1beta/files/abc123",
+				MetaSummary: "duration=12.5s",
+			},
+			"/api/files/download?key=p1": {
+				Kind:     "pdf",
+				MIMEType: "application/pdf",
+				FileID:   "file_anthropic_pdf_1",
+			},
+			"/api/files/download?key=a1": {
+				Kind:        "audio",
+				MIMEType:    "audio/wav",
+				RawBase64:   "UklGRg==",
+				MetaSummary: "duration=2.0s",
+			},
+		},
+	}
+	mc := &MultimodalConfig{VisionEnabled: true, ImageResolver: mr}
+	content := strings.Join([]string{
+		`Watch <media kind="video" name="demo.mp4" url="/api/files/download?key=v1" mime="video/mp4" />`,
+		`Read <media kind="pdf" name="spec.pdf" url="/api/files/download?key=p1" mime="application/pdf" />`,
+		`ReadLegacy <file name="legacy.pdf" url="/api/files/download?key=p1" size="100" />`,
+		`Listen <media kind="audio" name="tone.wav" url="/api/files/download?key=a1" mime="audio/wav" />`,
+	}, "\n")
+	parts := parseMultimodalContent(context.TODO(), content, mc)
+	var mediaCount int
+	for _, p := range parts {
+		if p.Type == "media" {
+			mediaCount++
+		}
+	}
+	if mediaCount != 4 {
+		t.Fatalf("expected 4 media parts (including <file *.pdf>), got %d in %+v", mediaCount, parts)
+	}
+
+	// Verify wire serialization across all 4 provider converters.
+	msgs := []ChatMessage{NewUserMessage(content)}
+
+	g := &GoogleLLM{cfg: GoogleConfig{Multimodal: mc}}
+	gReq := g.toGeminiRequest(context.TODO(), "gemini-2.5-pro", msgs, nil, "")
+	gJSON, _ := json.Marshal(gReq)
+	if !strings.Contains(string(gJSON), `"fileUri":"https://generativelanguage.googleapis.com/v1beta/files/abc123"`) {
+		t.Fatalf("Google request missing fileData.fileUri: %s", string(gJSON))
+	}
+	if !strings.Contains(string(gJSON), `"mimeType":"audio/wav"`) {
+		t.Fatalf("Google request missing inline audio/wav: %s", string(gJSON))
+	}
+
+	aMsgs, usedFilesAPI := toAnthropicMessagesWithMeta(context.TODO(), msgs, false, mc)
+	if !usedFilesAPI {
+		t.Fatal("Anthropic converter must report usedFilesAPI=true when FileID is emitted")
+	}
+	aJSON, _ := json.Marshal(aMsgs)
+	if !strings.Contains(string(aJSON), `"type":"document"`) || !strings.Contains(string(aJSON), `"file_id":"file_anthropic_pdf_1"`) {
+		t.Fatalf("Anthropic request missing document file_id block: %s", string(aJSON))
+	}
+
+	respParams := toResponsesParams("gpt-5", msgs, 1024, mc)
+	respJSON, _ := json.Marshal(respParams)
+	if !strings.Contains(string(respJSON), `"file_id":"file_anthropic_pdf_1"`) || !strings.Contains(string(respJSON), `"type":"input_file"`) {
+		t.Fatalf("Responses request missing input_file file_id: %s", string(respJSON))
+	}
+
+	oaiMsgs := toOpenAIMessages(context.TODO(), msgs, "", mc)
+	oaiJSON, _ := json.Marshal(oaiMsgs)
+	if !strings.Contains(string(oaiJSON), `"type":"input_audio"`) || !strings.Contains(string(oaiJSON), `"format":"wav"`) {
+		t.Fatalf("OpenAI Chat request missing input_audio wav part: %s", string(oaiJSON))
 	}
 }

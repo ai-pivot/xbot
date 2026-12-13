@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"xbot/internal/sessionaddr"
 	"xbot/llm"
 )
 
@@ -166,6 +167,11 @@ func waitSingleTask(toolCtx *ToolContext, taskID string, timeoutSec int) (*ToolR
 				return toolCtx.BgTaskManager.SubAgentWaitDone(taskID)
 			})
 		}
+
+		// Persisted fallback: interrupted or completed before restart.
+		if rec, perr := toolCtx.BgTaskManager.PersistedRecord(taskID); perr == nil && rec != nil && canAccessTask(toolCtx, sessionaddr.Key(rec.Channel, rec.ChatID), rec.SenderID) {
+			return NewResult(formatPersistedTask(rec)), nil
+		}
 	}
 
 	// Fast path 3: structured user interaction (ask_user / report card).
@@ -261,6 +267,11 @@ func waitMultipleTasks(toolCtx *ToolContext, taskIDs []string, mode string, time
 				} else {
 					chans = append(chans, taskChan{id: id, doneCh: ch, kind: taskKindSubAgent})
 				}
+				continue
+			}
+			// Persisted fallback (terminal / interrupted across restart).
+			if rec, perr := toolCtx.BgTaskManager.PersistedRecord(id); perr == nil && rec != nil && canAccessTask(toolCtx, sessionaddr.Key(rec.Channel, rec.ChatID), rec.SenderID) {
+				alreadyDone = append(alreadyDone, taskWaitResult{id: id, text: formatPersistedTask(rec), done: true})
 				continue
 			}
 		}

@@ -5,10 +5,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { toast } from 'sonner'
 
-import { fetchBackgroundTasks } from '@/components/agent/api'
+import { fetchTaskLog, fetchTasksList } from '@/components/agent/api'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useActiveSSESubscription } from '@/hooks/useActiveSSESubscription'
-import type { BgTask } from '@/hooks/useTasks'
+import { isRunningBgTask, normalizeBgTask, type BgTask } from '@/hooks/useTasks'
 import { seedBgTaskSnapshot } from '@/lib/bgTaskLiveStore'
 import { cn } from '@/lib/utils'
 import type { PanelProps } from '@/workspace/panels/types'
@@ -80,6 +80,11 @@ export function BackgroundPanel({ params }: PanelProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [allTasks, setAllTasks] = useState<BgTask[]>([])
   const [task, setTask] = useState<BgTask | null>(null)
+  const [tailOutput, setTailOutput] = useState('')
+  const [earlierOutput, setEarlierOutput] = useState('')
+  const [logStartOffset, setLogStartOffset] = useState<number | null>(null)
+  const [hasMoreBefore, setHasMoreBefore] = useState(false)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
@@ -92,6 +97,9 @@ export function BackgroundPanel({ params }: PanelProps) {
   const lastTaskIdRef = useRef('')
   const followRef = useRef(true)
   const copyTimerRef = useRef<number | null>(null)
+  const initialTailStartRef = useRef<number | null>(null)
+  const prependGenRef = useRef(0)
+  const renderedPrependGenRef = useRef(0)
 
   useEffect(() => {
     if (params.taskID) setSelectedTaskID(params.taskID)
@@ -109,8 +117,8 @@ export function BackgroundPanel({ params }: PanelProps) {
     active: Boolean(chatID && typeof ws?.addSubscription === 'function'),
   })
 
-  const output = task?.output || ''
-  const running = task?.status === 'running' || task?.status === 'started'
+  const output = earlierOutput + tailOutput
+  const running = Boolean(task && isRunningBgTask(task))
   const isDark = theme === 'dark'
   const surfaceBg = isDark ? DARK_XTERM_THEME.background : LIGHT_XTERM_THEME.background
   const title = useMemo(
@@ -183,6 +191,13 @@ export function BackgroundPanel({ params }: PanelProps) {
     if (lastTaskIdRef.current !== taskID) {
       lastTaskIdRef.current = taskID
       lastLenRef.current = 0
+      initialTailStartRef.current = null
+      prependGenRef.current = 0
+      renderedPrependGenRef.current = 0
+      setTailOutput('')
+      setEarlierOutput('')
+      setLogStartOffset(null)
+      setHasMoreBefore(false)
       followRef.current = true
       setFollowing(true)
       termRef.current?.reset()
@@ -192,18 +207,21 @@ export function BackgroundPanel({ params }: PanelProps) {
   useEffect(() => {
     const term = termRef.current
     if (!term || !output) return
-    if (output.length < lastLenRef.current) {
+    const prepended = renderedPrependGenRef.current !== prependGenRef.current
+    if (prepended || output.length < lastLenRef.current) {
+      renderedPrependGenRef.current = prependGenRef.current
       term.reset()
       term.write(output)
       lastLenRef.current = output.length
+      if (!prepended && followRef.current) {
+        term.scrollToBottom()
+      }
     } else if (output.length > lastLenRef.current) {
       term.write(output.slice(lastLenRef.current))
       lastLenRef.current = output.length
-    } else {
-      return
-    }
-    if (followRef.current) {
-      term.scrollToBottom()
+      if (followRef.current) {
+        term.scrollToBottom()
+      }
     }
   }, [output, container, isDark, taskID])
 
@@ -212,22 +230,92 @@ export function BackgroundPanel({ params }: PanelProps) {
       setLoading(false)
       return
     }
+    const targetTaskID = taskID
     try {
-      const raw = await fetchBackgroundTasks<unknown>({ channel, chatID })
-      const list = (raw ?? []).map(normalizeBgTask)
-      for (const item of list) {
-        if (item.output) seedBgTaskSnapshot(item.id, item.output)
-      }
+      const [tasksResp, logResult] = await Promise.all([
+        fetchTasksList<unknown>({ channel, chatID }, { status: 'all', limit: 20, include_output: false }),
+        fetchTaskLog({ channel, chatID }, targetTaskID, { tail: 131072 }).catch(() => null),
+      ])
+      if (lastTaskIdRef.current !== targetTaskID) return
+
+      const combinedRaw = [
+        ...(tasksResp.running_tasks ?? []),
+        ...(tasksResp.history_tasks ?? []),
+        ...(tasksResp.background_tasks ?? []),
+      ]
+      const list = combinedRaw.map(normalizeBgTask)
+      const found = list.find((item) => item.id === targetTaskID) ?? null
       setAllTasks(list)
-      const found = list.find((item) => item.id === taskID) ?? null
-      setTask(found)
+
+      if (logResult && typeof logResult.content === 'string') {
+        const synthesized: BgTask = found
+          ? {
+              ...found,
+              command: logResult.command || found.command,
+              status: logResult.status || found.status,
+              exitCode: logResult.exit_code ?? found.exitCode,
+              error: logResult.error ?? found.error,
+              output: logResult.content,
+            }
+          : {
+              id: logResult.task_id || targetTaskID,
+              command: logResult.command || params.command || targetTaskID,
+              status: logResult.status || '',
+              startedAt: '',
+              exitCode: logResult.exit_code ?? 0,
+              error: logResult.error,
+              output: logResult.content,
+            }
+        setTask(synthesized)
+        if (logResult.content) seedBgTaskSnapshot(targetTaskID, logResult.content)
+
+        if (initialTailStartRef.current === null) {
+          initialTailStartRef.current = logResult.start_offset
+          setLogStartOffset(logResult.start_offset)
+          setHasMoreBefore(Boolean(logResult.has_more_before))
+          setTailOutput(logResult.content)
+        } else if (prependGenRef.current === 0) {
+          setLogStartOffset(logResult.start_offset)
+          setHasMoreBefore(Boolean(logResult.has_more_before))
+          setTailOutput(logResult.content)
+        } else if (logResult.start_offset === initialTailStartRef.current) {
+          setTailOutput(logResult.content)
+        }
+      } else {
+        setTask(found)
+        if (found?.output) {
+          seedBgTaskSnapshot(found.id, found.output)
+          setTailOutput(found.output)
+        }
+      }
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'fetch failed')
     } finally {
       setLoading(false)
     }
-  }, [channel, chatID, taskID])
+  }, [channel, chatID, params.command, taskID])
+
+  const loadEarlierOutput = useCallback(async () => {
+    if (!taskID || !chatID || loadingEarlier || !hasMoreBefore || logStartOffset === null) return
+    const targetTaskID = taskID
+    setLoadingEarlier(true)
+    try {
+      const earlier = await fetchTaskLog({ channel, chatID }, targetTaskID, {
+        tail: 131072,
+        beforeOffset: logStartOffset,
+      })
+      if (lastTaskIdRef.current !== targetTaskID) return
+      prependGenRef.current += 1
+      setEarlierOutput((prev) => (earlier.content ?? '') + prev)
+      setLogStartOffset(earlier.start_offset)
+      setHasMoreBefore(Boolean(earlier.has_more_before))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'failed to load earlier output')
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }, [channel, chatID, hasMoreBefore, loadingEarlier, logStartOffset, taskID])
 
   useEffect(() => {
     void loadTasks()
@@ -289,6 +377,7 @@ export function BackgroundPanel({ params }: PanelProps) {
   const statusTone = useMemo(() => {
     if (running) return 'running'
     if (!task) return 'unknown'
+    if (task.status === 'interrupted') return 'interrupted'
     if (task.status === 'killed') return 'killed'
     if (task.error || task.status === 'error' || ((task.status === 'completed' || task.status === 'done') && task.exitCode !== 0)) {
       return 'error'
@@ -299,6 +388,7 @@ export function BackgroundPanel({ params }: PanelProps) {
   const statusMeta = useMemo(() => {
     if (running) return elapsedLabel || 'running'
     if (!task) return loading ? '…' : 'not found'
+    if (task.status === 'interrupted') return elapsedLabel ? `interrupted · ${elapsedLabel}` : 'interrupted'
     if (task.status === 'killed') return elapsedLabel ? `killed · ${elapsedLabel}` : 'killed'
     const code = task.exitCode >= 0 ? `exit ${task.exitCode}` : task.status
     return elapsedLabel ? `${code} · ${elapsedLabel}` : code
@@ -323,6 +413,7 @@ export function BackgroundPanel({ params }: PanelProps) {
             'size-1.5 shrink-0 rounded-full',
             statusTone === 'running' && 'bg-emerald-400 animate-pulse',
             statusTone === 'done' && 'bg-emerald-500/80',
+            statusTone === 'interrupted' && 'bg-amber-400',
             (statusTone === 'error' || statusTone === 'killed') && 'bg-rose-500',
             statusTone === 'unknown' && 'bg-text-muted/40',
           )}
@@ -331,9 +422,11 @@ export function BackgroundPanel({ params }: PanelProps) {
           data-testid="bg-panel-status"
           className={cn(
             'shrink-0 font-mono text-[11px] tabular-nums',
-            statusTone === 'error' || statusTone === 'killed'
-              ? 'text-rose-500/90'
-              : 'text-text-secondary',
+            statusTone === 'interrupted'
+              ? 'text-amber-500'
+              : statusTone === 'error' || statusTone === 'killed'
+                ? 'text-rose-500/90'
+                : 'text-text-secondary',
           )}
         >
           {running ? (elapsedLabel ? `running · ${elapsedLabel}` : 'running') : statusMeta}
@@ -370,9 +463,10 @@ export function BackgroundPanel({ params }: PanelProps) {
             >
               <div className="flex flex-col gap-0.5">
                 {allTasks.map((tItem) => {
-                  const isRun = tItem.status === 'running' || tItem.status === 'started'
+                  const isRun = isRunningBgTask(tItem)
+                  const isInterrupted = tItem.status === 'interrupted'
                   const isSel = tItem.id === taskID
-                  const ok = !tItem.error && tItem.exitCode === 0
+                  const ok = !tItem.error && tItem.exitCode === 0 && !isInterrupted && tItem.status !== 'killed'
                   return (
                     <button
                       key={tItem.id}
@@ -391,7 +485,13 @@ export function BackgroundPanel({ params }: PanelProps) {
                       <span
                         className={cn(
                           'size-1.5 shrink-0 rounded-full',
-                          isRun ? 'bg-emerald-400 animate-pulse' : ok ? 'bg-emerald-500/75' : 'bg-rose-500/85',
+                          isRun
+                            ? 'bg-emerald-400 animate-pulse'
+                            : isInterrupted
+                              ? 'bg-amber-400'
+                              : ok
+                                ? 'bg-emerald-500/75'
+                                : 'bg-rose-500/85',
                         )}
                       />
                       <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
@@ -399,7 +499,11 @@ export function BackgroundPanel({ params }: PanelProps) {
                       </span>
                       {!isRun && (
                         <span className="shrink-0 font-mono text-[10px] text-text-muted">
-                          {tItem.status === 'killed' ? 'killed' : `exit ${tItem.exitCode}`}
+                          {tItem.status === 'interrupted'
+                            ? 'interrupted'
+                            : tItem.status === 'killed'
+                              ? 'killed'
+                              : `exit ${tItem.exitCode}`}
                         </span>
                       )}
                     </button>
@@ -459,38 +563,28 @@ export function BackgroundPanel({ params }: PanelProps) {
           <span>Connecting…</span>
         </div>
       ) : (
-        <div
-          ref={setContainer}
-          className="min-h-0 flex-1 overflow-hidden px-3.5 py-2.5"
-          style={{ backgroundColor: surfaceBg }}
-        />
+        <div className="flex min-h-0 flex-1 flex-col" style={{ backgroundColor: surfaceBg }}>
+          {hasMoreBefore && (
+            <div className="flex shrink-0 items-center justify-center border-b border-border/40 px-3 py-1">
+              <button
+                type="button"
+                data-testid="bg-load-earlier-btn"
+                disabled={loadingEarlier}
+                onClick={() => void loadEarlierOutput()}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:opacity-50"
+              >
+                {loadingEarlier && <Loader2 className="size-3 animate-spin" />}
+                <span>{loadingEarlier ? 'Loading earlier output…' : 'Load earlier output'}</span>
+              </button>
+            </div>
+          )}
+          <div
+            ref={setContainer}
+            className="min-h-0 flex-1 overflow-hidden px-3.5 py-2.5"
+            style={{ backgroundColor: surfaceBg }}
+          />
+        </div>
       )}
     </div>
   )
-}
-
-function normalizeBgTask(raw: unknown): BgTask {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  return {
-    id: stringField(r.id),
-    command: stringField(r.command),
-    status: stringField(r.status),
-    startedAt: stringField(r.startedAt ?? r.started_at),
-    finishedAt: optionalString(r.finishedAt ?? r.finished_at),
-    exitCode: numberField(r.exitCode ?? r.exit_code),
-    error: optionalString(r.error),
-    output: optionalString(r.output),
-  }
-}
-
-function stringField(v: unknown): string {
-  return typeof v === 'string' ? v : ''
-}
-
-function optionalString(v: unknown): string | undefined {
-  return typeof v === 'string' && v ? v : undefined
-}
-
-function numberField(v: unknown): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }

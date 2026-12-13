@@ -114,6 +114,10 @@ func reasoningItemFromOutputItem(item responses.ResponseOutputItemUnion) *Reason
 // mc carries the per-model multimodal (vision) config — see llm/multimodal.go.
 // nil mc = zero value (vision off → image references degrade to placeholders).
 func toResponsesParams(model string, messages []ChatMessage, maxTokens int, mc *MultimodalConfig) responses.ResponseNewParams {
+	return toResponsesParamsWithContext(context.Background(), model, messages, maxTokens, mc)
+}
+
+func toResponsesParamsWithContext(ctx context.Context, model string, messages []ChatMessage, maxTokens int, mc *MultimodalConfig) responses.ResponseNewParams {
 	var instructions []string
 	inputItems := make([]responses.ResponseInputItemUnionParam, 0, len(messages))
 
@@ -126,15 +130,15 @@ func toResponsesParams(model string, messages []ChatMessage, maxTokens int, mc *
 			}
 
 		case "user":
-			// Multimodal user messages: image references (markdown / legacy
-			// <image> tags) become input_image content parts when vision is
-			// enabled; otherwise they degrade to text placeholders.
+			// Multimodal user messages: image/media references become input_image /
+			// input_file content parts when vision is enabled; otherwise they
+			// degrade to text placeholders.
 			var parts []imageContentPart
 			if hasMultimodalImages(msg.Content) {
-				parts = parseMultimodalContent(context.Background(), msg.Content, mc)
+				parts = parseMultimodalContent(ctx, msg.Content, mc)
 			}
 			if len(parts) > 1 {
-				// Multi-part message with images
+				// Multi-part message with images/media
 				contentParts := make(responses.ResponseInputMessageContentListParam, 0, len(parts))
 				for _, p := range parts {
 					switch p.Type {
@@ -143,9 +147,46 @@ func toResponsesParams(model string, messages []ChatMessage, maxTokens int, mc *
 							OfInputText: &responses.ResponseInputTextParam{Text: p.Text},
 						})
 					case "image":
+						img := responses.ResponseInputImageParam{ImageURL: param.Opt[string]{Value: p.URL}}
+						if p.Detail != "" {
+							img.Detail = responses.ResponseInputImageDetail(p.Detail)
+						}
 						contentParts = append(contentParts, responses.ResponseInputContentUnionParam{
-							OfInputImage: &responses.ResponseInputImageParam{ImageURL: param.Opt[string]{Value: p.URL}},
+							OfInputImage: &img,
 						})
+					case "media":
+						switch p.Kind {
+						case "image":
+							img := responses.ResponseInputImageParam{}
+							if p.FileID != "" {
+								img.FileID = openai.String(p.FileID)
+							} else if p.URL != "" {
+								img.ImageURL = openai.String(p.URL)
+							} else {
+								continue
+							}
+							if p.Detail != "" {
+								img.Detail = responses.ResponseInputImageDetail(p.Detail)
+							}
+							contentParts = append(contentParts, responses.ResponseInputContentUnionParam{
+								OfInputImage: &img,
+							})
+						case "pdf":
+							var f responses.ResponseInputFileParam
+							if p.FileID != "" {
+								f.FileID = openai.String(p.FileID)
+							} else if p.URL != "" {
+								f.FileData = openai.String(p.URL)
+								if p.Name != "" {
+									f.Filename = openai.String(p.Name)
+								}
+							} else {
+								continue
+							}
+							contentParts = append(contentParts, responses.ResponseInputContentUnionParam{
+								OfInputFile: &f,
+							})
+						}
 					}
 				}
 				inputItems = append(inputItems, responses.ResponseInputItemUnionParam{
@@ -448,7 +489,7 @@ func (o *OpenAILLM) generateResponses(ctx context.Context, model string, message
 		effectiveMaxTokens = maxOut
 	}
 
-	params := toResponsesParams(model, messages, effectiveMaxTokens, o.mm)
+	params := toResponsesParamsWithContext(ctx, model, messages, effectiveMaxTokens, o.mm)
 
 	// Build reasoning config
 	reasoning := buildResponsesReasoning(thinkingMode)
@@ -614,7 +655,7 @@ func (o *OpenAILLM) generateStreamResponses(ctx context.Context, model string, m
 		effectiveMaxTokens = maxOut
 	}
 
-	params := toResponsesParams(model, messages, effectiveMaxTokens, o.mm)
+	params := toResponsesParamsWithContext(ctx, model, messages, effectiveMaxTokens, o.mm)
 
 	// Build reasoning config
 	reasoning := buildResponsesReasoning(thinkingMode)

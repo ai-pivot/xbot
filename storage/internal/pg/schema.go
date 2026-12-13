@@ -620,6 +620,49 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_stream ON session_catalog(archived_at, last_active_ns DESC, chat_id DESC, channel DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_pg_session_catalog_workdir ON session_catalog(work_dir, archived_at, last_active_ns DESC)`,
 
+		// ── Persistent background tasks & restart recovery ──
+		`CREATE TABLE IF NOT EXISTS background_tasks (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL DEFAULT 'shell',
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			sender_id TEXT NOT NULL DEFAULT '',
+			command TEXT NOT NULL DEFAULT '',
+			subagent_key TEXT NOT NULL DEFAULT '',
+			role_name TEXT NOT NULL DEFAULT '',
+			instance TEXT NOT NULL DEFAULT '',
+			pid INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'running',
+			exit_code INTEGER NOT NULL DEFAULT -1,
+			error TEXT NOT NULL DEFAULT '',
+			output_preview TEXT NOT NULL DEFAULT '',
+			output_tail TEXT NOT NULL DEFAULT '',
+			log_path TEXT NOT NULL DEFAULT '',
+			log_bytes BIGINT NOT NULL DEFAULT 0,
+			notified_agent INTEGER NOT NULL DEFAULT 0,
+			started_at TEXT NOT NULL,
+			finished_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_bgtask_session_started ON background_tasks(channel, chat_id, started_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS ix_bgtask_status ON background_tasks(status)`,
+		`CREATE INDEX IF NOT EXISTS ix_bgtask_unnotified ON background_tasks(channel, chat_id, status, notified_agent)`,
+
+		// ── Provider Files API handle cache ──
+		`CREATE TABLE IF NOT EXISTS llm_file_handles (
+			provider TEXT NOT NULL,
+			subscription_id TEXT NOT NULL,
+			sha256 TEXT NOT NULL,
+			file_id TEXT NOT NULL,
+			file_uri TEXT NOT NULL DEFAULT '',
+			mime_type TEXT NOT NULL DEFAULT '',
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			expires_at BIGINT NOT NULL DEFAULT 0,
+			created_at BIGINT NOT NULL,
+			PRIMARY KEY (provider, subscription_id, sha256)
+		)`,
+		`CREATE INDEX IF NOT EXISTS ix_llm_files_expires ON llm_file_handles(expires_at)`,
+
 		// ── Seed: shared tenant ──
 		`INSERT INTO tenants (id, channel, chat_id) OVERRIDING SYSTEM VALUE
 		 VALUES (0, '_shared', '_shared')

@@ -50,8 +50,7 @@ import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { MissionStrip } from '@/components/agent/MissionStrip'
 import { useDockviewContext } from '@/workspace/types'
-import { DebugToolbar } from '@/workspace/panels/DebugToolbar'
-import { useDeveloperMode } from '@/hooks/useDeveloperMode'
+import { registerDebugSnapshotGetter } from '@/workspace/panels/DebugToolbar'
 import { gateGapReload, type GapReloadSeen } from '@/workspace/panels/gapReloadGate'
 import type { PanelProps } from '@/workspace/panels/types'
 import type { PanelParams } from '@/types/tab'
@@ -77,7 +76,6 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   const rightSidebar = ctx.rightSidebar
   const { t } = useI18n()
   const auth = useContext(AuthContext)
-  const { enabled: devMode } = useDeveloperMode()
   const [draft, setDraft] = useState<string | undefined>(undefined)
   // ⛔ 必须稳定身份：MessageInput 的 draft effect 会消费它（2026-09-24 React #185
   // 根治）——传内联箭头会让那个 effect 每次渲染重跑 ⇒ commit 期派发事务 ⇒ 编辑器
@@ -1193,6 +1191,27 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     [progressChannel, progressChatID],
   )
 
+  const snapshotRef = useRef<() => unknown>(() => null)
+  snapshotRef.current = () => ({
+    meta: {
+      channel: messageChannel,
+      chatID: progressChatID ?? null,
+      isSubAgent: Boolean(isSubAgent),
+      capturedAt: Date.now(),
+    },
+    chatState: { liveProgress: progressSnapshot, messages: agentChat.messages, busy },
+    chat: {
+      messages: chat.messages,
+      resolvedChatID: chat.resolvedChatID,
+    },
+    session: { busy },
+  })
+
+  useEffect(() => {
+    if (isSubAgent || !isVisible || (isPlaceholderMainAgent && sessionOwnedByPeerPanel)) return
+    return registerDebugSnapshotGetter(() => snapshotRef.current())
+  }, [isSubAgent, isVisible, isPlaceholderMainAgent, sessionOwnedByPeerPanel])
+
   // ⛔ 幽灵面板（2026-09-18 用户截图「切换会话闪烁一瞬间错误布局」根因之一）：
   // 占位 tab（无 sessionId）在**已有别的 agent 面板承载 activeSession** 时 chatID=null
   // （不镜像，避免同一会话两个面板渲染两份）。但它此前**仍然渲染整块面板 UI**（欢迎
@@ -1232,30 +1251,6 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       enabled={!isSubAgent && !!chatID}
       onSideQuestionSelection={isSideCapable ? handleSelectionSideQuestion : undefined}
     >
-      {!isSubAgent && devMode && (
-        <DebugToolbar
-          ws={ws}
-          getStateSnapshot={() => ({
-            meta: {
-              channel: messageChannel,
-              chatID: progressChatID ?? null,
-              isSubAgent: Boolean(isSubAgent),
-              capturedAt: Date.now(),
-            },
-            // New state-machine snapshot (liveProgress + derived rows).
-            chatState: { liveProgress: progressSnapshot, messages: agentChat.messages, busy },
-            // Committed message rows as currently rendered — the other half of
-            // "100% frontend reconstruction": the turn-vanish symptom is a
-            // rendering-state divergence, so the baseline must include the
-            // committed list, not just the live store.
-            chat: {
-              messages: chat.messages,
-              resolvedChatID: chat.resolvedChatID,
-            },
-            session: { busy },
-          })}
-        />
-      )}
       {/* 待答提问：**消息区顶部**的唯一入口（2026-10-22 用户实测：放输入框上方
           时中间全是空白、横幅在最底下，根本看不到）。收起态只有一条带摘要的横幅，
           点击才展开完整问题卡（绝不自动展开）。放在滚动容器外面 = 天然 sticky。 */}

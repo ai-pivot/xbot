@@ -833,11 +833,136 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		if ag.BgTaskManager() == nil {
 			return []webBgTaskJSON{}, nil
 		}
-		// Session-scoped: always filter by the requested session (user request:
-		// "bg task 要会话维度展示，active session 哪个就展示哪个 session 的别混一起").
-		// Admin sees the CURRENT session's tasks too — not a cross-session dump.
-		// Multi-user removal: one operator owns every session — no ownership check.
 		return marshalWebBgTasks(ag.BgTaskManager().ListAllForSession(sessionaddr.Key(sel.Channel, sel.ChatID))), nil
+	}
+	callbacks.BackgroundTasksPage = func(senderID string, sel web.SessionSelector, q web.BackgroundTasksQuery) (web.BackgroundTasksPageResult, error) {
+		var out web.BackgroundTasksPageResult
+		mgr := ag.BgTaskManager()
+		if mgr == nil {
+			return out, nil
+		}
+		sessionKey := sessionaddr.Key(sel.Channel, sel.ChatID)
+		liveList := mgr.ListAllForSession(sessionKey)
+		liveByID := make(map[string]*tools.BackgroundTask, len(liveList))
+		for _, lt := range liveList {
+			liveByID[lt.ID] = lt
+		}
+
+		var cursorTS, cursorID string
+		if q.Cursor != "" {
+			if ts, id, ok := strings.Cut(q.Cursor, "|"); ok {
+				cursorTS, cursorID = ts, id
+			}
+		}
+		page, err := mgr.ListPersistedPage(common.BackgroundTaskListQuery{
+			Channel:         sel.Channel,
+			ChatID:          sel.ChatID,
+			Kind:            q.Kind,
+			StatusFilter:    q.Status,
+			Limit:           q.Limit,
+			CursorStartedAt: cursorTS,
+			CursorID:        cursorID,
+		})
+		if err != nil {
+			return out, err
+		}
+
+		// If DB persistence returned nothing (or no DB store attached, e.g. memory tests), fall back cleanly to RAM list.
+		if len(page.Running) == 0 && len(page.History) == 0 && page.TotalHistory == 0 && len(liveList) > 0 {
+			for _, t := range liveList {
+				curOut := t.CurrentOutput()
+				item := web.WebBgTaskItem{
+					ID:            t.ID,
+					Kind:          "shell",
+					Command:       t.Command,
+					Status:        string(t.Status),
+					StartedAt:     t.StartedAt.UTC().Format(common.BgTaskTimeLayout),
+					OutputPreview: tools.ComputeOutputPreview(curOut),
+					ExitCode:      t.ExitCode,
+					Error:         t.Error,
+					LogBytes:      int64(len(curOut)),
+				}
+				if q.IncludeOutput {
+					item.Output = curOut
+				}
+				if t.FinishedAt != nil {
+					item.FinishedAt = t.FinishedAt.UTC().Format(common.BgTaskTimeLayout)
+				}
+				if t.Status == tools.BgTaskRunning {
+					if q.Status != "history" {
+						out.RunningTasks = append(out.RunningTasks, item)
+					}
+				} else if q.Status != "running" {
+					out.HistoryTasks = append(out.HistoryTasks, item)
+				}
+			}
+			out.TotalHistory = len(out.HistoryTasks)
+			return out, nil
+		}
+
+		toItem := func(r common.BackgroundTaskRecord) web.WebBgTaskItem {
+			item := web.WebBgTaskItem{
+				ID:            r.ID,
+				Kind:          r.Kind,
+				Command:       r.Command,
+				Status:        r.Status,
+				StartedAt:     r.StartedAt,
+				FinishedAt:    r.FinishedAt,
+				OutputPreview: r.OutputPreview,
+				ExitCode:      r.ExitCode,
+				Error:         r.Error,
+				LogBytes:      r.LogBytes,
+			}
+			if lt := liveByID[r.ID]; lt != nil {
+				curOut := lt.CurrentOutput()
+				item.OutputPreview = tools.ComputeOutputPreview(curOut)
+				if q.IncludeOutput {
+					item.Output = curOut
+				}
+				if int64(len(curOut)) > item.LogBytes {
+					item.LogBytes = int64(len(curOut))
+				}
+			} else if q.IncludeOutput {
+				item.Output = r.OutputTail
+			}
+			return item
+		}
+		for _, r := range page.Running {
+			out.RunningTasks = append(out.RunningTasks, toItem(r))
+		}
+		for _, r := range page.History {
+			out.HistoryTasks = append(out.HistoryTasks, toItem(r))
+		}
+		out.TotalHistory = page.TotalHistory
+		out.HasMore = page.HasMore
+		out.NextCursor = page.NextCursor
+		return out, nil
+	}
+	callbacks.BackgroundTaskLog = func(senderID string, sel web.SessionSelector, taskID string, tail int, beforeOffset int64) (web.BackgroundTaskLogResult, error) {
+		var res web.BackgroundTaskLogResult
+		mgr := ag.BgTaskManager()
+		if mgr == nil {
+			return res, fmt.Errorf("background task manager unavailable")
+		}
+		content, startOff, endOff, totalBytes, hasMore, rec, err := mgr.ReadTaskOutput(taskID, tail, beforeOffset)
+		if err != nil {
+			return res, err
+		}
+		if rec == nil || rec.Channel != sel.Channel || rec.ChatID != sel.ChatID {
+			return res, fmt.Errorf("task %s not found", taskID)
+		}
+		return web.BackgroundTaskLogResult{
+			TaskID:        rec.ID,
+			Command:       rec.Command,
+			Status:        rec.Status,
+			ExitCode:      rec.ExitCode,
+			Error:         rec.Error,
+			Content:       content,
+			StartOffset:   startOff,
+			EndOffset:     endOff,
+			TotalBytes:    totalBytes,
+			HasMoreBefore: hasMore,
+		}, nil
 	}
 	callbacks.CronRemove = func(channel, chatID, jobID string) (bool, error) {
 		if ag.MultiSession() == nil || ag.MultiSession().Store() == nil {
@@ -1518,6 +1643,9 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 			}
 			return out, nil
 		}
+		callbacks.SessionAgentsPage = func(q common.SessionAgentsQuery) (common.SessionAgentsPage, error) {
+			return agentSvc.ListSessionAgentsPage(q)
+		}
 	}
 
 	// ─── Unified push (system notifications) ───
@@ -1770,7 +1898,7 @@ type webBgTaskJSON struct {
 func marshalWebBgTasks(tasks []*tools.BackgroundTask) []webBgTaskJSON {
 	result := make([]webBgTaskJSON, len(tasks))
 	for i, t := range tasks {
-		result[i] = webBgTaskJSON{t.ID, t.Command, string(t.Status), t.StartedAt.Format(time.RFC3339), "", t.Output, t.ExitCode, t.Error}
+		result[i] = webBgTaskJSON{t.ID, t.Command, string(t.Status), t.StartedAt.Format(time.RFC3339), "", t.CurrentOutput(), t.ExitCode, t.Error}
 		if t.FinishedAt != nil {
 			result[i].FinishedAt = t.FinishedAt.Format(time.RFC3339)
 		}

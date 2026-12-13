@@ -14,13 +14,12 @@ import { AnimatedCollapse } from '@/components/ui/animated-collapse'
 export function SessionGroupHeaderButton({
   groupKey,
   category,
-  count,
   open,
   onToggle,
 }: {
   groupKey: string
   category: SessionCategory
-  count: number
+  count?: number
   open: boolean
   onToggle: () => void
 }) {
@@ -50,12 +49,6 @@ export function SessionGroupHeaderButton({
         title={category === 'path' && groupKey !== '__unset__' ? groupKey : undefined}
       >
         {title}
-      </span>
-      <span
-        className="ml-auto rounded-full bg-bg-tertiary/80 px-1.5 py-px text-[9.5px] font-medium tabular-nums"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        {count}
       </span>
     </button>
   )

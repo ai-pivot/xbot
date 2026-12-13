@@ -986,6 +986,12 @@ func (a *Agent) ReconcileInteractiveAgentsOnStartup() error {
 		log.WithError(err).Warn("Startup reconcile: recover pending mailbox failed")
 		errs = append(errs, fmt.Errorf("recover pending mailbox: %w", err))
 	}
+	if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
+		if err := bgMgr.ReconcileOnStartup(); err != nil {
+			log.WithError(err).Warn("Startup reconcile: reconcile background tasks failed")
+			errs = append(errs, fmt.Errorf("reconcile background tasks: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 

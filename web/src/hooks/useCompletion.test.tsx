@@ -102,8 +102,8 @@ describe('useCompletion', () => {
 
   it('keeps the Web local command manifest explicit', () => {
     expect(WEB_LOCAL_COMMANDS.map((cmd) => cmd.name)).toEqual([
-      '/cancel', '/channel', '/chat', '/clear', '/commands', '/compress', '/context', '/exit',
-      '/help', '/list-sessions', '/llm', '/models', '/new', '/palette', '/plugin', '/quit',
+      '/btw', '/cancel', '/channel', '/chat', '/clear', '/commands', '/compress', '/context', '/exit',
+      '/goal', '/help', '/list-sessions', '/llm', '/models', '/new', '/palette', '/plugin', '/quit',
       '/rename', '/rewind', '/search', '/sessions', '/set-llm', '/set-model', '/settings',
       '/setup', '/ss', '/su', '/tasks', '/unset-llm', '/update', '/usage', '/user',
     ])

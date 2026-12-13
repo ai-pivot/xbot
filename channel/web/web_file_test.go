@@ -4,9 +4,12 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -99,15 +102,86 @@ func TestFileUploadAcceptsAnyFileType(t *testing.T) {
 	}
 }
 
-// The 10MB size cap stays (size is not a type restriction).
+// Streamed upload cap defaults to 200MB and still enforces 413 when exceeded.
 func TestFileUploadSizeLimitStillEnforced(t *testing.T) {
+	t.Setenv("XBOT_HOME", t.TempDir())
 	wc, _ := newUploadTestChannel()
+	wc.ossProvider = nil // exercise local streaming upload path
 
-	big := make([]byte, 10<<20+2048)
+	// Under the default 200MB limit, >10MB (12MB) succeeds without hitting old 10MB cap.
+	twelveMB := make([]byte, 12<<20)
+	recOK := httptest.NewRecorder()
+	wc.handleFileUpload(recOK, multipartUploadRequest("clip.mp4", "video/mp4", twelveMB))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("12MB upload under 200MB cap must succeed, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	var envelope struct {
+		OK   bool           `json:"ok"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode upload json: %v", err)
+	}
+	if !envelope.OK || envelope.Data["kind"] != "video" || envelope.Data["sha256"] == "" {
+		t.Fatalf("expected kind=video + sha256 in upload response: %+v", envelope)
+	}
+
+	// Verify 413 enforcement cleanly with a temporary 1MB limit.
+	origLimit := maxUploadFileSize
+	maxUploadFileSize = 1 << 20
+	t.Cleanup(func() { maxUploadFileSize = origLimit })
+
+	over := make([]byte, (1<<20)+4096)
 	rec := httptest.NewRecorder()
-	wc.handleFileUpload(rec, multipartUploadRequest("big.bin", "", big))
-
+	wc.handleFileUpload(rec, multipartUploadRequest("big.bin", "", over))
 	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized upload should stay 413, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("oversized upload should return 413, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLocalFileDownload_RangePartialContent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XBOT_HOME", home)
+	wc := NewWebChannel(WebChannelConfig{}, bus.NewMessageBus())
+
+	payload := []byte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	dst := filepath.Join(LocalUploadRoot(home), "uploads", "1", "demo.mp4")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/files/download?key=uploads%2F1%2Fdemo.mp4&inline=1", nil)
+	req.Header.Set("Range", "bytes=0-9")
+	rec := httptest.NewRecorder()
+	wc.handleFileDownload(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("expected HTTP 206 Partial Content for Range request, got %d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "0123456789" {
+		t.Fatalf("unexpected range slice %q", rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Range"); !strings.HasPrefix(got, "bytes 0-9/") {
+		t.Fatalf("missing Content-Range header, got %q", got)
+	}
+}
+
+func TestAppendUploadRef_MediaTagsAndDeduplication(t *testing.T) {
+	wc := NewWebChannel(WebChannelConfig{}, bus.NewMessageBus())
+
+	videoOut := wc.appendUploadRef("watch", "uploads/1/clip.mp4", `demo"1.mp4`, 4096)
+	if !strings.Contains(videoOut, `<media kind="video" name="demo'1.mp4" url="/api/files/download?key=uploads%2F1%2Fclip.mp4&inline=1" mime="video/mp4" size="4096" />`) {
+		t.Fatalf("expected canonical <media> video tag, got: %q", videoOut)
+	}
+	// If the composer already embedded the key inline, appendUploadRef must NOT duplicate it.
+	if deduped := wc.appendUploadRef(videoOut, "uploads/1/clip.mp4", "demo.mp4", 4096); deduped != videoOut {
+		t.Fatalf("appendUploadRef duplicated already-referenced media tag:\n got: %q\nwant: %q", deduped, videoOut)
+	}
+
+	audioOut := wc.appendUploadRef("hear", "uploads/1/voice.mp3", "voice.mp3", 1024)
+	if !strings.Contains(audioOut, `<media kind="audio" name="voice.mp3"`) || !strings.Contains(audioOut, `mime="audio/mpeg"`) {
+		t.Fatalf("expected canonical <media> audio tag, got: %q", audioOut)
 	}
 }

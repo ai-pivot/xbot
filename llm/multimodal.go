@@ -16,6 +16,7 @@ package llm
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -45,6 +46,33 @@ type ImageResolver interface {
 // scanning the whole filesystem.
 type localPathProvider interface {
 	LocalPath(ref string) (string, bool)
+}
+
+// MediaProviderHint describes the upstream provider/subscription making the LLM request
+// so MediaResolver can use Provider Files API caches without leaking credentials across subscriptions.
+type MediaProviderHint struct {
+	Provider       string // "google" | "anthropic" | "openai" | "openai-responses"
+	SubscriptionID string
+	BaseURL        string
+	APIKey         string
+}
+
+// ResolvedMedia represents a resolved image, audio, video, or PDF ready for a provider wire format.
+type ResolvedMedia struct {
+	Kind        string // "image" | "audio" | "video" | "pdf"
+	MIMEType    string
+	FileID      string // Provider Files API file_id (Anthropic / OpenAI)
+	FileURI     string // Provider Files API URI (Google Gemini / public URL)
+	DataURL     string // fallback inline "data:<mime>;base64,..."
+	RawBase64   string // fallback raw base64 payload (no prefix)
+	LocalPath   string
+	MetaSummary string
+}
+
+// MediaResolver is an optional extension of ImageResolver supporting Provider Files API + audio/video/pdf.
+type MediaResolver interface {
+	ImageResolver
+	ResolveMedia(ctx context.Context, kind, ref, mimeHint string, hint *MediaProviderHint) (ResolvedMedia, error)
 }
 
 // imageRefText renders the caption that accompanies an image part. It keeps the
@@ -113,30 +141,25 @@ func isFetchableRef(ref string) bool {
 	return strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://")
 }
 
-// MultimodalConfig carries the per-request vision settings for message
-// building. Attached to OpenAI/Anthropic clients from the per-model
+// MultimodalConfig carries the per-request vision/multimodal settings for message
+// building. Attached to OpenAI/Anthropic/Google clients from the per-model
 // subscription config (PerModelConfig.Vision / VisionDetail) at
 // createClientFromSub time — the single source of truth is the manual
 // per-model switch in the model editor, NOT a model-name whitelist.
 type MultimodalConfig struct {
-	// ImageResolver materializes references into data: URLs. nil = only
-	// already-inline data: URLs resolve (unit-test / legacy behavior).
+	// ImageResolver materializes references into data: URLs (or Files API handles
+	// when implementing MediaResolver). nil = only already-inline data: URLs resolve.
 	ImageResolver ImageResolver
-	// VisionEnabled gates ALL image parts. false (zero value) degrades every
-	// image reference to a text placeholder — non-vision models must never
-	// receive image content parts (API 400).
+	// VisionEnabled gates multimodal content parts. false (zero value) degrades
+	// every media reference to a text placeholder so non-vision models never
+	// receive media content parts (API 400).
 	VisionEnabled bool
 	// VisionDetail is the OpenAI image_url.detail hint: "low" | "high" | ""
-	// ("" = auto). Anthropic ignores it.
+	// ("" = auto). Anthropic/Google ignore it.
 	VisionDetail string
-	// MaxImages is the per-request image budget. The MOST RECENT images win;
-	// older ones degrade to placeholders. 0 = defaultMaxImages.
-	MaxImages int
+	// ProviderHint routes Files API caching by (provider, subscription_id, sha256).
+	ProviderHint *MediaProviderHint
 }
-
-// defaultMaxImages is the per-request image budget (user-confirmed default 8):
-// "超出部分降级为文本占位（最近的优先）".
-const defaultMaxImages = 8
 
 var (
 	// markdownImageRe matches ![alt](url) image syntax with ANY url kind
@@ -146,6 +169,11 @@ var (
 	// tags expandUploadKeys used to append (pre-multimodal format, kept for
 	// historical messages replayed from the DB).
 	legacyImageTagRe = regexp.MustCompile(`<image\s+url="([^"]+)"(?:\s+name="([^"]*)")?(?:\s+size="(\d+)")?\s*/>`)
+	// mediaTagRe matches unified multimodal media tags produced for audio/video/pdf:
+	// <media kind="video|audio|pdf" name="..." url="..." ... />
+	mediaTagRe = regexp.MustCompile(`<media\s+([^>]*?)\s*/?>`)
+	fileTagRe  = regexp.MustCompile(`<file\s+([^>]*?)\s*/?>`)
+	tagAttrRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"([^"]*)"`)
 )
 
 // imagePlaceholder builds the degrade text for an image reference that will
@@ -184,73 +212,152 @@ func imagePlaceholder(alt, reason, ref string, mc *MultimodalConfig) string {
 	return "[图片: " + name + " — " + reason + "]"
 }
 
-// resolveMultimodalConfig normalizes a possibly-nil config (nil = zero value:
-// vision off, default budget — used by direct function-call tests).
+// resolveMultimodalConfig normalizes a possibly-nil config (nil = zero value: vision off).
 func resolveMultimodalConfig(mc *MultimodalConfig) *MultimodalConfig {
 	if mc == nil {
 		mc = &MultimodalConfig{}
 	}
-	if mc.MaxImages <= 0 {
-		mc.MaxImages = defaultMaxImages
-	}
 	return mc
 }
 
-// parseMultimodalContent splits content into text/image parts.
-//
-// Image references (markdown images + legacy <image> tags) are resolved via
-// mc.ImageResolver when vision is enabled. Degrade paths (never fail):
-//   - VisionEnabled=false → all images → "[图片: alt — 当前模型未开启视觉输入]"
-//   - resolver nil and non-data: URL → "[图片: alt — 加载失败]"
-//   - resolver error → "[图片: alt — 加载失败]"
-//   - over budget (only the MOST RECENT MaxImages survive) → "[图片: alt — 已省略]"
-//
-// The original text spacing is otherwise preserved verbatim (text parts carry
-// the surrounding content) so the no-image path is a byte-identical fast path.
+func mediaPlaceholder(kind, name, meta, reason, ref string, mc *MultimodalConfig) string {
+	if kind == "" || kind == "image" {
+		return imagePlaceholder(name, reason, ref, mc)
+	}
+	cleanName := sanitizeImageAlt(name)
+	var extra []string
+	if meta != "" {
+		extra = append(extra, "meta="+meta)
+	}
+	if ref != "" && !strings.HasPrefix(ref, "data:") {
+		if mc != nil && mc.ImageResolver != nil {
+			if p, ok := mc.ImageResolver.(localPathProvider); ok {
+				if local, ok2 := p.LocalPath(ref); ok2 && local != "" {
+					if isFetchableRef(ref) {
+						return fmt.Sprintf("[媒体 kind=%s name=%q %s — %s；本地路径: %s；引用: %s]", kind, cleanName, strings.Join(extra, " "), reason, local, ref)
+					}
+					return fmt.Sprintf("[媒体 kind=%s name=%q %s — %s；本地路径: %s]", kind, cleanName, strings.Join(extra, " "), reason, local)
+				}
+			}
+		}
+		return fmt.Sprintf("[媒体 kind=%s name=%q %s — %s；引用: %s]", kind, cleanName, strings.Join(extra, " "), reason, ref)
+	}
+	return fmt.Sprintf("[媒体 kind=%s name=%q — %s]", kind, cleanName, reason)
+}
+
+func mediaRefText(kind, name, meta, ref string, mc *MultimodalConfig, localOverride string) string {
+	if kind == "" || kind == "image" {
+		return imageRefText(name, ref, mc)
+	}
+	cleanName := sanitizeImageAlt(name)
+	var parts []string
+	parts = append(parts, fmt.Sprintf("[media kind=%s name=%q", kind, cleanName))
+	if meta != "" {
+		parts = append(parts, fmt.Sprintf("meta=%q", meta))
+	}
+	if localOverride != "" {
+		parts = append(parts, fmt.Sprintf("local=%q", localOverride))
+	} else if mc != nil && mc.ImageResolver != nil {
+		if p, ok := mc.ImageResolver.(localPathProvider); ok {
+			if local, ok2 := p.LocalPath(ref); ok2 && local != "" {
+				parts = append(parts, fmt.Sprintf("local=%q", local))
+			}
+		}
+	}
+	if ref != "" && isFetchableRef(ref) {
+		parts = append(parts, fmt.Sprintf("ref=%q", ref))
+	}
+	return strings.Join(parts, " ") + "]"
+}
+
+// parseMultimodalContent splits content into ordered text/image/media parts.
+// All historical media references are preserved deterministically without rolling eviction
+// (preserving prompt/KV cache prefixes).
 func parseMultimodalContent(ctx context.Context, content string, mc *MultimodalConfig) []imageContentPart {
 	mc = resolveMultimodalConfig(mc)
 
-	type imageRef struct {
-		start, end int    // span in content
-		url        string // reference (data:, viewimg:, /relative, http)
-		alt        string // alt text (fallback name in placeholders)
+	type mediaRef struct {
+		start, end int
+		kind       string // "image" | "audio" | "video" | "pdf"
+		url        string
+		alt        string
+		mime       string
+		meta       string
 	}
 
-	var refs []imageRef
+	var refs []mediaRef
 	for _, m := range markdownImageRe.FindAllStringSubmatchIndex(content, -1) {
-		refs = append(refs, imageRef{start: m[0], end: m[1], url: content[m[4]:m[5]], alt: content[m[2]:m[3]]})
+		refs = append(refs, mediaRef{start: m[0], end: m[1], kind: "image", url: content[m[4]:m[5]], alt: content[m[2]:m[3]]})
 	}
 	for _, m := range legacyImageTagRe.FindAllStringSubmatchIndex(content, -1) {
 		alt := ""
 		if m[4] >= 0 {
 			alt = content[m[4]:m[5]]
 		}
-		refs = append(refs, imageRef{start: m[0], end: m[1], url: content[m[2]:m[3]], alt: alt})
+		refs = append(refs, mediaRef{start: m[0], end: m[1], kind: "image", url: content[m[2]:m[3]], alt: alt})
+	}
+	for _, m := range mediaTagRe.FindAllStringSubmatchIndex(content, -1) {
+		attrRaw := content[m[2]:m[3]]
+		attrs := make(map[string]string, 6)
+		for _, am := range tagAttrRe.FindAllStringSubmatch(attrRaw, -1) {
+			attrs[am[1]] = am[2]
+		}
+		urlVal := attrs["url"]
+		if urlVal == "" {
+			continue
+		}
+		kindVal := attrs["kind"]
+		if kindVal == "" {
+			kindVal = ClassifyMediaKind("", attrs["mime"])
+		}
+		refs = append(refs, mediaRef{
+			start: m[0],
+			end:   m[1],
+			kind:  kindVal,
+			url:   urlVal,
+			alt:   attrs["name"],
+			mime:  attrs["mime"],
+			meta:  attrs["duration"],
+		})
+	}
+	for _, m := range fileTagRe.FindAllStringSubmatchIndex(content, -1) {
+		attrRaw := content[m[2]:m[3]]
+		attrs := make(map[string]string, 4)
+		for _, am := range tagAttrRe.FindAllStringSubmatch(attrRaw, -1) {
+			attrs[am[1]] = am[2]
+		}
+		urlVal := attrs["url"]
+		if urlVal == "" {
+			continue
+		}
+		nameVal := attrs["name"]
+		if ClassifyMediaKind(filepath.Ext(nameVal), attrs["mime"]) != "pdf" &&
+			!strings.HasSuffix(strings.ToLower(strings.SplitN(urlVal, "?", 2)[0]), ".pdf") {
+			continue
+		}
+		refs = append(refs, mediaRef{
+			start: m[0],
+			end:   m[1],
+			kind:  "pdf",
+			url:   urlVal,
+			alt:   nameVal,
+			mime:  "application/pdf",
+		})
 	}
 	if len(refs) == 0 {
 		return []imageContentPart{{Type: "text", Text: content}}
 	}
-	// Sort by position so text/image interleaving is exact (regexes scan
-	// separately; legacy tags may precede markdown images in a message).
+	// Sort by start offset to preserve exact interleaving order.
 	for i := 1; i < len(refs); i++ {
 		for j := i; j > 0 && refs[j].start < refs[j-1].start; j-- {
 			refs[j], refs[j-1] = refs[j-1], refs[j]
 		}
 	}
 
-	// Budget: only the MOST RECENT MaxImages refs become image parts. Images
-	// are ordered by position; keep the LAST MaxImages (older context degrades
-	// first — "最近上下文优先" matches how long conversations forget detail).
-	overBudget := map[int]bool{} // index into refs
-	if len(refs) > mc.MaxImages {
-		for i := 0; i < len(refs)-mc.MaxImages; i++ {
-			overBudget[i] = true
-		}
-	}
-
 	var parts []imageContentPart
 	lastIdx := 0
-	for i, r := range refs {
+	seenResolvedMedia := make(map[string]bool)
+	for _, r := range refs {
 		if r.start > lastIdx {
 			if text := strings.TrimSpace(content[lastIdx:r.start]); text != "" {
 				parts = append(parts, imageContentPart{Type: "text", Text: text})
@@ -258,25 +365,62 @@ func parseMultimodalContent(ctx context.Context, content string, mc *MultimodalC
 		}
 		lastIdx = r.end
 
-		switch {
-		case overBudget[i]:
-			parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "已省略，超出单次请求图片预算", r.url, mc)})
-		case !mc.VisionEnabled:
-			parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "当前模型未开启视觉输入", r.url, mc)})
-		default:
-			dataURL, err := resolveImageRef(ctx, r.url, mc)
+		if !mc.VisionEnabled {
+			parts = append(parts, imageContentPart{Type: "text", Text: mediaPlaceholder(r.kind, r.alt, r.meta, "当前模型未开启视觉输入", r.url, mc)})
+			continue
+		}
+
+		// Optional MediaResolver path (Provider Files API + audio/video/pdf + JPEG optimization).
+		if mr, ok := mc.ImageResolver.(MediaResolver); ok && mr != nil && !strings.HasPrefix(r.url, "data:") {
+			resolved, err := mr.ResolveMedia(ctx, r.kind, r.url, r.mime, mc.ProviderHint)
 			if err != nil {
-				parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "加载失败", r.url, mc)})
+				parts = append(parts, imageContentPart{Type: "text", Text: mediaPlaceholder(r.kind, r.alt, r.meta, "加载失败", r.url, mc)})
 				continue
 			}
-			// Caption FIRST, then the pixels: the image part carries no path,
-			// so without this the model knows what the picture looks like but
-			// not where it lives. Degraded paths (vision off / failure / over
-			// budget) already keep the reference via imagePlaceholder — this
-			// closes the gap for the SUCCESS path, which is the common case.
-			parts = append(parts, imageContentPart{Type: "text", Text: imageRefText(r.alt, r.url, mc)})
-			parts = append(parts, imageContentPart{Type: "image", URL: dataURL, Detail: mc.VisionDetail})
+			metaSummary := resolved.MetaSummary
+			if metaSummary == "" {
+				metaSummary = r.meta
+			}
+			parts = append(parts, imageContentPart{Type: "text", Text: mediaRefText(r.kind, r.alt, metaSummary, r.url, mc, resolved.LocalPath)})
+			if resolved.LocalPath != "" {
+				dedupKey := resolved.Kind + ":" + resolved.LocalPath
+				if seenResolvedMedia[dedupKey] {
+					continue
+				}
+				seenResolvedMedia[dedupKey] = true
+			}
+			if r.kind == "image" && resolved.FileID == "" && resolved.FileURI == "" && resolved.DataURL != "" {
+				parts = append(parts, imageContentPart{Type: "image", URL: resolved.DataURL, Detail: mc.VisionDetail, LocalPath: resolved.LocalPath})
+			} else {
+				parts = append(parts, imageContentPart{
+					Type:        "media",
+					Kind:        resolved.Kind,
+					Name:        sanitizeImageAlt(r.alt),
+					URL:         resolved.DataURL,
+					Detail:      mc.VisionDetail,
+					FileID:      resolved.FileID,
+					FileURI:     resolved.FileURI,
+					MIMEType:    resolved.MIMEType,
+					RawBase64:   resolved.RawBase64,
+					LocalPath:   resolved.LocalPath,
+					MetaSummary: metaSummary,
+				})
+			}
+			continue
 		}
+
+		// Legacy ImageResolver fallback for unit tests / data: URLs.
+		if r.kind != "image" {
+			parts = append(parts, imageContentPart{Type: "text", Text: mediaPlaceholder(r.kind, r.alt, r.meta, "已挂载媒体文件", r.url, mc)})
+			continue
+		}
+		dataURL, err := resolveImageRef(ctx, r.url, mc)
+		if err != nil {
+			parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "加载失败", r.url, mc)})
+			continue
+		}
+		parts = append(parts, imageContentPart{Type: "text", Text: imageRefText(r.alt, r.url, mc)})
+		parts = append(parts, imageContentPart{Type: "image", URL: dataURL, Detail: mc.VisionDetail})
 	}
 	if lastIdx < len(content) {
 		if text := strings.TrimSpace(content[lastIdx:]); text != "" {
@@ -286,20 +430,16 @@ func parseMultimodalContent(ctx context.Context, content string, mc *MultimodalC
 	if len(parts) == 0 {
 		return []imageContentPart{{Type: "text", Text: content}}
 	}
-	// Collapse all-text results into a single part: when every image degraded
-	// (vision off / resolve failure / over budget) the multi-part output is
-	// equivalent to plain text — a single text part keeps the API message a
-	// simple string (no wasteful content-parts array) and the "degraded"
-	// content is byte-stable across requests.
+	// Collapse all-text results into a single part when every media item degraded.
 	if len(parts) > 1 {
-		hasImage := false
+		hasMedia := false
 		for _, p := range parts {
-			if p.Type == "image" {
-				hasImage = true
+			if p.Type == "image" || p.Type == "media" {
+				hasMedia = true
 				break
 			}
 		}
-		if !hasImage {
+		if !hasMedia {
 			var sb strings.Builder
 			for _, p := range parts {
 				if p.Text == "" {
@@ -365,5 +505,8 @@ func (e *imageResolveError) Error() string { return e.msg }
 // reference (markdown or legacy tag). Used by callers to skip the full parse
 // on the common no-image path.
 func hasMultimodalImages(content string) bool {
-	return strings.Contains(content, "![") || strings.Contains(content, "<image ")
+	return strings.Contains(content, "![") ||
+		strings.Contains(content, "<image ") ||
+		strings.Contains(content, "<media ") ||
+		(strings.Contains(content, "<file ") && strings.Contains(strings.ToLower(content), ".pdf"))
 }

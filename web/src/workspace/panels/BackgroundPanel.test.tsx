@@ -18,8 +18,9 @@
  * after the terminal is (re)created, writing the snapshot in full (xterm
  * cleanup resets lastLenRef to 0).
  */
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import '@testing-library/jest-dom'
 
 // Collect every string written to ANY xterm instance — the assertion target.
 const xtermWrites = vi.hoisted(() => [] as string[])
@@ -111,5 +112,73 @@ describe('BackgroundPanel output rendering', () => {
       expect(xtermWrites.join('')).toContain('line1')
     }, { timeout: 3000 })
     expect(xtermWrites.join('')).toContain('line3')
+  })
+
+  it('loads tailed logs via /api/tasks/log, supports "Load earlier output" pagination, and shows interrupted status', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/tasks/log')) {
+        if (url.includes('before_offset=500')) {
+          return new Response(JSON.stringify({
+            ok: true,
+            data: {
+              task_id: 'bg123',
+              command: 'sleep 100',
+              status: 'interrupted',
+              exit_code: -1,
+              content: 'earlier-header\n',
+              start_offset: 0,
+              end_offset: 500,
+              total_bytes: 1000,
+              has_more_before: false,
+            },
+            error: null,
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          data: {
+            task_id: 'bg123',
+            command: 'sleep 100',
+            status: 'interrupted',
+            exit_code: -1,
+            content: 'tail-line\n',
+            start_offset: 500,
+            end_offset: 1000,
+            total_bytes: 1000,
+            has_more_before: true,
+          },
+          error: null,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        data: {
+          background_tasks: [{
+            id: 'bg123',
+            command: 'sleep 100',
+            status: 'interrupted',
+            started_at: '2026-12-13T00:00:00Z',
+            exit_code: -1,
+          }],
+        },
+        error: null,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bg-panel-status')).toHaveTextContent(/interrupted/i)
+    })
+    expect(xtermWrites.join('')).toContain('tail-line')
+
+    const loadEarlierBtn = screen.getByTestId('bg-load-earlier-btn')
+    fireEvent.click(loadEarlierBtn)
+
+    await waitFor(() => {
+      expect(xtermWrites.join('')).toContain('earlier-header')
+    })
+    expect(screen.queryByTestId('bg-load-earlier-btn')).toBeNull()
   })
 })

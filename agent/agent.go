@@ -2573,7 +2573,15 @@ func New(cfg Config) (*Agent, error) {
 
 	// bgTaskMgr via atomic Store (before any background goroutine starts —
 	// bgNotifyLoop reads it via Load; SetBgTaskManager may replace it later).
-	agent.bgTaskMgr.Store(tools.NewBackgroundTaskManager())
+	bgMgr := tools.NewBackgroundTaskManager()
+	if multiSession != nil && multiSession.Store() != nil {
+		logDir := ""
+		if cfg.XbotHome != "" {
+			logDir = filepath.Join(cfg.XbotHome, "task_logs")
+		}
+		bgMgr.SetPersistence(multiSession.Store().BackgroundTasks(), logDir)
+	}
+	agent.bgTaskMgr.Store(bgMgr)
 
 	// 5. 初始化各类服务（修改 agent 指针）
 	initServices(agent, cfg, multiSession, registry)

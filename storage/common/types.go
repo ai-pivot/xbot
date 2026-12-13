@@ -490,3 +490,105 @@ type AgentActivity struct {
 	UpdatedAt   string `json:"updated_at"`
 	LastReplyAt string `json:"last_reply_at"`
 }
+
+// SessionAgentItem represents a persisted interactive SubAgent row in paginated queries.
+type SessionAgentItem struct {
+	AgentKey      string `json:"agent_key"`
+	ParentChannel string `json:"parent_channel,omitempty"`
+	ParentChatID  string `json:"parent_chat_id,omitempty"`
+	RoleName      string `json:"role_name"`
+	Instance      string `json:"instance"`
+	Task          string `json:"task,omitempty"`
+	Status        string `json:"status"`
+	UpdatedAt     string `json:"updated_at"`
+	LastReplyAt   string `json:"last_reply_at,omitempty"`
+	CreatedAt     string `json:"created_at,omitempty"`
+	LastReply     string `json:"last_reply,omitempty"`
+}
+
+// SessionAgentsQuery configures paginated O(1) main-DB subagent queries.
+type SessionAgentsQuery struct {
+	ParentChannel   string
+	ParentChatID    string
+	StatusFilter    string // "all" | "active" | "history"
+	IncludeUnloaded bool
+	Limit           int
+	CursorUpdatedAt string
+	CursorAgentKey  string
+}
+
+// SessionAgentsPage is the paginated subagent query result.
+type SessionAgentsPage struct {
+	ActiveItems  []SessionAgentItem `json:"active_items"`
+	Items        []SessionAgentItem `json:"items"`
+	ActiveCount  int                `json:"active_count"`
+	TotalHistory int                `json:"total_history"`
+	TotalCount   int                `json:"total_count"`
+	HasMore      bool               `json:"has_more"`
+	NextCursor   string             `json:"next_cursor,omitempty"`
+}
+
+// ─── Background task persistence & restart recovery ───
+
+// BgTaskTimeLayout is fixed-width UTC RFC3339Nano so SQL string order equals time order.
+const BgTaskTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+// BackgroundTaskRecord persists shell/subagent background task metadata and log pointers.
+type BackgroundTaskRecord struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"` // "shell" | "subagent"
+	Channel       string `json:"channel"`
+	ChatID        string `json:"chat_id"`
+	SenderID      string `json:"sender_id"`
+	Command       string `json:"command"`
+	SubAgentKey   string `json:"subagent_key,omitempty"`
+	RoleName      string `json:"role_name,omitempty"`
+	Instance      string `json:"instance,omitempty"`
+	PID           int    `json:"pid,omitempty"`
+	Status        string `json:"status"` // running | done | error | killed | interrupted
+	ExitCode      int    `json:"exit_code"`
+	Error         string `json:"error,omitempty"`
+	OutputPreview string `json:"output_preview,omitempty"`
+	OutputTail    string `json:"output_tail,omitempty"`
+	LogPath       string `json:"log_path,omitempty"`
+	LogBytes      int64  `json:"log_bytes,omitempty"`
+	NotifiedAgent int    `json:"notified_agent"`
+	StartedAt     string `json:"started_at"`
+	FinishedAt    string `json:"finished_at,omitempty"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// BackgroundTaskListQuery specifies filters and cursor pagination for background tasks.
+type BackgroundTaskListQuery struct {
+	Channel         string
+	ChatID          string
+	Kind            string // "" | "shell" | "subagent"
+	StatusFilter    string // "all" | "running" | "history"
+	Limit           int
+	CursorStartedAt string
+	CursorID        string
+}
+
+// BackgroundTaskPage holds pinned running tasks + a cursor-paginated history slice.
+type BackgroundTaskPage struct {
+	Running      []BackgroundTaskRecord
+	History      []BackgroundTaskRecord
+	TotalHistory int
+	HasMore      bool
+	NextCursor   string
+}
+
+// ─── Provider Files API handle cache ───
+
+// LLMFileHandle caches uploaded provider Files API references keyed by (provider, subscription_id, sha256).
+type LLMFileHandle struct {
+	Provider       string `json:"provider"`
+	SubscriptionID string `json:"subscription_id"`
+	SHA256         string `json:"sha256"`
+	FileID         string `json:"file_id"`
+	FileURI        string `json:"file_uri,omitempty"`
+	MIMEType       string `json:"mime_type,omitempty"`
+	SizeBytes      int64  `json:"size_bytes,omitempty"`
+	ExpiresAt      int64  `json:"expires_at,omitempty"`
+	CreatedAt      int64  `json:"created_at"`
+}

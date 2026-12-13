@@ -62,6 +62,7 @@ func (g *GoogleLLM) GetDefaultModel() string { return g.cfg.DefaultModel }
 type geminiPart struct {
 	Text             string            `json:"text,omitempty"`
 	InlineData       *geminiInlineData `json:"inline_data,omitempty"`
+	FileData         *geminiFileData   `json:"fileData,omitempty"`
 	FunctionCall     *geminiFuncCall   `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFuncResp   `json:"functionResponse,omitempty"`
 	Thought          bool              `json:"thought,omitempty"`
@@ -71,6 +72,11 @@ type geminiPart struct {
 type geminiInlineData struct {
 	MIMEType string `json:"mimeType"`
 	Data     string `json:"data"`
+}
+
+type geminiFileData struct {
+	MIMEType string `json:"mimeType"`
+	FileURI  string `json:"fileUri"`
 }
 
 type geminiFuncCall struct {
@@ -359,6 +365,14 @@ func (g *GoogleLLM) toGeminiRequest(ctx context.Context, model string, messages 
 						continue
 					}
 					parts = append(parts, geminiPart{InlineData: &geminiInlineData{MIMEType: mimeType, Data: b64}})
+				case "media":
+					if item.FileURI != "" {
+						parts = append(parts, geminiPart{FileData: &geminiFileData{MIMEType: item.MIMEType, FileURI: item.FileURI}})
+					} else if item.RawBase64 != "" && item.MIMEType != "" {
+						parts = append(parts, geminiPart{InlineData: &geminiInlineData{MIMEType: item.MIMEType, Data: item.RawBase64}})
+					} else if mimeType, b64, ok := splitDataURL(item.URL); ok {
+						parts = append(parts, geminiPart{InlineData: &geminiInlineData{MIMEType: mimeType, Data: b64}})
+					}
 				default:
 					if t := item.Text; t != "" {
 						parts = append(parts, geminiPart{Text: t})

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"xbot/llm"
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 )
 
@@ -56,10 +57,19 @@ func TestBuildMultimodalConfig_VisionSwitch(t *testing.T) {
 		t.Fatalf("factory resolver must thread into MultimodalConfig, got %T", mm.ImageResolver)
 	}
 
-	// MaxImages default is applied by the llm layer (parseMultimodalContent),
-	// not here — the config carries the raw switch only.
-	if mm.MaxImages != 0 {
-		t.Fatalf("factory must not override the image budget (llm default), got %d", mm.MaxImages)
+	// attachProviderHint populates per-subscription Files API metadata on a copy
+	// without mutating the shared MultimodalConfig template.
+	hinted := attachProviderHint(&common.UserLLMConfig{
+		ID:       "sub-123",
+		Provider: "google",
+		BaseURL:  "https://generativelanguage.googleapis.com",
+		APIKey:   "sk-test",
+	}, "google_generate_content", mm)
+	if mm.ProviderHint != nil {
+		t.Fatal("attachProviderHint must not mutate template MultimodalConfig")
+	}
+	if hinted.ProviderHint == nil || hinted.ProviderHint.Provider != "google" || hinted.ProviderHint.SubscriptionID != "sub-123" {
+		t.Fatalf("unexpected ProviderHint: %+v", hinted.ProviderHint)
 	}
 }
 

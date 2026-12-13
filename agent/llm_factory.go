@@ -61,9 +61,8 @@ type LLMFactory struct {
 	// globalVision overrides per-model DB vision when XBOT_VISION=1 /
 	// config.vision.enabled=true (e.g., CLI / benchmark runs where seeded
 	// DB rows default to vision=false). Guarded by mu.
-	globalVision          bool
-	globalVisionDetail    string
-	globalVisionMaxImages int
+	globalVision       bool
+	globalVisionDetail string
 
 	// proxyLLMs stores runtime-injected ProxyLLMs by senderID. These override
 	// DB-based resolution — when a runner has local LLM configured, the proxy
@@ -552,6 +551,7 @@ func (f *LLMFactory) createClient(cfg *common.UserLLMConfig, mm *llm.MultimodalC
 	if proto == "" {
 		proto = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	}
+	mm = attachProviderHint(cfg, proto, mm)
 	var client llm.LLM
 	switch proto {
 	case "anthropic":
@@ -713,12 +713,38 @@ func (f *LLMFactory) resolveModelConfig(subID, model string) modelPerModelConfig
 // SetGlobalVision configures the process-wide vision fallback (from
 // config.Vision / XBOT_VISION=1). When enabled, all subscription clients
 // produced by this factory also enable multimodal image input.
-func (f *LLMFactory) SetGlobalVision(enabled bool, detail string, maxImages int) {
+func (f *LLMFactory) SetGlobalVision(enabled bool, detail string, _ int) {
 	f.mu.Lock()
 	f.globalVision = enabled
 	f.globalVisionDetail = detail
-	f.globalVisionMaxImages = maxImages
 	f.mu.Unlock()
+}
+
+func normalizeMediaProviderHint(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "anthropic":
+		return "anthropic"
+	case "google", "gemini", "google_generate_content":
+		return "google"
+	case "responses", "openai_responses", "openai-responses":
+		return "openai-responses"
+	default:
+		return "openai"
+	}
+}
+
+func attachProviderHint(cfg *common.UserLLMConfig, proto string, mm *llm.MultimodalConfig) *llm.MultimodalConfig {
+	if mm == nil || cfg == nil {
+		return mm
+	}
+	mmCopy := *mm
+	mmCopy.ProviderHint = &llm.MediaProviderHint{
+		Provider:       normalizeMediaProviderHint(proto),
+		SubscriptionID: cfg.ID,
+		BaseURL:        cfg.BaseURL,
+		APIKey:         cfg.APIKey,
+	}
+	return &mmCopy
 }
 
 // buildMultimodalConfig assembles the per-model vision (multimodal) config for
@@ -727,7 +753,7 @@ func (f *LLMFactory) SetGlobalVision(enabled bool, detail string, maxImages int)
 // mm nil = zero MultimodalConfig → image references degrade to placeholders).
 func (f *LLMFactory) buildMultimodalConfig(pmc modelPerModelConfig) *llm.MultimodalConfig {
 	f.mu.RLock()
-	gv, gd, gmax := f.globalVision, f.globalVisionDetail, f.globalVisionMaxImages
+	gv, gd := f.globalVision, f.globalVisionDetail
 	f.mu.RUnlock()
 	if !pmc.vision && !gv {
 		return nil
@@ -739,7 +765,6 @@ func (f *LLMFactory) buildMultimodalConfig(pmc modelPerModelConfig) *llm.Multimo
 	return &llm.MultimodalConfig{
 		VisionEnabled: true,
 		VisionDetail:  detail,
-		MaxImages:     gmax,
 		ImageResolver: f.getImageResolver(),
 	}
 }

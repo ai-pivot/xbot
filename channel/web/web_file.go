@@ -3,25 +3,31 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
+	"xbot/config"
+	"xbot/llm"
 	log "xbot/logger"
 
 	"github.com/google/uuid"
-	"io/fs"
-	"os"
-	"sort"
-	"time"
-	"xbot/config"
 )
 
-const (
-	maxFileSize = 10 << 20 // 10MB
+var (
+	// maxUploadFileSize caps streamed uploads at 200MB (overridable in unit tests).
+	maxUploadFileSize int64 = 200 << 20
 )
 
 // handleFileUpload handles POST /api/files/upload
@@ -49,35 +55,121 @@ func setInlineContentSecurityHeaders(w http.ResponseWriter, contentType string) 
 
 func (wc *WebChannel) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	r.Body = http.MaxBytesReader(w, r.Body, maxFileSize+1024)
+	limit := maxUploadFileSize
+	r.Body = http.MaxBytesReader(w, r.Body, limit+64*1024)
 
-	if err := r.ParseMultipartForm(maxFileSize); err != nil {
-		jsonErrorResponse(w, http.StatusRequestEntityTooLarge, "file too large (max 10MB)")
+	mr, err := r.MultipartReader()
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			jsonErrorResponse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file too large (max %dMB)", limit>>20))
+			return
+		}
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid multipart form")
 		return
 	}
 
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	var (
+		filename   string
+		headerMIME string
+		tmpFile    *os.File
+		tmpPath    string
+		size       int64
+		shaHex     string
+		foundFile  bool
+	)
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(perr, &maxErr) {
+				jsonErrorResponse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file too large (max %dMB)", limit>>20))
+				return
+			}
+			jsonErrorResponse(w, http.StatusBadRequest, "malformed multipart stream")
+			return
+		}
+		if part.FormName() != "file" {
+			_ = part.Close()
+			continue
+		}
+		foundFile = true
+		filename = part.FileName()
+		headerMIME = part.Header.Get("Content-Type")
+
+		var createErr error
+		if home := config.XbotHome(); home != "" {
+			tmpDir := filepath.Join(LocalUploadRoot(home), ".tmp")
+			if mkErr := os.MkdirAll(tmpDir, 0o700); mkErr == nil {
+				tmpFile, createErr = os.CreateTemp(tmpDir, "upload-*")
+			}
+		}
+		if tmpFile == nil {
+			tmpFile, createErr = os.CreateTemp("", "xbot-upload-*")
+		}
+		if createErr != nil {
+			_ = part.Close()
+			jsonErrorResponse(w, http.StatusInternalServerError, "failed to allocate temp file")
+			return
+		}
+		tmpPath = tmpFile.Name()
+
+		hasher := sha256.New()
+		limited := io.LimitReader(part, limit+1)
+		buf := make([]byte, 64*1024)
+		written, copyErr := io.CopyBuffer(tmpFile, io.TeeReader(limited, hasher), buf)
+		_ = part.Close()
+		if copyErr != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(copyErr, &maxErr) {
+				jsonErrorResponse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file too large (max %dMB)", limit>>20))
+				return
+			}
+			jsonErrorResponse(w, http.StatusInternalServerError, "failed to read file")
+			return
+		}
+		if written > limit {
+			jsonErrorResponse(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file too large (max %dMB)", limit>>20))
+			return
+		}
+		size = written
+		shaHex = hex.EncodeToString(hasher.Sum(nil))
+		break
+	}
+
+	if !foundFile || tmpFile == nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "missing file field")
 		return
 	}
-	defer func() { _ = file.Close() }()
 
-	data, err := io.ReadAll(file)
-	if err != nil {
-		jsonErrorResponse(w, http.StatusInternalServerError, "failed to read file")
-		return
-	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	_, _ = tmpFile.Seek(0, io.SeekStart)
+	var head [512]byte
+	headN, _ := io.ReadFull(tmpFile, head[:])
+	_, _ = tmpFile.Seek(0, io.SeekStart)
 
-	if int64(len(data)) > maxFileSize {
-		jsonErrorResponse(w, http.StatusRequestEntityTooLarge, "file too large (max 10MB)")
-		return
-	}
+	meta := llm.SniffMediaMetadata(tmpFile, filename, headerMIME)
+	_, _ = tmpFile.Seek(0, io.SeekStart)
 
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	mimeType := mime.TypeByExtension(ext)
-	if mimeType == "" {
-		mimeType = http.DetectContentType(data)
+	mimeType := meta.MIMEType
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			mimeType = byExt
+		} else {
+			mimeType = http.DetectContentType(head[:headN])
+		}
 	}
 
 	// Non-blocking observability (CR security note, PR #345): uploads are
@@ -88,9 +180,9 @@ func (wc *WebChannel) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	// Content-Disposition: attachment (oss.go GetDownloadURL attname).
 	if isExecutableLikeUpload(ext, mimeType) {
 		log.WithFields(log.Fields{
-			"filename":  header.Filename,
+			"filename":  filename,
 			"mime_type": mimeType,
-			"size":      len(data),
+			"size":      size,
 		}).Info("Accepted executable-like upload (unrestricted by design; forced attachment download on serve)")
 	}
 
@@ -100,11 +192,11 @@ func (wc *WebChannel) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	//   · 配置了 qiniu/s3 ⇒ 走云（云端是 source of truth，本地另留一份 spill 供模型拿真实路径）。
 	// 安全语义两侧一致：默认强制 attachment，只有 ?inline=1 才内联（云侧靠 attname 参数）。
 	if wc.ossProvider == nil || wc.ossProvider.Name() == "local" {
-		wc.handleLocalUpload(w, r, header.Filename, ext, data, mimeType)
+		wc.handleLocalUploadFile(w, r, filename, ext, tmpFile, &tmpPath, size, mimeType, shaHex, meta)
 		return
 	}
 
-	wc.handleCloudUpload(w, r, header.Filename, ext, data, mimeType)
+	wc.handleCloudUploadFile(w, r, filename, ext, tmpFile, &tmpPath, size, mimeType, shaHex, meta)
 }
 
 // isExecutableLikeUpload reports whether the uploaded file is executable- or
@@ -178,8 +270,58 @@ func (wc *WebChannel) handleFileDownload(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
-// handleCloudUpload uploads a file to cloud OSS (e.g., Qiniu) and returns the upload key.
-func (wc *WebChannel) handleCloudUpload(w http.ResponseWriter, r *http.Request, filename, ext string, data []byte, mimeType string) {
+func moveUploadTempFile(tmpFile *os.File, tmpPath *string, dstPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
+		return err
+	}
+	if tmpPath != nil && *tmpPath != "" {
+		_ = os.Chmod(*tmpPath, 0o600)
+		_ = tmpFile.Close()
+		if err := os.Rename(*tmpPath, dstPath); err == nil {
+			*tmpPath = ""
+			return nil
+		}
+		// Cross-device fallback: copy contents then unlink source.
+		src, err := os.Open(*tmpPath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = src.Close() }()
+		dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.CopyBuffer(dst, src, make([]byte, 64*1024)); err != nil {
+			_ = dst.Close()
+			return err
+		}
+		return dst.Close()
+	}
+	return fmt.Errorf("temp file missing")
+}
+
+func buildUploadJSONResponse(key, filename string, size int64, mimeType, shaHex string, meta llm.MediaMetadata) map[string]any {
+	resp := map[string]any{
+		"upload_key": key,
+		"key":        key,
+		"name":       filename,
+		"size":       size,
+		"mime":       mimeType,
+		"url":        "/api/files/download?key=" + url.QueryEscape(key) + "&inline=1",
+		"sha256":     shaHex,
+		"kind":       meta.Kind,
+	}
+	if meta.DurationSec > 0 {
+		resp["duration_sec"] = meta.DurationSec
+	}
+	if meta.Summary != "" {
+		resp["meta"] = meta.Summary
+	}
+	return resp
+}
+
+// handleCloudUploadFile uploads a file to cloud OSS (e.g., Qiniu) and returns the upload metadata.
+func (wc *WebChannel) handleCloudUploadFile(w http.ResponseWriter, r *http.Request, filename, ext string, tmpFile *os.File, tmpPath *string, size int64, mimeType, shaHex string, meta llm.MediaMetadata) {
 	userID := "anonymous"
 	if si := wc.validateSession(r); si != nil {
 		userID = fmt.Sprintf("%d", si.userID)
@@ -187,6 +329,12 @@ func (wc *WebChannel) handleCloudUpload(w http.ResponseWriter, r *http.Request, 
 
 	key := fmt.Sprintf("uploads/%s/%s%s", userID, uuid.New().String(), ext)
 
+	_, _ = tmpFile.Seek(0, io.SeekStart)
+	data, err := io.ReadAll(tmpFile)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "failed to read uploaded file")
+		return
+	}
 	if err := wc.ossProvider.Upload(key, data); err != nil {
 		log.WithError(err).WithFields(log.Fields{
 			"key":      key,
@@ -197,16 +345,11 @@ func (wc *WebChannel) handleCloudUpload(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// Spill a local copy so the model can be handed a REAL path (see
-	// webImageResolver.LocalPath). Without it a pasted screenshot exists only as
-	// an opaque OSS key: the vision model sees the pixels but has no filename to
-	// act on, so "ps this image" degenerates into a filesystem-wide search.
-	// Best-effort: a failure here must not fail the upload.
+	// webImageResolver.LocalPath). Best-effort: a failure here must not fail the upload.
 	if home := config.XbotHome(); home != "" {
 		uploadRoot := LocalUploadRoot(home)
 		localPath := filepath.Join(uploadRoot, key)
-		if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
-			log.WithError(err).WithField("path", localPath).Warn("Failed to create local upload dir")
-		} else if err := os.WriteFile(localPath, data, 0o600); err != nil {
+		if err := moveUploadTempFile(tmpFile, tmpPath, localPath); err != nil {
 			log.WithError(err).WithField("path", localPath).Warn("Failed to spill local copy of upload")
 		} else {
 			pruneLocalUploads(uploadRoot, maxLocalUploads)
@@ -216,28 +359,16 @@ func (wc *WebChannel) handleCloudUpload(w http.ResponseWriter, r *http.Request, 
 	log.WithFields(log.Fields{
 		"key":      key,
 		"filename": filename,
-		"size":     len(data),
+		"size":     size,
+		"kind":     meta.Kind,
 		"provider": wc.ossProvider.Name(),
 	}).Info("File uploaded to cloud OSS")
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"upload_key": key,
-		"name":       filename,
-		"size":       len(data),
-		"mime":       mimeType,
-	})
+	writeJSON(w, http.StatusOK, buildUploadJSONResponse(key, filename, size, mimeType, shaHex, meta))
 }
 
-// handleLocalUpload stores an upload on LOCAL disk — the DEFAULT storage backend
-// when no cloud OSS is configured (user requirement 2026-09-16: uploads must work
-// out of the box with a local static server instead of failing with
-// "file storage not configured").
-//
-// Path: <xbotHome>/uploads/<key> (same root the image resolver derives — see
-// LocalUploadRoot / webImageResolver.uploadDir — so uploads are always readable
-// by both the HTTP layer and the multimodal resolver). Payload shape identical to
-// the cloud path so the composer/attachments code is backend-agnostic.
-func (wc *WebChannel) handleLocalUpload(w http.ResponseWriter, r *http.Request, filename, ext string, data []byte, mimeType string) {
+// handleLocalUploadFile stores a streamed upload on LOCAL disk — the DEFAULT storage backend.
+func (wc *WebChannel) handleLocalUploadFile(w http.ResponseWriter, r *http.Request, filename, ext string, tmpFile *os.File, tmpPath *string, size int64, mimeType, shaHex string, meta llm.MediaMetadata) {
 	home := config.XbotHome()
 	if home == "" {
 		jsonErrorResponse(w, http.StatusInternalServerError, "xbot home not resolved")
@@ -250,36 +381,19 @@ func (wc *WebChannel) handleLocalUpload(w http.ResponseWriter, r *http.Request, 
 	key := fmt.Sprintf("uploads/%s/%s%s", userID, uuid.New().String(), ext)
 	root := LocalUploadRoot(home)
 	localPath := filepath.Join(root, key)
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
-		log.WithError(err).WithField("path", localPath).Error("Failed to create local upload dir")
-		jsonErrorResponse(w, http.StatusInternalServerError, "failed to store upload")
-		return
-	}
-	if err := os.WriteFile(localPath, data, 0o600); err != nil {
-		log.WithError(err).WithField("path", localPath).Error("Failed to write local upload")
+	if err := moveUploadTempFile(tmpFile, tmpPath, localPath); err != nil {
+		log.WithError(err).WithField("path", localPath).Error("Failed to store local upload")
 		jsonErrorResponse(w, http.StatusInternalServerError, "failed to store upload")
 		return
 	}
 	pruneLocalUploads(root, maxLocalUploads)
 	log.WithFields(log.Fields{
-		"key": key, "filename": filename, "size": len(data), "provider": "local",
+		"key": key, "filename": filename, "size": size, "kind": meta.Kind, "provider": "local",
 	}).Info("File uploaded to local storage")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"upload_key": key,
-		"name":       filename,
-		"size":       len(data),
-		"mime":       mimeType,
-	})
+	writeJSON(w, http.StatusOK, buildUploadJSONResponse(key, filename, size, mimeType, shaHex, meta))
 }
 
-// serveLocalFile serves an upload straight from local disk (the local-storage
-// counterpart of the cloud 302-to-signed-URL path). Same-origin + cookie auth,
-// no external redirect.
-//
-// Security parity with the cloud path (which forces attachment via the qiniu
-// attname parameter): the default is Content-Disposition: attachment; only
-// ?inline=1 renders inline (used by the composer/history <img src>). nosniff is
-// always set so a stored payload can never be sniffed into an active type.
+// serveLocalFile serves an upload straight from local disk with native Range / 206 Partial Content support.
 func (wc *WebChannel) serveLocalFile(w http.ResponseWriter, r *http.Request, key string) {
 	home := config.XbotHome()
 	if home == "" {
@@ -287,15 +401,32 @@ func (wc *WebChannel) serveLocalFile(w http.ResponseWriter, r *http.Request, key
 		return
 	}
 	localPath := filepath.Join(LocalUploadRoot(home), key)
-	data, err := os.ReadFile(localPath)
+	f, err := os.Open(localPath)
 	if err != nil {
 		jsonErrorResponse(w, http.StatusNotFound, "file not found")
 		return
 	}
-	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(localPath)))
-	if mimeType == "" {
-		mimeType = http.DetectContentType(data)
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		jsonErrorResponse(w, http.StatusNotFound, "file not found")
+		return
 	}
+
+	ext := strings.ToLower(filepath.Ext(localPath))
+	mimeType := llm.CanonicalMediaMIME(ext, "")
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			mimeType = byExt
+		} else {
+			var head [512]byte
+			n, _ := io.ReadFull(f, head[:])
+			mimeType = http.DetectContentType(head[:n])
+			_, _ = f.Seek(0, io.SeekStart)
+		}
+	}
+
 	inline := r.URL.Query().Get("inline") == "1"
 	if inline {
 		w.Header().Set("Content-Disposition", "inline")
@@ -306,10 +437,7 @@ func (wc *WebChannel) serveLocalFile(w http.ResponseWriter, r *http.Request, key
 	}
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, max-age=60")
-	w.WriteHeader(http.StatusOK)
-	if _, werr := w.Write(data); werr != nil {
-		log.WithError(werr).WithField("key", key).Debug("Local file response write failed")
-	}
+	http.ServeContent(w, r, filepath.Base(localPath), info.ModTime(), f)
 }
 
 // maxLocalUploads bounds the spill-to-disk directory. These copies are a CACHE

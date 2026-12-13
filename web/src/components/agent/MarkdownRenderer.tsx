@@ -34,7 +34,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import type { PluggableList } from "unified";
 import i18n from "@/i18n";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, FileText, Film, Music, Paperclip } from "lucide-react";
 
 import { highlightSync, normalizeLanguage, ensureHljsLoaded, useHljsReady } from './highlight'
 import { MermaidDiagram, MermaidSourceBlock } from './MermaidDiagram'
@@ -42,6 +42,7 @@ import { openLightbox } from './Lightbox'
 import { useCodeWordWrap } from '@/hooks/useCodeWordWrap'
 import { useIsTouch } from '@/hooks/useIsMobile'
 import { commands } from '@/lib/commandRouter'
+import { formatMediaSize, parseMediaSegments, type MediaTagSpec } from '@/lib/mediaTags'
 import { cn } from '@/lib/utils'
 import { stripFrontmatter } from '@/lib/markdown'
 import { codeFenceAfterLine, protectBareURLs } from '@/lib/markdownSource'
@@ -922,6 +923,167 @@ function safeMarkdownUrlTransform(url: string): string {
   return defaultUrlTransform(url)
 }
 
+function MediaAttachmentCard({ media }: { media: MediaTagSpec }) {
+  const sizeLabel = media.size ? formatMediaSize(media.size) : ''
+  const isStreamable = media.kind === 'video' || media.kind === 'audio'
+  const streamResource = usePreviewResource(media.url, isStreamable)
+  const linkResource = usePreviewResourceLink(media.url)
+
+  if (media.kind === 'video') {
+    const src = streamResource.src
+      ? (streamResource.src.includes('#') ? streamResource.src : `${streamResource.src}#t=0.1`)
+      : undefined
+    return (
+      <div
+        data-testid="media-card-video"
+        className="my-2 overflow-hidden rounded-xl border border-border-subtle/80 bg-bg-secondary/75 shadow-[var(--shadow-sm)]"
+      >
+        {streamResource.loading ? (
+          <div className="flex h-36 items-center justify-center text-xs text-text-muted">
+            Loading video…
+          </div>
+        ) : streamResource.error || !src ? (
+          <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-text-muted">
+            <Film className="size-4 shrink-0" />
+            <span className="truncate">{streamResource.error || media.name}</span>
+          </div>
+        ) : (
+          <video
+            controls
+            preload="metadata"
+            src={src}
+            aria-label={media.name}
+            className="max-h-[320px] w-full bg-black/90 object-contain"
+          />
+        )}
+        <div className="flex items-center justify-between gap-2 border-t border-border/50 px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Film className="size-3.5 shrink-0 text-text-muted" />
+            <span className="truncate font-medium text-text-primary">{media.name}</span>
+            {sizeLabel && (
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted">
+                {sizeLabel}
+              </span>
+            )}
+          </div>
+          {streamResource.src && (
+            <a
+              href={streamResource.src}
+              download={media.name}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Download ${media.name}`}
+              className="shrink-0 rounded p-1 text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+            >
+              <Download className="size-3.5" />
+            </a>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (media.kind === 'audio') {
+    return (
+      <div
+        data-testid="media-card-audio"
+        className="my-2 rounded-xl border border-border-subtle/80 bg-bg-secondary/75 px-3 py-2.5 shadow-[var(--shadow-sm)]"
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-accent/12 text-accent">
+              <Music className="size-3.5" />
+            </span>
+            <span className="truncate font-medium text-text-primary">{media.name}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {sizeLabel && (
+              <span className="font-mono text-[10.5px] tabular-nums text-text-muted">
+                {sizeLabel}
+              </span>
+            )}
+            {streamResource.src && (
+              <a
+                href={streamResource.src}
+                download={media.name}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Download ${media.name}`}
+                className="rounded p-1 text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+              >
+                <Download className="size-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+        {streamResource.loading ? (
+          <div className="mt-2 text-xs text-text-muted">Loading audio…</div>
+        ) : streamResource.error || !streamResource.src ? (
+          <div className="mt-2 text-xs text-text-muted">{streamResource.error || 'Audio unavailable'}</div>
+        ) : (
+          <audio
+            controls
+            preload="metadata"
+            src={streamResource.src}
+            aria-label={media.name}
+            className="mt-2 h-8 w-full"
+          />
+        )}
+      </div>
+    )
+  }
+
+  const isPdf = media.kind === 'pdf'
+  return (
+    <div
+      data-testid={isPdf ? 'media-card-pdf' : 'media-card-file'}
+      className="my-2 flex items-center justify-between gap-3 rounded-xl border border-border-subtle/80 bg-bg-secondary/75 px-3 py-2.5 shadow-[var(--shadow-sm)]"
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        {isPdf ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/14 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-500">
+            <FileText className="size-3" />
+            PDF
+          </span>
+        ) : (
+          <Paperclip className="size-4 shrink-0 text-text-muted" />
+        )}
+        <div className="min-w-0">
+          <p className="truncate text-xs font-medium text-text-primary">{media.name}</p>
+          {(sizeLabel || linkResource.error) && (
+            <p className="mt-0.5 truncate font-mono text-[10.5px] text-text-muted">
+              {linkResource.error || sizeLabel}
+            </p>
+          )}
+        </div>
+      </div>
+      <a
+        href={linkResource.src || (linkResource.protectedResource ? '#' : undefined)}
+        target="_blank"
+        rel="noopener noreferrer"
+        download={linkResource.protectedResource && linkResource.src ? media.name : undefined}
+        onClick={(event) => {
+          if (linkResource.protectedResource && !linkResource.src) {
+            event.preventDefault()
+            linkResource.prepare()
+          }
+        }}
+        aria-label={`Open ${media.name}`}
+        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border-subtle px-2 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+      >
+        <ExternalLink className="size-3" />
+        <span>
+          {linkResource.loading
+            ? 'Loading…'
+            : linkResource.protectedResource && linkResource.src
+              ? 'Save'
+              : 'Open'}
+        </span>
+      </a>
+    </div>
+  )
+}
+
 const ParsedMarkdown = memo(function ParsedMarkdown({
   content,
   streaming,
@@ -938,7 +1100,38 @@ const ParsedMarkdown = memo(function ParsedMarkdown({
   // `protectBareURLs` turns bare URLs that are glued to Markdown syntax into
   // hard autolinks (`<https://…>`), so GFM's greedy literal autolink cannot
   // swallow the syntax that follows the URL (2026-11-09 user report).
-  const normalized = protectBareURLs(normalizeMathDelimiters(stripFrontmatter(content)));
+  const stripped = stripFrontmatter(content)
+  const segments = useMemo(() => parseMediaSegments(stripped), [stripped])
+  const hasMediaSegments = segments.some((s) => s.type === 'media')
+
+  if (hasMediaSegments) {
+    return (
+      <StreamingContext.Provider value={streaming}>
+        <div className="flex flex-col gap-1">
+          {segments.map((seg, idx) => {
+            if (seg.type === 'media') {
+              return <MediaAttachmentCard key={`media-${idx}-${seg.media.url}`} media={seg.media} />
+            }
+            const normalized = protectBareURLs(normalizeMathDelimiters(seg.text))
+            const src = streaming ? clipTrailingUnclosedMath(normalized) : normalized
+            return (
+              <Markdown
+                key={`md-${idx}`}
+                remarkPlugins={REMARK_PLUGINS}
+                rehypePlugins={REHYPE_PLUGINS}
+                components={COMPONENTS}
+                urlTransform={safeMarkdownUrlTransform}
+              >
+                {src}
+              </Markdown>
+            )
+          })}
+        </div>
+      </StreamingContext.Provider>
+    )
+  }
+
+  const normalized = protectBareURLs(normalizeMathDelimiters(stripped));
   const src = streaming ? clipTrailingUnclosedMath(normalized) : normalized;
   return (
     <StreamingContext.Provider value={streaming}>

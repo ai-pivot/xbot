@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	log "xbot/logger"
+	"xbot/storage/common"
 )
 
 // BgNotification is the interface for background notifications that flow through
@@ -59,10 +60,18 @@ func truncateTailUTF8(s string, maxBytes int) string {
 type BgTaskStatus string
 
 const (
-	BgTaskRunning BgTaskStatus = "running"
-	BgTaskDone    BgTaskStatus = "done"
-	BgTaskError   BgTaskStatus = "error"
-	BgTaskKilled  BgTaskStatus = "killed"
+	BgTaskRunning     BgTaskStatus = "running"
+	BgTaskDone        BgTaskStatus = "done"
+	BgTaskError       BgTaskStatus = "error"
+	BgTaskKilled      BgTaskStatus = "killed"
+	BgTaskInterrupted BgTaskStatus = "interrupted"
+)
+
+const (
+	bgProgressCheckpointInterval = 3 * time.Second
+	maxBgTaskTailDBBytes         = 16 * 1024
+	maxBgTaskPreviewBytes        = 512
+	bgTaskLogRetention           = 30 * 24 * time.Hour
 )
 
 // BackgroundTask represents a running or completed background task.
@@ -77,14 +86,19 @@ type BackgroundTask struct {
 	Error      string       `json:"error,omitempty"`
 
 	// Internal fields (not serialized to LLM)
-	sessionKey string // session key for routing completion notifications
-	senderID   string // original user ID that triggered this task
-	cancel     context.CancelFunc
-	mu         sync.Mutex    // protects Output for concurrent writes
-	killed     bool          // set by Kill() before cancel()
-	process    *os.Process   // live OS process (set by Adopt, nil for Start-based tasks)
-	exitCodeCh chan int      // optional: receives real exit code from cmd.Wait goroutine (Adopt only)
-	done       chan struct{} // closed when the task finishes; enables non-polling wait
+	sessionKey     string // session key for routing completion notifications
+	senderID       string // original user ID that triggered this task
+	cancel         context.CancelFunc
+	mu             sync.Mutex    // protects Output for concurrent writes
+	killed         bool          // set by Kill() before cancel()
+	process        *os.Process   // live OS process (set by Adopt, nil for Start-based tasks)
+	exitCodeCh     chan int      // optional: receives real exit code from cmd.Wait goroutine (Adopt only)
+	done           chan struct{} // closed when the task finishes; enables non-polling wait
+	logMu          sync.Mutex    // serializes disk log writes & progress checkpoints
+	logPath        string
+	logFile        *os.File
+	logBytes       int64
+	lastCheckpoint time.Time
 }
 
 // CurrentOutput returns a locked snapshot of the task output. Readers outside
@@ -148,6 +162,11 @@ type BackgroundTaskManager struct {
 	// or reaches a terminal status so Web subscribers update with zero polling lag.
 	onLifecycleMu sync.RWMutex
 	onLifecycle   func(sessionKey, taskID, status, command string)
+
+	// Optional durable persistence store (SQLite/PG) + disk log root (~/.xbot/task_logs).
+	persistMu    sync.RWMutex
+	persistStore common.BackgroundTaskStore
+	logRoot      string
 }
 
 // SetOnOutput sets the real-time output push callback. Called from serverapp
@@ -163,6 +182,23 @@ func (m *BackgroundTaskManager) SetOnLifecycle(fn func(sessionKey, taskID, statu
 	m.onLifecycleMu.Lock()
 	m.onLifecycle = fn
 	m.onLifecycleMu.Unlock()
+}
+
+// SetPersistence configures durable background task metadata + disk log streaming.
+// Safe to call at startup or runtime; nil disables persistence (unit test mode).
+func (m *BackgroundTaskManager) SetPersistence(store common.BackgroundTaskStore, logRoot string) {
+	m.persistMu.Lock()
+	m.persistStore = store
+	m.logRoot = logRoot
+	m.persistMu.Unlock()
+}
+
+func (m *BackgroundTaskManager) persistence() (common.BackgroundTaskStore, string) {
+	m.persistMu.RLock()
+	store := m.persistStore
+	root := m.logRoot
+	m.persistMu.RUnlock()
+	return store, root
 }
 
 func (m *BackgroundTaskManager) fireOutput(sessionKey, taskID, delta string) {
@@ -247,6 +283,7 @@ func (m *BackgroundTaskManager) Start(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.persistTaskStarted(task, "shell", "", "", "", "")
 	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
@@ -260,7 +297,9 @@ func (m *BackgroundTaskManager) Start(
 			if len(task.Output) > maxBgOutputSize {
 				task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 			}
+			cur := task.Output
 			task.mu.Unlock()
+			m.appendTaskLogAndCheckpoint(task, s, cur)
 			// Fire real-time output push (e.g. WebChannel bg_task_output WS events).
 			m.fireOutput(sessionKey, id, s)
 		}
@@ -288,7 +327,10 @@ func (m *BackgroundTaskManager) Start(
 			task.Status = BgTaskDone
 		}
 		finalStatus := string(task.Status)
+		finalErr := task.Error
+		finalOut := task.Output
 		task.mu.Unlock()
+		m.finishPersistedTask(task, finalStatus, exitCode, finalErr, finalOut, now)
 		close(task.done)
 		m.fireLifecycle(sessionKey, id, finalStatus, command)
 
@@ -369,6 +411,7 @@ func (m *BackgroundTaskManager) Adopt(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.persistTaskStarted(task, "shell", "", "", "", partialOutput)
 	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
@@ -376,26 +419,28 @@ func (m *BackgroundTaskManager) Adopt(
 		defer safetyCancel()
 
 		var exitCode int
+		lastSyncedOut := partialOutput
 
-		// syncOutput snapshots the live process output into task.Output (locked,
-		// tail-truncated). Called from the poll ticker so web /api/tasks/list
-		// polling shows real-time progress while the adopted task runs — before
-		// this, Output was set once at Adopt (the partialOutput snapshot frozen
-		// at timeout-promotion time) and again only at completion, so running
-		// tasks showed stale output in the web UI. OngoingOutput is a
-		// non-blocking locked snapshot (the capture goroutines may still be
-		// writing; the buffer mutex yields a consistent interleaving).
 		syncOutput := func() {
 			if ongoingOutput == nil {
 				return
 			}
 			out := ongoingOutput()
+			delta := ""
+			if len(out) > len(lastSyncedOut) && strings.HasPrefix(out, lastSyncedOut) {
+				delta = out[len(lastSyncedOut):]
+			}
+			lastSyncedOut = out
 			task.mu.Lock()
 			task.Output = out
 			if len(task.Output) > maxBgOutputSize {
 				task.Output = truncateTailUTF8(task.Output, maxBgOutputSize)
 			}
+			cur := task.Output
 			task.mu.Unlock()
+			if delta != "" {
+				m.appendTaskLogAndCheckpoint(task, delta, cur)
+			}
 		}
 
 		if exitCodeCh != nil {
@@ -484,7 +529,10 @@ func (m *BackgroundTaskManager) Adopt(
 			task.Status = BgTaskDone
 		}
 		adoptedFinalStatus := string(task.Status)
+		adoptedFinalErr := task.Error
+		adoptedFinalOut := task.Output
 		task.mu.Unlock()
+		m.finishPersistedTask(task, adoptedFinalStatus, task.ExitCode, adoptedFinalErr, adoptedFinalOut, now)
 		close(task.done)
 		m.fireLifecycle(sessionKey, id, adoptedFinalStatus, command)
 
@@ -591,6 +639,7 @@ func (m *BackgroundTaskManager) AdoptRunning(
 	m.tasks[id] = task
 	m.sessions[sessionKey] = append(m.sessions[sessionKey], id)
 	m.mu.Unlock()
+	m.persistTaskStarted(task, "shell", "", "", "", task.Output)
 	m.fireLifecycle(sessionKey, id, string(BgTaskRunning), command)
 
 	go func() {
@@ -625,7 +674,11 @@ func (m *BackgroundTaskManager) AdoptRunning(
 			task.Status = BgTaskDone
 		}
 		promotedFinalStatus := string(task.Status)
+		promotedFinalErr := task.Error
+		promotedFinalOut := task.Output
+		promotedExitCode := task.ExitCode
 		task.mu.Unlock()
+		m.finishPersistedTask(task, promotedFinalStatus, promotedExitCode, promotedFinalErr, promotedFinalOut, now)
 		close(task.done)
 		m.fireLifecycle(sessionKey, id, promotedFinalStatus, command)
 
@@ -742,6 +795,7 @@ func (m *BackgroundTaskManager) RegisterSubAgentTask(id, sessionKey, senderID, r
 	m.evictCompletedLocked(time.Now())
 	m.subAgents[id] = task
 	m.mu.Unlock()
+	m.persistSubAgentStarted(task)
 	return task
 }
 
@@ -839,15 +893,10 @@ func (m *BackgroundTaskManager) CloseSubAgentTask(id string, status BgTaskStatus
 	task.Status = status
 	task.FinishedAt = &now
 	if content != "" {
-		// Store the FULL completion content. It used to be capped at 2000 bytes
-		// here, which (a) silently discarded the tail — nothing else kept it, so
-		// the result was unrecoverable — and (b) made the 500-char preview in
-		// formatSubAgentTask show the tail of a truncated prefix rather than the
-		// tail of the actual reply. Display-side truncation (with an explicit
-		// "here is how to get the rest" hint) is the right place to bound size.
 		task.Content = content
 	}
 	close(task.done)
+	m.finishPersistedSubAgent(task, status, content, now)
 }
 
 // UnregisterSubAgentTask removes a sub-agent task from the registry (e.g. on

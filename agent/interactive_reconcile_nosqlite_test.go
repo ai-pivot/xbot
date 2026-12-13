@@ -43,6 +43,9 @@ func (f *fakeInteractiveAgentStore) MarkOrphanedIdleUnloaded([]string) (int64, e
 func (f *fakeInteractiveAgentStore) ListActive(time.Time, bool) ([]sqlite.AgentActivity, error) {
 	return nil, nil
 }
+func (f *fakeInteractiveAgentStore) ListSessionAgentsPage(sqlite.SessionAgentsQuery) (sqlite.SessionAgentsPage, error) {
+	return sqlite.SessionAgentsPage{}, nil
+}
 
 // fakeStorage embeds storage.Storage so only the methods actually reached by
 // these tests need real implementations.
@@ -54,6 +57,8 @@ type fakeStorage struct {
 func (f *fakeStorage) InteractiveAgents() storage.InteractiveAgentStore { return f.agents }
 func (f *fakeStorage) Mailbox() storage.MailboxStore                    { return nil }
 func (f *fakeStorage) SessionCatalog() storage.SessionCatalogStore      { return nil }
+func (f *fakeStorage) BackgroundTasks() storage.BackgroundTaskStore     { return nil }
+func (f *fakeStorage) LLMFiles() storage.LLMFileStore                   { return nil }
 
 // TestReconcileInteractiveAgentsOnStartup_NoSQLiteHandle is the regression test
 // for the CLI panic: on a PG deployment there is no SQLite handle, and the old

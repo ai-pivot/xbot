@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"xbot/storage"
 	"xbot/storage/common"
 )
 
@@ -57,19 +58,74 @@ func (wc *WebChannel) handleActivity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleAgentActivity 返回活跃子代理（默认排除 unloaded），按 updated_at 倒序。
+// handleAgentActivity 返回活跃子代理（默认排除 unloaded），按 updated_at 倒序；
+// 传入 parent_chat_id / status / cursor / limit 时走主库作用域分页查询。
 func (wc *WebChannel) handleAgentActivity(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	q := r.URL.Query()
+	includeUnloaded := parseBoolParam(q.Get("include_unloaded"))
+	parentChatID := strings.TrimSpace(q.Get("parent_chat_id"))
+	parentChannel := strings.TrimSpace(q.Get("parent_channel"))
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	cursor := strings.TrimSpace(q.Get("cursor"))
+	limitStr := strings.TrimSpace(q.Get("limit"))
+
+	if wc.callbacks.SessionAgentsPage != nil && (parentChatID != "" || statusFilter != "" || cursor != "" || limitStr != "") {
+		limit := 20
+		if limitStr != "" {
+			if n, err := strconv.Atoi(limitStr); err == nil && n > 0 {
+				if n > 100 {
+					n = 100
+				}
+				limit = n
+			}
+		}
+		cursorUpdatedAt, cursorKey := "", ""
+		if cursor != "" {
+			if ts, k, ok := strings.Cut(cursor, "|"); ok {
+				cursorUpdatedAt, cursorKey = ts, k
+			}
+		}
+		page, err := wc.callbacks.SessionAgentsPage(storage.SessionAgentsQuery{
+			ParentChannel:   parentChannel,
+			ParentChatID:    parentChatID,
+			StatusFilter:    statusFilter,
+			IncludeUnloaded: includeUnloaded,
+			Limit:           limit,
+			CursorUpdatedAt: cursorUpdatedAt,
+			CursorAgentKey:  cursorKey,
+		})
+		if err != nil {
+			jsonErrorResponse(w, http.StatusInternalServerError, "agents page query failed")
+			return
+		}
+		if page.Items == nil {
+			page.Items = []storage.SessionAgentItem{}
+		}
+		if page.ActiveItems == nil {
+			page.ActiveItems = []storage.SessionAgentItem{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":            page.Items,
+			"active_items":     page.ActiveItems,
+			"active_count":     page.ActiveCount,
+			"total":            page.TotalCount,
+			"total_history":    page.TotalHistory,
+			"has_more":         page.HasMore,
+			"next_cursor":      page.NextCursor,
+			"include_unloaded": includeUnloaded,
+		})
+		return
+	}
+
 	if wc.callbacks.AgentActivityList == nil {
 		jsonErrorResponse(w, http.StatusServiceUnavailable, "agents view unavailable")
 		return
 	}
-	q := r.URL.Query()
 	within := parseActivityWindow(q.Get("active_within"), common.ActivityWindowDefault)
-	includeUnloaded := parseBoolParam(q.Get("include_unloaded"))
 	items, err := wc.callbacks.AgentActivityList(within, includeUnloaded)
 	if err != nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, "agents query failed")

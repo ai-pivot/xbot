@@ -1040,9 +1040,58 @@ func (wc *WebChannel) handleCronListPOST(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
-// handleTasksListPOST returns background shell tasks for the session.
+// BackgroundTasksQuery controls paginated /api/tasks/list queries.
+type BackgroundTasksQuery struct {
+	Channel       string `json:"channel,omitempty"`
+	ChatID        string `json:"chat_id,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Status        string `json:"status,omitempty"` // "all" | "running" | "history"
+	Limit         int    `json:"limit,omitempty"`
+	Cursor        string `json:"cursor,omitempty"`
+	IncludeOutput bool   `json:"include_output,omitempty"`
+}
+
+// WebBgTaskItem is one serialized task row for /api/tasks/list.
+type WebBgTaskItem struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind,omitempty"`
+	Command       string `json:"command"`
+	Status        string `json:"status"`
+	StartedAt     string `json:"started_at"`
+	FinishedAt    string `json:"finished_at,omitempty"`
+	OutputPreview string `json:"output_preview,omitempty"`
+	Output        string `json:"output,omitempty"`
+	ExitCode      int    `json:"exit_code"`
+	Error         string `json:"error,omitempty"`
+	LogBytes      int64  `json:"log_bytes,omitempty"`
+}
+
+// BackgroundTasksPageResult carries running + paginated history tasks.
+type BackgroundTasksPageResult struct {
+	RunningTasks []WebBgTaskItem `json:"running_tasks"`
+	HistoryTasks []WebBgTaskItem `json:"history_tasks"`
+	TotalHistory int             `json:"total_history"`
+	HasMore      bool            `json:"has_more"`
+	NextCursor   string          `json:"next_cursor,omitempty"`
+}
+
+// BackgroundTaskLogResult carries sliced task output for /api/tasks/log.
+type BackgroundTaskLogResult struct {
+	TaskID        string `json:"task_id"`
+	Command       string `json:"command"`
+	Status        string `json:"status"`
+	ExitCode      int    `json:"exit_code"`
+	Error         string `json:"error,omitempty"`
+	Content       string `json:"content"`
+	StartOffset   int64  `json:"start_offset"`
+	EndOffset     int64  `json:"end_offset"`
+	TotalBytes    int64  `json:"total_bytes"`
+	HasMoreBefore bool   `json:"has_more_before"`
+}
+
+// handleTasksListPOST returns background shell tasks for the session (supports cursor pagination).
 func (wc *WebChannel) handleTasksListPOST(w http.ResponseWriter, r *http.Request) {
-	var body sessionBody
+	var body BackgroundTasksQuery
 	if err := decodeJSONBody(r, &body, true); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -1050,6 +1099,31 @@ func (wc *WebChannel) handleTasksListPOST(w http.ResponseWriter, r *http.Request
 	senderID := senderIDFromContext(r.Context())
 	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
 	if !ok {
+		return
+	}
+	if wc.callbacks.BackgroundTasksPage != nil {
+		page, err := wc.callbacks.BackgroundTasksPage(senderID, sel, body)
+		if err != nil {
+			jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if page.RunningTasks == nil {
+			page.RunningTasks = []WebBgTaskItem{}
+		}
+		if page.HistoryTasks == nil {
+			page.HistoryTasks = []WebBgTaskItem{}
+		}
+		combined := make([]WebBgTaskItem, 0, len(page.RunningTasks)+len(page.HistoryTasks))
+		combined = append(combined, page.RunningTasks...)
+		combined = append(combined, page.HistoryTasks...)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"background_tasks": combined,
+			"running_tasks":    page.RunningTasks,
+			"history_tasks":    page.HistoryTasks,
+			"total_history":    page.TotalHistory,
+			"has_more":         page.HasMore,
+			"next_cursor":      page.NextCursor,
+		})
 		return
 	}
 	backgroundTasks := any([]any{})
@@ -1062,6 +1136,50 @@ func (wc *WebChannel) handleTasksListPOST(w http.ResponseWriter, r *http.Request
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"background_tasks": backgroundTasks})
+}
+
+// handleTaskLogGET serves byte-range/tail slices of a background task log.
+func (wc *WebChannel) handleTaskLogGET(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if wc.callbacks.BackgroundTaskLog == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "task logs unavailable")
+		return
+	}
+	q := r.URL.Query()
+	taskID := strings.TrimSpace(q.Get("task_id"))
+	if taskID == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "task_id is required")
+		return
+	}
+	senderID := senderIDFromContext(r.Context())
+	sel, ok := wc.resolveAPISession(w, r, senderID, strings.TrimSpace(q.Get("channel")), strings.TrimSpace(q.Get("chat_id")))
+	if !ok {
+		return
+	}
+	tail := 131072
+	if rawTail := strings.TrimSpace(q.Get("tail")); rawTail != "" {
+		if n, err := strconv.Atoi(rawTail); err == nil && n > 0 {
+			if n > 1024*1024 {
+				n = 1024 * 1024
+			}
+			tail = n
+		}
+	}
+	beforeOffset := int64(-1)
+	if rawBefore := strings.TrimSpace(q.Get("before_offset")); rawBefore != "" {
+		if n, err := strconv.ParseInt(rawBefore, 10, 64); err == nil && n >= 0 {
+			beforeOffset = n
+		}
+	}
+	res, err := wc.callbacks.BackgroundTaskLog(senderID, sel, taskID, tail, beforeOffset)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (wc *WebChannel) sessionTokenUsage(identity RPCIdentity, sel SessionSelector) (map[string]any, error) {

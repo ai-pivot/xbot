@@ -311,4 +311,128 @@ func (s *interactiveAgentStore) ListActive(cutoff time.Time, includeUnloaded boo
 	return out, rows.Err()
 }
 
+const (
+	defaultSessionAgentsLimit = 20
+	maxSessionAgentsLimit     = 100
+)
+
+func (s *interactiveAgentStore) ListSessionAgentsPage(q SessionAgentsQuery) (SessionAgentsPage, error) {
+	var page SessionAgentsPage
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultSessionAgentsLimit
+	}
+	if limit > maxSessionAgentsLimit {
+		limit = maxSessionAgentsLimit
+	}
+
+	ctx := context.Background()
+	var scopeCond string
+	var scopeArgs []any
+	if q.ParentChatID != "" {
+		parentCh := q.ParentChannel
+		if parentCh == "" {
+			parentCh = "web"
+		}
+		scopeCond = `parent_channel = $1 AND (parent_chat_id = $2 OR left(parent_chat_id, length($2) + 1) = $2 || '/')`
+		scopeArgs = []any{parentCh, q.ParentChatID}
+	} else {
+		scopeCond = `true`
+	}
+
+	const activePredicate = `status IN ('running', 'waiting_input', 'pending')`
+	const selectCols = `agent_key, parent_channel, parent_chat_id, role_name, instance, task, status, updated_at, last_reply_at, created_at, last_reply`
+	scanItem := func(row pgx.Row) (SessionAgentItem, error) {
+		var item SessionAgentItem
+		err := row.Scan(
+			&item.AgentKey, &item.ParentChannel, &item.ParentChatID,
+			&item.RoleName, &item.Instance, &item.Task, &item.Status,
+			&item.UpdatedAt, &item.LastReplyAt, &item.CreatedAt, &item.LastReply,
+		)
+		return item, err
+	}
+
+	activeRows, err := s.pool.Query(ctx,
+		`SELECT `+selectCols+` FROM interactive_agents WHERE `+scopeCond+` AND `+activePredicate+` ORDER BY updated_at DESC, agent_key DESC`,
+		scopeArgs...,
+	)
+	if err != nil {
+		return page, fmt.Errorf("list active session agents: %w", err)
+	}
+	for activeRows.Next() {
+		item, err := scanItem(activeRows)
+		if err != nil {
+			activeRows.Close()
+			return page, err
+		}
+		page.ActiveItems = append(page.ActiveItems, item)
+	}
+	if err := activeRows.Err(); err != nil {
+		activeRows.Close()
+		return page, err
+	}
+	activeRows.Close()
+	page.ActiveCount = len(page.ActiveItems)
+
+	unloadedClause := ""
+	if !q.IncludeUnloaded {
+		unloadedClause = ` AND status <> '` + sqlite.InteractiveAgentUnloaded + `'`
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM interactive_agents WHERE `+scopeCond+unloadedClause,
+		scopeArgs...,
+	).Scan(&page.TotalCount); err != nil {
+		return page, fmt.Errorf("count session agents: %w", err)
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM interactive_agents WHERE `+scopeCond+unloadedClause+` AND NOT (`+activePredicate+`)`,
+		scopeArgs...,
+	).Scan(&page.TotalHistory); err != nil {
+		return page, fmt.Errorf("count history session agents: %w", err)
+	}
+
+	var listQuery strings.Builder
+	listArgs := append([]any(nil), scopeArgs...)
+	listQuery.WriteString(`SELECT ` + selectCols + ` FROM interactive_agents WHERE ` + scopeCond + unloadedClause)
+	switch q.StatusFilter {
+	case "active":
+		listQuery.WriteString(` AND ` + activePredicate)
+	case "history":
+		listQuery.WriteString(` AND NOT (` + activePredicate + `)`)
+	}
+	if q.CursorUpdatedAt != "" {
+		n := len(listArgs)
+		fmt.Fprintf(&listQuery, ` AND (updated_at < $%d OR (updated_at = $%d AND agent_key < $%d))`, n+1, n+2, n+3)
+		listArgs = append(listArgs, q.CursorUpdatedAt, q.CursorUpdatedAt, q.CursorAgentKey)
+	}
+	fmt.Fprintf(&listQuery, ` ORDER BY updated_at DESC, agent_key DESC LIMIT $%d`, len(listArgs)+1)
+	listArgs = append(listArgs, limit+1)
+
+	rows, err := s.pool.Query(ctx, listQuery.String(), listArgs...)
+	if err != nil {
+		return page, fmt.Errorf("list session agents page: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		item, err := scanItem(rows)
+		if err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if len(page.Items) > limit {
+		page.HasMore = true
+		page.Items = page.Items[:limit]
+	}
+	if page.HasMore && len(page.Items) > 0 {
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor = last.UpdatedAt + "|" + last.AgentKey
+	}
+	return page, nil
+}
+
 var _ InteractiveAgentStore = (*interactiveAgentStore)(nil)
