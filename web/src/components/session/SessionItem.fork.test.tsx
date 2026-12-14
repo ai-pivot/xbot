@@ -24,6 +24,8 @@ function session(overrides: Partial<SessionInfo>): SessionInfo {
     historical: overrides.historical,
     synthetic: overrides.synthetic,
     children: overrides.children,
+    forkKind: overrides.forkKind,
+    forkTurnID: overrides.forkTurnID,
   }
 }
 
@@ -100,5 +102,23 @@ describe('SessionItem context menu layout', () => {
 
     const exportEntry = await screen.findByRole('menuitem', { name: /导出会话|Export/ })
     expect(exportEntry).toHaveClass('gap-2')
+  })
+
+  it('仅对 forkKind === "fork" 显示 #turn 标记，对 rewind 主会话隐藏 #turn 标记', () => {
+    const { rerender } = renderWithProviders(
+      <SessionItem
+        {...baseProps}
+        session={session({ chatID: 'web-4', label: 'web-4', forkKind: 'rewind', forkTurnID: 6888 })}
+      />,
+    )
+    expect(screen.queryByTestId('session-fork-turn')).toBeNull()
+
+    rerender(
+      <SessionItem
+        {...baseProps}
+        session={session({ chatID: 'web-4-fork', label: 'web-4-fork', forkKind: 'fork', forkTurnID: 42 })}
+      />,
+    )
+    expect(screen.getByTestId('session-fork-turn')).toHaveTextContent('#42')
   })
 })

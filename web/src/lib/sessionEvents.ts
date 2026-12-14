@@ -193,3 +193,43 @@ export function subscribeLineageChanged(handler: () => void): () => void {
   window.addEventListener('xbot:lineage-changed', listener)
   return () => window.removeEventListener('xbot:lineage-changed', listener)
 }
+
+export interface SessionHistoryInvalidatedDetail {
+  channel: string
+  chatID: string
+  sourceId?: string
+}
+
+/**
+ * Notify all mounted panels viewing `(channel, chatID)` that the backend
+ * timeline changed destructively (e.g. non-destructive rewind branch switch
+ * from LineagePopover, RightContextDrawer, or a sibling split pane) and they
+ * must clear local rows and reload authoritative history.
+ */
+export function dispatchSessionHistoryInvalidated(
+  channel: string,
+  chatID: string,
+  sourceId?: string,
+): void {
+  if (!chatID) {
+    console.error('[sessionEvents] dispatchSessionHistoryInvalidated called without chatID — dropping')
+    return
+  }
+  window.dispatchEvent(
+    new CustomEvent<SessionHistoryInvalidatedDetail>('xbot:session-history-invalidated', {
+      detail: { channel: channel || 'web', chatID, sourceId },
+    }),
+  )
+}
+
+export function subscribeSessionHistoryInvalidated(
+  handler: (d: SessionHistoryInvalidatedDetail) => void,
+): () => void {
+  const listener = (e: Event): void => {
+    const d = (e as CustomEvent<SessionHistoryInvalidatedDetail>).detail
+    if (!d || !d.chatID) return
+    handler(d)
+  }
+  window.addEventListener('xbot:session-history-invalidated', listener)
+  return () => window.removeEventListener('xbot:session-history-invalidated', listener)
+}

@@ -316,6 +316,42 @@ func latestValidCheckpointIdx(recs []storage.HistoryRecord) (int, bool) {
 	return -1, false
 }
 
+func trimDanglingBoundaryToolCalls(prefix []llm.ChatMessage) []llm.ChatMessage {
+	for len(prefix) > 0 {
+		// Walk backward past any trailing tool outputs to inspect the latest assistant tool-call batch.
+		i := len(prefix) - 1
+		answered := make(map[string]struct{})
+		for i >= 0 && prefix[i].Role == "tool" {
+			if prefix[i].ToolCallID != "" {
+				answered[prefix[i].ToolCallID] = struct{}{}
+			}
+			i--
+		}
+		if i < 0 || prefix[i].Role != "assistant" || len(prefix[i].ToolCalls) == 0 {
+			break
+		}
+		allAnswered := true
+		for _, tc := range prefix[i].ToolCalls {
+			if _, ok := answered[tc.ID]; !ok {
+				allAnswered = false
+				break
+			}
+		}
+		if allAnswered {
+			break
+		}
+		// Dangling in-flight tool call at the inherited prefix boundary: strip only
+		// this incomplete trailing tool batch, leaving all earlier history untouched.
+		kept := prefix[i]
+		prefix = prefix[:i]
+		if kept.Content != "" {
+			kept.ToolCalls = nil
+			prefix = append(prefix, kept)
+		}
+	}
+	return prefix
+}
+
 func applyInFlightParentGuard(msgs []llm.ChatMessage, inheritedMaxID int64) []llm.ChatMessage {
 	if inheritedMaxID <= 0 || inheritedMaxID == math.MaxInt64 || len(msgs) == 0 {
 		return msgs
@@ -331,10 +367,11 @@ func applyInFlightParentGuard(msgs []llm.ChatMessage, inheritedMaxID int64) []ll
 		return msgs
 	}
 	prefix := append([]llm.ChatMessage(nil), msgs[:splitIdx]...)
-	leafMsgs := append([]llm.ChatMessage(nil), msgs[splitIdx:]...)
+	leafMsgs := msgs[splitIdx:]
 
-	// Sanitize any dangling in-flight tool_calls only at the boundary of the inherited prefix.
-	prefix = llm.SanitizeMessages(prefix)
+	// Guard ONLY the inherited boundary tail (never re-sanitize the entire prefix,
+	// which preserves structured empty-content assistant rows and avoids O(N) churn).
+	prefix = trimDanglingBoundaryToolCalls(prefix)
 	if len(prefix) > 0 && len(leafMsgs) > 0 {
 		if prefix[len(prefix)-1].Role == "user" && leafMsgs[0].Role == "user" {
 			prefix = append(prefix, llm.NewAssistantMessage("[Branched while parent turn was in progress.]"))

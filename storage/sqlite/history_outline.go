@@ -39,11 +39,14 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 		return nil, 0, false, err
 	}
 
+	// Uses covering partial index idx_sm_turn_user (tenant_id, turn_id, id)
+	// WHERE record_type='message' AND display_only=0 AND role='user' — avoids
+	// scanning session_messages table pages (90ms+ -> <1ms on 140k-row sessions).
 	var total int
 	if err := conn.QueryRow(`
 		SELECT COUNT(*) FROM session_messages
 		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-		  AND role = 'user' AND COALESCE(content, '') != ''`,
+		  AND role = 'user' AND turn_id >= 0`,
 		tenantID,
 	).Scan(&total); err != nil {
 		return nil, 0, false, fmt.Errorf("count turn outline: %w", err)
@@ -111,7 +114,7 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 		if err := conn.QueryRow(`
 			SELECT COUNT(*) FROM session_messages
 			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-			  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?`,
+			  AND role = 'user' AND turn_id >= 0 AND id < ?`,
 			tenantID, oldestID,
 		).Scan(&olderCount); err != nil {
 			return nil, 0, false, fmt.Errorf("count older turn outline: %w", err)

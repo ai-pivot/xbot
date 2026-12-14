@@ -118,4 +118,43 @@ describe('LineagePopover', () => {
       }),
     )
   })
+
+  it('switching to a rewind_archived node dispatches session history invalidation so active panes reload', async () => {
+    const invalidated = vi.fn()
+    const onInvalidated = (e: Event) => invalidated((e as CustomEvent).detail)
+    window.addEventListener('xbot:session-history-invalidated', onInvalidated)
+    try {
+      const nodesWithRewind: LineageNode[] = [
+        sampleNodes[0],
+        {
+          tenant_id: 99,
+          channel: 'web',
+          chat_id: 'rewind_1_abc',
+          label: 'Previous timeline',
+          parent_tenant_id: 1,
+          fork_turn_id: 2,
+          fork_kind: 'rewind_archived',
+          visibility: 'rewind_archived',
+          lineage_root_id: 1,
+        },
+      ]
+      render(
+        <LineagePopover
+          session={{ channel: 'web', chatID: 'root-1' }}
+          sessionStore={mockStore}
+          tabManager={mockTabManager}
+          nodesOverride={nodesWithRewind}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('topbar-lineage-trigger'))
+      const archBtn = await screen.findByRole('button', { name: 'Previous timeline' })
+      fireEvent.click(archBtn)
+      await waitFor(() => {
+        expect(mockSwitchRewindBranch).toHaveBeenCalledWith({ channel: 'web', chatID: 'root-1' }, 99)
+        expect(invalidated).toHaveBeenCalledWith(expect.objectContaining({ channel: 'web', chatID: 'root-1' }))
+      })
+    } finally {
+      window.removeEventListener('xbot:session-history-invalidated', onInvalidated)
+    }
+  })
 })

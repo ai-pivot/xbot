@@ -431,3 +431,126 @@ func TestLineageBoundedQueries_RewindOutlineWindowAndReplay(t *testing.T) {
 		t.Fatalf("MaxStitchedHistoryID = (%d, %v), want %d", maxID, err, a5New)
 	}
 }
+
+func TestApplyInFlightParentGuard_PreservesStructuredAssistantAndTrimsBoundaryOnly(t *testing.T) {
+	msgs := []llm.ChatMessage{
+		{ID: 1, Role: "user", Content: "Step 1", TurnID: 1},
+		// Structured multi-iteration assistant message: empty top-level content, rich Detail.
+		// Must NEVER be stripped by boundary guard (old llm.SanitizeMessages stripped these!).
+		{ID: 2, Role: "assistant", Content: "", Detail: `{"iterations":[{"content":"done"}]}`, TurnID: 1},
+		{ID: 3, Role: "user", Content: "Run long command", TurnID: 2},
+		// Dangling in-flight tool call right at the inherited boundary.
+		{ID: 4, Role: "assistant", Content: "", TurnID: 2, ToolCalls: []llm.ToolCall{{ID: "tc-99", Name: "bash", Arguments: `{}`}}},
+		// Child branch's own message after inheritedMaxID=4.
+		{ID: 5, Role: "user", Content: "Side question", TurnID: 3},
+	}
+	got := applyInFlightParentGuard(msgs, 4)
+	if len(got) != 5 {
+		t.Fatalf("got %d msgs, want 5: %+v", len(got), got)
+	}
+	if got[1].ID != 2 || got[1].Role != "assistant" || got[1].Detail == "" {
+		t.Fatalf("structured assistant row at idx 1 was stripped or mutated: %+v", got[1])
+	}
+	if got[2].ID != 3 || got[2].Role != "user" {
+		t.Fatalf("expected user row 3 at idx 2, got %+v", got[2])
+	}
+	if got[3].Role != "assistant" || len(got[3].ToolCalls) != 0 {
+		t.Fatalf("expected synthetic assistant bridge at idx 3 without tool calls, got %+v", got[3])
+	}
+	if got[4].ID != 5 || got[4].Role != "user" {
+		t.Fatalf("expected leaf user row 5 at idx 4, got %+v", got[4])
+	}
+}
+
+func TestSwitchRewindBranch_DistinctRoundTripPreservesSplitTurnAndNoDupes(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "xbot.db")
+	mt, err := NewMultiTenant(dbPath)
+	if err != nil {
+		t.Fatalf("NewMultiTenant: %v", err)
+	}
+	defer func() { _ = mt.Close() }()
+
+	sess, err := mt.GetOrCreateSession("web", "branch-rt")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
+	mustAppendTurn(t, sess, 1, "shared-1", "shared-r1")
+	u2A, _ := mustAppendTurn(t, sess, 2, "branch-A-q", "branch-A-ans")
+
+	// Rewind turn 2 -> archives branch A, then send branch B.
+	if _, _, err := mt.RewindHistory("web", "branch-rt", u2A); err != nil {
+		t.Fatalf("RewindHistory: %v", err)
+	}
+	mustAppendTurn(t, sess, 2, "branch-B-q", "branch-B-ans")
+
+	_, fam1, err := mt.GetLineageChain("web", "branch-rt")
+	if err != nil {
+		t.Fatalf("GetLineageChain: %v", err)
+	}
+	var archA int64
+	for _, n := range fam1 {
+		if n.Visibility == storage.VisibilityRewindArchived {
+			archA = n.TenantID
+			if n.ForkTurnID != 1 {
+				t.Fatalf("archived root ForkTurnID = %d, want 1", n.ForkTurnID)
+			}
+		}
+	}
+	if archA == 0 {
+		t.Fatalf("missing archive A in family %+v", fam1)
+	}
+
+	// Switch to branch A -> archives branch B, loads branch A content, preserves ForkTurnID=1.
+	if err := mt.SwitchRewindBranch("web", "branch-rt", archA); err != nil {
+		t.Fatalf("SwitchRewindBranch(A): %v", err)
+	}
+	msgsA, err := sess.GetMessages()
+	if err != nil || len(msgsA) != 4 || msgsA[3].Content != "branch-A-ans" {
+		t.Fatalf("after switch to A: len=%d last=%q err=%v", len(msgsA), func() string {
+			if len(msgsA) > 0 {
+				return msgsA[len(msgsA)-1].Content
+			}
+			return ""
+		}(), err)
+	}
+	curAfterA, fam2, _ := mt.GetLineageChain("web", "branch-rt")
+	if curAfterA.ForkTurnID != 1 {
+		t.Fatalf("after switch to A ForkTurnID = %d, want 1", curAfterA.ForkTurnID)
+	}
+	var archB int64
+	archCount2 := 0
+	for _, n := range fam2 {
+		if n.Visibility == storage.VisibilityRewindArchived {
+			archCount2++
+			if n.TenantID != archA {
+				archB = n.TenantID
+			}
+		}
+	}
+	if archB == 0 || archCount2 != 2 {
+		t.Fatalf("expected exactly 2 archives (A and B), got count=%d fam=%+v", archCount2, fam2)
+	}
+
+	// Switch back to branch B -> must NOT create a 3rd archive, must restore branch-B-ans!
+	if err := mt.SwitchRewindBranch("web", "branch-rt", archB); err != nil {
+		t.Fatalf("SwitchRewindBranch(B): %v", err)
+	}
+	msgsB, err := sess.GetMessages()
+	if err != nil || len(msgsB) != 4 || msgsB[3].Content != "branch-B-ans" {
+		t.Fatalf("after switch to B: len=%d err=%v msgs=%+v", len(msgsB), err, msgsB)
+	}
+	curAfterB, fam3, _ := mt.GetLineageChain("web", "branch-rt")
+	if curAfterB.ForkTurnID != 1 {
+		t.Fatalf("after switch to B ForkTurnID = %d, want 1", curAfterB.ForkTurnID)
+	}
+	archCount3 := 0
+	for _, n := range fam3 {
+		if n.Visibility == storage.VisibilityRewindArchived {
+			archCount3++
+		}
+	}
+	if archCount3 != 2 {
+		t.Fatalf("switching unmodified branch created duplicate archive: count=%d, want 2", archCount3)
+	}
+}

@@ -383,7 +383,14 @@ func (m *MultiTenantSession) treeRewindHistory(channel, chatID string, historyID
 
 	var parentCandidateID int64
 	if maxRaw > 0 {
-		archID, _, aErr := m.archiveLeafSessionDB(lineageStore, channel, chatID, tenantID, oldLin, famMaxID)
+		archOldLin := oldLin
+		if archOldLin.ForkTurnID == 0 && prevTurnID > 0 {
+			// Anchor the original root timeline at its rewind split turn so sibling
+			// branch switchers (< i/N >) remain stably pinned to prevTurnID even
+			// after switching back and forth between branches.
+			archOldLin.ForkTurnID = prevTurnID
+		}
+		archID, _, aErr := m.archiveLeafSessionDB(lineageStore, channel, chatID, tenantID, archOldLin, famMaxID)
 		if aErr != nil {
 			return llm.ChatMessage{}, 0, aErr
 		}
@@ -712,6 +719,15 @@ func (m *MultiTenantSession) SwitchRewindBranch(channel, chatID string, targetBr
 	if vis == "" {
 		vis = storage.VisibilityNormal
 	}
+	// Preserve the divergence split turn (not targetMaxTurn) so sibling switchers
+	// stay anchored at the exact turn where these timelines forked.
+	splitTurn := targetLin.ForkTurnID
+	if splitTurn == 0 {
+		splitTurn = curLin.ForkTurnID
+	}
+	if splitTurn == 0 {
+		splitTurn = targetMaxTurn
+	}
 	newLin := storage.TenantLineage{
 		TenantID:          tenantID,
 		Channel:           channel,
@@ -720,7 +736,7 @@ func (m *MultiTenantSession) SwitchRewindBranch(channel, chatID string, targetBr
 		ParentChannel:     targetLin.Channel,
 		ParentChatID:      targetLin.ChatID,
 		ForkUpToHistoryID: targetMaxID,
-		ForkTurnID:        targetMaxTurn,
+		ForkTurnID:        splitTurn,
 		ForkKind:          storage.ForkKindRewind,
 		Visibility:        vis,
 		LineageRootID:     curRoot,

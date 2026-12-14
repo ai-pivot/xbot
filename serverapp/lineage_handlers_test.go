@@ -130,6 +130,14 @@ func TestWebLineageForkPromoteRewindSwitchAndTombstone(t *testing.T) {
 	if _, err := cb.RewindHistory(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, u2ID); err != nil {
 		t.Fatalf("RewindHistory: %v", err)
 	}
+	// A rewound main session must NEVER report itself as its own parent in HistorySnapshot.
+	rewoundHist, err := cb.HistorySnapshot(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, 50, 0)
+	if err != nil {
+		t.Fatalf("HistorySnapshot rewound main: %v", err)
+	}
+	if rewoundHist.ParentChatID != "" {
+		t.Fatalf("rewound session reported self/external parent %q, want empty", rewoundHist.ParentChatID)
+	}
 	linAfterRewind, err := cb.ChatLineage(sender, web.SessionSelector{Channel: "web", ChatID: mainChat})
 	if err != nil {
 		t.Fatalf("ChatLineage after rewind: %v", err)
@@ -148,6 +156,14 @@ func TestWebLineageForkPromoteRewindSwitchAndTombstone(t *testing.T) {
 	}
 	if err := cb.ChatSwitchBranch(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, archTarget); err != nil {
 		t.Fatalf("ChatSwitchBranch: %v", err)
+	}
+	// After switching back to the pre-rewind archive, HistorySnapshot must still never claim self as parent.
+	switchedHist, err := cb.HistorySnapshot(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, 50, 0)
+	if err != nil {
+		t.Fatalf("HistorySnapshot switched main: %v", err)
+	}
+	if switchedHist.ParentChatID != "" {
+		t.Fatalf("switched rewind branch reported parent %q, want empty", switchedHist.ParentChatID)
 	}
 	restoredHist, err := cb.HistorySnapshot(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, 50, 0)
 	if err != nil {

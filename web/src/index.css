@@ -137,11 +137,12 @@
 }
 
 /*
- * V3 Single Main Chat Stage: hide the redundant Dockview tab strip when a group
- * contains ONLY a single agent conversation panel. Right-side work splits
- * (file / diff / terminal) and multi-tab groups still display sleek borderless tabs.
+ * V3 Single Main Chat Stage: hide the redundant Dockview tab strip ONLY when
+ * there is a single Dockview group containing a single agent panel. Any split
+ * layout (2+ groups) and multi-tab groups ALWAYS display their tab bar + title
+ * + close button so split companions remain identifiable and closable.
  */
-.dv-groupview:has(.dv-tab:only-child [data-tab-type="agent"]) .dv-tabs-and-actions-container {
+.dv-grid-view:not(:has(.dv-view ~ .dv-view)) .dv-groupview:has(.dv-tab:only-child [data-tab-type="agent"]) .dv-tabs-and-actions-container {
   display: none !important;
 }
 

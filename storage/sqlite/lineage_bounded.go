@@ -269,6 +269,7 @@ func (s *SessionService) GetHistoryRowByID(tenantID, historyID int64) (HistoryRe
 }
 
 // CountVisibleUserMessagesUpTo counts non-display-only user messages with id <= uptoID.
+// Predicate aligns with covering partial index idx_sm_turn_user (tenant_id, turn_id, id).
 func (s *SessionService) CountVisibleUserMessagesUpTo(tenantID, uptoID int64) (int, error) {
 	conn, err := s.conn()
 	if err != nil {
@@ -280,7 +281,7 @@ func (s *SessionService) CountVisibleUserMessagesUpTo(tenantID, uptoID int64) (i
 		SELECT COUNT(*)
 		FROM session_messages
 		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-		  AND role = 'user' AND id < ?
+		  AND role = 'user' AND turn_id >= 0 AND id < ?
 	`, tenantID, upper).Scan(&cnt); err != nil {
 		return 0, fmt.Errorf("count visible user messages up to %d: %w", uptoID, err)
 	}
@@ -314,7 +315,7 @@ func (s *SessionService) GetTurnOutlineBeforeUpTo(tenantID, beforeID, uptoID int
 	if err := conn.QueryRow(`
 		SELECT COUNT(*) FROM session_messages
 		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-		  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?`,
+		  AND role = 'user' AND turn_id >= 0 AND id < ?`,
 		tenantID, upper,
 	).Scan(&total); err != nil {
 		return nil, 0, false, fmt.Errorf("count bounded turn outline: %w", err)
@@ -371,7 +372,7 @@ func (s *SessionService) GetTurnOutlineBeforeUpTo(tenantID, beforeID, uptoID int
 		if err := conn.QueryRow(`
 			SELECT COUNT(*) FROM session_messages
 			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
-			  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?`,
+			  AND role = 'user' AND turn_id >= 0 AND id < ?`,
 			tenantID, oldestID,
 		).Scan(&olderCount); err != nil {
 			return nil, 0, false, fmt.Errorf("count older bounded turn outline: %w", err)

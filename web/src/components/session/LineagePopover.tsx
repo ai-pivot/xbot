@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 
 import { promoteSideSession, switchRewindBranch } from '@/components/agent/api'
 import { useSessionLineage } from '@/hooks/useSessionLineage'
-import { notifyLineageChanged } from '@/lib/sessionEvents'
+import { dispatchSessionHistoryInvalidated, notifyLineageChanged } from '@/lib/sessionEvents'
 import { useI18n } from '@/providers/i18n'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -97,6 +97,7 @@ export function LineagePopover({
             { channel: session.channel || 'web', chatID: session.chatID },
             node.tenant_id,
           )
+          dispatchSessionHistoryInvalidated(session.channel || 'web', session.chatID)
           notifyLineageChanged()
           await sessionStore.switchSession(session.chatID, session.channel || 'web')
           setOpen(false)
@@ -109,6 +110,10 @@ export function LineagePopover({
       }
 
       if (split && tabManager) {
+        if (node.is_current) {
+          setOpen(false)
+          return
+        }
         tabManager.openTab({
           type: 'agent',
           title: node.label || node.chat_id,

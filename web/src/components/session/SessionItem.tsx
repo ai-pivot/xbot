@@ -506,7 +506,7 @@ export const SessionItem = memo(function SessionItem({
       {/* Right slot: relative time at rest (with subtle #turn tag for fork rows); quick-action capsule on hover */}
       {!isSubAgent && !session.synthetic && !multiSelectMode && (
         <div className="relative z-10 flex shrink-0 items-center gap-1">
-          {session.forkKind && (session.forkTurnID ?? 0) > 0 && (
+          {session.forkKind === 'fork' && (session.forkTurnID ?? 0) > 0 && (
             <span
               data-testid="session-fork-turn"
               className={cn(

@@ -45,7 +45,13 @@ import { MessageList } from '@/components/agent/MessageList'
 import { WelcomePromptDeck } from '@/components/agent/WelcomePromptDeck'
 import { latestCompactBoundaryIndex } from '@/components/agent/MessageList'
 import { ModelSelector } from '@/components/agent/ModelSelector'
-import { consumePendingFocusTurn, notifyLineageChanged, subscribeFocusSessionTurn } from '@/lib/sessionEvents'
+import {
+  consumePendingFocusTurn,
+  dispatchSessionHistoryInvalidated,
+  notifyLineageChanged,
+  subscribeFocusSessionTurn,
+  subscribeSessionHistoryInvalidated,
+} from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { MissionStrip } from '@/components/agent/MissionStrip'
@@ -1123,6 +1129,19 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
 
   const consumeSideSeed = useCallback(() => setSideSeed(null), [])
 
+  const panelInstanceId = api?.id
+  useEffect(() => {
+    if (!chatID || isSubAgent) return
+    return subscribeSessionHistoryInvalidated((detail) => {
+      if (detail.sourceId && detail.sourceId === panelInstanceId) return
+      if (detail.chatID !== chatID || (detail.channel || 'web') !== (messageChannel || 'web')) return
+      setEditingMessageId(null)
+      chatRef.current.clearMessages()
+      resetAgentChatRef.current()
+      void chatRef.current.reload()
+    })
+  }, [chatID, isSubAgent, messageChannel, panelInstanceId])
+
   const handleSwitchBranch = useCallback(async (targetTenantID: number) => {
     if (!chatID || isSubAgent) return
     try {
@@ -1131,15 +1150,17 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       chatRef.current.clearMessages()
       resetAgentChatRef.current()
       await chatRef.current.reload()
+      dispatchSessionHistoryInvalidated(messageChannel, chatID, panelInstanceId)
       notifyLineageChanged()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Switch branch failed')
     }
-  }, [chatID, isSubAgent, messageChannel])
+  }, [chatID, isSubAgent, messageChannel, panelInstanceId])
 
   const handleOpenFork = useCallback((node: LineageNode, split = false) => {
     const ch = node.channel || 'web'
     if (split && ctx.tabManager) {
+      if (node.chat_id === chatID && ch === messageChannel) return
       ctx.tabManager.openTab({
         type: 'agent',
         title: node.label || node.chat_id,
@@ -1150,13 +1171,13 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       return
     }
     void store.switchSession(node.chat_id, ch)
-  }, [ctx.tabManager, store])
+  }, [chatID, messageChannel, ctx.tabManager, store])
 
   const lineageCurrent = lineage.current
   const handleOpenParent = useCallback((split = false) => {
     const pChat = chat.lineageMeta?.parentChatID || lineageCurrent?.parent_chat_id
     const pCh = chat.lineageMeta?.parentChannel || lineageCurrent?.parent_channel || 'web'
-    if (!pChat) return
+    if (!pChat || (pChat === chatID && pCh === messageChannel)) return
     if (split && ctx.tabManager) {
       ctx.tabManager.openTab({
         type: 'agent',
@@ -1168,7 +1189,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       return
     }
     void store.switchSession(pChat, pCh)
-  }, [chat.lineageMeta, lineageCurrent, ctx.tabManager, store])
+  }, [chat.lineageMeta, lineageCurrent, chatID, messageChannel, ctx.tabManager, store])
   const handleJumpToTurn = useCallback(
     (target: { turnID: number; dbID?: number }) => {
       // Load ONLY a localized 40-message window around the distant turn (1 request,

@@ -36,18 +36,29 @@ func resolveVisibleParentForLineage(
 	if lin.ParentTenantID <= 0 {
 		return "", "", ""
 	}
+	// A rewound session pointing to its own archived timeline has no external parent
+	// session — never return self as parent (which would open duplicate split panes
+	// and render bogus InheritedHorizonDivider bars).
+	if lin.ForkKind == common.ForkKindRewind &&
+		strings.HasPrefix(lin.ParentChatID, fmt.Sprintf("rewind_%d_", lin.TenantID)) {
+		return "", "", ""
+	}
 	// First check if a direct live ancestor resolved cleanly.
 	byID := make(map[int64]common.TenantLineage, len(family))
 	for _, f := range family {
 		byID[f.TenantID] = f
 	}
-	if p, ok := byID[lin.ParentTenantID]; ok && (p.Visibility == common.VisibilityNormal || p.Visibility == common.VisibilitySide) {
+	if p, ok := byID[lin.ParentTenantID]; ok && p.TenantID != lin.TenantID &&
+		(p.Visibility == common.VisibilityNormal || p.Visibility == common.VisibilitySide) {
 		return p.Channel, p.ChatID, resolveNodeDisplayLabel(store, p)
 	}
-	// Otherwise map archived branch back to its owning live root session in family.
+	// Otherwise map archived branch back to its owning live root session in family (never self).
 	if strings.HasPrefix(lin.ParentChatID, "rewind_") {
 		var ownerID int64
 		if _, scanErr := fmt.Sscanf(lin.ParentChatID, "rewind_%d_", &ownerID); scanErr == nil && ownerID > 0 {
+			if ownerID == lin.TenantID {
+				return "", "", ""
+			}
 			if owner, ok := byID[ownerID]; ok && owner.Visibility != common.VisibilityTombstone {
 				return owner.Channel, owner.ChatID, resolveNodeDisplayLabel(store, owner)
 			}
@@ -156,10 +167,16 @@ func buildChatLineageResponse(store storage.Storage, ag *agent.Agent, sel web.Se
 			if p.Visibility == common.VisibilityRewindArchived && strings.HasPrefix(p.ChatID, "rewind_") {
 				var ownerID int64
 				if _, sErr := fmt.Sscanf(p.ChatID, "rewind_%d_", &ownerID); sErr == nil && ownerID > 0 {
+					if ownerID == f.TenantID {
+						return 0, "", ""
+					}
 					if owner, ok2 := byID[ownerID]; ok2 {
 						return owner.TenantID, owner.Channel, owner.ChatID
 					}
 				}
+			}
+			if p.TenantID == f.TenantID {
+				return 0, "", ""
 			}
 			return p.TenantID, p.Channel, p.ChatID
 		}
@@ -249,10 +266,25 @@ func buildChatLineageResponse(store storage.Storage, ag *agent.Agent, sel web.Se
 
 	// Build TurnFooter ‹ i/N › rewind siblings anchored cleanly at each branch point.
 	if len(currentArchives) > 0 {
+		// For legacy root rewind_archived rows with ForkTurnID == 0, infer the split
+		// turn from the earliest child branch pointing to them so all siblings stay
+		// grouped at the real divergence turn even across branch switches.
+		inferredSplitByParent := make(map[int64]uint64)
+		for _, f := range family {
+			if f.ParentTenantID > 0 && f.ForkTurnID > 0 &&
+				(f.ForkKind == common.ForkKindRewind || f.ForkKind == common.ForkKindRewindArchived) {
+				if prev, ok := inferredSplitByParent[f.ParentTenantID]; !ok || f.ForkTurnID < prev {
+					inferredSplitByParent[f.ParentTenantID] = f.ForkTurnID
+				}
+			}
+		}
 		// Group siblings by the branch point where they diverged from current or another branch.
 		bySplit := make(map[uint64][]web.RewindSibling)
 		for _, a := range currentArchives {
 			splitTurn := a.ForkTurnID
+			if splitTurn == 0 {
+				splitTurn = inferredSplitByParent[a.TenantID]
+			}
 			if splitTurn == 0 {
 				splitTurn = current.ForkTurnID
 			}

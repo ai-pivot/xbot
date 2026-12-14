@@ -639,7 +639,11 @@ export const MessageList = memo(function MessageList({
     [messages],
   )
   const horizonRowIndex = useMemo(() => {
-    const cutoff = lineageMeta?.forkUpToHistoryID ?? 0
+    // Only show the inherited-context divider on genuine cross-session forks/side threads,
+    // never on in-place rewound sessions (or self-referential parent metadata).
+    if (!lineageMeta || lineageMeta.forkKind === 'rewind') return -1
+    if (!lineageMeta.parentChatID || lineageMeta.parentChatID === session?.chatID) return -1
+    const cutoff = lineageMeta.forkUpToHistoryID ?? 0
     if (!cutoff) return -1
     let lastIdx = -1
     for (let i = 0; i < rows.length; i++) {
@@ -649,11 +653,11 @@ export const MessageList = memo(function MessageList({
       }
     }
     if (lastIdx < 0) return -1
-    if (lastIdx < rows.length - 1 || lineageMeta?.forkKind === 'fork' || lineageMeta?.forkKind === 'side') {
+    if (lastIdx < rows.length - 1 || lineageMeta.forkKind === 'fork' || lineageMeta.forkKind === 'side') {
       return lastIdx
     }
     return -1
-  }, [rows, lineageMeta])
+  }, [rows, lineageMeta, session?.chatID])
   // ⛔ 虚拟列表行键必须全表唯一（2026-09-24 生产崩溃 React #185 根治）：两行共享
   // 同一个 getItemKey 键时，TanStack 的 itemSizeCache 互相覆盖 ⇒ resizeItem 每轮
   // delta≠0 ⇒ notify ⇒ 无限嵌套重渲染（50 层后 #185）。见 buildUniqueRowKeys。
@@ -2177,7 +2181,7 @@ export const MessageList = memo(function MessageList({
         onKeyDown={onKeyDown}
         tabIndex={0}
         style={{ overflowAnchor: 'none' }}
-        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content md:px-6 md:py-5"
+        className="h-full overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3 contain-content sm:pl-4 sm:pr-9 md:pl-6 md:pr-10 md:py-5"
       >
         {loading && rows.length === 0 && (
           <div className="flex h-full flex-col items-center justify-center gap-3">

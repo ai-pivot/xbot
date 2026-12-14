@@ -41,6 +41,7 @@ import {
 import {
   fetchSessionAgents,
   fetchTasksList,
+  switchRewindBranch,
   type SessionAgentItem,
 } from '@/components/agent/api'
 import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
@@ -61,7 +62,11 @@ import { useTerminal } from '@/hooks/useTerminal'
 import { useWSConnection } from '@/hooks/useWSConnection'
 import { useBgTaskLiveTails } from '@/lib/bgTaskLiveStore'
 import { parseAgentChatID } from '@/lib/session-grouping'
-import { dispatchOpenSessionTimeMachine } from '@/lib/sessionEvents'
+import {
+  dispatchOpenSessionTimeMachine,
+  dispatchSessionHistoryInvalidated,
+  notifyLineageChanged,
+} from '@/lib/sessionEvents'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/providers/i18n'
@@ -860,8 +865,20 @@ export function RightContextDrawer({
                           key={node.chat_id}
                           type="button"
                           onClick={() => {
+                            if (node.visibility === 'rewind_archived') {
+                              if (!taskSession?.chatID) return
+                              const ch = taskSession.channel || 'web'
+                              const cid = taskSession.chatID
+                              void switchRewindBranch({ channel: ch, chatID: cid }, node.tenant_id)
+                                .then(() => {
+                                  dispatchSessionHistoryInvalidated(ch, cid)
+                                  notifyLineageChanged()
+                                })
+                                .catch(() => undefined)
+                              return
+                            }
                             openAgentSessionTab(tabManager, node.chat_id, node.channel || 'web', label)
-                            void sessionStore.switchSession(node.channel || 'web', node.chat_id)
+                            void sessionStore.switchSession(node.chat_id, node.channel || 'web')
                           }}
                           className={cn(
                             'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors',
