@@ -1377,6 +1377,9 @@ const ja: Translations = {
     filterActive: '実行中',
     stopTask: 'タスクを停止',
     lineage: 'セッション系譜',
+    plugins: 'プラグイン',
+    pluginsSection: 'プラグインとツール',
+    pluginsEmpty: '利用可能なプラグインパネルがありません',
   },
 }
 

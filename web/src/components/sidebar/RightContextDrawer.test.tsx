@@ -46,6 +46,8 @@ vi.mock('@/components/sidebar/TerminalList', () => ({
   TerminalList: () => <div data-testid="inline-terminal-list">TerminalList</div>,
 }))
 
+import { PanelDockProvider } from '@/components/panel/PanelLayout'
+import { panelRegistry } from '@/plugin-runtime/panelRegistry'
 import { RightContextDrawer } from './RightContextDrawer'
 import type { TabManager } from '@/hooks/useTabManager'
 
@@ -304,5 +306,65 @@ describe('RightContextDrawer', () => {
       await vi.advanceTimersByTimeAsync(15_200)
     })
     expect(screen.queryByTestId('drawer-subagent-web:chat-main/coder:1')).toBeNull()
+  })
+
+  it('lists registered plugin panels in overview, filters them, and renders selected plugin inline', () => {
+    panelRegistry.registerPanel({
+      id: 'xbot.git-test.panel',
+      title: 'Git Status',
+      icon: 'git-branch',
+      source: 'xbot.git-test',
+      defaultSlot: 'left',
+      defaultMode: 'docked',
+      render: () => <div data-testid="mock-git-plugin-body">Git Working Tree</div>,
+    })
+    try {
+      const onChangeView = vi.fn()
+      const tm = makeTabManager()
+      const { rerender } = render(
+        <PanelDockProvider tabManager={tm}>
+          <RightContextDrawer
+            open
+            width={300}
+            isResizing={false}
+            onResizeStart={vi.fn()}
+            onClose={vi.fn()}
+            tabManager={tm}
+            activeView="overview"
+            onChangeView={onChangeView}
+          />
+        </PanelDockProvider>,
+      )
+
+      expect(screen.getByTestId('drawer-section-plugins')).toBeInTheDocument()
+      const btn = screen.getByTestId('drawer-plugin-item-xbot.git-test.panel')
+      expect(btn).toHaveTextContent('Git Status')
+
+      fireEvent.click(btn)
+      expect(onChangeView).toHaveBeenCalledWith('panel:xbot.git-test.panel')
+
+      rerender(
+        <PanelDockProvider tabManager={tm}>
+          <RightContextDrawer
+            open
+            width={300}
+            isResizing={false}
+            onResizeStart={vi.fn()}
+            onClose={vi.fn()}
+            tabManager={tm}
+            activeView="panel:xbot.git-test.panel"
+            onChangeView={onChangeView}
+          />
+        </PanelDockProvider>,
+      )
+
+      expect(screen.getByTestId('right-drawer-plugin-body-xbot.git-test.panel')).toBeInTheDocument()
+      expect(screen.getByTestId('mock-git-plugin-body')).toHaveTextContent('Git Working Tree')
+
+      fireEvent.click(screen.getByTestId('right-drawer-back-overview'))
+      expect(onChangeView).toHaveBeenCalledWith('overview')
+    } finally {
+      panelRegistry.unregisterPanel('xbot.git-test.panel')
+    }
   })
 })

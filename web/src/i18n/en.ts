@@ -1379,6 +1379,9 @@ const en: Translations = {
     filterActive: 'Active',
     stopTask: 'Stop task',
     lineage: 'Session Lineage',
+    plugins: 'Plugins',
+    pluginsSection: 'Plugins & Tools',
+    pluginsEmpty: 'No plugin panels available',
   },
 }
 

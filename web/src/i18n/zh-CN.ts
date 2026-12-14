@@ -1373,6 +1373,9 @@ const zhCN = {
     filterActive: '活跃',
     stopTask: '停止任务',
     lineage: '会话谱系',
+    plugins: '插件',
+    pluginsSection: '插件与工具',
+    pluginsEmpty: '暂无可用插件面板',
   },
 }
 

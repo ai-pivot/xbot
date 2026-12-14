@@ -44,6 +44,8 @@ import {
   switchRewindBranch,
   type SessionAgentItem,
 } from '@/components/agent/api'
+import { useOptionalPanelDock } from '@/components/panel/PanelLayout'
+import { listSecondaryPluginPanels, resolveSecondaryPanelIcon } from '@/components/panel/pluginPanelCatalog'
 import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
 import { TerminalList } from '@/components/sidebar/TerminalList'
@@ -77,7 +79,7 @@ export const GRACE_WINDOW_MS = 15_000
 const INTERRUPTED_SURFACE_WINDOW_MS = 30 * 60_000
 const PAGE_LIMIT = 20
 
-export type RightDrawerView = 'overview' | 'files' | 'terminal'
+export type RightDrawerView = 'overview' | 'files' | 'terminal' | `panel:${string}`
 
 export interface RightContextDrawerProps {
   open: boolean
@@ -131,6 +133,16 @@ export function RightContextDrawer({
     removeCronTask,
   } = useTasks(ws, taskSession)
   const { lineage } = useSessionLineage(taskSession)
+  const dock = useOptionalPanelDock()
+  const secondaryPanels = useMemo(
+    () => listSecondaryPluginPanels(dock?.defs ?? []),
+    [dock?.defs],
+  )
+  const activePluginPanelId = activeView.startsWith('panel:') ? activeView.slice('panel:'.length) : null
+  const activePluginPanel = useMemo(
+    () => (activePluginPanelId ? (dock?.defs.find((d) => d.id === activePluginPanelId) ?? null) : null),
+    [activePluginPanelId, dock?.defs],
+  )
   const liveTails = useBgTaskLiveTails()
 
   const [filterQuery, setFilterQuery] = useState('')
@@ -420,6 +432,15 @@ export function RightContextDrawer({
     if (tabId) tabManager.splitRight?.(tabId)
   }, [tabManager, taskSession])
 
+  const filteredSecondaryPanels = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase()
+    if (!q) return secondaryPanels
+    return secondaryPanels.filter((def) => {
+      const label = (def.labelKey ? t(def.labelKey) : def.title).toLowerCase()
+      return label.includes(q) || def.id.toLowerCase().includes(q)
+    })
+  }, [secondaryPanels, filterQuery, t])
+
   const hasSubagentsRunningCount = useMemo(
     () => treeSubAgents.filter((a) => a.active).length,
     [treeSubAgents],
@@ -461,26 +482,41 @@ export function RightContextDrawer({
             className="absolute top-3 bottom-3 left-0 z-20 w-1.5 cursor-col-resize rounded-full bg-transparent transition-colors hover:bg-app-accent/45"
           />
 
-          {/* Sub-view header bar when inspecting Files or Terminal inline */}
+          {/* Sub-view header bar when inspecting Files, Terminal, or a Plugin/Tool panel inline */}
           {activeView !== 'overview' ? (
-            <div className="flex h-11 shrink-0 items-center justify-between border-b border-border/70 px-3">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
               <button
                 type="button"
                 data-testid="right-drawer-back-overview"
                 onClick={() => onChangeView('overview')}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
               >
-                <ArrowLeft className="size-3.5" />
-                <span>{activeView === 'files' ? t('sidebar.files') : t('sidebar.terminal')}</span>
+                <ArrowLeft className="size-3.5 shrink-0" />
+                <span className="truncate">
+                  {activeView === 'files'
+                    ? t('sidebar.files')
+                    : activeView === 'terminal'
+                      ? t('sidebar.terminal')
+                      : activePluginPanel
+                        ? (activePluginPanel.labelKey ? t(activePluginPanel.labelKey) : activePluginPanel.title)
+                        : t('drawer.plugins')}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => onChangeView('overview')}
-                aria-label={t('common.close')}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-              >
-                <X className="size-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                {activePluginPanel?.headerExtra ? (
+                  <div className="flex items-center">
+                    {activePluginPanel.headerExtra({ tabManager })}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onChangeView('overview')}
+                  aria-label={t('common.close')}
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -491,6 +527,13 @@ export function RightContextDrawer({
           ) : activeView === 'terminal' && open ? (
             <div className="min-h-0 flex-1 overflow-hidden">
               <TerminalList terminalManager={terminalManager} />
+            </div>
+          ) : activePluginPanel && open ? (
+            <div
+              data-testid={`right-drawer-plugin-body-${activePluginPanel.id}`}
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
+            >
+              {activePluginPanel.render({ tabManager })}
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-3 py-3">
@@ -889,6 +932,50 @@ export function RightContextDrawer({
                         >
                           <GitBranch className="size-3.5 shrink-0 text-text-muted" />
                           <span className="min-w-0 flex-1 truncate">{label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Registered Plugin & Secondary Tool Panels */}
+              {filteredSecondaryPanels.length > 0 && (
+                <section data-testid="drawer-section-plugins" className="mb-2 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
+                      {t('drawer.pluginsSection')}
+                    </h3>
+                    <span className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary">
+                      {filteredSecondaryPanels.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    {filteredSecondaryPanels.map((def) => {
+                      const Icon = resolveSecondaryPanelIcon(def)
+                      const label = def.labelKey ? t(def.labelKey) : def.title
+                      const badge = def.badges?.() ?? null
+                      return (
+                        <button
+                          key={def.id}
+                          type="button"
+                          data-testid={`drawer-plugin-item-${def.id}`}
+                          onClick={() => onChangeView(`panel:${def.id}`)}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-text-secondary transition-colors hover:bg-text-primary/[0.05] hover:text-text-primary"
+                        >
+                          <Icon className="size-3.5 shrink-0 text-text-muted" />
+                          <span className="min-w-0 flex-1 truncate">{label}</span>
+                          {badge ? (
+                            <span
+                              className="shrink-0 rounded-full px-1.5 py-px font-mono text-[9.5px] font-semibold tabular-nums"
+                              style={{
+                                background: `color-mix(in srgb, ${badge.color} 18%, transparent)`,
+                                color: badge.color,
+                              }}
+                            >
+                              {badge.text}
+                            </span>
+                          ) : null}
                         </button>
                       )
                     })}

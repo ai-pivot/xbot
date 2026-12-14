@@ -442,6 +442,11 @@ export function usePanelDock(): PanelDockContextValue {
   return ctx
 }
 
+/** Optional variant for components mounted outside <PanelDockProvider> in isolated unit tests. */
+export function useOptionalPanelDock(): PanelDockContextValue | null {
+  return useContext(PanelDockContext)
+}
+
 function persist(state: PanelLayoutState): void {
   try {
     const json = JSON.stringify(state)

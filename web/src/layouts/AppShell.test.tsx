@@ -102,6 +102,7 @@ vi.mock('@/plugins/manager/PluginPanelContainer', () => ({
 vi.mock('@/components/panel/builtinPanels', () => ({ registerBuiltinPanels: vi.fn() }))
 
 import { renderWithProviders } from '@/test-utils'
+import { panelRegistry } from '@/plugin-runtime/panelRegistry'
 import { AppShell } from './AppShell'
 import { PluginWidgetsContext } from '@/plugins/PluginWidgetProvider'
 
@@ -264,6 +265,34 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(screen.queryByTestId('session-time-machine-dialog')).toBeNull()
     fireEvent.click(screen.getByTestId('studio-time-machine-trigger'))
     expect(screen.getByTestId('session-time-machine-dialog')).toBeInTheDocument()
+  })
+
+  it('opens registered plugin panels inside RightContextDrawer from the left sidebar footer Plugins popover', async () => {
+    panelRegistry.registerPanel({
+      id: 'xbot.demo-ext.panel',
+      title: 'Demo Extension',
+      icon: 'puzzle',
+      source: 'xbot.demo-ext',
+      defaultSlot: 'left',
+      defaultMode: 'docked',
+      render: () => <div data-testid="demo-ext-body">Extension Content</div>,
+    })
+    try {
+      renderWithProviders(<AppShell />)
+      const drawer = screen.getByTestId('right-context-drawer')
+      expect(drawer).toHaveAttribute('data-open', 'false')
+
+      fireEvent.click(screen.getByTestId('sidebar-plugins-trigger'))
+      const item = await screen.findByTestId('sidebar-plugin-item-xbot.demo-ext.panel')
+      expect(item).toHaveTextContent('Demo Extension')
+
+      fireEvent.click(item)
+      expect(drawer).toHaveAttribute('data-open', 'true')
+      expect(screen.getByTestId('right-drawer-plugin-body-xbot.demo-ext.panel')).toBeInTheDocument()
+      expect(screen.getByTestId('demo-ext-body')).toHaveTextContent('Extension Content')
+    } finally {
+      panelRegistry.unregisterPanel('xbot.demo-ext.panel')
+    }
   })
 
   it('layout v5 header: no model pill / think pill, no status_bar_right container', () => {
