@@ -16,7 +16,6 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { History, Loader2, PanelLeft, PanelRight, Search, Settings } from 'lucide-react'
 
 import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
-import { SidebarPluginsLauncher } from '@/components/panel/SidebarPluginsLauncher'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
 import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
@@ -587,17 +586,6 @@ export function AppShell() {
                 <Settings className="size-3.5 text-text-muted" />
                 <span>{t('settings.title')}</span>
               </button>
-              <SidebarPluginsLauncher
-                activePanelId={
-                  rightDrawerOpen && rightDrawerView.startsWith('panel:')
-                    ? rightDrawerView.slice('panel:'.length)
-                    : null
-                }
-                onOpenPanel={(panelId) => {
-                  setRightDrawerView(`panel:${panelId}`)
-                  setRightDrawerOpen(true)
-                }}
-              />
             </div>
             <div
               role="separator"

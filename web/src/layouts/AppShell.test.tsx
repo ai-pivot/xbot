@@ -267,7 +267,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(screen.getByTestId('session-time-machine-dialog')).toBeInTheDocument()
   })
 
-  it('opens registered plugin panels inside RightContextDrawer from the left sidebar footer Plugins popover', async () => {
+  it('opens registered plugin panels inside RightContextDrawer without adding a left-footer plugin trigger', async () => {
     panelRegistry.registerPanel({
       id: 'xbot.demo-ext.panel',
       title: 'Demo Extension',
@@ -279,15 +279,16 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     })
     try {
       renderWithProviders(<AppShell />)
+      expect(screen.queryByTestId('sidebar-plugins-trigger')).toBeNull()
       const drawer = screen.getByTestId('right-context-drawer')
       expect(drawer).toHaveAttribute('data-open', 'false')
 
-      fireEvent.click(screen.getByTestId('sidebar-plugins-trigger'))
-      const item = await screen.findByTestId('sidebar-plugin-item-xbot.demo-ext.panel')
+      fireEvent.click(screen.getByTestId('right-drawer-toggle'))
+      expect(drawer).toHaveAttribute('data-open', 'true')
+      const item = await screen.findByTestId('drawer-plugin-item-xbot.demo-ext.panel')
       expect(item).toHaveTextContent('Demo Extension')
 
       fireEvent.click(item)
-      expect(drawer).toHaveAttribute('data-open', 'true')
       expect(screen.getByTestId('right-drawer-plugin-body-xbot.demo-ext.panel')).toBeInTheDocument()
       expect(screen.getByTestId('demo-ext-body')).toHaveTextContent('Extension Content')
     } finally {
