@@ -183,3 +183,166 @@ func TestWebLineageForkPromoteRewindSwitchAndTombstone(t *testing.T) {
 	}
 	_ = store
 }
+
+func TestWebLineageDivergenceDigestSnapshotRenamePromoteDelete(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XBOT_HOME", dir)
+
+	ag, err := agent.New(agent.Config{
+		LLM:            &llm.MockLLM{},
+		Model:          "default-model",
+		WorkDir:        dir,
+		DBPath:         dir + "/xbot.db",
+		XbotHome:       dir,
+		SandboxMode:    "none",
+		MemoryProvider: "flat",
+	})
+	if err != nil {
+		t.Fatalf("new agent: %v", err)
+	}
+	defer func() { _ = ag.Close() }()
+
+	cfg := &config.Config{}
+	cb := buildWebCallbacks(cfg, ag, nil)
+	sender := "web-1"
+
+	mainChat, err := cb.ChatCreate(sender, "Main", "", "")
+	if err != nil {
+		t.Fatalf("ChatCreate: %v", err)
+	}
+	otherChat, err := cb.ChatCreate(sender, "Unrelated", "", "")
+	if err != nil {
+		t.Fatalf("ChatCreate other: %v", err)
+	}
+	otherSess, _ := ag.MultiSession().GetOrCreateSession("web", otherChat)
+
+	sess, err := ag.MultiSession().GetOrCreateSession("web", mainChat)
+	if err != nil {
+		t.Fatalf("GetOrCreateSession: %v", err)
+	}
+	appendPair := func(turn uint64, u, a string) int64 {
+		um := llm.NewUserMessage(u)
+		um.TurnID = turn
+		uid, uErr := sess.AppendMessage(um)
+		if uErr != nil {
+			t.Fatalf("append user: %v", uErr)
+		}
+		if a != "" {
+			am := llm.NewAssistantMessage(a)
+			am.TurnID = turn
+			if _, aErr := sess.AppendMessage(am); aErr != nil {
+				t.Fatalf("append assistant: %v", aErr)
+			}
+		}
+		return uid
+	}
+
+	appendPair(1, "Shared Q1", "Shared A1")
+	u2A := appendPair(2, "你好", "方案 A 的独特回复")
+
+	// Rewind turn 2 and send the EXACT SAME prompt "你好" with a different reply + 1 more turn!
+	if _, err := cb.RewindHistory(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, u2A); err != nil {
+		t.Fatalf("RewindHistory: %v", err)
+	}
+	appendPair(2, "你好", "方案 B 的独特回复")
+	appendPair(3, "继续深入方案 B", "方案 B 第二轮")
+
+	lin, err := cb.ChatLineage(sender, web.SessionSelector{Channel: "web", ChatID: mainChat})
+	if err != nil {
+		t.Fatalf("ChatLineage: %v", err)
+	}
+	bp := lin.BranchPoints[1]
+	if len(bp.RewindSiblings) != 2 {
+		t.Fatalf("expected 2 rewind siblings at turn 1, got %+v", bp.RewindSiblings)
+	}
+	var archSib, curSib web.RewindSibling
+	for _, s := range bp.RewindSiblings {
+		if s.Active {
+			curSib = s
+		} else {
+			archSib = s
+		}
+	}
+	if archSib.FirstUserText != "你好" || archSib.FirstAssistantText != "方案 A 的独特回复" || archSib.OwnTurnCount != 1 || !archSib.HasReply {
+		t.Fatalf("unexpected archive sibling digest: %+v", archSib)
+	}
+	if curSib.FirstUserText != "你好" || curSib.FirstAssistantText != "方案 B 的独特回复" || curSib.OwnTurnCount != 2 || !curSib.HasReply {
+		t.Fatalf("unexpected current sibling digest: %+v", curSib)
+	}
+
+	// 1. Read-only snapshot history (Option A): must read archived branch A without mutating mainChat.
+	snap, err := cb.HistorySnapshotForTenant(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, archSib.TenantID, 50, 0)
+	if err != nil {
+		t.Fatalf("HistorySnapshotForTenant: %v", err)
+	}
+	if len(snap.Messages) != 4 || snap.Messages[3].Content != "方案 A 的独特回复" {
+		t.Fatalf("snapshot history mismatch: len=%d msgs=%+v", len(snap.Messages), snap.Messages)
+	}
+	// Cross-lineage tenant isolation: unrelated session tenant MUST be rejected.
+	if _, err := cb.HistorySnapshotForTenant(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, otherSess.TenantID(), 50, 0); err == nil {
+		t.Fatalf("expected error requesting snapshot of unrelated tenant %d", otherSess.TenantID())
+	}
+
+	// 2. Rename archived branch -> visible in lineage custom_label, NEVER leaked into sidebar catalog!
+	if err := cb.ChatRenameBranch(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, archSib.TenantID, "我的方案 A"); err != nil {
+		t.Fatalf("ChatRenameBranch: %v", err)
+	}
+	lin2, _ := cb.ChatLineage(sender, web.SessionSelector{Channel: "web", ChatID: mainChat})
+	foundRenamed := false
+	for _, s := range lin2.BranchPoints[1].RewindSiblings {
+		if s.TenantID == archSib.TenantID && s.CustomLabel == "我的方案 A" && s.Label == "我的方案 A" {
+			foundRenamed = true
+		}
+	}
+	if !foundRenamed {
+		t.Fatalf("renamed archive not reflected in lineage: %+v", lin2.BranchPoints[1].RewindSiblings)
+	}
+	catRes, _ := cb.SessionsCatalogList(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, web.SessionsListRequest{Limit: 50})
+	for _, item := range catRes.Sessions {
+		if item.ChatID == archSib.ChatID {
+			t.Fatalf("renamed rewind archive %s leaked into sidebar catalog!", archSib.ChatID)
+		}
+	}
+
+	// 3. Promote archived branch to a standalone fork -> appears in sidebar & retains branch A history!
+	promoted, err := cb.ChatPromoteBranch(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, archSib.TenantID, "独立方案 A")
+	if err != nil || promoted.ChatID == "" {
+		t.Fatalf("ChatPromoteBranch: resp=%+v err=%v", promoted, err)
+	}
+	promotedHist, err := cb.HistorySnapshot(sender, web.SessionSelector{Channel: "web", ChatID: promoted.ChatID}, 50, 0)
+	if err != nil || len(promotedHist.Messages) != 4 || promotedHist.Messages[3].Content != "方案 A 的独特回复" {
+		t.Fatalf("promoted fork history mismatch: len=%d err=%v", len(promotedHist.Messages), err)
+	}
+
+	// 4. Delete an unreferenced second archive cleanly (create one by rewinding turn 3).
+	u3ID := int64(0)
+	curHist, _ := cb.HistorySnapshot(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, 50, 0)
+	for _, m := range curHist.Messages {
+		if m.Role == "user" && m.Content == "继续深入方案 B" {
+			u3ID = m.ID
+		}
+	}
+	if _, err := cb.RewindHistory(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, u3ID); err != nil {
+		t.Fatalf("RewindHistory turn 3: %v", err)
+	}
+	lin3, _ := cb.ChatLineage(sender, web.SessionSelector{Channel: "web", ChatID: mainChat})
+	var delTarget int64
+	for _, n := range lin3.Nodes {
+		if n.Visibility == storage.VisibilityRewindArchived && n.TenantID != archSib.TenantID {
+			delTarget = n.TenantID
+			break
+		}
+	}
+	if delTarget == 0 {
+		t.Fatalf("expected second rewind archive to delete, got nodes=%+v", lin3.Nodes)
+	}
+	if err := cb.ChatDeleteBranch(sender, web.SessionSelector{Channel: "web", ChatID: mainChat}, delTarget); err != nil {
+		t.Fatalf("ChatDeleteBranch: %v", err)
+	}
+	lin4, _ := cb.ChatLineage(sender, web.SessionSelector{Channel: "web", ChatID: mainChat})
+	for _, n := range lin4.Nodes {
+		if n.TenantID == delTarget {
+			t.Fatalf("deleted archive %d still present in ChatLineage", delTarget)
+		}
+	}
+}

@@ -18,6 +18,12 @@ export interface PanelParams {
   channel?: string
   /** Right-split companion session panel (independent of single main stage). */
   splitCompanion?: boolean
+  /** Read-only timeline snapshot tenant ID for comparing an archived rewind branch. */
+  snapshotTenantID?: number
+  /** Label shown in the read-only snapshot banner. */
+  snapshotLabel?: string
+  /** Divergence turn ID shown in the read-only snapshot banner. */
+  snapshotTurnID?: number
   filePath?: string
   /** Frontend terminal id (TerminalSession.id) for terminal tabs. */
   terminalId?: string

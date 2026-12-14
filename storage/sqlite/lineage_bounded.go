@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"xbot/llm"
+	"xbot/storage/common"
 	"xbot/storage/internal"
 )
 
@@ -481,4 +482,113 @@ func (s *SessionService) ResolveDisplayWindowBoundAfterUpTo(tenantID, targetDBID
 		return 0, false, fmt.Errorf("resolve bounded window bound after %d: %w", anchorID, err)
 	}
 	return boundID, boundID > 0, nil
+}
+
+// GetBranchDivergenceDigest summarizes activity on tenantID strictly after
+// afterHistoryID using O(1) indexed queries on the branch's own DB.
+// Reads both plain session_messages.content and structured iteration_history.content
+// so multi-iteration assistant replies produce accurate previews.
+func (s *SessionService) GetBranchDivergenceDigest(tenantID, afterHistoryID int64) (common.BranchDivergenceDigest, error) {
+	conn, err := s.conn()
+	if err != nil {
+		return common.BranchDivergenceDigest{}, err
+	}
+	var out common.BranchDivergenceDigest
+
+	// 1. Count visible user turns strictly after afterHistoryID using covering idx_sm_turn_user.
+	if err := conn.QueryRow(`
+		SELECT COUNT(*) FROM session_messages
+		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+		  AND role = 'user' AND turn_id >= 0 AND id > ?
+	`, tenantID, afterHistoryID).Scan(&out.OwnTurnCount); err != nil {
+		return out, fmt.Errorf("count branch own turns: %w", err)
+	}
+	if out.OwnTurnCount == 0 {
+		return out, nil
+	}
+
+	// 2. First visible user message after the split point.
+	var firstUserID int64
+	var firstTurnID sql.NullInt64
+	var firstUserText, firstCreatedAt string
+	err = conn.QueryRow(`
+		SELECT id, COALESCE(turn_id, 0), substr(COALESCE(content, ''), 1, 240), COALESCE(created_at, '')
+		FROM session_messages
+		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+		  AND role = 'user' AND id > ?
+		ORDER BY id ASC
+		LIMIT 1
+	`, tenantID, afterHistoryID).Scan(&firstUserID, &firstTurnID, &firstUserText, &firstCreatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, nil
+		}
+		return out, fmt.Errorf("query first divergent user message: %w", err)
+	}
+	out.FirstUserText = strings.TrimSpace(firstUserText)
+	if ts := internal.ParseTimestamp(firstCreatedAt); !ts.IsZero() {
+		out.LastActiveNs = ts.UnixNano()
+	}
+
+	// 3. Latest activity timestamp among rows after afterHistoryID.
+	var lastCreatedAt string
+	if lErr := conn.QueryRow(`
+		SELECT COALESCE(created_at, '')
+		FROM session_messages
+		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0 AND id > ?
+		ORDER BY id DESC
+		LIMIT 1
+	`, tenantID, afterHistoryID).Scan(&lastCreatedAt); lErr == nil {
+		if ts := internal.ParseTimestamp(lastCreatedAt); !ts.IsZero() {
+			out.LastActiveNs = ts.UnixNano()
+		}
+	}
+
+	// 4. First assistant reply for that divergent turn (plain content first, then iteration_history).
+	var asstContent string
+	if firstTurnID.Valid && firstTurnID.Int64 > 0 {
+		var foundID int64
+		aErr := conn.QueryRow(`
+			SELECT id, substr(COALESCE(content, ''), 1, 240)
+			FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND role = 'assistant' AND turn_id = ? AND id > ?
+			ORDER BY id DESC
+			LIMIT 1
+		`, tenantID, firstTurnID.Int64, firstUserID).Scan(&foundID, &asstContent)
+		if aErr == nil && foundID > 0 {
+			out.HasReply = true
+			out.FirstAssistantText = strings.TrimSpace(asstContent)
+		}
+		if out.FirstAssistantText == "" {
+			var iterContent string
+			iErr := conn.QueryRow(`
+				SELECT substr(COALESCE(content, ''), 1, 240)
+				FROM iteration_history
+				WHERE tenant_id = ? AND turn_id = ? AND COALESCE(content, '') != ''
+				ORDER BY iteration DESC, id DESC
+				LIMIT 1
+			`, tenantID, firstTurnID.Int64).Scan(&iterContent)
+			if iErr == nil && strings.TrimSpace(iterContent) != "" {
+				out.HasReply = true
+				out.FirstAssistantText = strings.TrimSpace(iterContent)
+			}
+		}
+	} else {
+		// Fallback for legacy turn_id=0 rows: look for assistant row before the next user message.
+		var foundID int64
+		aErr := conn.QueryRow(`
+			SELECT id, substr(COALESCE(content, ''), 1, 240)
+			FROM session_messages
+			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND role = 'assistant' AND id > ?
+			ORDER BY id ASC
+			LIMIT 1
+		`, tenantID, firstUserID).Scan(&foundID, &asstContent)
+		if aErr == nil && foundID > 0 {
+			out.HasReply = true
+			out.FirstAssistantText = strings.TrimSpace(asstContent)
+		}
+	}
+	return out, nil
 }

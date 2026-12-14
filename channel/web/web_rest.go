@@ -822,6 +822,121 @@ func (wc *WebChannel) handleChatsSwitchBranchPOST(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": sel.Channel, "chat_id": sel.ChatID})
 }
 
+func (wc *WebChannel) handleChatsRenameBranchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel        string `json:"channel,omitempty"`
+		ChatID         string `json:"chat_id,omitempty"`
+		TargetTenantID int64  `json:"target_tenant_id"`
+		Label          string `json:"label"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.TargetTenantID <= 0 {
+		jsonErrorResponse(w, http.StatusBadRequest, "target_tenant_id is required")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatRenameBranch == nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "rename branch not available")
+		return
+	}
+	if err := wc.callbacks.ChatRenameBranch(senderID, sel, body.TargetTenantID, body.Label); err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target_tenant_id": body.TargetTenantID, "label": strings.TrimSpace(body.Label)})
+}
+
+func (wc *WebChannel) handleChatsDeleteBranchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel        string `json:"channel,omitempty"`
+		ChatID         string `json:"chat_id,omitempty"`
+		TargetTenantID int64  `json:"target_tenant_id"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.TargetTenantID <= 0 {
+		jsonErrorResponse(w, http.StatusBadRequest, "target_tenant_id is required")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatDeleteBranch == nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "delete branch not available")
+		return
+	}
+	if err := wc.callbacks.ChatDeleteBranch(senderID, sel, body.TargetTenantID); err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target_tenant_id": body.TargetTenantID})
+}
+
+func (wc *WebChannel) handleChatsPromoteBranchPOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Channel        string `json:"channel,omitempty"`
+		ChatID         string `json:"chat_id,omitempty"`
+		TargetTenantID int64  `json:"target_tenant_id"`
+		Label          string `json:"label,omitempty"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.TargetTenantID <= 0 {
+		jsonErrorResponse(w, http.StatusBadRequest, "target_tenant_id is required")
+		return
+	}
+	sel, ok := wc.resolveAPISession(w, r, senderID, body.Channel, body.ChatID)
+	if !ok {
+		return
+	}
+	if wc.callbacks.ChatPromoteBranch == nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, "promote branch not available")
+		return
+	}
+	resp, err := wc.callbacks.ChatPromoteBranch(senderID, sel, body.TargetTenantID, body.Label)
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                   true,
+		"chat_id":              resp.ChatID,
+		"channel":              resp.Channel,
+		"mode":                 resp.Mode,
+		"fork_upto_history_id": resp.ForkUpToHistoryID,
+		"fork_turn_id":         resp.ForkTurnID,
+		"lineage_root_id":      resp.LineageRootID,
+		"parent_channel":       resp.ParentChannel,
+		"parent_chat_id":       resp.ParentChatID,
+	})
+}
+
 func (wc *WebChannel) handleChatsReorderPOST(w http.ResponseWriter, r *http.Request) {
 	senderID := senderIDFromContext(r.Context())
 	if senderID == "" {

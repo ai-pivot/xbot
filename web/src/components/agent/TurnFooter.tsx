@@ -10,6 +10,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -19,13 +20,21 @@ import {
   FileCode2,
   FileDiff,
   GitFork,
+  Pencil,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
 } from 'lucide-react'
+import {
+  branchDisplayTitle,
+  branchReplySummary,
+  formatBranchRelativeTime,
+  formatBranchTurnDelta,
+} from '@/components/session/branchDigest'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useI18n } from '@/providers/i18n'
-import type { ChatMessage, LineageNode, TurnBranchPoint } from '@/types/shared'
+import type { ChatMessage, LineageNode, RewindSibling, TurnBranchPoint } from '@/types/shared'
 import { useCwd } from '@/providers/CwdProvider'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { resolveCopyText } from './MessageActions'
@@ -44,6 +53,10 @@ export interface TurnFooterProps {
   /** Optional rewind siblings & child forks anchored at this turn. */
   branchPoint?: TurnBranchPoint
   onSwitchBranch?: (targetTenantID: number) => void
+  onOpenBranchSnapshot?: (sib: RewindSibling, turnID: number) => void
+  onRenameBranch?: (targetTenantID: number, label: string) => void | Promise<void>
+  onPromoteBranch?: (sib: RewindSibling) => void | Promise<void>
+  onDeleteBranch?: (targetTenantID: number) => void | Promise<void>
   onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
 
@@ -80,11 +93,18 @@ export const TurnFooter = memo(function TurnFooter({
   promptText,
   branchPoint,
   onSwitchBranch,
+  onOpenBranchSnapshot,
+  onRenameBranch,
+  onPromoteBranch,
+  onDeleteBranch,
   onOpenFork,
 }: TurnFooterProps) {
   const { locale } = useI18n()
   const isZh = (locale ?? 'zh-CN').startsWith('zh')
   const [forksOpen, setForksOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [renamingTenantID, setRenamingTenantID] = useState<number | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const { cwd } = useCwd()
   const { channel, chatID } = useToolSession()
   const wsActions = useWorkspaceActions()
@@ -325,39 +345,218 @@ export const TurnFooter = memo(function TurnFooter({
           const curIdx = Math.max(0, sibs.findIndex((s) => s.active))
           const prevSib = sibs[(curIdx - 1 + sibs.length) % sibs.length]
           const nextSib = sibs[(curIdx + 1) % sibs.length]
+          const splitTurn = branchPoint!.turn_id
           return (
             <TooltipProvider delayDuration={180}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div
-                    data-testid="turn-branch-stepper"
-                    className="ml-1 inline-flex h-5 items-center rounded-md border border-border/60 bg-bg-tertiary/45 px-0.5 font-mono text-[10.5px] tabular-nums text-text-muted"
+              <Popover
+                open={pickerOpen}
+                onOpenChange={(next) => {
+                  setPickerOpen(next)
+                  if (!next) setRenamingTenantID(null)
+                }}
+              >
+                <div
+                  data-testid="turn-branch-stepper"
+                  className="ml-1 inline-flex h-5 items-center rounded-md border border-border/60 bg-bg-tertiary/45 px-0.5 font-mono text-[10.5px] tabular-nums text-text-muted"
+                >
+                  <button
+                    type="button"
+                    aria-label={isZh ? '上一分支' : 'Previous branch'}
+                    onClick={() => prevSib && onSwitchBranch(prevSib.tenant_id)}
+                    className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
                   >
-                    <button
-                      type="button"
-                      aria-label={isZh ? '上一分支' : 'Previous branch'}
-                      onClick={() => prevSib && onSwitchBranch(prevSib.tenant_id)}
-                      className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
-                    >
-                      <ChevronLeft className="size-3" />
-                    </button>
-                    <span className="px-0.5 select-none">{curIdx + 1}/{sibs.length}</span>
-                    <button
-                      type="button"
-                      aria-label={isZh ? '下一分支' : 'Next branch'}
-                      onClick={() => nextSib && onSwitchBranch(nextSib.tenant_id)}
-                      className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
-                    >
-                      <ChevronRight className="size-3" />
-                    </button>
+                    <ChevronLeft className="size-3" />
+                  </button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          data-testid="turn-branch-picker-trigger"
+                          aria-label={isZh ? '查看并对比所有回退分支' : 'Inspect all rewind timelines'}
+                          className="cursor-pointer rounded px-1 select-none transition-colors hover:bg-bg-tertiary hover:text-text-primary"
+                        >
+                          {curIdx + 1}/{sibs.length}
+                        </button>
+                      </PopoverTrigger>
+                    </TooltipTrigger>
+                    <TooltipContent side="top" sideOffset={6}>
+                      {isZh
+                        ? `共 ${sibs.length} 条回退时间线 · 点击数字预览差异，‹ › 快速切换`
+                        : `${sibs.length} rewind timelines · click index to compare`}
+                    </TooltipContent>
+                  </Tooltip>
+                  <button
+                    type="button"
+                    aria-label={isZh ? '下一分支' : 'Next branch'}
+                    onClick={() => nextSib && onSwitchBranch(nextSib.tenant_id)}
+                    className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-bg-tertiary hover:text-text-primary"
+                  >
+                    <ChevronRight className="size-3" />
+                  </button>
+                </div>
+
+                <PopoverContent
+                  data-testid="turn-branch-picker-popover"
+                  align="start"
+                  sideOffset={6}
+                  className="w-[340px] p-1.5"
+                >
+                  <div className="flex items-center justify-between px-2 pt-1 pb-1.5 text-[10.5px] font-medium text-text-muted">
+                    <span>{isZh ? `第 #${splitTurn} 轮后的时间线分支` : `Timelines after #${splitTurn}`}</span>
+                    <span className="font-mono tabular-nums">{sibs.length}</span>
                   </div>
-                </TooltipTrigger>
-                <TooltipContent side="top" sideOffset={6}>
-                  {isZh
-                    ? `此处有 ${sibs.length} 条回退历史时间线，点击 ‹ › 切换（非破坏性）`
-                    : `${sibs.length} non-destructive rewind timelines`}
-                </TooltipContent>
-              </Tooltip>
+                  <div className="flex max-h-72 flex-col gap-1 overflow-y-auto">
+                    {sibs.map((sib, idx) => {
+                      const title = branchDisplayTitle(sib)
+                      const reply = branchReplySummary(sib, isZh)
+                      const delta = formatBranchTurnDelta(sib.own_turn_count, isZh)
+                      const rel = formatBranchRelativeTime(sib.last_active_ns, isZh)
+                      const incomplete = (sib.own_turn_count ?? 0) > 0 && sib.has_reply === false
+                      const isRenaming = renamingTenantID === sib.tenant_id
+                      const commitRename = () => {
+                        const nextName = renameDraft.trim()
+                        setRenamingTenantID(null)
+                        if (onRenameBranch) {
+                          void onRenameBranch(sib.tenant_id, nextName)
+                        }
+                      }
+                      return (
+                        <div
+                          key={`${sib.tenant_id}:${sib.chat_id}`}
+                          data-testid={`branch-picker-item-${sib.tenant_id}`}
+                          className={`group rounded-lg border px-2.5 py-2 transition-colors ${
+                            sib.active
+                              ? 'border-accent/40 bg-accent/8'
+                              : 'border-transparent hover:border-border/70 hover:bg-bg-tertiary/65'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${
+                                sib.active ? 'bg-accent' : 'bg-text-muted/45'
+                              }`}
+                            />
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-text-muted">
+                              {idx + 1}/{sibs.length}
+                            </span>
+                            {isRenaming ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onBlur={commitRename}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitRename()
+                                  if (e.key === 'Escape') setRenamingTenantID(null)
+                                }}
+                                placeholder={isZh ? '输入分支备注名…' : 'Branch name…'}
+                                className="min-w-0 flex-1 rounded border border-border-strong bg-bg-primary px-1.5 py-0.5 text-[11.5px] text-text-primary focus:outline-none"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={sib.active}
+                                onClick={() => {
+                                  setPickerOpen(false)
+                                  onSwitchBranch(sib.tenant_id)
+                                }}
+                                className={`min-w-0 flex-1 truncate text-left text-[12px] ${
+                                  sib.active
+                                    ? 'cursor-default font-medium text-text-primary'
+                                    : 'cursor-pointer font-medium text-text-secondary hover:text-text-primary'
+                                }`}
+                                title={title}
+                              >
+                                {title}
+                              </button>
+                            )}
+                            <span className="shrink-0 rounded bg-text-primary/[0.06] px-1 py-px font-mono text-[9.5px] tabular-nums text-text-muted">
+                              {delta}
+                            </span>
+                            {incomplete && (
+                              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9.5px] font-medium text-amber-600 dark:text-amber-400">
+                                {isZh ? '未回复' : 'No reply'}
+                              </span>
+                            )}
+                            {rel && (
+                              <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-text-muted/75">
+                                {rel}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-1 flex items-center justify-between gap-2 pl-3">
+                            <p className="min-w-0 flex-1 truncate text-[11px] text-text-muted/85">
+                              {reply || (sib.active ? (isZh ? '当前激活时间线' : 'Active timeline') : '')}
+                            </p>
+                            {!sib.active && !isRenaming && (
+                              <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
+                                {onOpenBranchSnapshot && (
+                                  <button
+                                    type="button"
+                                    data-testid={`branch-picker-split-${sib.tenant_id}`}
+                                    title={isZh ? '右侧只读分屏对照' : 'Compare in read-only right split'}
+                                    onClick={() => {
+                                      setPickerOpen(false)
+                                      onOpenBranchSnapshot(sib, splitTurn)
+                                    }}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-bg-elevated hover:text-text-primary"
+                                  >
+                                    <Columns2 className="size-3" />
+                                  </button>
+                                )}
+                                {onRenameBranch && (
+                                  <button
+                                    type="button"
+                                    data-testid={`branch-picker-rename-${sib.tenant_id}`}
+                                    title={isZh ? '重命名分支' : 'Rename branch'}
+                                    onClick={() => {
+                                      setRenameDraft(sib.custom_label || '')
+                                      setRenamingTenantID(sib.tenant_id)
+                                    }}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-bg-elevated hover:text-text-primary"
+                                  >
+                                    <Pencil className="size-3" />
+                                  </button>
+                                )}
+                                {onPromoteBranch && (
+                                  <button
+                                    type="button"
+                                    data-testid={`branch-picker-promote-${sib.tenant_id}`}
+                                    title={isZh ? '提升为独立会话' : 'Promote to standalone fork'}
+                                    onClick={() => {
+                                      setPickerOpen(false)
+                                      void onPromoteBranch(sib)
+                                    }}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-bg-elevated hover:text-text-primary"
+                                  >
+                                    <ArrowUpRight className="size-3" />
+                                  </button>
+                                )}
+                                {onDeleteBranch && (
+                                  <button
+                                    type="button"
+                                    data-testid={`branch-picker-delete-${sib.tenant_id}`}
+                                    title={isZh ? '删除此历史分支' : 'Delete archived branch'}
+                                    onClick={() => {
+                                      void onDeleteBranch(sib.tenant_id)
+                                    }}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-status-error/15 hover:text-status-error"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </PopoverContent>
+              </Popover>
             </TooltipProvider>
           )
         })()}
@@ -384,41 +583,55 @@ export const TurnFooter = memo(function TurnFooter({
                     : `${branchPoint!.forks!.length} branched sessions from this turn`}
                 </TooltipContent>
               </Tooltip>
-              <PopoverContent align="start" sideOffset={6} className="w-64 p-1.5">
-                <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
-                  {branchPoint!.forks!.map((f) => (
-                    <div
-                      key={`${f.channel}:${f.chat_id}`}
-                      className="group flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs hover:bg-bg-tertiary/75"
-                    >
-                      <span className="shrink-0 font-mono text-[10px] text-accent">
-                        {f.visibility === 'side' ? '?' : '○'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setForksOpen(false)
-                          onOpenFork?.(f, false)
-                        }}
-                        className="min-w-0 flex-1 cursor-pointer truncate text-left text-text-secondary hover:text-text-primary"
+              <PopoverContent align="start" sideOffset={6} className="w-76 p-1.5">
+                <div className="flex max-h-60 flex-col gap-1 overflow-y-auto">
+                  {branchPoint!.forks!.map((f) => {
+                    const delta = formatBranchTurnDelta(f.own_turn_count, isZh)
+                    const subtitle = f.first_user_text?.trim() || branchReplySummary(f, isZh)
+                    return (
+                      <div
+                        key={`${f.channel}:${f.chat_id}`}
+                        className="group rounded-lg px-2 py-1.5 text-xs hover:bg-bg-tertiary/75"
                       >
-                        {f.label || f.preview || f.chat_id.slice(0, 12)}
-                      </button>
-                      {f.visibility !== 'rewind_archived' && (
-                        <button
-                          type="button"
-                          title={isZh ? '右侧分屏对照' : 'Open in right split'}
-                          onClick={() => {
-                            setForksOpen(false)
-                            onOpenFork?.(f, true)
-                          }}
-                          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 hover:bg-bg-elevated hover:text-text-primary group-hover:opacity-100"
-                        >
-                          <Columns2 className="size-3" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-1.5">
+                          <span className="shrink-0 font-mono text-[10px] text-accent">
+                            {f.visibility === 'side' ? '?' : '○'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForksOpen(false)
+                              onOpenFork?.(f, false)
+                            }}
+                            className="min-w-0 flex-1 cursor-pointer truncate text-left font-medium text-text-secondary hover:text-text-primary"
+                          >
+                            {f.label || branchDisplayTitle(f)}
+                          </button>
+                          <span className="shrink-0 rounded bg-text-primary/[0.06] px-1 py-px font-mono text-[9.5px] tabular-nums text-text-muted">
+                            {delta}
+                          </span>
+                          {f.visibility !== 'rewind_archived' && (
+                            <button
+                              type="button"
+                              title={isZh ? '右侧分屏对照' : 'Open in right split'}
+                              onClick={() => {
+                                setForksOpen(false)
+                                onOpenFork?.(f, true)
+                              }}
+                              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 hover:bg-bg-elevated hover:text-text-primary group-hover:opacity-100"
+                            >
+                              <Columns2 className="size-3" />
+                            </button>
+                          )}
+                        </div>
+                        {subtitle && (
+                          <p className="mt-0.5 truncate pl-4 text-[10.5px] text-text-muted/80">
+                            {subtitle}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               </PopoverContent>
             </Popover>

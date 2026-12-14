@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"xbot/llm"
 	log "xbot/logger"
 	"xbot/storage"
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 	"xbot/tools"
 )
@@ -752,6 +754,204 @@ func (m *MultiTenantSession) SwitchRewindBranch(channel, chatID string, targetBr
 	}
 	_ = m.store.Memory().SetTokenState(context.Background(), tenantID, restoredPromptTokens, 0)
 	m.refreshTenantPreview(tenantID)
+	return nil
+}
+
+// GetTenantDivergenceDigest returns an O(1) summary of activity on tenantID
+// strictly after afterHistoryID using indexed SQL on tenantID's own DB.
+func (m *MultiTenantSession) GetTenantDivergenceDigest(tenantID, afterHistoryID int64) common.BranchDivergenceDigest {
+	if m == nil || tenantID <= 0 {
+		return common.BranchDivergenceDigest{}
+	}
+	raw, err := m.rawSessionStoreFor(tenantID)
+	if err != nil {
+		return common.BranchDivergenceDigest{}
+	}
+	type digestReader interface {
+		GetBranchDivergenceDigest(tenantID, afterHistoryID int64) (common.BranchDivergenceDigest, error)
+	}
+	if dr, ok := raw.(digestReader); ok {
+		if d, dErr := dr.GetBranchDivergenceDigest(tenantID, afterHistoryID); dErr == nil {
+			return d
+		}
+	}
+	return common.BranchDivergenceDigest{}
+}
+
+// DeleteRewindArchive removes (or tombstones when still referenced by live children)
+// an archived rewind timeline owned by (channel, chatID).
+func (m *MultiTenantSession) DeleteRewindArchive(channel, chatID string, archiveTenantID int64) error {
+	if m == nil || m.store == nil {
+		return fmt.Errorf("multi-session store not initialized")
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return fmt.Errorf("storage backend does not support branch deletion")
+	}
+	ownerID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || ownerID == 0 {
+		return fmt.Errorf("session %s:%s not found", channel, chatID)
+	}
+	if archiveTenantID <= 0 || archiveTenantID == ownerID {
+		return fmt.Errorf("cannot delete active session as archive")
+	}
+	ownerLin, err := lineageStore.GetTenantLineage(ownerID)
+	if err != nil {
+		return fmt.Errorf("read session lineage: %w", err)
+	}
+	archLin, err := lineageStore.GetTenantLineage(archiveTenantID)
+	if err != nil {
+		return fmt.Errorf("archive branch %d not found: %w", archiveTenantID, err)
+	}
+	ownerRoot := ownerLin.LineageRootID
+	if ownerRoot == 0 {
+		ownerRoot = ownerID
+	}
+	archRoot := archLin.LineageRootID
+	if archRoot == 0 {
+		archRoot = archLin.TenantID
+	}
+	if ownerRoot != archRoot {
+		return fmt.Errorf("archive branch %d does not belong to session lineage", archiveTenantID)
+	}
+	if archLin.Visibility != storage.VisibilityRewindArchived {
+		return fmt.Errorf("target branch %d is not a rewind archive", archiveTenantID)
+	}
+	expectedPrefix := fmt.Sprintf("rewind_%d_", ownerID)
+	if !strings.HasPrefix(archLin.ChatID, expectedPrefix) {
+		return fmt.Errorf("archive branch %d is not owned by this session", archiveTenantID)
+	}
+	// Prevent deleting the branch the user is currently standing on (empty leaf at archive tip).
+	var ownerMaxRaw int64
+	if raw, rErr := m.rawSessionStoreFor(ownerID); rErr == nil {
+		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok {
+			ownerMaxRaw, _ = seeder.MaxRawHistoryID(ownerID)
+		}
+	}
+	if ownerMaxRaw == 0 && ownerLin.ParentTenantID == archiveTenantID {
+		archMax := int64(0)
+		if svc, sErr := m.SessionServiceFor(archiveTenantID); sErr == nil {
+			if mID, _, mErr := m.resolveForkAnchorMeta(svc, archiveTenantID, 0); mErr == nil {
+				archMax = mID
+			}
+		}
+		if ownerLin.ForkUpToHistoryID >= archMax && archMax > 0 {
+			return fmt.Errorf("cannot delete the currently active timeline branch")
+		}
+	}
+	return m.DeleteOrTombstoneSession(archLin.Channel, archLin.ChatID)
+}
+
+// PromoteRewindArchiveToFork creates a new normal sidebar session pointing O(1)
+// at archiveTenantID's full stitched history so the user can continue chatting on
+// that historical timeline independently without losing the main session.
+func (m *MultiTenantSession) PromoteRewindArchiveToFork(
+	channel, chatID string,
+	archiveTenantID int64,
+	dstChannel, dstChatID string,
+) (storage.TenantLineage, error) {
+	if m == nil || m.store == nil {
+		return storage.TenantLineage{}, fmt.Errorf("multi-session store not initialized")
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return storage.TenantLineage{}, fmt.Errorf("storage backend does not support branch promotion")
+	}
+	ownerID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || ownerID == 0 {
+		return storage.TenantLineage{}, fmt.Errorf("session %s:%s not found", channel, chatID)
+	}
+	ownerLin, err := lineageStore.GetTenantLineage(ownerID)
+	if err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("read session lineage: %w", err)
+	}
+	archLin, err := lineageStore.GetTenantLineage(archiveTenantID)
+	if err != nil {
+		return storage.TenantLineage{}, fmt.Errorf("archive branch %d not found: %w", archiveTenantID, err)
+	}
+	ownerRoot := ownerLin.LineageRootID
+	if ownerRoot == 0 {
+		ownerRoot = ownerID
+	}
+	archRoot := archLin.LineageRootID
+	if archRoot == 0 {
+		archRoot = archLin.TenantID
+	}
+	if ownerRoot != archRoot {
+		return storage.TenantLineage{}, fmt.Errorf("archive branch %d does not belong to session lineage", archiveTenantID)
+	}
+	if dstChannel == "" {
+		dstChannel = channel
+	}
+	lin, err := m.PointerForkSession(archLin.Channel, archLin.ChatID, dstChannel, dstChatID, PointerForkOptions{
+		Mode: storage.ForkKindFork,
+	})
+	if err != nil {
+		return storage.TenantLineage{}, err
+	}
+	// Preserve the original split turn if the archive had one so sidebar #turn stays meaningful.
+	if archLin.ForkTurnID > 0 && lin.ForkTurnID != archLin.ForkTurnID {
+		lin.ForkTurnID = archLin.ForkTurnID
+		_ = lineageStore.SetTenantLineage(lin)
+	}
+	// Inherit CWD & shell env from owner session when archive has none.
+	if ownerSess, ok := m.GetSession(channel, chatID); ok {
+		if dstSess, ok2 := m.GetSession(dstChannel, dstChatID); ok2 && dstSess.GetCurrentDir() == "" {
+			if cwd := ownerSess.GetCurrentDir(); cwd != "" {
+				dstSess.SetCurrentDir(cwd)
+			}
+		}
+		tools.CloneShellEnv(sessKey(channel, chatID), sessKey(dstChannel, dstChatID))
+	}
+	return lin, nil
+}
+
+// RenameLineageBranch assigns a user-friendly custom label to any branch node
+// within (channel, chatID)'s lineage family without leaking hidden archive/side
+// nodes into the visible session catalog.
+func (m *MultiTenantSession) RenameLineageBranch(channel, chatID, senderID string, targetTenantID int64, label string) error {
+	if m == nil || m.store == nil {
+		return fmt.Errorf("multi-session store not initialized")
+	}
+	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
+	if !ok {
+		return fmt.Errorf("storage backend does not support branch rename")
+	}
+	ownerID, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID)
+	if err != nil || ownerID == 0 {
+		return fmt.Errorf("session %s:%s not found", channel, chatID)
+	}
+	ownerLin, err := lineageStore.GetTenantLineage(ownerID)
+	if err != nil {
+		return fmt.Errorf("read session lineage: %w", err)
+	}
+	targetLin, err := lineageStore.GetTenantLineage(targetTenantID)
+	if err != nil {
+		return fmt.Errorf("target branch %d not found: %w", targetTenantID, err)
+	}
+	ownerRoot := ownerLin.LineageRootID
+	if ownerRoot == 0 {
+		ownerRoot = ownerID
+	}
+	targetRoot := targetLin.LineageRootID
+	if targetRoot == 0 {
+		targetRoot = targetLin.TenantID
+	}
+	if ownerRoot != targetRoot {
+		return fmt.Errorf("target branch %d does not belong to session lineage", targetTenantID)
+	}
+	label = strings.TrimSpace(label)
+	if err := m.store.Tenant().RenameChat(targetLin.Channel, senderID, targetLin.ChatID, label); err != nil {
+		return fmt.Errorf("rename branch: %w", err)
+	}
+	// Never let hidden rewind_archived / side nodes leak into session_catalog as normal rows.
+	if targetLin.Visibility == storage.VisibilityRewindArchived {
+		if cat := m.store.SessionCatalog(); cat != nil {
+			_ = cat.Delete(targetLin.Channel, targetLin.ChatID)
+		}
+	} else if targetLin.Visibility != "" && targetLin.Visibility != storage.VisibilityNormal {
+		_ = lineageStore.SetTenantVisibility(targetLin.TenantID, targetLin.Visibility, targetLin.ForkKind)
+	}
 	return nil
 }
 

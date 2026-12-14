@@ -183,36 +183,108 @@ func buildChatLineageResponse(store storage.Storage, ag *agent.Agent, sel web.Se
 		return pID, f.ParentChannel, f.ParentChatID
 	}
 
-	toWebNode := func(f common.TenantLineage) web.LineageNode {
-		pID, pCh, pCID := resolveDisplayParent(f)
-		lbl := resolveNodeDisplayLabel(store, f)
-		if f.Visibility == common.VisibilityRewindArchived {
-			lbl = strings.TrimSpace(f.Preview)
-			if lbl == "" {
-				lbl = fmt.Sprintf("Branch #%d", f.TenantID)
-			} else if r := []rune(lbl); len(r) > 36 {
-				lbl = string(r[:36]) + "…"
+	// Compute earliest child split cutoff for any root archive (ParentTenantID==0)
+	// so its divergence digest reads strictly AFTER the split point instead of row #1.
+	minChildUpToByParent := make(map[int64]int64)
+	for _, f := range family {
+		if f.ParentTenantID > 0 && f.ForkUpToHistoryID > 0 &&
+			(f.ForkKind == common.ForkKindRewind || f.ForkKind == common.ForkKindRewindArchived) {
+			if prev, ok := minChildUpToByParent[f.ParentTenantID]; !ok || f.ForkUpToHistoryID < prev {
+				minChildUpToByParent[f.ParentTenantID] = f.ForkUpToHistoryID
 			}
 		}
+	}
+
+	// Resolve O(1) post-split divergence digest for any node in the family.
+	digestCache := make(map[int64]common.BranchDivergenceDigest, len(family))
+	digestFor := func(f common.TenantLineage) common.BranchDivergenceDigest {
+		if d, ok := digestCache[f.TenantID]; ok {
+			return d
+		}
+		targetID := f.TenantID
+		afterID := f.ForkUpToHistoryID
+		if f.Visibility == common.VisibilityNormal && liveMaxRaw[f.TenantID] == 0 && f.ParentTenantID > 0 {
+			if p, ok := byID[f.ParentTenantID]; ok && p.Visibility == common.VisibilityRewindArchived {
+				// Current active session sitting empty at an archive's tip:
+				// report that archive's post-split divergence digest.
+				targetID = p.TenantID
+				if p.ForkUpToHistoryID > 0 {
+					afterID = p.ForkUpToHistoryID
+				} else {
+					afterID = minChildUpToByParent[p.TenantID]
+				}
+			}
+		} else if f.ParentTenantID == 0 && f.ForkUpToHistoryID == 0 {
+			afterID = minChildUpToByParent[f.TenantID]
+		}
+		d := ag.MultiSession().GetTenantDivergenceDigest(targetID, afterID)
+		digestCache[f.TenantID] = d
+		return d
+	}
+
+	customLabelFor := func(f common.TenantLineage) string {
+		if store == nil {
+			return ""
+		}
+		if lbl, lErr := store.Tenant().GetChatLabel(f.Channel, f.ChatID); lErr == nil {
+			return strings.TrimSpace(lbl)
+		}
+		return ""
+	}
+
+	compactPreview := func(s string, maxRunes int) string {
+		s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+		if r := []rune(s); len(r) > maxRunes {
+			return string(r[:maxRunes]) + "…"
+		}
+		return s
+	}
+
+	toWebNode := func(f common.TenantLineage) web.LineageNode {
+		pID, pCh, pCID := resolveDisplayParent(f)
+		digest := digestFor(f)
+		customLbl := customLabelFor(f)
+		lbl := resolveNodeDisplayLabel(store, f)
+		if f.Visibility == common.VisibilityRewindArchived {
+			switch {
+			case customLbl != "":
+				lbl = customLbl
+			case digest.FirstUserText != "":
+				lbl = compactPreview(digest.FirstUserText, 36)
+			case strings.TrimSpace(f.Preview) != "":
+				lbl = compactPreview(f.Preview, 36)
+			default:
+				lbl = fmt.Sprintf("Branch #%d", f.TenantID)
+			}
+		}
+		lastAct := f.LastActive
+		if digest.LastActiveNs > 0 {
+			lastAct = digest.LastActiveNs
+		}
 		return web.LineageNode{
-			TenantID:          f.TenantID,
-			Channel:           f.Channel,
-			ChatID:            f.ChatID,
-			Label:             lbl,
-			ParentTenantID:    pID,
-			ParentChannel:     pCh,
-			ParentChatID:      pCID,
-			ForkUpToHistoryID: f.ForkUpToHistoryID,
-			ForkTurnID:        f.ForkTurnID,
-			ForkKind:          f.ForkKind,
-			Visibility:        f.Visibility,
-			LineageRootID:     f.LineageRootID,
-			LineageDepth:      f.LineageDepth,
-			Preview:           f.Preview,
-			LastActiveNs:      f.LastActive,
-			Running:           ag.IsProcessingByChannel(f.Channel, f.ChatID),
-			IsCurrent:         f.TenantID == current.TenantID,
-			Deleted:           f.Visibility == common.VisibilityTombstone,
+			TenantID:           f.TenantID,
+			Channel:            f.Channel,
+			ChatID:             f.ChatID,
+			Label:              lbl,
+			CustomLabel:        customLbl,
+			ParentTenantID:     pID,
+			ParentChannel:      pCh,
+			ParentChatID:       pCID,
+			ForkUpToHistoryID:  f.ForkUpToHistoryID,
+			ForkTurnID:         f.ForkTurnID,
+			ForkKind:           f.ForkKind,
+			Visibility:         f.Visibility,
+			LineageRootID:      f.LineageRootID,
+			LineageDepth:       f.LineageDepth,
+			Preview:            f.Preview,
+			FirstUserText:      compactPreview(digest.FirstUserText, 96),
+			FirstAssistantText: compactPreview(digest.FirstAssistantText, 120),
+			OwnTurnCount:       digest.OwnTurnCount,
+			HasReply:           digest.HasReply,
+			LastActiveNs:       lastAct,
+			Running:            ag.IsProcessingByChannel(f.Channel, f.ChatID),
+			IsCurrent:          f.TenantID == current.TenantID,
+			Deleted:            f.Visibility == common.VisibilityTombstone,
 		}
 	}
 
@@ -235,7 +307,12 @@ func buildChatLineageResponse(store storage.Storage, ag *agent.Agent, sel web.Se
 			continue
 		}
 		if f.Visibility == common.VisibilityTombstone {
-			// Skip deleted tombstone leaves unless children still depend on them.
+			// Deleted internal rewind archives are storage-only skeletons for child pointers
+			// and must vanish immediately from the UI. Deleted normal/fork sessions stay
+			// visible only when live child sessions still depend on them.
+			if f.ForkKind == common.ForkKindRewindArchived {
+				continue
+			}
 			childrenCnt, _ := store.Tenant().(storage.TenantLineageStore).CountLiveChildren(f.TenantID)
 			if childrenCnt == 0 {
 				continue
@@ -288,30 +365,71 @@ func buildChatLineageResponse(store storage.Storage, ag *agent.Agent, sel web.Se
 			if splitTurn == 0 {
 				splitTurn = current.ForkTurnID
 			}
-			prev := strings.TrimSpace(a.Preview)
-			if prev == "" {
-				prev = fmt.Sprintf("Branch #%d", a.TenantID)
+			d := digestFor(a)
+			customLbl := customLabelFor(a)
+			lbl := customLbl
+			if lbl == "" {
+				lbl = compactPreview(d.FirstUserText, 48)
+			}
+			if lbl == "" {
+				lbl = compactPreview(a.Preview, 48)
+			}
+			if lbl == "" {
+				lbl = fmt.Sprintf("Branch #%d", a.TenantID)
+			}
+			lastAct := a.LastActive
+			if d.LastActiveNs > 0 {
+				lastAct = d.LastActiveNs
 			}
 			bySplit[splitTurn] = append(bySplit[splitTurn], web.RewindSibling{
-				TenantID: a.TenantID,
-				ChatID:   a.ChatID,
-				Label:    prev,
-				Preview:  prev,
-				Active:   false,
+				TenantID:           a.TenantID,
+				ChatID:             a.ChatID,
+				Label:              lbl,
+				CustomLabel:        customLbl,
+				Preview:            strings.TrimSpace(a.Preview),
+				FirstUserText:      compactPreview(d.FirstUserText, 96),
+				FirstAssistantText: compactPreview(d.FirstAssistantText, 120),
+				OwnTurnCount:       d.OwnTurnCount,
+				HasReply:           d.HasReply,
+				LastActiveNs:       lastAct,
+				Active:             false,
 			})
 		}
 		for splitTurn, sibs := range bySplit {
 			// Also include the current active session as a selectable option at this split point.
-			curPreview := strings.TrimSpace(current.Preview)
-			if curPreview == "" {
-				curPreview = resolveNodeDisplayLabel(store, current)
+			curDigest := digestFor(current)
+			curCustom := ""
+			if liveMaxRaw[current.TenantID] == 0 && current.ParentTenantID > 0 {
+				if p, ok := byID[current.ParentTenantID]; ok && p.Visibility == common.VisibilityRewindArchived {
+					curCustom = customLabelFor(p)
+				}
+			}
+			curLabel := curCustom
+			if curLabel == "" {
+				curLabel = compactPreview(curDigest.FirstUserText, 48)
+			}
+			if curLabel == "" {
+				curLabel = compactPreview(current.Preview, 48)
+			}
+			if curLabel == "" {
+				curLabel = resolveNodeDisplayLabel(store, current)
+			}
+			curLastAct := current.LastActive
+			if curDigest.LastActiveNs > 0 {
+				curLastAct = curDigest.LastActiveNs
 			}
 			sibs = append(sibs, web.RewindSibling{
-				TenantID: current.TenantID,
-				ChatID:   current.ChatID,
-				Label:    curPreview,
-				Preview:  curPreview,
-				Active:   true,
+				TenantID:           current.TenantID,
+				ChatID:             current.ChatID,
+				Label:              curLabel,
+				CustomLabel:        curCustom,
+				Preview:            strings.TrimSpace(current.Preview),
+				FirstUserText:      compactPreview(curDigest.FirstUserText, 96),
+				FirstAssistantText: compactPreview(curDigest.FirstAssistantText, 120),
+				OwnTurnCount:       curDigest.OwnTurnCount,
+				HasReply:           curDigest.HasReply,
+				LastActiveNs:       curLastAct,
+				Active:             true,
 			})
 			// Order so active stays in deterministic position relative to sibling TenantIDs.
 			sort.Slice(sibs, func(i, j int) bool {

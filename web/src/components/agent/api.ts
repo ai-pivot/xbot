@@ -182,7 +182,7 @@ export interface UploadResponse {
 export async function fetchHistory(
   _ws: WSConnection,
   session?: SessionSelector | null,
-  opts?: { limit?: number; beforeId?: number; afterId?: number; aroundId?: number; aroundTurnId?: number },
+  opts?: { limit?: number; beforeId?: number; afterId?: number; aroundId?: number; aroundTurnId?: number; snapshotTenantID?: number },
 ): Promise<HistoryResponse> {
   return postAPI<HistoryResponse>('/api/history', {
     ...sessionBody(session),
@@ -191,6 +191,7 @@ export async function fetchHistory(
     ...(opts?.afterId ? { after_id: opts.afterId } : {}),
     ...(opts?.aroundId ? { around_id: opts.aroundId } : {}),
     ...(opts?.aroundTurnId ? { around_turn_id: opts.aroundTurnId } : {}),
+    ...(opts?.snapshotTenantID ? { snapshot_tenant_id: opts.snapshotTenantID } : {}),
   })
 }
 
@@ -592,6 +593,36 @@ export async function switchRewindBranch(session: SessionSelector, targetTenantI
     channel: session.channel,
     chat_id: session.chatID,
     target_tenant_id: targetTenantID,
+  })
+}
+
+export async function renameLineageBranch(session: SessionSelector, targetTenantID: number, label: string): Promise<void> {
+  await postAPI<{ ok?: boolean }>('/api/chats/rename-branch', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    target_tenant_id: targetTenantID,
+    label,
+  })
+}
+
+export async function deleteRewindBranch(session: SessionSelector, targetTenantID: number): Promise<void> {
+  await postAPI<{ ok?: boolean }>('/api/chats/delete-branch', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    target_tenant_id: targetTenantID,
+  })
+}
+
+export async function promoteRewindBranch(
+  session: SessionSelector,
+  targetTenantID: number,
+  label?: string,
+): Promise<ChatForkResponse> {
+  return postAPI<ChatForkResponse>('/api/chats/promote-branch', {
+    channel: session.channel,
+    chat_id: session.chatID,
+    target_tenant_id: targetTenantID,
+    ...(label ? { label } : {}),
   })
 }
 

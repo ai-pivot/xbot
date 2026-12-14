@@ -12,11 +12,17 @@ vi.mock('@/providers/i18n', () => ({
 
 const mockPromoteSideSession = vi.fn(async () => undefined)
 const mockSwitchRewindBranch = vi.fn(async () => undefined)
+const mockPromoteRewindBranch = vi.fn(async () => ({ chat_id: 'fork-promoted-1', channel: 'web' }))
+const mockDeleteRewindBranch = vi.fn(async () => undefined)
+const mockRenameLineageBranch = vi.fn(async () => undefined)
 
 vi.mock('@/components/agent/api', () => ({
   fetchChatLineage: vi.fn(async () => ({ root_id: 0, nodes: [] })),
   promoteSideSession: (...args: unknown[]) => mockPromoteSideSession(...(args as [])),
   switchRewindBranch: (...args: unknown[]) => mockSwitchRewindBranch(...(args as [])),
+  promoteRewindBranch: (...args: unknown[]) => mockPromoteRewindBranch(...(args as [])),
+  deleteRewindBranch: (...args: unknown[]) => mockDeleteRewindBranch(...(args as [])),
+  renameLineageBranch: (...args: unknown[]) => mockRenameLineageBranch(...(args as [])),
 }))
 
 const mockStore = {
@@ -119,18 +125,22 @@ describe('LineagePopover', () => {
     )
   })
 
-  it('switching to a rewind_archived node dispatches session history invalidation so active panes reload', async () => {
+  it('switching to a rewind_archived node dispatches session history invalidation and supports read-only snapshot split + delete', async () => {
     const invalidated = vi.fn()
     const onInvalidated = (e: Event) => invalidated((e as CustomEvent).detail)
     window.addEventListener('xbot:session-history-invalidated', onInvalidated)
     try {
       const nodesWithRewind: LineageNode[] = [
-        sampleNodes[0],
+        { ...sampleNodes[0], own_turn_count: 3, has_reply: true, first_user_text: 'Hello', first_assistant_text: 'Reply B' },
         {
           tenant_id: 99,
           channel: 'web',
           chat_id: 'rewind_1_abc',
           label: 'Previous timeline',
+          first_user_text: 'Hello',
+          first_assistant_text: 'Reply A (distinct)',
+          own_turn_count: 1,
+          has_reply: true,
           parent_tenant_id: 1,
           fork_turn_id: 2,
           fork_kind: 'rewind_archived',
@@ -147,7 +157,28 @@ describe('LineagePopover', () => {
         />,
       )
       fireEvent.click(screen.getByTestId('topbar-lineage-trigger'))
-      const archBtn = await screen.findByRole('button', { name: 'Previous timeline' })
+      expect(await screen.findByTestId('lineage-section-rewinds')).toBeInTheDocument()
+      expect(screen.getByText('Reply A (distinct)')).toBeInTheDocument()
+
+      // Read-only snapshot split button opens splitCompanion tab with snapshotTenantID=99
+      fireEvent.click(screen.getByTestId('lineage-split-rewind_1_abc'))
+      expect(mockTabManager.openTab).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'agent',
+          data: expect.objectContaining({
+            filePath: 'root-1',
+            channel: 'web',
+            splitCompanion: true,
+            snapshotTenantID: 99,
+            snapshotTurnID: 2,
+          }),
+        }),
+      )
+
+      // Re-open and test direct branch switch + history invalidation
+      fireEvent.click(screen.getByTestId('topbar-lineage-trigger'))
+      const row = await screen.findByTestId('lineage-node-rewind_1_abc')
+      const archBtn = row.querySelector('button[title="Hello"]') as HTMLButtonElement
       fireEvent.click(archBtn)
       await waitFor(() => {
         expect(mockSwitchRewindBranch).toHaveBeenCalledWith({ channel: 'web', chatID: 'root-1' }, 99)

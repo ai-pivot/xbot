@@ -13,6 +13,7 @@
  *   - SubAgent tabs are fixed to their parent chat + role/instance params.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ArrowUpRight, GitBranch, History, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useChatMessages, type Attachments } from '@/hooks/useChatMessages'
@@ -25,11 +26,25 @@ import { useActiveSSESubscription } from '@/hooks/useActiveSSESubscription'
 import { useSessionContext } from '@/hooks/useSessionContext'
 import { useSessionLineage } from '@/hooks/useSessionLineage'
 import { subscribeLLMConfigChanged, useLLMSettings } from '@/hooks/useLLMSettings'
-import { rewindHistory, switchRewindBranch, fetchHistory, setGoal, clearGoal, getGoal, updateTodos, fetchRegions, fetchIterationDetail } from '@/components/agent/api'
+import {
+  deleteRewindBranch,
+  fetchHistory,
+  fetchIterationDetail,
+  fetchRegions,
+  getGoal,
+  promoteRewindBranch,
+  renameLineageBranch,
+  rewindHistory,
+  setGoal,
+  switchRewindBranch,
+  clearGoal,
+  updateTodos,
+} from '@/components/agent/api'
+import { branchDisplayTitle } from '@/components/session/branchDigest'
 import { resolveUserMessageDBIDFromHistMsgs } from '@/components/agent/rewind'
 import { postAPI } from '@/lib/api'
 import { sendStartsTurn } from '@/lib/sendTurn'
-import type { QueueItemPayload } from '@/types/shared'
+import type { QueueItemPayload, RewindSibling } from '@/types/shared'
 
 import { ContextRing } from '@/components/agent/ContextRing'
 import { AntigravityGlyph } from '@/components/brand/AntigravityGlyph'
@@ -170,10 +185,13 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   // 待回答的 ask_user：只认当前会话（`channel:chatID`）。key 变化时组件整个重挂，
   // 保证展开态/收件箱行都不会跨会话残留（用户实测：换会话还会弹上一个会话的问题）。
   const askSessionKey = chatID && !isSubAgent ? `${messageChannel}:${chatID}` : ''
+  const snapshotTenantID = params.snapshotTenantID && params.snapshotTenantID > 0 ? params.snapshotTenantID : undefined
+  const isSnapshot = Boolean(snapshotTenantID)
+  const [snapshotActionBusy, setSnapshotActionBusy] = useState<'switch' | 'promote' | null>(null)
   // SSE subscription follows panel visibility — invisible tabs (behind another
-  // tab in the same group) disconnect SSE to save bandwidth. Visible panels
-  // (active tab + split-view siblings) keep their SSE alive.
-  const shouldSubscribe = isVisible
+  // tab in the same group) disconnect SSE to save bandwidth. Read-only snapshot
+  // tabs never subscribe to live SSE mutations.
+  const shouldSubscribe = isVisible && !isSnapshot
   const historyEnabled = params.agentChatID
     ? !!params.agentChatID
     : isSubAgent
@@ -200,6 +218,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     subAgentInstance: params.subAgentInstance,
     parentChatID: params.parentChatID,
     agentChatID: params.agentChatID,
+    snapshotTenantID,
     liveEventsEnabled: shouldSubscribe,
     onSendSuccess: (info) => {
       // ⚠️ **只对「会开启 turn」的发送乐观置 busy**（`sendStartsTurn`）：
@@ -1075,8 +1094,8 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     () => (!isSubAgent && chatID ? { channel: messageChannel, chatID } : null),
     [isSubAgent, chatID, messageChannel],
   )
-  const isSideCapable = !isSubAgent && !params.splitCompanion && Boolean(chatID)
-  const { lineage } = useSessionLineage(isSideCapable || Boolean(params.splitCompanion) ? navSession : null)
+  const isSideCapable = !isSubAgent && !params.splitCompanion && !isSnapshot && Boolean(chatID)
+  const { lineage } = useSessionLineage((isSideCapable || Boolean(params.splitCompanion)) && !isSnapshot ? navSession : null)
   const sideSessions = useMemo(() => lineage.side_sessions ?? [], [lineage.side_sessions])
   const sideRunning = sideSessions.some((s) => s.running)
 
@@ -1131,7 +1150,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
 
   const panelInstanceId = api?.id
   useEffect(() => {
-    if (!chatID || isSubAgent) return
+    if (!chatID || isSubAgent || isSnapshot) return
     return subscribeSessionHistoryInvalidated((detail) => {
       if (detail.sourceId && detail.sourceId === panelInstanceId) return
       if (detail.chatID !== chatID || (detail.channel || 'web') !== (messageChannel || 'web')) return
@@ -1140,7 +1159,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       resetAgentChatRef.current()
       void chatRef.current.reload()
     })
-  }, [chatID, isSubAgent, messageChannel, panelInstanceId])
+  }, [chatID, isSubAgent, isSnapshot, messageChannel, panelInstanceId])
 
   const handleSwitchBranch = useCallback(async (targetTenantID: number) => {
     if (!chatID || isSubAgent) return
@@ -1156,6 +1175,110 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       toast.error(e instanceof Error ? e.message : 'Switch branch failed')
     }
   }, [chatID, isSubAgent, messageChannel, panelInstanceId])
+
+  const handleOpenBranchSnapshot = useCallback((sib: RewindSibling, turnID: number) => {
+    if (!chatID || !ctx.tabManager) return
+    const label = branchDisplayTitle(sib)
+    ctx.tabManager.openTab({
+      type: 'agent',
+      title: `${label} (快照)`,
+      icon: 'history',
+      closable: true,
+      data: {
+        filePath: chatID,
+        channel: messageChannel,
+        splitCompanion: true,
+        snapshotTenantID: sib.tenant_id,
+        snapshotLabel: label,
+        snapshotTurnID: turnID,
+      },
+    })
+  }, [chatID, messageChannel, ctx.tabManager])
+
+  const handleRenameBranch = useCallback(async (targetTenantID: number, label: string) => {
+    if (!chatID || isSubAgent) return
+    try {
+      await renameLineageBranch({ channel: messageChannel, chatID }, targetTenantID, label)
+      notifyLineageChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Rename branch failed')
+    }
+  }, [chatID, isSubAgent, messageChannel])
+
+  const handlePromoteBranch = useCallback(async (sib: RewindSibling) => {
+    if (!chatID || isSubAgent) return
+    try {
+      const label = branchDisplayTitle(sib)
+      const resp = await promoteRewindBranch({ channel: messageChannel, chatID }, sib.tenant_id, label)
+      notifyLineageChanged()
+      await store.refresh()
+      toast.success('已提升为独立分叉会话')
+      if (resp?.chat_id && ctx.tabManager) {
+        ctx.tabManager.openTab({
+          type: 'agent',
+          title: label,
+          icon: 'bot',
+          closable: true,
+          data: { filePath: resp.chat_id, channel: resp.channel || 'web', splitCompanion: true },
+        })
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Promote branch failed')
+    }
+  }, [chatID, isSubAgent, messageChannel, store, ctx.tabManager])
+
+  const handleDeleteBranch = useCallback(async (targetTenantID: number) => {
+    if (!chatID || isSubAgent) return
+    try {
+      await deleteRewindBranch({ channel: messageChannel, chatID }, targetTenantID)
+      notifyLineageChanged()
+      toast.success('已删除历史分支')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Delete branch failed')
+    }
+  }, [chatID, isSubAgent, messageChannel])
+
+  const handleActivateSnapshotBranch = useCallback(async () => {
+    if (!chatID || !snapshotTenantID) return
+    setSnapshotActionBusy('switch')
+    try {
+      await switchRewindBranch({ channel: messageChannel, chatID }, snapshotTenantID)
+      dispatchSessionHistoryInvalidated(messageChannel, chatID)
+      notifyLineageChanged()
+      toast.success('已切换主会话至此分支')
+      api?.close()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Switch branch failed')
+    } finally {
+      setSnapshotActionBusy(null)
+    }
+  }, [chatID, messageChannel, snapshotTenantID, api])
+
+  const handlePromoteSnapshotBranch = useCallback(async () => {
+    if (!chatID || !snapshotTenantID) return
+    setSnapshotActionBusy('promote')
+    try {
+      const lbl = params.snapshotLabel || `Branch #${snapshotTenantID}`
+      const resp = await promoteRewindBranch({ channel: messageChannel, chatID }, snapshotTenantID, lbl)
+      notifyLineageChanged()
+      await store.refresh()
+      toast.success('已提升为独立会话')
+      if (resp?.chat_id && ctx.tabManager) {
+        ctx.tabManager.openTab({
+          type: 'agent',
+          title: lbl,
+          icon: 'bot',
+          closable: true,
+          data: { filePath: resp.chat_id, channel: resp.channel || 'web', splitCompanion: true },
+        })
+      }
+      api?.close()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Promote branch failed')
+    } finally {
+      setSnapshotActionBusy(null)
+    }
+  }, [chatID, messageChannel, snapshotTenantID, params.snapshotLabel, store, ctx.tabManager, api])
 
   const handleOpenFork = useCallback((node: LineageNode, split = false) => {
     const ch = node.channel || 'web'
@@ -1275,7 +1398,53 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       {/* 待答提问：**消息区顶部**的唯一入口（2026-10-22 用户实测：放输入框上方
           时中间全是空白、横幅在最底下，根本看不到）。收起态只有一条带摘要的横幅，
           点击才展开完整问题卡（绝不自动展开）。放在滚动容器外面 = 天然 sticky。 */}
-      {!isSubAgent && isVisible && isActive && !(sessionLoading || switchSplash) && chatID ? (
+      {/* Read-only timeline snapshot header bar (Option A: compare archived rewind branches side-by-side without polluting sidebar) */}
+      {isSnapshot && isVisible && (
+        <div
+          data-testid="snapshot-readonly-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-bg-secondary/85 px-3.5 py-2 text-[11.5px]"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-text-secondary">
+            <History className="size-3.5 shrink-0 text-amber-500" />
+            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+              只读时间线快照
+            </span>
+            {params.snapshotTurnID ? (
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted">
+                #{params.snapshotTurnID}
+              </span>
+            ) : null}
+            {params.snapshotLabel && (
+              <span className="min-w-0 truncate font-medium text-text-primary" title={params.snapshotLabel}>
+                {params.snapshotLabel}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="snapshot-switch-btn"
+              disabled={snapshotActionBusy !== null}
+              onClick={() => void handleActivateSnapshotBranch()}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border-strong/80 bg-bg-elevated px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-bg-tertiary disabled:opacity-50"
+            >
+              {snapshotActionBusy === 'switch' ? <Loader2 className="size-3 animate-spin" /> : <GitBranch className="size-3 text-accent" />}
+              <span>切换至此分支</span>
+            </button>
+            <button
+              type="button"
+              data-testid="snapshot-promote-btn"
+              disabled={snapshotActionBusy !== null}
+              onClick={() => void handlePromoteSnapshotBranch()}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border/75 bg-bg-primary/70 px-2.5 py-1 text-[11px] font-medium text-text-secondary transition-colors hover:bg-bg-tertiary hover:text-text-primary disabled:opacity-50"
+            >
+              {snapshotActionBusy === 'promote' ? <Loader2 className="size-3 animate-spin" /> : <ArrowUpRight className="size-3" />}
+              <span>提升为独立会话</span>
+            </button>
+          </div>
+        </div>
+      )}
+      {!isSubAgent && !isSnapshot && isVisible && isActive && !(sessionLoading || switchSplash) && chatID ? (
         <div data-testid="ask-user-top-slot" className="shrink-0 bg-bg-primary">
           <AskUserFooter
             key={askSessionKey}
@@ -1288,11 +1457,11 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       {!(showLoadingScreen || switchSplash) && isVisible ? (
       <RetryLastTurnContext.Provider value={retryLastTurn}>
       <MessageList
-        chatKey={`${messageChannel}:${chatID ?? ''}:${params.agentChatID ?? ''}:${params.subAgentRole ?? ''}:${params.subAgentInstance ?? ''}`}
+        chatKey={`${messageChannel}:${chatID ?? ''}:${snapshotTenantID ?? ''}:${params.agentChatID ?? ''}:${params.subAgentRole ?? ''}:${params.subAgentInstance ?? ''}`}
         followResetToken={followResetToken}
         messages={agentChat.messages}
-        liveProgress={progressSnapshot}
-        busy={busy}
+        liveProgress={isSnapshot ? null : progressSnapshot}
+        busy={isSnapshot ? false : busy}
         loading={chat.loading}
         loadingMore={chat.loadingMore}
         loadingNewer={chat.loadingNewer}
@@ -1302,23 +1471,27 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         onLoadNewer={chat.loadNewer}
         onReturnToLatest={handleReturnToLatest}
         error={chat.error}
-        onRewind={isSubAgent ? undefined : rewindTo}
-        editingMessageId={editingMessageId}
-        onStartEdit={handleStartEdit}
-        onEndEdit={handleEndEdit}
+        onRewind={isSubAgent || isSnapshot ? undefined : rewindTo}
+        editingMessageId={isSnapshot ? null : editingMessageId}
+        onStartEdit={isSnapshot ? undefined : handleStartEdit}
+        onEndEdit={isSnapshot ? undefined : handleEndEdit}
         focusTurnRequest={focusTurnRequest}
-        session={navSession}
-        onJumpToTurn={isSubAgent ? undefined : handleJumpToTurn}
-        spotlightComposer={isSpotlightStage}
-        lineageMeta={chat.lineageMeta}
-        branchPoints={lineage.branch_points}
-        onSwitchBranch={isSubAgent ? undefined : handleSwitchBranch}
-        onOpenFork={isSubAgent ? undefined : handleOpenFork}
-        onOpenParent={isSubAgent ? undefined : handleOpenParent}
+        session={isSnapshot ? null : navSession}
+        onJumpToTurn={isSubAgent || isSnapshot ? undefined : handleJumpToTurn}
+        spotlightComposer={isSnapshot ? false : isSpotlightStage}
+        lineageMeta={isSnapshot ? null : chat.lineageMeta}
+        branchPoints={isSnapshot ? undefined : lineage.branch_points}
+        onSwitchBranch={isSubAgent || isSnapshot ? undefined : handleSwitchBranch}
+        onOpenBranchSnapshot={isSubAgent || isSnapshot ? undefined : handleOpenBranchSnapshot}
+        onRenameBranch={isSubAgent || isSnapshot ? undefined : handleRenameBranch}
+        onPromoteBranch={isSubAgent || isSnapshot ? undefined : handlePromoteBranch}
+        onDeleteBranch={isSubAgent || isSnapshot ? undefined : handleDeleteBranch}
+        onOpenFork={isSubAgent || isSnapshot ? undefined : handleOpenFork}
+        onOpenParent={isSubAgent || isSnapshot ? undefined : handleOpenParent}
       />
       </RetryLastTurnContext.Provider>
       ) : null}
-      {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (
+      {!isSubAgent && !isSnapshot && isVisible && !(sessionLoading || switchSplash) && (
         <StagingTray
           items={agentChat.queue}
           busy={busy}
@@ -1339,7 +1512,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           onReorder={handleReorderQueue}
         />
       )}
-      {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (
+      {!isSubAgent && !isSnapshot && isVisible && !(sessionLoading || switchSplash) && (
         <MissionStrip
           channel={messageChannel}
           chatID={chatID}
@@ -1372,7 +1545,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           onConsumeSeed={consumeSideSeed}
         />
       )}
-      {!isSubAgent && isVisible && !(sessionLoading || switchSplash) && (
+      {!isSubAgent && !isSnapshot && isVisible && !(sessionLoading || switchSplash) && (
         <MessageInput
           key={`${messageChannel}:${chatID ?? ''}`}
           busy={busy}

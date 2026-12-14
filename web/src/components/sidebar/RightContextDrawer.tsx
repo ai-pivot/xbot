@@ -46,6 +46,12 @@ import {
 } from '@/components/agent/api'
 import { useOptionalPanelDock } from '@/components/panel/PanelLayout'
 import { listSecondaryPluginPanels, resolveSecondaryPanelIcon } from '@/components/panel/pluginPanelCatalog'
+import {
+  branchDisplayTitle,
+  branchReplySummary,
+  formatBranchRelativeTime,
+  formatBranchTurnDelta,
+} from '@/components/session/branchDigest'
 import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
 import { TerminalList } from '@/components/sidebar/TerminalList'
@@ -902,37 +908,116 @@ export function RightContextDrawer({
                   <div className="flex flex-col gap-1">
                     {lineage.nodes.map((node) => {
                       const isCurrent = node.chat_id === lineage.current?.chat_id
-                      const label = node.label || node.chat_id
+                      const isArch = node.visibility === 'rewind_archived'
+                      const isSide = node.visibility === 'side'
+                      const isZhLocale = (t('drawer.lineage') || '').includes('谱系')
+                      const label = isArch ? branchDisplayTitle(node) : (node.label || branchDisplayTitle(node))
+                      const reply = branchReplySummary(node, isZhLocale)
+                      const delta = formatBranchTurnDelta(node.own_turn_count, isZhLocale)
+                      const rel = formatBranchRelativeTime(node.last_active_ns, isZhLocale)
+                      const incomplete = (node.own_turn_count ?? 0) > 0 && node.has_reply === false
                       return (
-                        <button
-                          key={node.chat_id}
-                          type="button"
-                          onClick={() => {
-                            if (node.visibility === 'rewind_archived') {
-                              if (!taskSession?.chatID) return
-                              const ch = taskSession.channel || 'web'
-                              const cid = taskSession.chatID
-                              void switchRewindBranch({ channel: ch, chatID: cid }, node.tenant_id)
-                                .then(() => {
-                                  dispatchSessionHistoryInvalidated(ch, cid)
-                                  notifyLineageChanged()
-                                })
-                                .catch(() => undefined)
-                              return
-                            }
-                            openAgentSessionTab(tabManager, node.chat_id, node.channel || 'web', label)
-                            void sessionStore.switchSession(node.chat_id, node.channel || 'web')
-                          }}
+                        <div
+                          key={`${node.tenant_id}:${node.chat_id}`}
                           className={cn(
-                            'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors',
+                            'group rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors',
                             isCurrent
                               ? 'bg-text-primary/[0.065] font-medium text-text-primary'
                               : 'text-text-secondary hover:bg-text-primary/[0.05] hover:text-text-primary',
                           )}
                         >
-                          <GitBranch className="size-3.5 shrink-0 text-text-muted" />
-                          <span className="min-w-0 flex-1 truncate">{label}</span>
-                        </button>
+                          <div className="flex items-center gap-1.5">
+                            {isArch ? (
+                              <History className="size-3.5 shrink-0 text-amber-500" />
+                            ) : (
+                              <GitBranch className={cn('size-3.5 shrink-0', isSide ? 'text-indigo-400' : 'text-text-muted')} />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isArch) {
+                                  if (!taskSession?.chatID) return
+                                  const ch = taskSession.channel || 'web'
+                                  const cid = taskSession.chatID
+                                  void switchRewindBranch({ channel: ch, chatID: cid }, node.tenant_id)
+                                    .then(() => {
+                                      dispatchSessionHistoryInvalidated(ch, cid)
+                                      notifyLineageChanged()
+                                    })
+                                    .catch(() => undefined)
+                                  return
+                                }
+                                openAgentSessionTab(tabManager, node.chat_id, node.channel || 'web', label)
+                                void sessionStore.switchSession(node.chat_id, node.channel || 'web')
+                              }}
+                              className="min-w-0 flex-1 cursor-pointer truncate text-left"
+                              title={label}
+                            >
+                              {label}
+                            </button>
+                            {node.fork_turn_id ? (
+                              <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-text-muted/75">
+                                #{node.fork_turn_id}
+                              </span>
+                            ) : null}
+                            {(node.own_turn_count ?? 0) > 0 && (
+                              <span className="shrink-0 rounded bg-text-primary/[0.06] px-1 py-px font-mono text-[9.5px] tabular-nums text-text-muted">
+                                {delta}
+                              </span>
+                            )}
+                            {incomplete && (
+                              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9.5px] text-amber-600 dark:text-amber-400">
+                                {isZhLocale ? '未回复' : 'No reply'}
+                              </span>
+                            )}
+                            {!isCurrent && (
+                              <button
+                                type="button"
+                                title={isArch ? (isZhLocale ? '右侧只读快照对照' : 'Compare in read-only right split') : (isZhLocale ? '右侧分屏对照' : 'Open in right split')}
+                                onClick={() => {
+                                  if (isArch) {
+                                    if (!taskSession?.chatID) return
+                                    tabManager.openTab({
+                                      type: 'agent',
+                                      title: `${label} (${isZhLocale ? '快照' : 'Snapshot'})`,
+                                      icon: 'history',
+                                      closable: true,
+                                      data: {
+                                        filePath: taskSession.chatID,
+                                        channel: taskSession.channel || 'web',
+                                        splitCompanion: true,
+                                        snapshotTenantID: node.tenant_id,
+                                        snapshotLabel: label,
+                                        snapshotTurnID: node.fork_turn_id,
+                                      },
+                                    })
+                                    return
+                                  }
+                                  tabManager.openTab({
+                                    type: 'agent',
+                                    title: label,
+                                    icon: 'bot',
+                                    closable: true,
+                                    data: {
+                                      filePath: node.chat_id,
+                                      channel: node.channel || 'web',
+                                      splitCompanion: true,
+                                    },
+                                  })
+                                }}
+                                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 hover:bg-bg-elevated hover:text-text-primary group-hover:opacity-100"
+                              >
+                                <Columns2 className="size-3" />
+                              </button>
+                            )}
+                          </div>
+                          {(reply || rel) && (
+                            <div className="mt-0.5 flex items-center justify-between gap-2 pl-5 text-[10.5px] text-text-muted/80">
+                              <span className="min-w-0 flex-1 truncate">{reply}</span>
+                              {rel && <span className="shrink-0 font-mono text-[9.5px] tabular-nums">{rel}</span>}
+                            </div>
+                          )}
+                        </div>
                       )
                     })}
                   </div>

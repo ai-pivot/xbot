@@ -381,6 +381,16 @@ type TenantLineage struct {
 	LastActive        int64  `json:"last_active,omitempty"`
 }
 
+// BranchDivergenceDigest summarizes what happened on a branch AFTER its fork/rewind split point.
+// Computed via O(1) indexed queries on the branch's own DB without scanning ancestor tables.
+type BranchDivergenceDigest struct {
+	FirstUserText      string
+	FirstAssistantText string
+	OwnTurnCount       int
+	HasReply           bool
+	LastActiveNs       int64
+}
+
 type PendingResume struct {
 	Channel   string
 	ChatID    string

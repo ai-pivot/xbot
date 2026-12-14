@@ -605,6 +605,80 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 		}
 		return snap, nil
 	}
+	// Read-only timeline snapshot for a specific lineage family tenant (e.g. a rewind_archived branch
+	// opened in a right split pane for side-by-side comparison without creating a sidebar session).
+	callbacks.HistorySnapshotForTenant = func(_ string, sel web.SessionSelector, snapshotTenantID int64, limit int, beforeID int64) (web.HistorySnapshot, error) {
+		if ag.MultiSession() == nil {
+			return web.HistorySnapshot{}, fmt.Errorf("multi-session not available")
+		}
+		curLin, family, err := ag.MultiSession().GetLineageChain(sel.Channel, sel.ChatID)
+		if err != nil || curLin.TenantID == 0 {
+			return web.HistorySnapshot{}, fmt.Errorf("session %s:%s not found", sel.Channel, sel.ChatID)
+		}
+		var targetLin common.TenantLineage
+		found := false
+		for _, f := range family {
+			if f.TenantID == snapshotTenantID {
+				targetLin = f
+				found = true
+				break
+			}
+		}
+		if !found {
+			return web.HistorySnapshot{}, fmt.Errorf("snapshot branch %d does not belong to session lineage", snapshotTenantID)
+		}
+		svc, err := ag.MultiSession().SessionServiceFor(snapshotTenantID)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		msgs, total, err := svc.GetHistoryBeforeForDisplay(snapshotTenantID, beforeID, limit)
+		if err != nil {
+			return web.HistorySnapshot{}, err
+		}
+		hasMore := false
+		oldestID := int64(0)
+		if len(msgs) > 0 {
+			oldestID = msgs[0].ID
+			if total > len(msgs) {
+				hasMore = true
+			}
+		}
+		var turnIterMap map[uint64][]common.IterationRecord
+		turnSet := make(map[uint64]bool)
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.TurnID > 0 {
+				turnSet[m.TurnID] = true
+			}
+		}
+		if len(turnSet) > 0 {
+			turnIDs := make([]uint64, 0, len(turnSet))
+			for turnID := range turnSet {
+				turnIDs = append(turnIDs, turnID)
+			}
+			batch, _ := svc.GetIterationHistoryByTurns(snapshotTenantID, turnIDs)
+			if len(batch) > 0 {
+				turnIterMap = make(map[uint64][]common.IterationRecord, len(batch))
+				for turnID, recs := range batch {
+					if len(recs) > 0 {
+						turnIterMap[turnID] = recs
+					}
+				}
+			}
+		}
+		return web.HistorySnapshot{
+			Messages:          channel.ConvertMessagesToHistoryWithIterationsView(msgs, turnIterMap, true),
+			Processing:        false,
+			ActiveProgress:    nil,
+			ChatID:            sel.ChatID,
+			Channel:           sel.Channel,
+			HasMore:           hasMore,
+			OldestID:          oldestID,
+			ForkUpToHistoryID: targetLin.ForkUpToHistoryID,
+			ForkTurnID:        targetLin.ForkTurnID,
+			ForkKind:          targetLin.ForkKind,
+			Visibility:        targetLin.Visibility,
+		}, nil
+	}
 	// POST /api/regions —— 内层区域分页取回（方案 §3.2 D2）：返回 `iteration < beforeIter`
 	// 的记录中**尾部 regionLimit 个展示区域**组成的段（区域原子 ⇒ 段边界永不对齐到
 	// 工具组中间），以及段外更早的区域数（0 = 已经到该 turn 头部）。
@@ -1506,6 +1580,90 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 	}
 	callbacks.ChatSwitchBranch = func(_ string, sel web.SessionSelector, targetTenantID int64) error {
 		return ag.SwitchRewindBranch(sel.Channel, sel.ChatID, targetTenantID)
+	}
+	callbacks.ChatRenameBranch = func(senderID string, sel web.SessionSelector, targetTenantID int64, label string) error {
+		return ag.RenameLineageBranch(sel.Channel, sel.ChatID, senderID, targetTenantID, label)
+	}
+	callbacks.ChatDeleteBranch = func(_ string, sel web.SessionSelector, targetTenantID int64) error {
+		return ag.DeleteRewindArchive(sel.Channel, sel.ChatID, targetTenantID)
+	}
+	callbacks.ChatPromoteBranch = func(senderID string, sel web.SessionSelector, targetTenantID int64, label string) (web.ChatForkResponse, error) {
+		if ag.MultiSession() == nil {
+			return web.ChatForkResponse{}, fmt.Errorf("multi-session not available")
+		}
+		tenantStore := store.Tenant()
+		trimmed := strings.TrimSpace(label)
+		if trimmed == "" {
+			if curLin, fam, lErr := ag.MultiSession().GetLineageChain(sel.Channel, sel.ChatID); lErr == nil && curLin.TenantID > 0 {
+				for _, f := range fam {
+					if f.TenantID == targetTenantID {
+						if cl, _ := tenantStore.GetChatLabel(f.Channel, f.ChatID); strings.TrimSpace(cl) != "" {
+							trimmed = strings.TrimSpace(cl)
+						} else if strings.TrimSpace(f.Preview) != "" {
+							trimmed = strings.TrimSpace(f.Preview)
+						}
+						break
+					}
+				}
+			}
+		}
+		if trimmed == "" {
+			trimmed = fmt.Sprintf("Branch #%d", targetTenantID)
+		}
+		newChatID, err := tenantStore.CreateChat("web", senderID, trimmed)
+		if err != nil {
+			return web.ChatForkResponse{}, fmt.Errorf("create promoted fork session: %w", err)
+		}
+		if subID, model, gErr := tenantStore.GetTenantSubscription(sel.Channel, sel.ChatID); gErr == nil && subID != "" && model != "" {
+			if serr := ag.LLMFactory().SelectModel(senderID, newChatID, "web", subID, model); serr != nil {
+				ag.LLMFactory().EnsureSessionModelBinding(senderID, newChatID, "web")
+			}
+		} else {
+			ag.LLMFactory().EnsureSessionModelBinding(senderID, newChatID, "web")
+		}
+		lin, err := ag.MultiSession().PromoteRewindArchiveToFork(sel.Channel, sel.ChatID, targetTenantID, "web", newChatID)
+		if err != nil {
+			_ = tenantStore.DeleteChat("web", senderID, newChatID)
+			return web.ChatForkResponse{}, err
+		}
+		if cat := store.SessionCatalog(); cat != nil {
+			nowNs := time.Now().UnixNano()
+			var wd, mdl string
+			if srcEntry, srcErr := cat.Get(sel.Channel, sel.ChatID); srcErr == nil && srcEntry != nil {
+				wd = srcEntry.WorkDir
+				mdl = srcEntry.Model
+			}
+			_ = cat.Upsert(common.SessionCatalogEntry{
+				TenantID:          lin.TenantID,
+				Channel:           "web",
+				ChatID:            newChatID,
+				SenderID:          senderID,
+				Label:             trimmed,
+				WorkDir:           wd,
+				Model:             mdl,
+				CreatedAtNs:       nowNs,
+				LastActiveNs:      nowNs,
+				ParentTenantID:    lin.ParentTenantID,
+				ParentChannel:     lin.ParentChannel,
+				ParentChatID:      lin.ParentChatID,
+				ForkUpToHistoryID: lin.ForkUpToHistoryID,
+				ForkTurnID:        lin.ForkTurnID,
+				ForkKind:          lin.ForkKind,
+				Visibility:        lin.Visibility,
+				LineageRootID:     lin.LineageRootID,
+				LineageDepth:      lin.LineageDepth,
+			})
+		}
+		return web.ChatForkResponse{
+			ChatID:            newChatID,
+			Channel:           "web",
+			Mode:              common.ForkKindFork,
+			ForkUpToHistoryID: lin.ForkUpToHistoryID,
+			ForkTurnID:        lin.ForkTurnID,
+			LineageRootID:     lin.LineageRootID,
+			ParentChannel:     sel.Channel,
+			ParentChatID:      sel.ChatID,
+		}, nil
 	}
 	callbacks.ChatLineage = func(_ string, sel web.SessionSelector) (web.ChatLineageResponse, error) {
 		return buildChatLineageResponse(store, ag, sel)

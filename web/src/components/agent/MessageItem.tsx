@@ -13,7 +13,7 @@ import { memo } from 'react'
 import { AssistantMessage } from './AssistantMessage'
 import { UserMessage } from './UserMessage'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
-import type { LineageNode, TurnBranchPoint } from '@/types/shared'
+import type { LineageNode, RewindSibling, TurnBranchPoint } from '@/types/shared'
 
 interface MessageItemProps {
   message: ChatMessage
@@ -43,6 +43,10 @@ interface MessageItemProps {
   branchPoint?: TurnBranchPoint
   /** Switch non-destructive rewind timeline branch. */
   onSwitchBranch?: (targetTenantID: number) => void
+  onOpenBranchSnapshot?: (sib: RewindSibling, turnID: number) => void
+  onRenameBranch?: (targetTenantID: number, label: string) => void | Promise<void>
+  onPromoteBranch?: (sib: RewindSibling) => void | Promise<void>
+  onDeleteBranch?: (targetTenantID: number) => void | Promise<void>
   /** Navigate to or right-split a child fork session. */
   onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
@@ -59,6 +63,10 @@ export const MessageItem = memo(function MessageItem({
   promptText,
   branchPoint,
   onSwitchBranch,
+  onOpenBranchSnapshot,
+  onRenameBranch,
+  onPromoteBranch,
+  onDeleteBranch,
   onOpenFork,
 }: MessageItemProps) {
   if (message.role === 'user') {
@@ -84,6 +92,10 @@ export const MessageItem = memo(function MessageItem({
       promptText={promptText}
       branchPoint={branchPoint}
       onSwitchBranch={onSwitchBranch}
+      onOpenBranchSnapshot={onOpenBranchSnapshot}
+      onRenameBranch={onRenameBranch}
+      onPromoteBranch={onPromoteBranch}
+      onDeleteBranch={onDeleteBranch}
       onOpenFork={onOpenFork}
     />
   )

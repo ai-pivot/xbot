@@ -1121,6 +1121,22 @@ func (a *Agent) SwitchRewindBranch(channel, chatID string, targetTenantID int64)
 	return nil
 }
 
+// DeleteRewindArchive removes or tombstones an archived rewind timeline owned by (channel, chatID).
+func (a *Agent) DeleteRewindArchive(channel, chatID string, archiveTenantID int64) error {
+	if a.multiSession == nil {
+		return fmt.Errorf("multi-session not available")
+	}
+	return a.multiSession.DeleteRewindArchive(channel, chatID, archiveTenantID)
+}
+
+// RenameLineageBranch sets a custom label on any node in (channel, chatID)'s lineage family.
+func (a *Agent) RenameLineageBranch(channel, chatID, senderID string, targetTenantID int64, label string) error {
+	if a.multiSession == nil {
+		return fmt.Errorf("multi-session not available")
+	}
+	return a.multiSession.RenameLineageBranch(channel, chatID, senderID, targetTenantID, label)
+}
+
 func checkpointOutcome(checkpoint *protocol.RewindResult, err error) (bool, string) {
 	if err != nil {
 		return false, err.Error()

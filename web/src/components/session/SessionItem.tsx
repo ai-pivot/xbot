@@ -484,7 +484,15 @@ export const SessionItem = memo(function SessionItem({
                 ? 'var(--text-primary)'
                 : 'var(--text-secondary)',
         }}
-        title={title}
+        title={
+          session.forkKind === 'fork' && (session.forkTurnID ?? 0) > 0
+            ? [
+                title,
+                session.parentChatID ? `分叉自 ${session.parentChatID} #${session.forkTurnID}` : `#${session.forkTurnID}`,
+                session.firstPrompt ? session.firstPrompt.slice(0, 80) : '',
+              ].filter(Boolean).join(' · ')
+            : title
+        }
       >
         {title}
       </span>

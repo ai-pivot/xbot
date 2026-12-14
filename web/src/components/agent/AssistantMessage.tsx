@@ -21,7 +21,7 @@ import { TurnIDContext } from './RegionActionsContext'
 import { useRegionWindow } from '@/hooks/useRegionWindow'
 import { useI18n } from '@/providers/i18n'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
-import type { LineageNode, TurnBranchPoint } from '@/types/shared'
+import type { LineageNode, RewindSibling, TurnBranchPoint } from '@/types/shared'
 
 interface AssistantMessageProps {
   message: ChatMessage
@@ -33,10 +33,26 @@ interface AssistantMessageProps {
   promptText?: string
   branchPoint?: TurnBranchPoint
   onSwitchBranch?: (targetTenantID: number) => void
+  onOpenBranchSnapshot?: (sib: RewindSibling, turnID: number) => void
+  onRenameBranch?: (targetTenantID: number, label: string) => void | Promise<void>
+  onPromoteBranch?: (sib: RewindSibling) => void | Promise<void>
+  onDeleteBranch?: (targetTenantID: number) => void | Promise<void>
   onOpenFork?: (node: LineageNode, split?: boolean) => void
 }
 
-function AssistantMessageImpl({ message, progress, heightScope, promptText, branchPoint, onSwitchBranch, onOpenFork }: AssistantMessageProps) {
+function AssistantMessageImpl({
+  message,
+  progress,
+  heightScope,
+  promptText,
+  branchPoint,
+  onSwitchBranch,
+  onOpenBranchSnapshot,
+  onRenameBranch,
+  onPromoteBranch,
+  onDeleteBranch,
+  onOpenFork,
+}: AssistantMessageProps) {
   const { t } = useI18n()
   // ── Single source of truth ──────────────────────────────────────────
   // When a LIVE progress snapshot exists (phase != "done"), the snapshot is
@@ -189,6 +205,10 @@ function AssistantMessageImpl({ message, progress, heightScope, promptText, bran
             promptText={promptText}
             branchPoint={branchPoint}
             onSwitchBranch={onSwitchBranch}
+            onOpenBranchSnapshot={onOpenBranchSnapshot}
+            onRenameBranch={onRenameBranch}
+            onPromoteBranch={onPromoteBranch}
+            onDeleteBranch={onDeleteBranch}
             onOpenFork={onOpenFork}
           />
         )}

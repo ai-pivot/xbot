@@ -59,6 +59,8 @@ interface UseChatMessagesOptions {
   parentChatID?: string
   /** Full persisted agent tenant chatID for historical SubAgent tabs. */
   agentChatID?: string
+  /** Read-only timeline snapshot tenant ID (for comparing an archived rewind branch). */
+  snapshotTenantID?: number
   /** Called when a message is successfully sent (for optimistic busy trigger). */
   /** REST 发送成功。携带 requestID + 服务端响应（turn_id/queued）供调用方
    *  ack 状态机乐观行（清 sending —— 成功即非发送中）。 */
@@ -373,6 +375,7 @@ export function useChatMessages({
   subAgentInstance,
   parentChatID,
   agentChatID,
+  snapshotTenantID,
   onSendSuccess,
   onSendFail,
   onCancelSuccess,
@@ -410,13 +413,16 @@ export function useChatMessages({
 
   const chatIDRef = useRef(chatID)
   chatIDRef.current = chatID
-  const activeMessageCacheKey = messageCacheKey(
+  const baseMessageCacheKey = messageCacheKey(
     channel,
     chatID,
     subAgentRole,
     subAgentInstance,
     agentChatID,
   )
+  const activeMessageCacheKey = snapshotTenantID && snapshotTenantID > 0
+    ? `${baseMessageCacheKey}:snap:${snapshotTenantID}`
+    : baseMessageCacheKey
   const activeMessageCacheKeyRef = useRef(activeMessageCacheKey)
   activeMessageCacheKeyRef.current = activeMessageCacheKey
   // 派生：本会话的 history 是否已就绪（见上方注释 —— 必须同帧随 key 翻转，
@@ -564,7 +570,11 @@ export function useChatMessages({
         return parsed
       }
       // Normal mode: load via Web history snapshot (paginated: last 100 messages).
-      const data = await fetchHistory(w, chatID ? { channel, chatID } : null, { limit: 100 })
+      const data = await fetchHistory(
+        w,
+        chatID ? { channel, chatID } : null,
+        snapshotTenantID && snapshotTenantID > 0 ? { limit: 100, snapshotTenantID } : { limit: 100 },
+      )
       if (requestIsSuperseded() || requestHasDestructiveMutation()) return null
       const mutated = requestHasMessageMutation()
       // Store last_seq for SSE deduplication and reconnect replay.
@@ -649,7 +659,7 @@ export function useChatMessages({
     } finally {
       if (gen === reloadGenRef.current) setLoading(false)
     }
-  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, activeMessageCacheKey, store, syncMessages])
+  }, [channel, chatID, subAgentRole, subAgentInstance, parentChatID, agentChatID, snapshotTenantID, activeMessageCacheKey, store, syncMessages])
 
   // Load older messages (scroll-up pagination).
   const loadMore = useCallback(async (): Promise<boolean> => {
@@ -674,7 +684,11 @@ export function useChatMessages({
       // 第二批的 `hist-0` 与第一批冲突，下方 existingIds 把新数据全判为
       // 重复 → hasMore=false 分页截断（更老的消息永远加载不出来）。
       const beforeId = oldestIdRef.current
-      const data = await fetchHistory(w, chatID ? { channel, chatID } : null, { limit: 100, beforeId })
+      const data = await fetchHistory(
+        w,
+        chatID ? { channel, chatID } : null,
+        snapshotTenantID && snapshotTenantID > 0 ? { limit: 100, beforeId, snapshotTenantID } : { limit: 100, beforeId },
+      )
       const rows = data.messages ?? []
       if (rows.length === 0) {
         setHasMore(false)
@@ -720,7 +734,7 @@ export function useChatMessages({
       loadingMoreInFlightRef.current = false
       setLoadingMore(false)
     }
-  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, store, syncMessages])
+  }, [loadingMore, hasMore, channel, chatID, subAgentRole, parentChatID, agentChatID, snapshotTenantID, store, syncMessages])
 
   // Load newer messages (scroll-down pagination when viewing a historical jump window).
   const loadNewer = useCallback(async (): Promise<boolean> => {

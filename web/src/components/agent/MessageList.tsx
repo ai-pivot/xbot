@@ -42,7 +42,7 @@ import { bindTurnIDs, orderMessageRows } from './messageOrder'
 import { useI18n } from '@/providers/i18n'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
-import type { LineageNode, SessionLineageMeta, TurnBranchPoint } from '@/types/shared'
+import type { LineageNode, RewindSibling, SessionLineageMeta, TurnBranchPoint } from '@/types/shared'
 
 interface MessageListProps {
   /** Stable chat/session identity; changing it forces initial scroll to bottom. */
@@ -95,6 +95,10 @@ interface MessageListProps {
   /** Rewind siblings + child forks keyed by TurnID. */
   branchPoints?: Record<number, TurnBranchPoint>
   onSwitchBranch?: (targetTenantID: number) => void
+  onOpenBranchSnapshot?: (sib: RewindSibling, turnID: number) => void
+  onRenameBranch?: (targetTenantID: number, label: string) => void | Promise<void>
+  onPromoteBranch?: (sib: RewindSibling) => void | Promise<void>
+  onDeleteBranch?: (targetTenantID: number) => void | Promise<void>
   onOpenFork?: (node: LineageNode, split?: boolean) => void
   onOpenParent?: (split?: boolean) => void
 }
@@ -556,6 +560,10 @@ export const MessageList = memo(function MessageList({
   lineageMeta,
   branchPoints,
   onSwitchBranch,
+  onOpenBranchSnapshot,
+  onRenameBranch,
+  onPromoteBranch,
+  onDeleteBranch,
   onOpenFork,
   onOpenParent,
 }: MessageListProps) {
@@ -2336,6 +2344,10 @@ export const MessageList = memo(function MessageList({
                       editDisabled={editDisabled || !canRewind || busy}
                       branchPoint={row.role === 'assistant' && row.turnID > 0 ? branchPoints?.[row.turnID] : undefined}
                       onSwitchBranch={onSwitchBranch}
+                      onOpenBranchSnapshot={onOpenBranchSnapshot}
+                      onRenameBranch={onRenameBranch}
+                      onPromoteBranch={onPromoteBranch}
+                      onDeleteBranch={onDeleteBranch}
                       onOpenFork={onOpenFork}
                     />
                     {item.index === horizonRowIndex && lineageMeta && (

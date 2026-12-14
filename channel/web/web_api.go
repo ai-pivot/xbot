@@ -222,13 +222,14 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Channel      string `json:"channel"`
-		ChatID       string `json:"chat_id"`
-		Limit        int    `json:"limit"`
-		BeforeID     int64  `json:"before_id"`
-		AfterID      int64  `json:"after_id"`
-		AroundID     int64  `json:"around_id"`
-		AroundTurnID uint64 `json:"around_turn_id"`
+		Channel          string `json:"channel"`
+		ChatID           string `json:"chat_id"`
+		Limit            int    `json:"limit"`
+		BeforeID         int64  `json:"before_id"`
+		AfterID          int64  `json:"after_id"`
+		AroundID         int64  `json:"around_id"`
+		AroundTurnID     uint64 `json:"around_turn_id"`
+		SnapshotTenantID int64  `json:"snapshot_tenant_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
@@ -249,7 +250,9 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	var snapshot HistorySnapshot
 	var err error
-	if body.AfterID > 0 && wc.callbacks.HistoryAfter != nil {
+	if body.SnapshotTenantID > 0 && wc.callbacks.HistorySnapshotForTenant != nil {
+		snapshot, err = wc.callbacks.HistorySnapshotForTenant(senderID, sel, body.SnapshotTenantID, limit, body.BeforeID)
+	} else if body.AfterID > 0 && wc.callbacks.HistoryAfter != nil {
 		snapshot, err = wc.callbacks.HistoryAfter(senderID, sel, limit, body.AfterID)
 	} else if (body.AroundID > 0 || body.AroundTurnID > 0) && wc.callbacks.HistoryAround != nil {
 		snapshot, err = wc.callbacks.HistoryAround(senderID, sel, limit, body.AroundID, body.AroundTurnID)
@@ -296,6 +299,9 @@ func (wc *WebChannel) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if snapshot.Visibility != "" {
 		payload["visibility"] = snapshot.Visibility
+	}
+	if body.SnapshotTenantID > 0 {
+		payload["snapshot_tenant_id"] = body.SnapshotTenantID
 	}
 	writeJSON(w, http.StatusOK, payload)
 }

@@ -186,6 +186,9 @@ type WebCallbacks struct {
 	// limit = max user turns to return (0 = return all).
 	// beforeID = return messages with id < beforeID (0 = most recent).
 	HistorySnapshot func(senderID string, sel SessionSelector, limit int, beforeID int64) (HistorySnapshot, error)
+	// HistorySnapshotForTenant returns a read-only history snapshot of a specific
+	// lineage family tenant (e.g. a rewind_archived timeline) verified to belong to sel's lineage root.
+	HistorySnapshotForTenant func(senderID string, sel SessionSelector, snapshotTenantID int64, limit int, beforeID int64) (HistorySnapshot, error)
 	// HistoryAround returns a localized history window centered around a distant
 	// target message/turn without loading intermediate pages from the tail.
 	HistoryAround func(senderID string, sel SessionSelector, limit int, aroundID int64, aroundTurnID uint64) (HistorySnapshot, error)
@@ -319,6 +322,12 @@ type WebCallbacks struct {
 	ChatLineage func(senderID string, sel SessionSelector) (ChatLineageResponse, error)
 	// ChatSwitchBranch switches a session to another branch in its lineage family.
 	ChatSwitchBranch func(senderID string, sel SessionSelector, targetTenantID int64) error
+	// ChatRenameBranch assigns a custom label to any branch node in the session's lineage family.
+	ChatRenameBranch func(senderID string, sel SessionSelector, targetTenantID int64, label string) error
+	// ChatDeleteBranch removes or tombstones an archived rewind timeline owned by the session.
+	ChatDeleteBranch func(senderID string, sel SessionSelector, targetTenantID int64) error
+	// ChatPromoteBranch promotes an archived rewind timeline to a normal independent fork session.
+	ChatPromoteBranch func(senderID string, sel SessionSelector, targetTenantID int64, label string) (ChatForkResponse, error)
 	// SessionsCatalogList returns keyset-paginated sessions from session_catalog
 	// with live/pinned headers, scoped SubAgent children, and project counters.
 	SessionsCatalogList func(senderID string, current SessionSelector, req SessionsListRequest) (SessionsListResponse, error)
@@ -683,33 +692,44 @@ type ChatForkResponse struct {
 
 // LineageNode represents one node in a session lineage DAG.
 type LineageNode struct {
-	TenantID          int64  `json:"tenant_id"`
-	Channel           string `json:"channel"`
-	ChatID            string `json:"chat_id"`
-	Label             string `json:"label,omitempty"`
-	ParentTenantID    int64  `json:"parent_tenant_id,omitempty"`
-	ParentChannel     string `json:"parent_channel,omitempty"`
-	ParentChatID      string `json:"parent_chat_id,omitempty"`
-	ForkUpToHistoryID int64  `json:"fork_upto_history_id,omitempty"`
-	ForkTurnID        uint64 `json:"fork_turn_id,omitempty"`
-	ForkKind          string `json:"fork_kind,omitempty"`
-	Visibility        string `json:"visibility"`
-	LineageRootID     int64  `json:"lineage_root_id,omitempty"`
-	LineageDepth      int    `json:"lineage_depth,omitempty"`
-	Preview           string `json:"preview,omitempty"`
-	LastActiveNs      int64  `json:"last_active_ns,omitempty"`
-	Running           bool   `json:"running"`
-	IsCurrent         bool   `json:"is_current,omitempty"`
-	Deleted           bool   `json:"deleted,omitempty"`
+	TenantID           int64  `json:"tenant_id"`
+	Channel            string `json:"channel"`
+	ChatID             string `json:"chat_id"`
+	Label              string `json:"label,omitempty"`
+	CustomLabel        string `json:"custom_label,omitempty"`
+	ParentTenantID     int64  `json:"parent_tenant_id,omitempty"`
+	ParentChannel      string `json:"parent_channel,omitempty"`
+	ParentChatID       string `json:"parent_chat_id,omitempty"`
+	ForkUpToHistoryID  int64  `json:"fork_upto_history_id,omitempty"`
+	ForkTurnID         uint64 `json:"fork_turn_id,omitempty"`
+	ForkKind           string `json:"fork_kind,omitempty"`
+	Visibility         string `json:"visibility"`
+	LineageRootID      int64  `json:"lineage_root_id,omitempty"`
+	LineageDepth       int    `json:"lineage_depth,omitempty"`
+	Preview            string `json:"preview,omitempty"`
+	FirstUserText      string `json:"first_user_text,omitempty"`
+	FirstAssistantText string `json:"first_assistant_text,omitempty"`
+	OwnTurnCount       int    `json:"own_turn_count,omitempty"`
+	HasReply           bool   `json:"has_reply"`
+	LastActiveNs       int64  `json:"last_active_ns,omitempty"`
+	Running            bool   `json:"running"`
+	IsCurrent          bool   `json:"is_current,omitempty"`
+	Deleted            bool   `json:"deleted,omitempty"`
 }
 
 // RewindSibling represents one timeline option at a rewound turn branch point.
 type RewindSibling struct {
-	TenantID int64  `json:"tenant_id"`
-	ChatID   string `json:"chat_id"`
-	Label    string `json:"label,omitempty"`
-	Preview  string `json:"preview,omitempty"`
-	Active   bool   `json:"active"`
+	TenantID           int64  `json:"tenant_id"`
+	ChatID             string `json:"chat_id"`
+	Label              string `json:"label,omitempty"`
+	CustomLabel        string `json:"custom_label,omitempty"`
+	Preview            string `json:"preview,omitempty"`
+	FirstUserText      string `json:"first_user_text,omitempty"`
+	FirstAssistantText string `json:"first_assistant_text,omitempty"`
+	OwnTurnCount       int    `json:"own_turn_count,omitempty"`
+	HasReply           bool   `json:"has_reply"`
+	LastActiveNs       int64  `json:"last_active_ns,omitempty"`
+	Active             bool   `json:"active"`
 }
 
 // TurnBranchPoint aggregates branches (rewind timelines & child forks/sides) diverging from a turn.
@@ -1453,6 +1473,9 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/chats/promote", wc.authenticatedPOST(wc.handleChatsPromotePOST))
 	mux.HandleFunc("/api/chats/lineage", wc.authenticatedPOST(wc.handleChatsLineagePOST))
 	mux.HandleFunc("/api/chats/switch-branch", wc.authenticatedPOST(wc.handleChatsSwitchBranchPOST))
+	mux.HandleFunc("/api/chats/rename-branch", wc.authenticatedPOST(wc.handleChatsRenameBranchPOST))
+	mux.HandleFunc("/api/chats/delete-branch", wc.authenticatedPOST(wc.handleChatsDeleteBranchPOST))
+	mux.HandleFunc("/api/chats/promote-branch", wc.authenticatedPOST(wc.handleChatsPromoteBranchPOST))
 	mux.HandleFunc("/api/chats/reorder", wc.authenticatedPOST(wc.handleChatsReorderPOST))
 	mux.HandleFunc("/api/chats/{chatID}/switch", wc.authenticatedPOST(wc.handleChatSwitchPOST))
 	mux.HandleFunc("/api/chats/{chatID}/rename", wc.authenticatedPOST(wc.handleChatRename))

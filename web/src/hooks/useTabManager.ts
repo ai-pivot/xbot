@@ -65,6 +65,9 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
               parentChannel: params.parentChannel,
               agentChatID: params.agentChatID,
               splitCompanion: params.splitCompanion,
+              snapshotTenantID: params.snapshotTenantID,
+              snapshotLabel: params.snapshotLabel,
+              snapshotTurnID: params.snapshotTurnID,
             }
           : params.type === 'terminal'
             ? { terminalId: params.terminalId }
@@ -315,6 +318,9 @@ function useTabManagerImpl(): TabManager {
       parentChannel: input.type === 'agent' ? input.data?.parentChannel : undefined,
       agentChatID: input.type === 'agent' ? input.data?.agentChatID : undefined,
       splitCompanion: input.type === 'agent' ? input.data?.splitCompanion : undefined,
+      snapshotTenantID: input.type === 'agent' ? input.data?.snapshotTenantID : undefined,
+      snapshotLabel: input.type === 'agent' ? input.data?.snapshotLabel : undefined,
+      snapshotTurnID: input.type === 'agent' ? input.data?.snapshotTurnID : undefined,
       taskID: input.type === 'background' ? input.data?.taskID : undefined,
       command: input.type === 'background' ? input.data?.command : undefined,
       taskChannel: input.type === 'background' ? input.data?.taskChannel : undefined,
@@ -573,7 +579,8 @@ export function tabLogicalKey(input: Pick<Tab, 'type' | 'data'>): string {
       : `agent-subagent:${input.data.parentChannel ?? 'web'}:${input.data.parentChatID ?? ''}:${input.data.subAgentRole}:${input.data.subAgentInstance ?? ''}`
   }
   if (input.type === 'agent' && input.data?.splitCompanion && input.data?.filePath) {
-    return `agent-split:${input.data.channel ?? 'web'}:${input.data.filePath}`
+    const snapSuffix = input.data.snapshotTenantID ? `:snap:${input.data.snapshotTenantID}` : ''
+    return `agent-split:${input.data.channel ?? 'web'}:${input.data.filePath}${snapSuffix}`
   }
   if (input.type === 'agent' && input.data?.filePath) return `agent:${input.data.channel ?? 'web'}:${input.data.filePath}`
   // Terminal tabs key on their unique frontend terminal id so each terminal
@@ -599,7 +606,10 @@ export function tabLogicalKeyFromParams(p: PanelParams): string {
       ? `agent-history:${p.agentChatID}`
       : `agent-subagent:${p.parentChannel ?? 'web'}:${p.parentChatID ?? ''}:${p.subAgentRole}:${p.subAgentInstance ?? ''}`
   }
-  if (p.type === 'agent' && p.splitCompanion) return p.sessionId ? `agent-split:${p.channel ?? 'web'}:${p.sessionId}` : ''
+  if (p.type === 'agent' && p.splitCompanion) {
+    const snapSuffix = p.snapshotTenantID ? `:snap:${p.snapshotTenantID}` : ''
+    return p.sessionId ? `agent-split:${p.channel ?? 'web'}:${p.sessionId}${snapSuffix}` : ''
+  }
   if (p.type === 'agent') return p.sessionId ? `agent:${p.channel ?? 'web'}:${p.sessionId}` : ''
   if (p.type === 'terminal') return p.terminalId ? `terminal:${p.terminalId}` : ''
   if (p.type === 'background') return p.taskID ? `background:${p.taskID}` : ''

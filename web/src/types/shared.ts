@@ -92,6 +92,12 @@ export interface TabData {
   reviewFocusPath?: string
   /** Right-split companion panel for viewing a parent/side/fork session alongside the main pane. */
   splitCompanion?: boolean
+  /** Read-only timeline snapshot tenant ID for comparing an archived rewind branch in a split pane. */
+  snapshotTenantID?: number
+  /** Human-readable label shown in the read-only snapshot banner. */
+  snapshotLabel?: string
+  /** Divergence turn ID shown in the read-only snapshot banner. */
+  snapshotTurnID?: number
 }
 
 export interface SessionInfo {
@@ -853,6 +859,7 @@ export interface LineageNode {
   channel: string
   chat_id: string
   label: string
+  custom_label?: string
   parent_tenant_id?: number
   parent_channel?: string
   parent_chat_id?: string
@@ -863,6 +870,10 @@ export interface LineageNode {
   lineage_root_id?: number
   lineage_depth?: number
   preview?: string
+  first_user_text?: string
+  first_assistant_text?: string
+  own_turn_count?: number
+  has_reply?: boolean
   last_active_ns?: number
   running?: boolean
   is_current?: boolean
@@ -873,7 +884,13 @@ export interface RewindSibling {
   tenant_id: number
   chat_id: string
   label: string
+  custom_label?: string
   preview?: string
+  first_user_text?: string
+  first_assistant_text?: string
+  own_turn_count?: number
+  has_reply?: boolean
+  last_active_ns?: number
   active: boolean
 }
 
