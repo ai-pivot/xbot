@@ -707,6 +707,9 @@ func isSSEEventType(msgType string) bool {
 		// 完全收不到 —— 单端测试靠乐观更新看不出来，双端 e2e 立刻暴露。
 		protocol.MsgTypeStructuredMessage,
 		protocol.MsgTypeStructuredDeleted,
+		protocol.MsgTypeAskUpdated,
+		protocol.MsgTypeArtifactUpdated,
+		protocol.MsgTypeReviewCommentsUpdated,
 		protocol.MsgTypeCompaction,
 		protocol.MsgTypeQueueState,
 		// done / final are sequenced + buffered + replayable like progress_structured:

@@ -33,6 +33,11 @@ import { rememberRecentWorkDir } from '@/lib/recent-workdirs'
 import { initialActiveSession, isEmbeddedHostPage, readHostIdentity } from '@/plugin-runtime/sessionIdentity'
 import { askUserResolvedTip, shouldTipAskUserResolved } from '@/lib/askUserResolved'
 import { applyStructuredDeletedToInbox, applyStructuredMessageToInbox } from '@/structured/inboxStore'
+import {
+  applyArtifactUpdatedEvent,
+  applyAskUpdatedEvent,
+  applyReviewCommentsUpdatedEvent,
+} from '@/interactions/store'
 import { notifyLineageChanged } from '@/lib/sessionEvents'
 import type { SessionCategory, SessionEvent, SessionInfo, SessionSelector, SessionStatus, TodoItem } from '@/types/shared'
 import type { AskUserPrompt, AskUserQuestion } from '@/types/agent'
@@ -2136,6 +2141,27 @@ export function useSessionStoreImpl(): SessionStore {
             chat_id: msg.chat_id,
           })
         }
+        return
+      }
+      if (msg.type === 'ask_updated') {
+        applyAskUpdatedEvent(msg.ask_card)
+        return
+      }
+      if (msg.type === 'artifact_updated') {
+        applyArtifactUpdatedEvent(
+          msg.channel || DEFAULT_CHANNEL,
+          msg.chat_id || '',
+          msg.artifact,
+          msg.artifact_deleted_id,
+        )
+        return
+      }
+      if (msg.type === 'review_comments_updated') {
+        applyReviewCommentsUpdatedEvent(
+          msg.channel || DEFAULT_CHANNEL,
+          msg.chat_id || '',
+          msg.review_comment_event,
+        )
         return
       }
       if (msg.type !== 'ask_user') return

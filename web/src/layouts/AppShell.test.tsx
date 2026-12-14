@@ -260,10 +260,11 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     expect(screen.getByTestId('debug-menu-dump-llm')).toBeInTheDocument()
   })
 
-  it('opens Session Time Machine from the studio top bar trigger', () => {
+  it('opens Session Time Machine from the RightContextDrawer History quick launcher', () => {
     renderWithProviders(<AppShell />)
     expect(screen.queryByTestId('session-time-machine-dialog')).toBeNull()
-    fireEvent.click(screen.getByTestId('studio-time-machine-trigger'))
+    fireEvent.click(screen.getByTestId('right-drawer-toggle'))
+    fireEvent.click(screen.getByTestId('drawer-quick-timemachine'))
     expect(screen.getByTestId('session-time-machine-dialog')).toBeInTheDocument()
   })
 
@@ -285,6 +286,7 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
 
       fireEvent.click(screen.getByTestId('right-drawer-toggle'))
       expect(drawer).toHaveAttribute('data-open', 'true')
+      fireEvent.click(await screen.findByTestId('drawer-plugins-accordion-toggle'))
       const item = await screen.findByTestId('drawer-plugin-item-xbot.demo-ext.panel')
       expect(item).toHaveTextContent('Demo Extension')
 

@@ -796,6 +796,9 @@ func structuredCallbacksWithBroadcaster(ag *agent.Agent, broadcaster structuredB
 		if broadcaster != nil {
 			broadcaster.BroadcastStructured(channel, chatID, msg)
 		}
+		if !dup {
+			mirrorLegacyUserBoardToInteractions(ag, broadcaster, channel, chatID, senderID, in)
+		}
 		return msg.MessageID, dup, nil
 	})
 

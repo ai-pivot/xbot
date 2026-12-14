@@ -52,7 +52,7 @@ import { ToolSessionContext } from '@/components/agent/ToolSessionContext'
 import { RegionActionsContext, type IterationsLoadedEvent, type RegionActions } from '@/components/agent/RegionActionsContext'
 import { MessageInput } from '@/components/agent/MessageInput'
 import { SideQuestionDeck, type SideSeedRequest } from '@/components/agent/SideQuestionDeck'
-import { AskUserFooter } from '@/components/agent/AskUserFooter'
+import { InlineAskDock } from '@/components/agent/InlineAskDock'
 import { RetryLastTurnContext } from '@/components/agent/retryContext'
 import { MessageAnnotationsProvider } from '@/components/agent/MessageAnnotations'
 import { AuthContext } from '@/providers/AuthProvider'
@@ -182,9 +182,6 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   const subscribeChatID = params.agentChatID ?? liveSubAgentChatID ?? chatID
   const messageChannel = params.agentChatID ? 'agent' : isSubAgent ? (params.parentChannel ?? 'web') : (params.channel ?? activeSession?.channel ?? 'web')
   const progressChannel = params.agentChatID || liveSubAgentChatID ? 'agent' : messageChannel
-  // 待回答的 ask_user：只认当前会话（`channel:chatID`）。key 变化时组件整个重挂，
-  // 保证展开态/收件箱行都不会跨会话残留（用户实测：换会话还会弹上一个会话的问题）。
-  const askSessionKey = chatID && !isSubAgent ? `${messageChannel}:${chatID}` : ''
   const snapshotTenantID = params.snapshotTenantID && params.snapshotTenantID > 0 ? params.snapshotTenantID : undefined
   const isSnapshot = Boolean(snapshotTenantID)
   const [snapshotActionBusy, setSnapshotActionBusy] = useState<'switch' | 'promote' | null>(null)
@@ -1444,16 +1441,6 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           </div>
         </div>
       )}
-      {!isSubAgent && !isSnapshot && isVisible && isActive && !(sessionLoading || switchSplash) && chatID ? (
-        <div data-testid="ask-user-top-slot" className="shrink-0 bg-bg-primary">
-          <AskUserFooter
-            key={askSessionKey}
-            store={store}
-            channel={messageChannel}
-            chatID={chatID}
-          />
-        </div>
-      ) : null}
       {!(showLoadingScreen || switchSplash) && isVisible ? (
       <RetryLastTurnContext.Provider value={retryLastTurn}>
       <MessageList
@@ -1544,6 +1531,30 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           seedRequest={sideSeed}
           onConsumeSeed={consumeSideSeed}
         />
+      )}
+      {!isSubAgent && !isSnapshot && isVisible && !(sessionLoading || switchSplash) && chatID && (
+        <div className="shrink-0 px-3 sm:px-5">
+          <InlineAskDock
+            channel={messageChannel}
+            chatID={chatID}
+            hasSplitWorkTab={Boolean(
+              ctx.tabManager?.tabs.some((tab) => tab.type !== 'agent' || Boolean(tab.data?.splitCompanion)),
+            )}
+            onOpenArtifact={(artifactId) => {
+              ctx.tabManager?.openTab({
+                type: 'artifact',
+                title: 'Artifact',
+                icon: 'file',
+                closable: true,
+                data: {
+                  artifactId,
+                  artifactChannel: messageChannel,
+                  artifactChatID: chatID,
+                },
+              })
+            }}
+          />
+        </div>
       )}
       {!isSubAgent && !isSnapshot && isVisible && !(sessionLoading || switchSplash) && (
         <MessageInput

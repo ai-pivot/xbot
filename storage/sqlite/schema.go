@@ -172,7 +172,7 @@ END;
 CREATE TABLE schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT INTO schema_version (version) VALUES (83);
+INSERT INTO schema_version (version) VALUES (84);
 
 -- Token usage statistics (v19 cumulative + v25 daily). Fresh databases skip
 -- historical migrations, so both tables must be part of this schema snapshot.
@@ -517,6 +517,9 @@ CREATE INDEX IF NOT EXISTS idx_activity_kind   ON activity_index(kind, created_a
 	if _, err := db.Conn().Exec(backgroundTasksTableDDL + backgroundTasksIndexesDDL + llmFileHandlesTableDDL + llmFileHandlesIndexesDDL); err != nil {
 		return fmt.Errorf("create background_tasks/llm_file_handles schema: %w", err)
 	}
+	if _, err := db.Conn().Exec(interactionsTablesDDL + interactionsIndexesDDL); err != nil {
+		return fmt.Errorf("create v84 interactions schema: %w", err)
+	}
 	log.WithField("version", schemaVersion).Info("Database schema initialized")
 	return nil
 }
@@ -567,6 +570,76 @@ CREATE TABLE IF NOT EXISTS llm_file_handles (
 
 const llmFileHandlesIndexesDDL = `
 CREATE INDEX IF NOT EXISTS ix_llm_files_expires ON llm_file_handles(expires_at);`
+
+const interactionsTablesDDL = `
+CREATE TABLE IF NOT EXISTS ask_cards (
+    id              TEXT PRIMARY KEY,
+    channel         TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    sender_id       TEXT NOT NULL DEFAULT '',
+    title           TEXT NOT NULL,
+    prompt          TEXT NOT NULL,
+    mode            TEXT NOT NULL DEFAULT 'single',
+    severity        TEXT NOT NULL DEFAULT 'normal',
+    options_json    TEXT NOT NULL DEFAULT '[]',
+    artifact_id     TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending',
+    answer_json     TEXT NOT NULL DEFAULT '',
+    created_at_ns   INTEGER NOT NULL,
+    resolved_at_ns  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS session_artifacts (
+    id                TEXT PRIMARY KEY,
+    channel           TEXT NOT NULL,
+    chat_id           TEXT NOT NULL,
+    slug              TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    summary           TEXT NOT NULL DEFAULT '',
+    file_name         TEXT NOT NULL,
+    rel_path          TEXT NOT NULL,
+    mime_type         TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    size_bytes        INTEGER NOT NULL DEFAULT 0,
+    sha256            TEXT NOT NULL DEFAULT '',
+    version           INTEGER NOT NULL DEFAULT 1,
+    request_feedback  INTEGER NOT NULL DEFAULT 0,
+    review_status     TEXT NOT NULL DEFAULT 'none',
+    created_at_ns     INTEGER NOT NULL,
+    updated_at_ns     INTEGER NOT NULL,
+    UNIQUE(channel, chat_id, slug)
+);
+CREATE TABLE IF NOT EXISTS artifact_revisions (
+    artifact_id     TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    rel_path        TEXT NOT NULL,
+    size_bytes      INTEGER NOT NULL DEFAULT 0,
+    sha256          TEXT NOT NULL DEFAULT '',
+    created_at_ns   INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+);
+CREATE TABLE IF NOT EXISTS review_comments (
+    id              TEXT PRIMARY KEY,
+    channel         TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    target_type     TEXT NOT NULL,
+    target_id       TEXT NOT NULL,
+    target_version  INTEGER NOT NULL DEFAULT 0,
+    file_path       TEXT NOT NULL DEFAULT '',
+    anchor_type     TEXT NOT NULL,
+    anchor_json     TEXT NOT NULL DEFAULT '{}',
+    body            TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'draft',
+    batch_id        TEXT NOT NULL DEFAULT '',
+    created_at_ns   INTEGER NOT NULL,
+    updated_at_ns   INTEGER NOT NULL
+);`
+
+const interactionsIndexesDDL = `
+CREATE INDEX IF NOT EXISTS idx_ask_cards_session_status ON ask_cards(channel, chat_id, status, created_at_ns DESC);
+CREATE INDEX IF NOT EXISTS idx_ask_cards_pending_global ON ask_cards(status, created_at_ns DESC) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_session_artifacts_session ON session_artifacts(channel, chat_id, updated_at_ns DESC);
+CREATE INDEX IF NOT EXISTS idx_review_comments_target ON review_comments(target_type, target_id, status, created_at_ns ASC);
+CREATE INDEX IF NOT EXISTS idx_review_comments_session_draft ON review_comments(channel, chat_id, status) WHERE status = 'draft';`
 
 // oauthTokensSchema is the OAuth token table + expiry index.
 //

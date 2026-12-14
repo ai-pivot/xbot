@@ -108,6 +108,12 @@ function panelToTab(panel: IDockviewPanel): Tab | null {
                     reviewFocusPath: params.reviewFocusPath,
                     revealNonce: params.revealNonce,
                   }
+              : params.type === 'artifact'
+                ? {
+                    artifactId: params.artifactId,
+                    artifactChannel: params.artifactChannel,
+                    artifactChatID: params.artifactChatID,
+                  }
               : undefined,
   }
 }
@@ -349,6 +355,9 @@ function useTabManagerImpl(): TabManager {
       reviewTotalAdded: input.type === 'review' ? input.data?.reviewTotalAdded : undefined,
       reviewTotalRemoved: input.type === 'review' ? input.data?.reviewTotalRemoved : undefined,
       reviewFocusPath: input.type === 'review' ? input.data?.reviewFocusPath : undefined,
+      artifactId: input.type === 'artifact' ? input.data?.artifactId : undefined,
+      artifactChannel: input.type === 'artifact' ? input.data?.artifactChannel : undefined,
+      artifactChatID: input.type === 'artifact' ? input.data?.artifactChatID : undefined,
     }
     // File/work tabs open in the same group as Agent, as a sibling tab
     // (not a separate right-side column). Agent panels use renderer 'always'
@@ -596,6 +605,7 @@ export function tabLogicalKey(input: Pick<Tab, 'type' | 'data'>): string {
   if (input.type === 'diff' && input.data?.diffKey) return `diff:${input.data.diffKey}`
   // Turn Review 面板：全局复用单个右侧 Review tab，切换轮次或文件原地更新。
   if (input.type === 'review') return 'review:singleton'
+  if (input.type === 'artifact' && input.data?.artifactId) return `artifact:${input.data.artifactId}`
   return ''
 }
 
@@ -617,6 +627,7 @@ export function tabLogicalKeyFromParams(p: PanelParams): string {
   if (p.type === 'plugin') return p.viewId ? `plugin:${p.viewId}` : ''
   if (p.type === 'diff') return p.diffKey ? `diff:${p.diffKey}` : ''
   if (p.type === 'review') return 'review:singleton'
+  if (p.type === 'artifact') return p.artifactId ? `artifact:${p.artifactId}` : ''
   return ''
 }
 

@@ -1756,6 +1756,8 @@ func buildWebCallbacksWithWeb(cfg *config.Config, ag *agent.Agent, pushSvc *push
 	callbacks.StructuredMessages = sh.List
 	callbacks.StructuredResolve = sh.Resolve
 	callbacks.StructuredDelete = sh.Delete
+	// ─── Unified v6 Interactions (Ask + Multi-Type Artifact + ReviewComments) ───
+	callbacks.Interactions = wireInteractionCallbacks(ag, broadcaster)
 
 	// ─── 跨会话活动流（通信视图性能重构）───
 	// 只绑主库连接（webSQL）。PG 后端没有 activity_index/interactive_agents 的

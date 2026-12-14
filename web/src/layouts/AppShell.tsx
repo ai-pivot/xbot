@@ -13,7 +13,7 @@
  * header（☰ + 连接点 + 会话名 / TopRail / 上下文环 + ⚙）承担折叠与设置入口。
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { History, Loader2, PanelLeft, PanelRight, Search, Settings } from 'lucide-react'
+import { Loader2, PanelLeft, Search, Settings } from 'lucide-react'
 
 import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
@@ -22,9 +22,14 @@ import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
 import { LineagePopover } from '@/components/session/LineagePopover'
 import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
 import { RightContextDrawer, type RightDrawerView } from '@/components/sidebar/RightContextDrawer'
+import { RightDrawerOverviewPopover } from '@/components/sidebar/RightDrawerOverviewPopover'
+import { GlobalAsksBadge } from '@/components/agent/GlobalAsksBadge'
 import { DebugToolbar } from '@/workspace/panels/DebugToolbar'
-import { dispatchOpenSessionTimeMachine, subscribeOpenInboxDrawer } from '@/lib/sessionEvents'
-import { InboxSlideDrawer } from '@/structured/InboxSlideDrawer'
+import {
+  dispatchOpenSessionTimeMachine,
+  setFocusReadingModeState,
+  subscribeToggleFocusReadingMode,
+} from '@/lib/sessionEvents'
 import type { SidebarPanel } from '@/components/sidebar/RightSidebar'
 import { RightSidebarControlContext } from '@/components/sidebar/RightSidebarControl'
 import { AmbienceBackground } from '@/ambience/AmbienceRoot'
@@ -128,9 +133,8 @@ export function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('all')
   const [bootReplayNonce, setBootReplayNonce] = useState(0)
-  const [inboxDrawerOpen, setInboxDrawerOpen] = useState(false)
-
-  useEffect(() => subscribeOpenInboxDrawer(() => setInboxDrawerOpen(true)), [])
+  const [focusReadingMode, setFocusReadingMode] = useState(false)
+  const prevWorkTabCountRef = useRef(0)
 
   const activeSessionTitle = useMemo(() => {
     const active = sessionStore.activeSession
@@ -185,6 +189,39 @@ export function AppShell() {
       /* storage unavailable */
     }
   }, [rightDrawerOpen])
+
+  // Adaptive 3-Column rule: when a split work tab (Artifact/Review/Diff/File/etc.)
+  // opens on screens < 1680px, automatically tuck away RightContextDrawer (+300px).
+  useEffect(() => {
+    const workCount = tabManager.tabs.filter(
+      (tab) => tab.type !== 'agent' || Boolean(tab.data?.splitCompanion),
+    ).length
+    if (
+      workCount > prevWorkTabCountRef.current &&
+      typeof window !== 'undefined' &&
+      window.innerWidth < 1680
+    ) {
+      setRightDrawerOpen(false)
+    }
+    prevWorkTabCountRef.current = workCount
+  }, [tabManager.tabs])
+
+  // Focus Reading Mode (⤢): collapses both sidebars for distraction-free review
+  useEffect(() => {
+    return subscribeToggleFocusReadingMode(() => {
+      setFocusReadingMode((prev) => {
+        const next = !prev
+        setFocusReadingModeState(next)
+        if (next) {
+          setSidebarCollapsed(true)
+          setRightDrawerOpen(false)
+        } else {
+          setSidebarCollapsed(false)
+        }
+        return next
+      })
+    })
+  }, [])
 
   // 侧栏收起状态持久化（刷新后保持）——收起时 ActivityBar 常驻，点任意图标即展开。
   useEffect(() => {
@@ -619,11 +656,31 @@ export function AppShell() {
                 data-testid="zen-mode-toggle"
                 aria-label={t('sidebar.toggle')}
                 title={t('session.zenModeToggle')}
-                onClick={() => setSidebarCollapsed((v) => !v)}
+                onClick={() => {
+                  setSidebarCollapsed((v) => !v)
+                  if (focusReadingMode) {
+                    setFocusReadingMode(false)
+                    setFocusReadingModeState(false)
+                  }
+                }}
                 className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
               >
                 <PanelLeft className="size-4" />
               </button>
+              {focusReadingMode && sidebarCollapsed && (
+                <button
+                  type="button"
+                  data-testid="focus-restore-sidebar-pill"
+                  onClick={() => {
+                    setFocusReadingMode(false)
+                    setFocusReadingModeState(false)
+                    setSidebarCollapsed(false)
+                  }}
+                  className="inline-flex h-6.5 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-bg-secondary/80 px-2 text-[11px] font-medium text-text-secondary transition-colors hover:text-text-primary"
+                >
+                  <span>恢复侧栏</span>
+                </button>
+              )}
               {activeSessionTitle && (
                 <span
                   data-testid="studio-active-session-title"
@@ -671,16 +728,12 @@ export function AppShell() {
                 <SWUpdateButton />
               </Suspense>
               <DebugToolbar />
-              <button
-                type="button"
-                data-testid="studio-time-machine-trigger"
-                aria-label={t('session.timeMachineTrigger')}
-                title={`${t('session.timeMachineTrigger')} (⌘⇧F)`}
-                onClick={() => dispatchOpenSessionTimeMachine()}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-              >
-                <History className="size-3.5" />
-              </button>
+              <GlobalAsksBadge
+                onJumpToSession={(ch, cid) => {
+                  openAgentSessionTab(tabManager, cid, ch)
+                  void sessionStore.switchSession(cid, ch)
+                }}
+              />
               <button
                 type="button"
                 data-testid="command-palette-trigger"
@@ -698,29 +751,15 @@ export function AppShell() {
                   ⌘K
                 </kbd>
               </button>
-              <button
-                type="button"
-                data-testid="right-drawer-toggle"
-                aria-label={t('drawer.toggle')}
-                aria-expanded={rightDrawerOpen}
-                title={`${t('drawer.toggle')} (⌘J)`}
-                onClick={() => setRightDrawerOpen((v) => !v)}
-                className={cn(
-                  'flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
-                  rightDrawerOpen ? 'bg-text-primary/[0.08] text-text-primary' : 'text-text-secondary',
-                )}
-              >
-                <PanelRight className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label={t('settings.title')}
-                title={t('settings.title')}
-                onClick={() => setSettingsOpen(true)}
-                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50"
-              >
-                <Settings className="size-3.5" />
-              </button>
+              <RightDrawerOverviewPopover
+                drawerOpen={rightDrawerOpen}
+                onToggleDrawer={() => setRightDrawerOpen((v) => !v)}
+                onOpenDrawerView={(view) => {
+                  setRightDrawerView(view)
+                  setRightDrawerOpen(true)
+                }}
+                tabManager={tabManager}
+              />
             </div>
 
             <DockviewContainer tabManager={tabManager} />
@@ -754,7 +793,6 @@ export function AppShell() {
         tabManager={tabManager}
       />
       <SessionTimeMachine tabManager={tabManager} />
-      <InboxSlideDrawer open={inboxDrawerOpen} onClose={() => setInboxDrawerOpen(false)} />
       <WorkspaceBootSequence replayNonce={bootReplayNonce} />
       </div>
     </PanelDockProvider>

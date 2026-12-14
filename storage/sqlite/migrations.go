@@ -606,6 +606,14 @@ func (db *DB) migrateSchema(from int) error {
 		}
 	}
 
+	// v84: 统一交互原语 ask_cards + session_artifacts + artifact_revisions + review_comments，
+	// 并清理遗留旧 structured 收件箱脏数据（不触碰普通对话消息）。
+	if from < 84 {
+		if err := migrateV83ToV84(db); err != nil {
+			return fmt.Errorf("migrate to v84: %w", err)
+		}
+	}
+
 	// 迁移链只负责「版本差异」带来的变更；新加入 schema 的表（不伴随版本号变化）
 	// 由 ensureAdditiveTables 补齐，这样老库和刚迁移完的库走的是同一条收尾路径。
 	return db.ensureAdditiveTables()
@@ -786,6 +794,81 @@ func migrateV82ToV83(db *DB) error {
 		return fmt.Errorf("update schema version: %w", err)
 	}
 	log.Info("Database migrated to v83: background_tasks and llm_file_handles")
+	return nil
+}
+
+func migrateV83ToV84(db *DB) error {
+	conn := db.Conn()
+	if _, err := conn.Exec(interactionsTablesDDL); err != nil {
+		return fmt.Errorf("migrate v83->v84 tables: %w", err)
+	}
+	if _, err := conn.Exec(interactionsIndexesDDL); err != nil {
+		log.WithError(err).Warn("v84 interactions indexes NOT created; will retry on next open")
+	}
+
+	// 清理遗留旧 structured 收件箱脏数据（用户已明确确认老数据直接删除，轻装上阵）。
+	// 仅删除显式结构化卡片行（report/brief/ask_user/approval/decision/answer），
+	// 绝不触碰普通对话消息（kind='' 或 kind='text'）。
+	legacyKindsClause := `kind IN ('report','brief','ask_user','approval','decision','answer')`
+	if _, err := conn.Exec(`DELETE FROM activity_index WHERE ` + legacyKindsClause); err != nil {
+		log.WithError(err).Debug("v84 cleanup activity_index skipped")
+	}
+	// 主库若仍残存 session_messages 表也一并清理
+	var hasMainSM string
+	if err := conn.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='session_messages'`).Scan(&hasMainSM); err == nil && hasMainSM == "session_messages" {
+		if _, err := conn.Exec(`DELETE FROM session_messages WHERE ` + legacyKindsClause); err != nil {
+			log.WithError(err).Warn("v84 cleanup main session_messages legacy structured rows failed")
+		}
+	}
+	// 遍历 per-session DB 清理旧 structured 行（尽力而为，不阻断启动）。
+	if db.path != "" && db.path != ":memory:" {
+		baseDir := filepath.Dir(db.path)
+		rows, err := conn.Query(`SELECT DISTINCT db_path FROM tenants WHERE db_path IS NOT NULL AND db_path <> ''`)
+		if err == nil {
+			var paths []string
+			for rows.Next() {
+				var rel string
+				if err := rows.Scan(&rel); err == nil && strings.TrimSpace(rel) != "" {
+					paths = append(paths, rel)
+				}
+			}
+			_ = rows.Close()
+			cleanedDBs := 0
+			var cleanedRows int64
+			for _, rel := range paths {
+				full := rel
+				if !filepath.IsAbs(full) {
+					full = filepath.Join(baseDir, rel)
+				}
+				if _, statErr := os.Stat(full); statErr != nil {
+					continue
+				}
+				sconn, openErr := sql.Open("sqlite", full+"?_pragma=busy_timeout(3000)")
+				if openErr != nil {
+					continue
+				}
+				res, delErr := sconn.Exec(`DELETE FROM session_messages WHERE ` + legacyKindsClause)
+				if delErr == nil {
+					cleanedDBs++
+					if n, _ := res.RowsAffected(); n > 0 {
+						cleanedRows += n
+					}
+				}
+				_ = sconn.Close()
+			}
+			if cleanedRows > 0 {
+				log.WithFields(log.Fields{
+					"session_dbs":  cleanedDBs,
+					"deleted_rows": cleanedRows,
+				}).Info("v84 cleaned legacy structured inbox rows from session databases")
+			}
+		}
+	}
+
+	if _, err := conn.Exec("UPDATE schema_version SET version = 84"); err != nil {
+		return fmt.Errorf("update schema version: %w", err)
+	}
+	log.Info("Database migrated to v84: ask_cards, session_artifacts, artifact_revisions, review_comments")
 	return nil
 }
 

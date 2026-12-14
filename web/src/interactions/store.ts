@@ -1,0 +1,331 @@
+/**
+ * Unified v6 Interactions Store — single source of truth for:
+ *  - Global + per-session AskCards (Ask + Approval collapsed)
+ *  - Per-session Multi-Type SessionArtifacts
+ *  - Unified ReviewComments (for both Artifacts and Code Review Diffs)
+ *
+ * Driven directly by the existing global SSE connection (zero extra EventSource).
+ */
+import { useEffect, useSyncExternalStore } from 'react'
+import {
+  fetchArtifacts,
+  fetchAsks,
+  fetchReviewComments,
+} from './api'
+import type {
+  AskCard,
+  ReviewComment,
+  ReviewCommentEvent,
+  ReviewCommentTargetType,
+  SessionArtifact,
+} from './types'
+
+export interface InteractionsSnapshot {
+  /** Global pending AskCards across all sessions (ordered newest first). */
+  pendingAsks: AskCard[]
+  /** Recently resolved AskCards kept for inline audit pills during the session. */
+  resolvedAsksById: Record<string, AskCard>
+  /** Session-scoped artifacts keyed by `${channel}:${chat_id}`. */
+  artifactsBySession: Record<string, SessionArtifact[]>
+  /** Comments keyed by `${target_type}:${target_id}` (or `${channel}:${chat_id}` for turn review). */
+  commentsByTarget: Record<string, ReviewComment[]>
+  /** Session-level code diff comments keyed by `${channel}:${chat_id}`. */
+  codeDiffCommentsBySession: Record<string, ReviewComment[]>
+}
+
+const listeners = new Set<() => void>()
+
+let state: InteractionsSnapshot = {
+  pendingAsks: [],
+  resolvedAsksById: {},
+  artifactsBySession: {},
+  commentsByTarget: {},
+  codeDiffCommentsBySession: {},
+}
+
+function emit() {
+  for (const fn of listeners) fn()
+}
+
+function subscribe(fn: () => void): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+function getSnapshot(): InteractionsSnapshot {
+  return state
+}
+
+export function sessionScopeKey(channel: string, chatID: string): string {
+  return `${channel || 'web'}:${chatID}`
+}
+
+export function commentTargetKey(targetType: ReviewCommentTargetType, targetID: string): string {
+  return `${targetType}:${targetID}`
+}
+
+// ---------------------------------------------------------------------------
+// SSE / Optimistic Reducers
+// ---------------------------------------------------------------------------
+
+export function applyAskUpdatedEvent(card: AskCard | null | undefined): void {
+  if (!card?.id) return
+  if (card.status === 'pending') {
+    const rest = state.pendingAsks.filter((a) => a.id !== card.id)
+    const nextPending = [card, ...rest].sort((a, b) => b.created_at_ns - a.created_at_ns)
+    state = {
+      ...state,
+      pendingAsks: nextPending,
+    }
+  } else {
+    state = {
+      ...state,
+      pendingAsks: state.pendingAsks.filter((a) => a.id !== card.id),
+      resolvedAsksById: {
+        ...state.resolvedAsksById,
+        [card.id]: card,
+      },
+    }
+  }
+  emit()
+}
+
+export function applyArtifactUpdatedEvent(
+  channel: string,
+  chatID: string,
+  art?: SessionArtifact | null,
+  deletedID?: string,
+): void {
+  const key = sessionScopeKey(art?.channel || channel, art?.chat_id || chatID)
+  const current = state.artifactsBySession[key] ?? []
+  if (deletedID) {
+    const next = current.filter((a) => a.id !== deletedID)
+    state = {
+      ...state,
+      artifactsBySession: {
+        ...state.artifactsBySession,
+        [key]: next,
+      },
+    }
+    emit()
+    return
+  }
+  if (!art?.id) return
+  const filtered = current.filter((a) => a.id !== art.id)
+  const next = [art, ...filtered].sort((a, b) => b.updated_at_ns - a.updated_at_ns)
+  state = {
+    ...state,
+    artifactsBySession: {
+      ...state.artifactsBySession,
+      [key]: next,
+    },
+  }
+  emit()
+}
+
+export function applyReviewCommentsUpdatedEvent(
+  channel: string,
+  chatID: string,
+  ev?: ReviewCommentEvent | null,
+): void {
+  if (!ev) return
+  const sKey = sessionScopeKey(channel, chatID)
+  const nextByTarget = { ...state.commentsByTarget }
+  const nextCodeDiff = { ...state.codeDiffCommentsBySession }
+
+  const upsertInto = (list: ReviewComment[] | undefined, item: ReviewComment): ReviewComment[] => {
+    const cur = list ?? []
+    const idx = cur.findIndex((c) => c.id === item.id)
+    if (idx >= 0) {
+      const copy = [...cur]
+      copy[idx] = item
+      return copy
+    }
+    return [...cur, item]
+  }
+
+  if ((ev.action === 'created' || ev.action === 'updated') && ev.comment) {
+    const c = ev.comment
+    const tKey = commentTargetKey(c.target_type, c.target_id)
+    nextByTarget[tKey] = upsertInto(nextByTarget[tKey], c)
+    if (c.target_type === 'code_diff') {
+      nextCodeDiff[sKey] = upsertInto(nextCodeDiff[sKey], c)
+    }
+  } else if (ev.action === 'deleted' && ev.comment_id) {
+    if (ev.target_type && ev.target_id) {
+      const tKey = commentTargetKey(ev.target_type, ev.target_id)
+      if (nextByTarget[tKey]) {
+        nextByTarget[tKey] = nextByTarget[tKey].filter((c) => c.id !== ev.comment_id)
+      }
+    }
+    if (nextCodeDiff[sKey]) {
+      nextCodeDiff[sKey] = nextCodeDiff[sKey].filter((c) => c.id !== ev.comment_id)
+    }
+  } else if (ev.action === 'submitted' && Array.isArray(ev.submitted)) {
+    for (const c of ev.submitted) {
+      const tKey = commentTargetKey(c.target_type, c.target_id)
+      nextByTarget[tKey] = upsertInto(nextByTarget[tKey], c)
+      if (c.target_type === 'code_diff') {
+        nextCodeDiff[sKey] = upsertInto(nextCodeDiff[sKey], c)
+      }
+    }
+  }
+
+  state = {
+    ...state,
+    commentsByTarget: nextByTarget,
+    codeDiffCommentsBySession: nextCodeDiff,
+  }
+  emit()
+}
+
+// ---------------------------------------------------------------------------
+// Data Loaders
+// ---------------------------------------------------------------------------
+
+let asksInFlight: Promise<void> | null = null
+
+export async function refreshPendingAsks(): Promise<void> {
+  if (asksInFlight) return asksInFlight
+  asksInFlight = fetchAsks({ status: 'pending', limit: 100 })
+    .then((res) => {
+      state = {
+        ...state,
+        pendingAsks: res.items ?? [],
+      }
+      emit()
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      asksInFlight = null
+    })
+  return asksInFlight
+}
+
+export async function refreshSessionArtifacts(channel: string, chatID: string): Promise<SessionArtifact[]> {
+  if (!chatID) return []
+  const key = sessionScopeKey(channel, chatID)
+  try {
+    const res = await fetchArtifacts({ channel: channel || 'web', chatID })
+    const items = res.items ?? []
+    state = {
+      ...state,
+      artifactsBySession: {
+        ...state.artifactsBySession,
+        [key]: items,
+      },
+    }
+    emit()
+    return items
+  } catch {
+    return state.artifactsBySession[key] ?? []
+  }
+}
+
+export async function refreshTargetComments(
+  channel: string,
+  chatID: string,
+  targetType: ReviewCommentTargetType,
+  targetID: string,
+): Promise<ReviewComment[]> {
+  if (!chatID || !targetID) return []
+  const tKey = commentTargetKey(targetType, targetID)
+  try {
+    const res = await fetchReviewComments({
+      channel: channel || 'web',
+      chatID,
+      targetType,
+      targetID,
+      status: 'all',
+    })
+    const items = res.items ?? []
+    state = {
+      ...state,
+      commentsByTarget: {
+        ...state.commentsByTarget,
+        [tKey]: items,
+      },
+    }
+    emit()
+    return items
+  } catch {
+    return state.commentsByTarget[tKey] ?? []
+  }
+}
+
+export async function refreshCodeDiffComments(channel: string, chatID: string): Promise<ReviewComment[]> {
+  if (!chatID) return []
+  const sKey = sessionScopeKey(channel, chatID)
+  try {
+    const res = await fetchReviewComments({
+      channel: channel || 'web',
+      chatID,
+      targetType: 'code_diff',
+      status: 'all',
+    })
+    const items = res.items ?? []
+    state = {
+      ...state,
+      codeDiffCommentsBySession: {
+        ...state.codeDiffCommentsBySession,
+        [sKey]: items,
+      },
+    }
+    emit()
+    return items
+  } catch {
+    return state.codeDiffCommentsBySession[sKey] ?? []
+  }
+}
+
+export function resetInteractionsStore(): void {
+  state = {
+    pendingAsks: [],
+    resolvedAsksById: {},
+    artifactsBySession: {},
+    commentsByTarget: {},
+    codeDiffCommentsBySession: {},
+  }
+  emit()
+}
+
+// ---------------------------------------------------------------------------
+// React Hooks
+// ---------------------------------------------------------------------------
+
+export function useInteractionsStore(): InteractionsSnapshot {
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function useGlobalPendingAsks(enabled = true): AskCard[] {
+  const snap = useInteractionsStore()
+  useEffect(() => {
+    if (!enabled) return
+    void refreshPendingAsks()
+  }, [enabled])
+  return snap.pendingAsks
+}
+
+export function useSessionArtifacts(channel?: string, chatID?: string): SessionArtifact[] {
+  const snap = useInteractionsStore()
+  const ch = channel || 'web'
+  const cid = chatID || ''
+  useEffect(() => {
+    if (!cid) return
+    void refreshSessionArtifacts(ch, cid)
+  }, [ch, cid])
+  if (!cid) return []
+  return snap.artifactsBySession[sessionScopeKey(ch, cid)] ?? []
+}
+
+export function useCodeDiffComments(channel?: string, chatID?: string): ReviewComment[] {
+  const snap = useInteractionsStore()
+  const ch = channel || 'web'
+  const cid = chatID || ''
+  useEffect(() => {
+    if (!cid) return
+    void refreshCodeDiffComments(ch, cid)
+  }, [ch, cid])
+  if (!cid) return []
+  return snap.codeDiffCommentsBySession[sessionScopeKey(ch, cid)] ?? []
+}

@@ -401,6 +401,8 @@ type WebCallbacks struct {
 	// StructuredResolve 处理用户看板卡片（approve/reject/dismiss）：CAS 推进状态，
 	// 首次处理时把回流消息投给发起 agent。幂等（重复处理 Duplicate=true，不再回流）。
 	StructuredResolve func(senderID string, sel SessionSelector, input protocol.StructuredResolveInput) (*protocol.StructuredResolveResult, error)
+	// Interactions connects the unified v6 Ask + Multi-Type Artifact + ReviewComments endpoints.
+	Interactions *InteractionCallbacks
 
 	// StructuredDelete 删除收件箱里的结构化消息（单条或批量，ids 上限 500）。
 	// 只删 kind != '' 的结构化行，不会误删普通聊天消息。nil ⇒ 路由回 503。
@@ -1400,6 +1402,13 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/messages", wc.authMiddleware(wc.handleStructuredMessages))
 	mux.HandleFunc("/api/feedback", wc.authMiddleware(wc.handleFeedback))
 	mux.HandleFunc("/api/turn-diff", wc.authMiddleware(wc.handleTurnDiff))
+	// Unified v6 interactions: AskCard + Multi-Type Artifact + ReviewComments
+	mux.HandleFunc("/api/asks", wc.authMiddleware(wc.handleAsks))
+	mux.HandleFunc("/api/asks/", wc.authMiddleware(wc.handleAskByID))
+	mux.HandleFunc("/api/artifacts", wc.authMiddleware(wc.handleArtifacts))
+	mux.HandleFunc("/api/artifacts/", wc.authMiddleware(wc.handleArtifactByID))
+	mux.HandleFunc("/api/review-comments", wc.authMiddleware(wc.handleReviewComments))
+	mux.HandleFunc("/api/review-comments/", wc.authMiddleware(wc.handleReviewCommentSubpath))
 	mux.HandleFunc("/api/rpc", wc.authenticatedPOST(wc.handleRPC))
 	// Per-method /api/rpc latency snapshot (n / p50 / p95 / p99), see web_rpc_stats.go.
 	mux.HandleFunc("/api/rpc-stats", wc.authMiddleware(wc.handleRPCStats))

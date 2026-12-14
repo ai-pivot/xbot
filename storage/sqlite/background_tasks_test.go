@@ -227,8 +227,8 @@ func TestSchema_MigrationV82ToV83(t *testing.T) {
 	if err := db2.Conn().QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version); err != nil {
 		t.Fatalf("read version: %v", err)
 	}
-	if version != 83 {
-		t.Fatalf("version = %d, want 83", version)
+	if version < 83 {
+		t.Fatalf("version = %d, want >= 83", version)
 	}
 	for _, tbl := range []string{"background_tasks", "llm_file_handles"} {
 		ok, err := tableExists(db2.Conn(), tbl)

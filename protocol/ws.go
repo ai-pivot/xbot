@@ -49,7 +49,13 @@ const (
 	MsgTypeStructuredDeleted = "structured_deleted"
 	// MsgTypeCompaction notifies clients of a mid-turn inline context compaction.
 	MsgTypeCompaction = "compaction"
-	MsgTypePong       = "__pong__"
+	// MsgTypeAskUpdated notifies clients of a newly created or resolved AskCard.
+	MsgTypeAskUpdated = "ask_updated"
+	// MsgTypeArtifactUpdated notifies clients of a created, version-bumped, reviewed, or deleted SessionArtifact.
+	MsgTypeArtifactUpdated = "artifact_updated"
+	// MsgTypeReviewCommentsUpdated notifies clients of inline comment mutations on Artifacts or Code Review Diffs.
+	MsgTypeReviewCommentsUpdated = "review_comments_updated"
+	MsgTypePong                  = "__pong__"
 
 	// Channel Plugin → xbot: tool declaration
 	MsgTypeChannelTools = "channel_tools"
@@ -163,6 +169,14 @@ type WSMessage struct {
 	StructuredDeletedIDs []int64 `json:"structured_deleted_ids,omitempty"`
 	// Compaction carries an inline mid-turn compaction event when Type == MsgTypeCompaction.
 	Compaction *CompactionEvent `json:"compaction,omitempty"`
+	// AskCard carries an AskCard create/resolve event when Type == MsgTypeAskUpdated.
+	AskCard *AskCard `json:"ask_card,omitempty"`
+	// Artifact carries a SessionArtifact upsert/review event when Type == MsgTypeArtifactUpdated.
+	Artifact *SessionArtifact `json:"artifact,omitempty"`
+	// ArtifactDeletedID carries the deleted artifact ID when Type == MsgTypeArtifactUpdated.
+	ArtifactDeletedID string `json:"artifact_deleted_id,omitempty"`
+	// ReviewCommentEvent carries comment mutations when Type == MsgTypeReviewCommentsUpdated.
+	ReviewCommentEvent *ReviewCommentEvent `json:"review_comment_event,omitempty"`
 }
 
 // CompactionEvent notifies clients of an inline mid-turn context compaction.

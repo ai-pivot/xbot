@@ -337,6 +337,8 @@ describe('RightContextDrawer', () => {
       )
 
       expect(screen.getByTestId('drawer-section-plugins')).toBeInTheDocument()
+      // Collapsed by default in v6 editorial drawer — clicking accordion reveals the plugin grid
+      fireEvent.click(screen.getByTestId('drawer-plugins-accordion-toggle'))
       const btn = screen.getByTestId('drawer-plugin-item-xbot.git-test.panel')
       expect(btn).toHaveTextContent('Git Status')
 

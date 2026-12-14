@@ -257,6 +257,8 @@ func DefaultRegistry(memoryProvider string) *Registry {
 	// CreateChatTool — creates agent private chats and moderated group chats.
 	r.RegisterCore(&CreateChatTool{})
 	r.RegisterCore(&SendMessageTool{})
+	r.RegisterCore(&AskUserTool{})
+	r.RegisterCore(&WriteArtifactTool{})
 	r.RegisterCore(&JoinGroupTool{})
 	r.RegisterCore(&LeaveGroupTool{})
 	r.RegisterCore(&ListGroupMembersTool{})

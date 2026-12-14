@@ -92,6 +92,10 @@ export interface PanelParams {
   reviewTotalAdded?: number
   reviewTotalRemoved?: number
   reviewFocusPath?: string
+  /** Multi-Type Artifact viewer tab params. */
+  artifactId?: string
+  artifactChannel?: string
+  artifactChatID?: string
   /** True when this dockview panel is the active panel. */
   active?: boolean
 }

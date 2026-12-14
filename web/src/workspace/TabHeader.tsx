@@ -40,6 +40,7 @@ const TYPE_ICONS: Record<PanelParams['type'], IconComponent> = {
   plugin: Box,
   diff: FileDiff,
   review: FileDiff,
+  artifact: FileText,
   panel: Folder,
 }
 

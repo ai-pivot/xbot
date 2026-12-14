@@ -233,3 +233,32 @@ export function subscribeSessionHistoryInvalidated(
   window.addEventListener('xbot:session-history-invalidated', listener)
   return () => window.removeEventListener('xbot:session-history-invalidated', listener)
 }
+
+/* ── Focus Reading Mode（⤢ 专注阅读：收起左栏与右抽屉，给 Artifact/Review 极致宽度）── */
+
+let focusReadingActive = false
+
+export function isFocusReadingMode(): boolean {
+  return focusReadingActive
+}
+
+export function setFocusReadingModeState(active: boolean): void {
+  focusReadingActive = active
+  window.dispatchEvent(new CustomEvent<boolean>('xbot:focus-reading-changed', { detail: active }))
+}
+
+export function dispatchToggleFocusReadingMode(): void {
+  window.dispatchEvent(new CustomEvent('xbot:toggle-focus-reading'))
+}
+
+export function subscribeToggleFocusReadingMode(handler: () => void): () => void {
+  const listener = (): void => handler()
+  window.addEventListener('xbot:toggle-focus-reading', listener)
+  return () => window.removeEventListener('xbot:toggle-focus-reading', listener)
+}
+
+export function subscribeFocusReadingChanged(handler: (active: boolean) => void): () => void {
+  const listener = (e: Event): void => handler(Boolean((e as CustomEvent<boolean>).detail))
+  window.addEventListener('xbot:focus-reading-changed', listener)
+  return () => window.removeEventListener('xbot:focus-reading-changed', listener)
+}

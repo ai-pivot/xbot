@@ -6,10 +6,11 @@
  */
 
 import type { StructuredMessage } from '@/structured/types'
+import type { AskCard, ReviewCommentEvent, SessionArtifact } from '@/interactions/types'
 
 export type Theme = 'dark' | 'light'
 export type Locale = 'zh-CN' | 'en' | 'ja'
-export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel' | 'review'
+export type TabType = 'agent' | 'file' | 'terminal' | 'background' | 'plugin' | 'diff' | 'panel' | 'review' | 'artifact'
 export type SessionStatus = 'running' | 'waiting_input' | 'pending' | 'idle' | 'unread' | 'error'
 export type SessionCategory = 'time' | 'status' | 'path'
 
@@ -98,6 +99,10 @@ export interface TabData {
   snapshotLabel?: string
   /** Divergence turn ID shown in the read-only snapshot banner. */
   snapshotTurnID?: number
+  /** Artifact tab payload. */
+  artifactId?: string
+  artifactChannel?: string
+  artifactChatID?: string
 }
 
 export interface SessionInfo {
@@ -228,6 +233,9 @@ export type WSMessageType =
   | 'resync_required'
   | 'compaction'
   | 'structured_deleted'
+  | 'ask_updated'
+  | 'artifact_updated'
+  | 'review_comments_updated'
   | '__pong__'
 
 /** Client operations mapped to REST endpoints by the connection adapter. */
@@ -302,6 +310,10 @@ export interface WSMessage {
     content?: string
     timestamp?: number
   } | null
+  ask_card?: AskCard | null
+  artifact?: SessionArtifact | null
+  artifact_deleted_id?: string
+  review_comment_event?: ReviewCommentEvent | null
 }
 
 /** Pending queue item (mirrors protocol.QueueItemPayload). */

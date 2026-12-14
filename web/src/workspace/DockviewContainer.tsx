@@ -46,6 +46,8 @@ const DiffPanel = lazy(() =>
   import('@/workspace/panels/DiffPanel').then(m => ({ default: m.DiffPanel })))
 const ReviewPanel = lazy(() =>
   import('@/workspace/panels/ReviewPanel').then(m => ({ default: m.ReviewPanel })))
+const ArtifactPanel = lazy(() =>
+  import('@/workspace/panels/ArtifactPanel').then(m => ({ default: m.ArtifactPanel })))
 const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import { TabHeader } from '@/workspace/TabHeader'
@@ -96,6 +98,7 @@ const CONTENT_COMPONENTS = {
   background: BackgroundPanel,
   diff: DiffPanel,
   review: ReviewPanel,
+  artifact: ArtifactPanel,
   panel: PanelTabHost,
 } as const
 

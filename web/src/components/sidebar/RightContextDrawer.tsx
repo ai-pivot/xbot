@@ -1,22 +1,15 @@
 /**
- * RightContextDrawer — XBot v5 collapsible right-hand context inspector.
+ * RightContextDrawer — XBot v6 Studio-Grade Context Drawer (Surpassing AGY).
  *
- * Uses the exact same 120fps zero-reflow architecture as the left sidebar:
- * outer clipping container transitions `width: 0 <-> rightWidth`
- * (`220ms cubic-bezier(0.22,1,0.36,1)`, `transition-none` during pointer drag)
- * while the inner fixed-width `<aside>` animates `translate3d(12px <-> 0)`
- * and `opacity`.
- *
- * Sections:
- *  - Filter input + Quick Launchers (Files, Terminal, Time Machine) with
- *    toggleable inline FileExplorer / TerminalList sub-views
- *  - Subagents: active + 15s grace window by default; "See all" expands
- *    paginated GET /api/agents with [Active] / [All] filter + "Load more"
- *  - Background Tasks: running (live output tail + Stop) + 15s grace window
- *    + freshly-restarted `interrupted` tasks by default; "See all" expands
- *    paginated POST /api/tasks/list history + "Load more"
- *  - Scheduled (Cron): rendered only when cronTasks.length > 0
- *  - Session Lineage: rendered only when lineage.nodes.length > 1
+ * Design principles:
+ *  - Borderless hairline editorial density (Warm Paper Light / Obsidian Dark)
+ *  - Zero heavy grey card boxes; transparent rows with subtle hover tint
+ *  - Compact top segmented Quick Launch strip (Files / Terminal / History / Review)
+ *  - First-class `Artifacts` section with semantic file icons, review status & draft comment counts
+ *  - Dynamic `Active` section (Subagents + Background Tasks) — auto-hidden when idle;
+ *    full paginated history always accessible on demand
+ *  - Minimalist vertical git-graph `Lineage` spine (single-line rows, hover split compare)
+ *  - Collapsed single-line `Scheduled` accordion and pinned `Tools & Plugins` footer dock
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -24,15 +17,13 @@ import {
   ArrowLeft,
   Bot,
   Check,
+  ChevronRight,
   Clock,
   Columns2,
-  FolderTree,
   GitBranch,
-  History,
   Loader2,
   Search,
   Square,
-  Terminal,
   Trash2,
   X,
   Zap,
@@ -48,9 +39,7 @@ import { useOptionalPanelDock } from '@/components/panel/PanelLayout'
 import { listSecondaryPluginPanels, resolveSecondaryPanelIcon } from '@/components/panel/pluginPanelCatalog'
 import {
   branchDisplayTitle,
-  branchReplySummary,
   formatBranchRelativeTime,
-  formatBranchTurnDelta,
 } from '@/components/session/branchDigest'
 import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
@@ -68,6 +57,8 @@ import { useSessionStore } from '@/hooks/useSessionStore'
 import { isRunningBgTask, normalizeBgTask, useTasks, type BgTask } from '@/hooks/useTasks'
 import { useTerminal } from '@/hooks/useTerminal'
 import { useWSConnection } from '@/hooks/useWSConnection'
+import { useSessionArtifacts } from '@/interactions/store'
+import type { SessionArtifact } from '@/interactions/types'
 import { useBgTaskLiveTails } from '@/lib/bgTaskLiveStore'
 import { parseAgentChatID } from '@/lib/session-grouping'
 import {
@@ -78,6 +69,7 @@ import {
 import { openAgentSessionTab } from '@/lib/sessionTabs'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/providers/i18n'
+import { ArtifactKindIcon } from '@/interactions/ArtifactKindIcon'
 import type { TabManager } from '@/hooks/useTabManager'
 import type { SessionInfo, SessionSelector } from '@/types/shared'
 
@@ -113,11 +105,18 @@ interface SubAgentEntry {
   depth?: number
 }
 
+function formatArtifactBytes(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export function RightContextDrawer({
   open,
   width,
   isResizing,
   onResizeStart,
+  onClose,
   tabManager,
   activeView,
   onChangeView,
@@ -139,6 +138,8 @@ export function RightContextDrawer({
     removeCronTask,
   } = useTasks(ws, taskSession)
   const { lineage } = useSessionLineage(taskSession)
+  const sessionArtifacts = useSessionArtifacts(taskSession?.channel, taskSession?.chatID)
+
   const dock = useOptionalPanelDock()
   const secondaryPanels = useMemo(
     () => listSecondaryPluginPanels(dock?.defs ?? []),
@@ -153,6 +154,11 @@ export function RightContextDrawer({
 
   const [filterQuery, setFilterQuery] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
+
+  // Accordion disclosure states (low-frequency sections collapsed by default for visual calm)
+  const [artifactsExpanded, setArtifactsExpanded] = useState(false)
+  const [cronExpanded, setCronExpanded] = useState(false)
+  const [pluginsExpanded, setPluginsExpanded] = useState(false)
 
   // ── 15s recently-finished grace tracking ──────────────────────────────────
   const subagentGraceRef = useRef<Map<string, number>>(new Map())
@@ -179,7 +185,6 @@ export function RightContextDrawer({
 
   const sessionKey = taskSession ? `${taskSession.channel}:${taskSession.chatID}` : ''
 
-  // Reset expanded history lists when switching active session
   useEffect(() => {
     setPagedAgents([])
     setAgentsNextCursor(undefined)
@@ -189,7 +194,6 @@ export function RightContextDrawer({
     setTasksHasMore(false)
   }, [sessionKey])
 
-  // Derive current session's live subagents from the session tree (preserving tree depth)
   const treeSubAgents = useMemo<SubAgentEntry[]>(() => {
     if (!open || !taskSession) return []
     const activeNode = findSessionNode(sessionStore.sessions, taskSession)
@@ -203,7 +207,6 @@ export function RightContextDrawer({
     }))
   }, [open, sessionStore.sessions, taskSession])
 
-  // Update 15s grace window deadlines when subagents or bg tasks transition to finished
   useEffect(() => {
     if (!open) return
     const now = Date.now()
@@ -245,7 +248,6 @@ export function RightContextDrawer({
     }
     prevRunningBgRef.current = nextRunningBg
 
-    // Prune expired entries & schedule single next expiry timer
     let earliestExpiry = Infinity
     for (const [k, exp] of subagentGraceRef.current) {
       if (exp <= now) subagentGraceRef.current.delete(k)
@@ -262,7 +264,6 @@ export function RightContextDrawer({
     }
   }, [open, treeSubAgents, allBgTasks, nowMs])
 
-  // Load paginated subagents when "See all" is expanded
   const loadAgentsPage = useCallback(async (cursor?: string) => {
     if (!open || !taskSession) return
     const append = Boolean(cursor)
@@ -298,7 +299,6 @@ export function RightContextDrawer({
     }
   }, [open, subagentsExpanded, agentFilter, sessionKey, loadAgentsPage, taskSession])
 
-  // Load paginated background task history when "See all" is expanded
   const loadTasksHistoryPage = useCallback(async (cursor?: string) => {
     if (!open || !taskSession) return
     const append = Boolean(cursor)
@@ -334,6 +334,15 @@ export function RightContextDrawer({
   }, [open, tasksExpanded, sessionKey, loadTasksHistoryPage, taskSession])
 
   const query = filterQuery.trim().toLowerCase()
+
+  const filteredArtifacts = useMemo(() => {
+    if (!query) return sessionArtifacts
+    return sessionArtifacts.filter((a) =>
+      `${a.file_name} ${a.title} ${a.summary ?? ''} ${a.kind}`.toLowerCase().includes(query),
+    )
+  }, [sessionArtifacts, query])
+
+  const visibleArtifacts = artifactsExpanded ? filteredArtifacts : filteredArtifacts.slice(0, 4)
 
   const activeOrGraceSubAgents = useMemo(() => {
     return treeSubAgents.filter((a) => {
@@ -403,23 +412,55 @@ export function RightContextDrawer({
     return cronTasks.filter((c) => `${c.message} ${c.cronExpr ?? ''}`.toLowerCase().includes(query))
   }, [cronTasks, query])
 
-  const openSubAgentSplit = useCallback((agent: SubAgentEntry) => {
-    const target = {
-      subAgentRole: agent.role,
-      subAgentInstance: agent.instance,
-      parentChatID: agent.parentChatID,
-      parentChannel: agent.parentChannel,
-      agentChatID: agent.agentChatID,
+  const filteredSecondaryPanels = useMemo(() => {
+    if (!query) return secondaryPanels
+    return secondaryPanels.filter((def) => {
+      const label = (def.labelKey ? t(def.labelKey) : def.title).toLowerCase()
+      return label.includes(query) || def.id.toLowerCase().includes(query)
+    })
+  }, [secondaryPanels, query, t])
+
+  // Adaptive 3-Column rule: when opening a split work pane on screens < 1680px,
+  // gracefully tuck the right context drawer away (+300px immediate breathing room).
+  const autoTuckOnSplit = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+      onClose()
     }
+  }, [onClose])
+
+  const openArtifactSplit = useCallback((art: SessionArtifact) => {
+    const tabId = tabManager.openTab({
+      type: 'artifact',
+      title: art.file_name || art.title,
+      icon: 'file',
+      closable: true,
+      data: {
+        artifactId: art.id,
+        artifactChannel: art.channel,
+        artifactChatID: art.chat_id,
+      },
+    })
+    if (tabId) tabManager.splitRight?.(tabId)
+    autoTuckOnSplit()
+  }, [tabManager, autoTuckOnSplit])
+
+  const openSubAgentSplit = useCallback((agent: SubAgentEntry) => {
     const tabId = tabManager.openTab({
       type: 'agent',
       title: agent.title,
       icon: 'bot',
       closable: true,
-      data: target,
+      data: {
+        subAgentRole: agent.role,
+        subAgentInstance: agent.instance,
+        parentChatID: agent.parentChatID,
+        parentChannel: agent.parentChannel,
+        agentChatID: agent.agentChatID,
+      },
     })
     if (tabId) tabManager.splitRight?.(tabId)
-  }, [tabManager])
+    autoTuckOnSplit()
+  }, [tabManager, autoTuckOnSplit])
 
   const openBgTaskSplit = useCallback((task: BgTask) => {
     if (!taskSession) return
@@ -436,23 +477,23 @@ export function RightContextDrawer({
       },
     })
     if (tabId) tabManager.splitRight?.(tabId)
-  }, [tabManager, taskSession])
+    autoTuckOnSplit()
+  }, [tabManager, taskSession, autoTuckOnSplit])
 
-  const filteredSecondaryPanels = useMemo(() => {
-    const q = filterQuery.trim().toLowerCase()
-    if (!q) return secondaryPanels
-    return secondaryPanels.filter((def) => {
-      const label = (def.labelKey ? t(def.labelKey) : def.title).toLowerCase()
-      return label.includes(q) || def.id.toLowerCase().includes(q)
-    })
-  }, [secondaryPanels, filterQuery, t])
+  const existingReviewTab = useMemo(
+    () => tabManager.tabs.find((tab) => tab.type === 'review') ?? null,
+    [tabManager.tabs],
+  )
 
   const hasSubagentsRunningCount = useMemo(
     () => treeSubAgents.filter((a) => a.active).length,
     [treeSubAgents],
   )
+  const hasActiveRunners = visibleDefaultSubAgents.length > 0 || defaultBgTasks.length > 0
   const hasLineageNodes = (lineage.nodes?.length ?? 0) > 1
   const hasCronTasks = visibleCronTasks.length > 0
+  const effectiveCronOpen = cronExpanded || Boolean(query)
+  const effectivePluginsOpen = pluginsExpanded || Boolean(query)
 
   return (
     <TooltipProvider delayDuration={180}>
@@ -472,7 +513,7 @@ export function RightContextDrawer({
           aria-hidden={!open}
           style={{ width }}
           className={cn(
-            'relative flex h-full flex-col overflow-hidden border-l border-border bg-bg-secondary will-change-[transform,opacity]',
+            'relative flex h-full flex-col overflow-hidden border-l border-border/80 bg-bg-secondary/95 will-change-[transform,opacity]',
             isResizing
               ? 'transition-none'
               : 'transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
@@ -542,529 +583,645 @@ export function RightContextDrawer({
               {activePluginPanel.render({ tabManager })}
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-3 py-3">
-              {/* Filter / Quick Search Input */}
-              <div className="relative mb-3">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-muted" />
-                <input
-                  type="text"
-                  data-testid="right-drawer-filter"
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder={t('drawer.searchPlaceholder')}
-                  className="h-8 w-full rounded-lg border border-border-subtle/80 bg-bg-primary/65 pr-7 pl-8 text-[12px] text-text-primary placeholder:text-text-muted/75 focus:border-border-strong focus:outline-none"
-                />
-                {filterQuery && (
-                  <button
-                    type="button"
-                    aria-label={t('common.cancel')}
-                    onClick={() => setFilterQuery('')}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 text-text-muted hover:text-text-primary"
-                  >
-                    <X className="size-3" />
-                  </button>
-                )}
-              </div>
-
-              {/* Quick Launchers */}
-              <div className="mb-4 flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  data-testid="drawer-quick-files"
-                  onClick={() => onChangeView('files')}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-                >
-                  <FolderTree className="size-3.5 shrink-0 text-text-muted" />
-                  <span className="truncate">{t('sidebar.files')}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="drawer-quick-terminal"
-                  onClick={() => onChangeView('terminal')}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-                >
-                  <Terminal className="size-3.5 shrink-0 text-text-muted" />
-                  <span className="truncate">{t('sidebar.terminal')}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="drawer-quick-timemachine"
-                  onClick={() => dispatchOpenSessionTimeMachine()}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-                >
-                  <History className="size-3.5 shrink-0 text-text-muted" />
-                  <span className="truncate">{t('session.timeMachineTrigger')}</span>
-                </button>
-              </div>
-
-              <div className="mb-3 h-px bg-border/60" />
-
-              {/* Subagents Section */}
-              <section data-testid="drawer-section-subagents" className="mb-4 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
-                      {t('sidebar.tasksSubAgents')}
-                    </h3>
-                    {hasSubagentsRunningCount > 0 && (
-                      <span
-                        data-testid="drawer-subagents-count"
-                        className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary"
-                      >
-                        {hasSubagentsRunningCount}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="right-drawer-subagents-see-all"
-                    onClick={() => setSubagentsExpanded((v) => !v)}
-                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-                  >
-                    {subagentsExpanded ? t('drawer.hideAll') : t('drawer.seeAll')}
-                  </button>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {/* Top Sticky Search + Segmented Quick Launch Strip */}
+              <div className="shrink-0 space-y-2.5 border-b border-border/60 px-3 pt-3 pb-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-muted/80" />
+                  <input
+                    type="text"
+                    data-testid="right-drawer-filter"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    placeholder="搜索产物、文件、任务…"
+                    className="h-8 w-full rounded-xl border border-border/75 bg-bg-primary/80 pr-9 pl-8 text-[12px] text-text-primary placeholder:text-text-muted/70 transition-colors focus:border-border-strong focus:bg-bg-primary focus:outline-none"
+                  />
+                  {filterQuery ? (
+                    <button
+                      type="button"
+                      aria-label={t('common.cancel')}
+                      onClick={() => setFilterQuery('')}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-text-muted hover:text-text-primary"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  ) : (
+                    <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 font-mono text-[10px] text-text-muted/65">
+                      ⌘J
+                    </kbd>
+                  )}
                 </div>
 
-                {!subagentsExpanded ? (
-                  visibleDefaultSubAgents.length > 0 ? (
-                    <div className="flex flex-col gap-1">
-                      {visibleDefaultSubAgents.map((agent) => (
-                        <SubAgentRow key={agent.key} agent={agent} onOpen={() => openSubAgentSplit(agent)} />
+                {/* Compact Segmented Quick Launch Bar (saves ~85px vs stacked rows) */}
+                <div
+                  className={cn(
+                    'grid gap-0.5 rounded-lg border border-border/70 bg-bg-primary/65 p-0.5 text-[11.5px] font-medium',
+                    existingReviewTab ? 'grid-cols-4' : 'grid-cols-3',
+                  )}
+                >
+                  {existingReviewTab && (
+                    <button
+                      type="button"
+                      data-testid="drawer-quick-review"
+                      onClick={() => tabManager.setActiveTab(existingReviewTab.id)}
+                      className="cursor-pointer truncate rounded-md px-1.5 py-1 text-center text-text-primary transition-colors hover:bg-text-primary/[0.06]"
+                    >
+                      Review
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="drawer-quick-files"
+                    onClick={() => onChangeView('files')}
+                    className="cursor-pointer truncate rounded-md px-1.5 py-1 text-center text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                  >
+                    {t('sidebar.files')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="drawer-quick-terminal"
+                    onClick={() => onChangeView('terminal')}
+                    className="cursor-pointer truncate rounded-md px-1.5 py-1 text-center text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                  >
+                    {t('sidebar.terminal')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="drawer-quick-timemachine"
+                    onClick={() => dispatchOpenSessionTimeMachine()}
+                    className="cursor-pointer truncate rounded-md px-1.5 py-1 text-center text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
+                  >
+                    History
+                  </button>
+                </div>
+              </div>
+
+              {/* Main Scrollable Hairline Body */}
+              <div className="min-h-0 flex-1 divide-y divide-border/55 overflow-y-auto overflow-x-hidden px-3">
+                {/* 1. First-Class Artifacts Section */}
+                <section data-testid="drawer-section-artifacts" className="py-3">
+                  <div className="mb-1.5 flex items-center justify-between px-1">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-[11.5px] font-semibold text-text-primary">
+                        Artifacts
+                      </h3>
+                      {filteredArtifacts.length > 0 && (
+                        <span
+                          data-testid="drawer-artifacts-count"
+                          className="font-mono text-[11px] tabular-nums text-text-muted"
+                        >
+                          {filteredArtifacts.length}
+                        </span>
+                      )}
+                    </div>
+                    {filteredArtifacts.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => setArtifactsExpanded((v) => !v)}
+                        className="cursor-pointer text-[11px] font-medium text-text-muted transition-colors hover:text-text-primary"
+                      >
+                        {artifactsExpanded ? '收起' : 'See all ›'}
+                      </button>
+                    )}
+                  </div>
+
+                  {visibleArtifacts.length === 0 ? (
+                    <p className="px-1 py-1 text-[11.5px] text-text-muted/70">
+                      当前会话暂无产物
+                    </p>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {visibleArtifacts.map((art) => (
+                        <button
+                          key={art.id}
+                          type="button"
+                          data-testid={`drawer-artifact-${art.id}`}
+                          onClick={() => openArtifactSplit(art)}
+                          className="group flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.05]"
+                        >
+                          <ArtifactKindIcon kind={art.kind} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-text-primary">
+                            {art.file_name}
+                          </span>
+                          {art.draft_comment_count > 0 ? (
+                            <span className="shrink-0 rounded-md bg-indigo-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                              {art.draft_comment_count}
+                            </span>
+                          ) : art.review_status === 'waiting' ? (
+                            <span className="flex shrink-0 items-center gap-1 text-[10.5px] text-amber-600 dark:text-amber-400">
+                              <span className="size-1.5 rounded-full bg-amber-500" />
+                              <span>v{art.version}</span>
+                            </span>
+                          ) : (
+                            <span className="shrink-0 font-mono text-[10px] text-text-muted/75">
+                              {art.kind === 'html' ? 'Interactive' : formatArtifactBytes(art.size_bytes)}
+                            </span>
+                          )}
+                        </button>
                       ))}
                     </div>
-                  ) : null
-                ) : (
-                  <div data-testid="drawer-subagents-history" className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-1 px-1">
-                      <button
-                        type="button"
-                        data-testid="subagents-filter-all"
-                        onClick={() => setAgentFilter('all')}
-                        className={cn(
-                          'cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
-                          agentFilter === 'all'
-                            ? 'bg-text-primary/[0.08] text-text-primary'
-                            : 'text-text-muted hover:text-text-primary',
+                  )}
+                </section>
+
+                {/* 2. Dynamic Active Section (Running Subagents + BgTasks — auto-hidden when idle!) */}
+                {(hasActiveRunners || subagentsExpanded || tasksExpanded) && (
+                  <section data-testid="drawer-section-active" className="py-3">
+                    <div className="mb-1.5 flex items-center justify-between px-1">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-[11.5px] font-semibold text-text-primary">
+                          Active
+                        </h3>
+                        {(hasSubagentsRunningCount + bgTasks.length) > 0 && (
+                          <span className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {hasSubagentsRunningCount + bgTasks.length}
+                          </span>
                         )}
-                      >
-                        {t('drawer.filterAll')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="subagents-filter-active"
-                        onClick={() => setAgentFilter('active')}
-                        className={cn(
-                          'cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
-                          agentFilter === 'active'
-                            ? 'bg-text-primary/[0.08] text-text-primary'
-                            : 'text-text-muted hover:text-text-primary',
-                        )}
-                      >
-                        {t('drawer.filterActive')}
-                      </button>
-                    </div>
-                    {agentsLoading ? (
-                      <div className="flex items-center justify-center py-3">
-                        <Loader2 className="size-3.5 animate-spin text-text-muted" />
                       </div>
-                    ) : (
-                      <>
-                        {visibleAllSubAgents.map((agent) => (
+                      <div className="flex items-center gap-2 text-[10.5px] font-medium text-text-muted">
+                        <button
+                          type="button"
+                          data-testid="right-drawer-subagents-see-all"
+                          onClick={() => setSubagentsExpanded((v) => !v)}
+                          className={cn(
+                            'cursor-pointer transition-colors hover:text-text-primary',
+                            subagentsExpanded && 'text-text-primary',
+                          )}
+                        >
+                          {subagentsExpanded ? '收起代理' : '子代理'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="right-drawer-tasks-see-all"
+                          onClick={() => setTasksExpanded((v) => !v)}
+                          className={cn(
+                            'cursor-pointer transition-colors hover:text-text-primary',
+                            tasksExpanded && 'text-text-primary',
+                          )}
+                        >
+                          {tasksExpanded ? '收起命令' : '命令历史'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Active / grace Subagents (flat hairline rows) */}
+                    {!subagentsExpanded && visibleDefaultSubAgents.length > 0 && (
+                      <div data-testid="drawer-section-subagents" className="space-y-0.5">
+                        {visibleDefaultSubAgents.map((agent) => (
                           <SubAgentRow key={agent.key} agent={agent} onOpen={() => openSubAgentSplit(agent)} />
                         ))}
-                        {agentsHasMore && (
-                          <button
-                            type="button"
-                            data-testid="subagents-load-more"
-                            disabled={agentsLoadingMore}
-                            onClick={() => void loadAgentsPage(agentsNextCursor)}
-                            className="mt-0.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border-subtle/70 py-1 text-[11.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:opacity-50"
-                          >
-                            {agentsLoadingMore && <Loader2 className="size-3 animate-spin" />}
-                            <span>{t('sidebar.loadMore')}</span>
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </section>
-
-              {/* Background Tasks Section */}
-              <section data-testid="drawer-section-tasks" className="mb-4 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-1.5">
-                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
-                      {t('sidebar.tasksBg')}
-                    </h3>
-                    {bgTasks.length > 0 && (
-                      <span
-                        data-testid="drawer-tasks-count"
-                        className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary"
-                      >
-                        {bgTasks.length}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="right-drawer-tasks-see-all"
-                    onClick={() => setTasksExpanded((v) => !v)}
-                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-text-muted transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary"
-                  >
-                    {tasksExpanded ? t('drawer.hideAll') : t('drawer.seeAll')}
-                  </button>
-                </div>
-
-                {/* Default active + 15s grace + freshly-restarted interrupted */}
-                {defaultBgTasks.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    {defaultBgTasks.map((task) => {
-                      const running = isRunningBgTask(task)
-                      const liveLine = liveTails.get(task.id)?.lastLine || task.outputPreview
-                      return (
-                        <div
-                          key={task.id}
-                          data-testid={`drawer-bg-task-${task.id}`}
-                          className="group flex items-start gap-2 rounded-lg bg-bg-tertiary/70 px-2.5 py-1.5 transition-colors hover:bg-text-primary/[0.06]"
-                        >
-                          <BgTaskIcon task={task} />
-                          <button
-                            type="button"
-                            onClick={() => openBgTaskSplit(task)}
-                            className="min-w-0 flex-1 cursor-pointer text-left"
-                          >
-                            <p className="truncate font-mono text-[11.5px] font-medium text-text-primary">
-                              {task.command}
-                            </p>
-                            {running && liveLine ? (
-                              <p className="mt-0.5 truncate font-mono text-[10.5px] text-text-muted">
-                                {liveLine}
-                              </p>
-                            ) : (
-                              <p className={cn(
-                                'mt-0.5 truncate text-[10.5px]',
-                                task.status === 'interrupted' ? 'text-amber-500' : 'text-text-muted',
-                              )}>
-                                {task.status === 'interrupted'
-                                  ? 'interrupted'
-                                  : task.error
-                                    ? task.error
-                                    : running
-                                      ? 'running'
-                                      : `exit ${task.exitCode}`}
-                              </p>
-                            )}
-                          </button>
-                          {running && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  aria-label={t('drawer.stopTask')}
-                                  onClick={() => void killBgTask(task.id)}
-                                  className="mt-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-500 focus:opacity-100"
-                                >
-                                  <Square className="size-3 fill-current" />
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent side="left" sideOffset={4}>
-                                {t('drawer.stopTask')}
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-
-                {/* Paginated Background Task History */}
-                {tasksExpanded && (
-                  <div data-testid="drawer-tasks-history" className="mt-1 flex flex-col gap-1">
-                    {tasksLoading ? (
-                      <div className="flex items-center justify-center py-3">
-                        <Loader2 className="size-3.5 animate-spin text-text-muted" />
                       </div>
-                    ) : (
-                      <>
-                        {visibleHistoryTasks.map((task) => {
-                          const interrupted = task.status === 'interrupted'
-                          const ok = !task.error && !interrupted && task.status !== 'killed' && task.status !== 'error' && task.exitCode === 0
+                    )}
+
+                    {/* Expanded Subagents History */}
+                    {subagentsExpanded && (
+                      <div data-testid="drawer-subagents-history" className="mb-2 space-y-1">
+                        <div className="flex items-center gap-1 px-1">
+                          <button
+                            type="button"
+                            data-testid="subagents-filter-all"
+                            onClick={() => setAgentFilter('all')}
+                            className={cn(
+                              'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                              agentFilter === 'all'
+                                ? 'bg-text-primary/[0.08] text-text-primary'
+                                : 'text-text-muted hover:text-text-primary',
+                            )}
+                          >
+                            {t('drawer.filterAll')}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="subagents-filter-active"
+                            onClick={() => setAgentFilter('active')}
+                            className={cn(
+                              'cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors',
+                              agentFilter === 'active'
+                                ? 'bg-text-primary/[0.08] text-text-primary'
+                                : 'text-text-muted hover:text-text-primary',
+                            )}
+                          >
+                            {t('drawer.filterActive')}
+                          </button>
+                        </div>
+                        {agentsLoading ? (
+                          <div className="flex items-center justify-center py-2">
+                            <Loader2 className="size-3.5 animate-spin text-text-muted" />
+                          </div>
+                        ) : (
+                          <>
+                            {visibleAllSubAgents.map((agent) => (
+                              <SubAgentRow key={agent.key} agent={agent} onOpen={() => openSubAgentSplit(agent)} />
+                            ))}
+                            {agentsHasMore && (
+                              <button
+                                type="button"
+                                data-testid="subagents-load-more"
+                                disabled={agentsLoadingMore}
+                                onClick={() => void loadAgentsPage(agentsNextCursor)}
+                                className="mt-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 py-1 text-[11px] font-medium text-text-secondary hover:bg-text-primary/[0.05]"
+                              >
+                                {agentsLoadingMore && <Loader2 className="size-3 animate-spin" />}
+                                <span>{t('sidebar.loadMore')}</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Active / grace Background Tasks (borderless hairline rows!) */}
+                    {defaultBgTasks.length > 0 && (
+                      <div data-testid="drawer-section-tasks" className="mt-0.5 space-y-0.5">
+                        {defaultBgTasks.map((task) => {
+                          const running = isRunningBgTask(task)
+                          const liveLine = liveTails.get(task.id)?.lastLine || task.outputPreview
                           return (
-                            <button
-                              key={`hist:${task.id}`}
-                              type="button"
-                              data-testid={`drawer-bg-history-${task.id}`}
-                              onClick={() => openBgTaskSplit(task)}
-                              className="flex w-full cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-text-primary/[0.06]"
+                            <div
+                              key={task.id}
+                              data-testid={`drawer-bg-task-${task.id}`}
+                              className="group flex items-start gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-text-primary/[0.05]"
                             >
-                              {interrupted ? (
-                                <Zap className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-                              ) : ok ? (
-                                <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                              {running ? (
+                                <span className="mt-1.5 size-2 shrink-0 animate-pulse rounded-full bg-emerald-500 ring-2 ring-emerald-500/20" />
                               ) : (
-                                <X className="mt-0.5 size-3.5 shrink-0 text-rose-500" />
+                                <BgTaskIcon task={task} />
                               )}
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate font-mono text-[11.5px] text-text-primary">
+                              <button
+                                type="button"
+                                onClick={() => openBgTaskSplit(task)}
+                                className="min-w-0 flex-1 cursor-pointer text-left"
+                              >
+                                <p className="truncate font-mono text-[11.5px] font-medium text-text-primary">
                                   {task.command}
                                 </p>
-                                <p className="mt-0.5 truncate font-mono text-[10.5px] text-text-muted">
-                                  {interrupted
-                                    ? 'interrupted'
-                                    : task.status === 'killed'
-                                      ? 'killed'
-                                      : `exit ${task.exitCode}`}
-                                  {task.finishedAt ? ` · ${formatCompactTime(task.finishedAt)}` : ''}
-                                </p>
-                              </div>
-                            </button>
+                                {(running && liveLine) ? (
+                                  <p className="mt-0.5 truncate font-mono text-[10px] text-text-muted">
+                                    {liveLine}
+                                  </p>
+                                ) : !running ? (
+                                  <p className={cn(
+                                    'mt-0.5 truncate text-[10px]',
+                                    task.status === 'interrupted' ? 'text-amber-500' : 'text-text-muted',
+                                  )}>
+                                    {task.status === 'interrupted' ? 'interrupted' : task.error || `exit ${task.exitCode}`}
+                                  </p>
+                                ) : null}
+                              </button>
+                              {running && (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <button
+                                      type="button"
+                                      aria-label={t('drawer.stopTask')}
+                                      onClick={() => void killBgTask(task.id)}
+                                      className="mt-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-55 transition-opacity group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-500"
+                                    >
+                                      <Square className="size-2.5 fill-current" />
+                                    </button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="left" sideOffset={4}>
+                                    {t('drawer.stopTask')}
+                                  </TooltipContent>
+                                </Tooltip>
+                              )}
+                            </div>
                           )
                         })}
-                        {tasksHasMore && (
-                          <button
-                            type="button"
-                            data-testid="tasks-load-more"
-                            disabled={tasksLoadingMore}
-                            onClick={() => void loadTasksHistoryPage(tasksNextCursor)}
-                            className="mt-0.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border-subtle/70 py-1 text-[11.5px] font-medium text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary disabled:opacity-50"
-                          >
-                            {tasksLoadingMore && <Loader2 className="size-3 animate-spin" />}
-                            <span>{t('sidebar.loadMore')}</span>
-                          </button>
-                        )}
-                      </>
+                      </div>
                     )}
+
+                    {/* Expanded Background Task History */}
+                    {tasksExpanded && (
+                      <div data-testid="drawer-tasks-history" className="mt-1 space-y-0.5">
+                        {tasksLoading ? (
+                          <div className="flex items-center justify-center py-2">
+                            <Loader2 className="size-3.5 animate-spin text-text-muted" />
+                          </div>
+                        ) : (
+                          <>
+                            {visibleHistoryTasks.map((task) => {
+                              const interrupted = task.status === 'interrupted'
+                              const ok = !task.error && !interrupted && task.status !== 'killed' && task.status !== 'error' && task.exitCode === 0
+                              return (
+                                <button
+                                  key={`hist:${task.id}`}
+                                  type="button"
+                                  data-testid={`drawer-bg-history-${task.id}`}
+                                  onClick={() => openBgTaskSplit(task)}
+                                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-text-primary/[0.05]"
+                                >
+                                  {interrupted ? (
+                                    <Zap className="size-3 shrink-0 text-amber-500" />
+                                  ) : ok ? (
+                                    <Check className="size-3 shrink-0 text-emerald-500" />
+                                  ) : (
+                                    <X className="size-3 shrink-0 text-rose-500" />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-secondary">
+                                    {task.command}
+                                  </span>
+                                  {task.finishedAt && (
+                                    <span className="shrink-0 font-mono text-[9.5px] text-text-muted/75">
+                                      {formatCompactTime(task.finishedAt)}
+                                    </span>
+                                  )}
+                                </button>
+                              )
+                            })}
+                            {tasksHasMore && (
+                              <button
+                                type="button"
+                                data-testid="tasks-load-more"
+                                disabled={tasksLoadingMore}
+                                onClick={() => void loadTasksHistoryPage(tasksNextCursor)}
+                                className="mt-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 py-1 text-[11px] font-medium text-text-secondary hover:bg-text-primary/[0.05]"
+                              >
+                                {tasksLoadingMore && <Loader2 className="size-3 animate-spin" />}
+                                <span>{t('sidebar.loadMore')}</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* Quiet inline history links when idle so paginated history is still 1 click away */}
+                {!hasActiveRunners && !subagentsExpanded && !tasksExpanded && (
+                  <div className="flex items-center justify-between px-1 py-2 text-[11px] text-text-muted">
+                    <span>运行历史</span>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        data-testid="right-drawer-subagents-see-all"
+                        onClick={() => setSubagentsExpanded(true)}
+                        className="cursor-pointer transition-colors hover:text-text-primary"
+                      >
+                        子代理 ›
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="right-drawer-tasks-see-all"
+                        onClick={() => setTasksExpanded(true)}
+                        className="cursor-pointer transition-colors hover:text-text-primary"
+                      >
+                        后台命令 ›
+                      </button>
+                    </div>
                   </div>
                 )}
-              </section>
 
-              {/* Conditional Scheduled (Cron) — hidden when 0 */}
-              {hasCronTasks && (
-                <section data-testid="drawer-section-cron" className="mb-4 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
-                      {t('sidebar.tasksCron')}
-                    </h3>
-                    <span className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary">
-                      {visibleCronTasks.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {visibleCronTasks.map((task) => {
-                      const schedule = task.cronExpr
-                        || (task.everySeconds ? `every ${task.everySeconds}s` : '')
-                        || task.at
-                        || (task.delaySeconds ? `delay ${task.delaySeconds}s` : '')
-                      return (
-                        <div
-                          key={task.id}
-                          className="flex items-start gap-2 rounded-lg bg-bg-tertiary/70 px-2.5 py-1.5"
-                        >
-                          <AlarmClock className="mt-0.5 size-3.5 shrink-0 text-text-muted" />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[12px] text-text-primary">{task.message}</p>
-                            {schedule && (
-                              <p className="mt-0.5 flex items-center gap-1 truncate font-mono text-[10.5px] text-text-muted">
-                                <Clock className="size-2.5 shrink-0" />
-                                {schedule}
-                              </p>
-                            )}
-                          </div>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                type="button"
-                                aria-label={t('common.delete')}
-                                onClick={() => void removeCronTask(task.id)}
-                                className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted hover:bg-rose-500/10 hover:text-rose-500"
-                              >
-                                <Trash2 className="size-3" />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="left" sideOffset={4}>
-                              {t('common.delete')}
-                            </TooltipContent>
-                          </Tooltip>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              )}
-
-              {/* Conditional Session Lineage — hidden when <= 1 node */}
-              {hasLineageNodes && (
-                <section data-testid="drawer-section-lineage" className="mb-2 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
-                      {t('drawer.lineage')}
-                    </h3>
-                    <span className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary">
-                      {lineage.nodes.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {lineage.nodes.map((node) => {
-                      const isCurrent = node.chat_id === lineage.current?.chat_id
-                      const isArch = node.visibility === 'rewind_archived'
-                      const isSide = node.visibility === 'side'
-                      const isZhLocale = (t('drawer.lineage') || '').includes('谱系')
-                      const label = isArch ? branchDisplayTitle(node) : (node.label || branchDisplayTitle(node))
-                      const reply = branchReplySummary(node, isZhLocale)
-                      const delta = formatBranchTurnDelta(node.own_turn_count, isZhLocale)
-                      const rel = formatBranchRelativeTime(node.last_active_ns, isZhLocale)
-                      const incomplete = (node.own_turn_count ?? 0) > 0 && node.has_reply === false
-                      return (
-                        <div
-                          key={`${node.tenant_id}:${node.chat_id}`}
-                          className={cn(
-                            'group rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors',
-                            isCurrent
-                              ? 'bg-text-primary/[0.065] font-medium text-text-primary'
-                              : 'text-text-secondary hover:bg-text-primary/[0.05] hover:text-text-primary',
-                          )}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            {isArch ? (
-                              <History className="size-3.5 shrink-0 text-amber-500" />
-                            ) : (
-                              <GitBranch className={cn('size-3.5 shrink-0', isSide ? 'text-indigo-400' : 'text-text-muted')} />
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isArch) {
-                                  if (!taskSession?.chatID) return
-                                  const ch = taskSession.channel || 'web'
-                                  const cid = taskSession.chatID
-                                  void switchRewindBranch({ channel: ch, chatID: cid }, node.tenant_id)
-                                    .then(() => {
-                                      dispatchSessionHistoryInvalidated(ch, cid)
-                                      notifyLineageChanged()
-                                    })
-                                    .catch(() => undefined)
-                                  return
-                                }
-                                openAgentSessionTab(tabManager, node.chat_id, node.channel || 'web', label)
-                                void sessionStore.switchSession(node.chat_id, node.channel || 'web')
-                              }}
-                              className="min-w-0 flex-1 cursor-pointer truncate text-left"
-                              title={label}
+                {/* 3. Minimalist Vertical Git-Graph Lineage */}
+                {hasLineageNodes && (
+                  <section data-testid="drawer-section-lineage" className="py-3">
+                    <div className="mb-1.5 flex items-center justify-between px-1">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-[11.5px] font-semibold text-text-primary">
+                          Lineage
+                        </h3>
+                        <span className="font-mono text-[11px] tabular-nums text-text-muted">
+                          {lineage.nodes.length}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative pl-3">
+                      {/* 1px hairline vertical spine */}
+                      <div className="pointer-events-none absolute top-2.5 bottom-2.5 left-[7px] w-px bg-border/80" />
+                      <div className="space-y-0.5">
+                        {lineage.nodes.map((node) => {
+                          const isCurrent = node.chat_id === lineage.current?.chat_id
+                          const isArch = node.visibility === 'rewind_archived'
+                          const isZhLocale = (t('drawer.lineage') || '').includes('谱系')
+                          const label = isArch ? branchDisplayTitle(node) : (node.label || branchDisplayTitle(node))
+                          const rel = formatBranchRelativeTime(node.last_active_ns, isZhLocale)
+                          return (
+                            <div
+                              key={`${node.tenant_id}:${node.chat_id}`}
+                              className={cn(
+                                'group relative flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] transition-colors',
+                                isCurrent
+                                  ? 'bg-text-primary/[0.05] font-medium text-text-primary'
+                                  : 'text-text-secondary hover:bg-text-primary/[0.045] hover:text-text-primary',
+                              )}
                             >
-                              {label}
-                            </button>
-                            {node.fork_turn_id ? (
-                              <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-text-muted/75">
-                                #{node.fork_turn_id}
-                              </span>
-                            ) : null}
-                            {(node.own_turn_count ?? 0) > 0 && (
-                              <span className="shrink-0 rounded bg-text-primary/[0.06] px-1 py-px font-mono text-[9.5px] tabular-nums text-text-muted">
-                                {delta}
-                              </span>
-                            )}
-                            {incomplete && (
-                              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9.5px] text-amber-600 dark:text-amber-400">
-                                {isZhLocale ? '未回复' : 'No reply'}
-                              </span>
-                            )}
-                            {!isCurrent && (
+                              {/* Spine node dot */}
+                              <span
+                                className={cn(
+                                  'absolute -left-[8.5px] size-[7px] rounded-full border bg-bg-secondary',
+                                  isCurrent
+                                    ? 'border-app-accent bg-app-accent'
+                                    : isArch
+                                      ? 'border-amber-500/80'
+                                      : 'border-text-muted/60',
+                                )}
+                              />
+                              {isCurrent && (
+                                <GitBranch className="size-3 shrink-0 text-text-muted" />
+                              )}
                               <button
                                 type="button"
-                                title={isArch ? (isZhLocale ? '右侧只读快照对照' : 'Compare in read-only right split') : (isZhLocale ? '右侧分屏对照' : 'Open in right split')}
                                 onClick={() => {
                                   if (isArch) {
                                     if (!taskSession?.chatID) return
-                                    tabManager.openTab({
-                                      type: 'agent',
-                                      title: `${label} (${isZhLocale ? '快照' : 'Snapshot'})`,
-                                      icon: 'history',
-                                      closable: true,
-                                      data: {
-                                        filePath: taskSession.chatID,
-                                        channel: taskSession.channel || 'web',
-                                        splitCompanion: true,
-                                        snapshotTenantID: node.tenant_id,
-                                        snapshotLabel: label,
-                                        snapshotTurnID: node.fork_turn_id,
-                                      },
-                                    })
+                                    const ch = taskSession.channel || 'web'
+                                    const cid = taskSession.chatID
+                                    void switchRewindBranch({ channel: ch, chatID: cid }, node.tenant_id)
+                                      .then(() => {
+                                        dispatchSessionHistoryInvalidated(ch, cid)
+                                        notifyLineageChanged()
+                                      })
+                                      .catch(() => undefined)
                                     return
                                   }
-                                  tabManager.openTab({
-                                    type: 'agent',
-                                    title: label,
-                                    icon: 'bot',
-                                    closable: true,
-                                    data: {
-                                      filePath: node.chat_id,
-                                      channel: node.channel || 'web',
-                                      splitCompanion: true,
-                                    },
-                                  })
+                                  openAgentSessionTab(tabManager, node.chat_id, node.channel || 'web', label)
+                                  void sessionStore.switchSession(node.chat_id, node.channel || 'web')
                                 }}
-                                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 hover:bg-bg-elevated hover:text-text-primary group-hover:opacity-100"
+                                title={node.fork_turn_id ? `${label} (#${node.fork_turn_id})` : label}
+                                className="min-w-0 flex-1 cursor-pointer truncate text-left"
                               >
-                                <Columns2 className="size-3" />
+                                {label}
                               </button>
-                            )}
-                          </div>
-                          {(reply || rel) && (
-                            <div className="mt-0.5 flex items-center justify-between gap-2 pl-5 text-[10.5px] text-text-muted/80">
-                              <span className="min-w-0 flex-1 truncate">{reply}</span>
-                              {rel && <span className="shrink-0 font-mono text-[9.5px] tabular-nums">{rel}</span>}
+                              {!isCurrent && (
+                                <button
+                                  type="button"
+                                  title={isArch ? '右侧只读快照对照' : '右侧分屏对照'}
+                                  onClick={() => {
+                                    if (isArch) {
+                                      if (!taskSession?.chatID) return
+                                      tabManager.openTab({
+                                        type: 'agent',
+                                        title: `${label} (快照)`,
+                                        icon: 'history',
+                                        closable: true,
+                                        data: {
+                                          filePath: taskSession.chatID,
+                                          channel: taskSession.channel || 'web',
+                                          splitCompanion: true,
+                                          snapshotTenantID: node.tenant_id,
+                                          snapshotLabel: label,
+                                          snapshotTurnID: node.fork_turn_id,
+                                        },
+                                      })
+                                      autoTuckOnSplit()
+                                      return
+                                    }
+                                    tabManager.openTab({
+                                      type: 'agent',
+                                      title: label,
+                                      icon: 'bot',
+                                      closable: true,
+                                      data: {
+                                        filePath: node.chat_id,
+                                        channel: node.channel || 'web',
+                                        splitCompanion: true,
+                                      },
+                                    })
+                                    autoTuckOnSplit()
+                                  }}
+                                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-text-primary/[0.08] hover:text-text-primary"
+                                >
+                                  <Columns2 className="size-3" />
+                                </button>
+                              )}
+                              {rel && (
+                                <span className="shrink-0 font-mono text-[10px] tabular-nums text-text-muted/75">
+                                  {rel}
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </section>
-              )}
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                )}
 
-              {/* Registered Plugin & Secondary Tool Panels */}
-              {filteredSecondaryPanels.length > 0 && (
-                <section data-testid="drawer-section-plugins" className="mb-2 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-[11px] font-semibold tracking-wide text-text-muted uppercase">
-                      {t('drawer.pluginsSection')}
-                    </h3>
-                    <span className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-text-secondary">
-                      {filteredSecondaryPanels.length}
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {filteredSecondaryPanels.map((def) => {
-                      const Icon = resolveSecondaryPanelIcon(def)
-                      const label = def.labelKey ? t(def.labelKey) : def.title
-                      const badge = def.badges?.() ?? null
-                      return (
-                        <button
-                          key={def.id}
-                          type="button"
-                          data-testid={`drawer-plugin-item-${def.id}`}
-                          onClick={() => onChangeView(`panel:${def.id}`)}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-text-secondary transition-colors hover:bg-text-primary/[0.05] hover:text-text-primary"
-                        >
-                          <Icon className="size-3.5 shrink-0 text-text-muted" />
-                          <span className="min-w-0 flex-1 truncate">{label}</span>
-                          {badge ? (
-                            <span
-                              className="shrink-0 rounded-full px-1.5 py-px font-mono text-[9.5px] font-semibold tabular-nums"
-                              style={{
-                                background: `color-mix(in srgb, ${badge.color} 18%, transparent)`,
-                                color: badge.color,
-                              }}
+                {/* 4. Scheduled (Cron) — Collapsed single-line accordion by default */}
+                {hasCronTasks && (
+                  <section data-testid="drawer-section-cron" className="py-2.5">
+                    <button
+                      type="button"
+                      data-testid="drawer-cron-accordion-toggle"
+                      onClick={() => setCronExpanded((v) => !v)}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-lg px-1 py-1 text-left transition-colors hover:bg-text-primary/[0.04]"
+                    >
+                      <span className="text-[12px] font-medium text-text-primary">
+                        Scheduled{' '}
+                        <span className="font-normal text-text-muted">
+                          · {visibleCronTasks.length} active
+                        </span>
+                      </span>
+                      <ChevronRight
+                        className={cn(
+                          'size-3.5 text-text-muted transition-transform duration-150',
+                          effectiveCronOpen && 'rotate-90',
+                        )}
+                      />
+                    </button>
+                    {effectiveCronOpen && (
+                      <div className="mt-1 space-y-0.5">
+                        {visibleCronTasks.map((task) => {
+                          const schedule = task.cronExpr
+                            || (task.everySeconds ? `every ${task.everySeconds}s` : '')
+                            || task.at
+                            || (task.delaySeconds ? `delay ${task.delaySeconds}s` : '')
+                          return (
+                            <div
+                              key={task.id}
+                              className="group flex items-start gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-text-primary/[0.045]"
                             >
-                              {badge.text}
-                            </span>
-                          ) : null}
-                        </button>
-                      )
-                    })}
-                  </div>
+                              <AlarmClock className="mt-0.5 size-3.5 shrink-0 text-text-muted" />
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-[12px] text-text-primary">{task.message}</p>
+                                {schedule && (
+                                  <p className="mt-0.5 flex items-center gap-1 truncate font-mono text-[10px] text-text-muted">
+                                    <Clock className="size-2.5 shrink-0" />
+                                    {schedule}
+                                  </p>
+                                )}
+                              </div>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    aria-label={t('common.delete')}
+                                    onClick={() => void removeCronTask(task.id)}
+                                    className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent side="left" sideOffset={4}>
+                                  {t('common.delete')}
+                                </TooltipContent>
+                              </Tooltip>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
+
+              {/* 5. Pinned Single-Line Footer Dock: Tools & Plugins (collapsed by default) */}
+              {filteredSecondaryPanels.length > 0 && (
+                <section
+                  data-testid="drawer-section-plugins"
+                  className="shrink-0 border-t border-border/70 bg-bg-secondary px-3 py-2"
+                >
+                  <button
+                    type="button"
+                    data-testid="drawer-plugins-accordion-toggle"
+                    onClick={() => setPluginsExpanded((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-lg px-1 py-1 text-left transition-colors hover:bg-text-primary/[0.05]"
+                  >
+                    <span className="text-[12px] font-medium text-text-primary">
+                      Tools &amp; Plugins{' '}
+                      <span className="font-mono text-[11px] font-normal text-text-muted">
+                        · {filteredSecondaryPanels.length}
+                      </span>
+                    </span>
+                    <ChevronRight
+                      className={cn(
+                        'size-3.5 text-text-muted transition-transform duration-150',
+                        effectivePluginsOpen && 'rotate-90',
+                      )}
+                    />
+                  </button>
+                  {effectivePluginsOpen && (
+                    <div className="mt-1.5 grid grid-cols-2 gap-1 pb-0.5">
+                      {filteredSecondaryPanels.map((def) => {
+                        const Icon = resolveSecondaryPanelIcon(def)
+                        const label = def.labelKey ? t(def.labelKey) : def.title
+                        const badge = def.badges?.() ?? null
+                        return (
+                          <button
+                            key={def.id}
+                            type="button"
+                            data-testid={`drawer-plugin-item-${def.id}`}
+                            onClick={() => onChangeView(`panel:${def.id}`)}
+                            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border/60 bg-bg-primary/65 px-2 py-1.5 text-left text-[11.5px] text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-primary hover:text-text-primary"
+                          >
+                            <Icon className="size-3.5 shrink-0 text-text-muted" />
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
+                            {badge ? (
+                              <span
+                                className="shrink-0 rounded-full px-1 py-px font-mono text-[9px] font-semibold"
+                                style={{
+                                  background: `color-mix(in srgb, ${badge.color} 18%, transparent)`,
+                                  color: badge.color,
+                                }}
+                              >
+                                {badge.text}
+                              </span>
+                            ) : null}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
                 </section>
               )}
             </div>
@@ -1089,8 +1246,8 @@ function SubAgentRow({
       data-testid={`drawer-subagent-${agent.agentChatID}`}
       data-depth={depth}
       onClick={onOpen}
-      style={depth > 0 ? { paddingLeft: `calc(0.625rem + ${depth * 0.85}rem)` } : undefined}
-      className="group relative flex w-full cursor-pointer items-start gap-2 rounded-lg bg-bg-tertiary/70 px-2.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.06]"
+      style={depth > 0 ? { paddingLeft: `calc(0.375rem + ${depth * 0.85}rem)` } : undefined}
+      className="group relative flex w-full cursor-pointer items-start gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.05]"
     >
       {depth > 0 && (
         <svg
@@ -1117,9 +1274,11 @@ function SubAgentRow({
       <Bot className="mt-0.5 size-3.5 shrink-0 text-text-muted" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-[12px] font-medium text-text-primary">{agent.title}</p>
-        <p className="mt-0.5 truncate text-[10.5px] text-text-muted">
-          {agent.preview || agent.status || (agent.active ? 'running' : 'idle')}
-        </p>
+        {agent.preview && (
+          <p className="mt-0.5 truncate text-[10.5px] text-text-muted">
+            {agent.preview}
+          </p>
+        )}
       </div>
       <Columns2 className="mt-0.5 size-3 shrink-0 text-text-muted opacity-0 transition-opacity group-hover:opacity-100" />
     </button>

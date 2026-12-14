@@ -77,6 +77,10 @@ export const SSE_EVENT_TYPES = [
   // 结构化消息（ask_user/report/decision/answer/event）——跨端同步依赖它。
   // ⚠️ 必须与后端 isSSEEventType 同时包含：缺任一侧都会「编译通过但收不到」。
   'structured_message',
+  // Unified v6 interactions: Ask + Multi-Type Artifact + ReviewComments
+  'ask_updated',
+  'artifact_updated',
+  'review_comments_updated',
 ] as const
 
 type Handler<T> = (payload: T) => void

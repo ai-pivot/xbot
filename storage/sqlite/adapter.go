@@ -911,23 +911,24 @@ var _ ConfigStore = (*sqliteConfigStore)(nil)
 // sqliteStorage implements Storage for the SQLite backend.
 // It wraps a main DB + per-session DB pool (v71 one-session-one-DB).
 type sqliteStorage struct {
-	mainDB    *DB
-	tenant    TenantStore
-	memory    MemoryStore
-	config    ConfigStore
-	cron      CronStore
-	trigger   event.TriggerStore
-	oauth     OAuthTokenStore
-	agents    InteractiveAgentStore
-	groups    GroupStore
-	activity  ActivityStore
-	runners   RunnerStore
-	mailbox   MailboxStore
-	catalog   SessionCatalogStore
-	bgtasks   BackgroundTaskStore
-	llmFiles  LLMFileStore
-	sessionFn func(int64) (SessionStore, error)
-	closeFn   func() error
+	mainDB       *DB
+	tenant       TenantStore
+	memory       MemoryStore
+	config       ConfigStore
+	cron         CronStore
+	trigger      event.TriggerStore
+	oauth        OAuthTokenStore
+	agents       InteractiveAgentStore
+	groups       GroupStore
+	activity     ActivityStore
+	runners      RunnerStore
+	mailbox      MailboxStore
+	catalog      SessionCatalogStore
+	bgtasks      BackgroundTaskStore
+	llmFiles     LLMFileStore
+	interactions *InteractionService
+	sessionFn    func(int64) (SessionStore, error)
+	closeFn      func() error
 }
 
 // NewSQLiteStorage creates a Storage backed by SQLite.
@@ -940,23 +941,24 @@ func NewSQLiteStorage(
 ) Storage {
 	cat := NewSessionCatalogFromDB(mainDB)
 	return &sqliteStorage{
-		mainDB:    mainDB,
-		tenant:    newSQLiteTenantStoreWithCatalog(mainDB, cat),
-		memory:    NewSQLiteMemoryStore(mainDB),
-		config:    NewSQLiteConfigStore(mainDB),
-		cron:      NewCronService(mainDB),
-		trigger:   NewTriggerService(mainDB),
-		oauth:     &sqliteOAuthTokenStore{db: mainDB},
-		agents:    newSQLiteInteractiveAgentStore(mainDB),
-		groups:    &sqliteGroupStore{GroupService: NewGroupServiceFromDB(mainDB)},
-		activity:  &sqliteActivityStore{ActivityIndex: NewActivityIndexFromDB(mainDB)},
-		runners:   newSQLiteRunnerStore(mainDB),
-		mailbox:   NewMailboxService(mainDB),
-		catalog:   &sqliteSessionCatalogStore{SessionCatalog: cat},
-		bgtasks:   NewBackgroundTaskServiceFromDB(mainDB),
-		llmFiles:  NewLLMFileServiceFromDB(mainDB),
-		sessionFn: sessionFactory,
-		closeFn:   close,
+		mainDB:       mainDB,
+		tenant:       newSQLiteTenantStoreWithCatalog(mainDB, cat),
+		memory:       NewSQLiteMemoryStore(mainDB),
+		config:       NewSQLiteConfigStore(mainDB),
+		cron:         NewCronService(mainDB),
+		trigger:      NewTriggerService(mainDB),
+		oauth:        &sqliteOAuthTokenStore{db: mainDB},
+		agents:       newSQLiteInteractiveAgentStore(mainDB),
+		groups:       &sqliteGroupStore{GroupService: NewGroupServiceFromDB(mainDB)},
+		activity:     &sqliteActivityStore{ActivityIndex: NewActivityIndexFromDB(mainDB)},
+		runners:      newSQLiteRunnerStore(mainDB),
+		mailbox:      NewMailboxService(mainDB),
+		catalog:      &sqliteSessionCatalogStore{SessionCatalog: cat},
+		bgtasks:      NewBackgroundTaskServiceFromDB(mainDB),
+		llmFiles:     NewLLMFileServiceFromDB(mainDB),
+		interactions: NewInteractionService(mainDB, ""),
+		sessionFn:    sessionFactory,
+		closeFn:      close,
 	}
 }
 
@@ -980,6 +982,7 @@ func (s *sqliteStorage) Mailbox() MailboxStore                    { return s.mai
 func (s *sqliteStorage) SessionCatalog() SessionCatalogStore      { return s.catalog }
 func (s *sqliteStorage) BackgroundTasks() BackgroundTaskStore     { return s.bgtasks }
 func (s *sqliteStorage) LLMFiles() LLMFileStore                   { return s.llmFiles }
+func (s *sqliteStorage) Interactions() common.InteractionStore    { return s.interactions }
 func (s *sqliteStorage) Close() error                             { return s.closeFn() }
 
 // CopySessionFrom copies a session's conversation into another session.
