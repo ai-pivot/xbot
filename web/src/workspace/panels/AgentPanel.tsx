@@ -165,7 +165,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
         if (p.id === api?.id) return false
         const pp = p.params as PanelParams | undefined
         return (
-          !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID
+          !!pp && pp.type === 'agent' && pp.sessionId === activeSession.chatID && !pp.subAgentRole && !pp.agentChatID && !pp.splitCompanion
         )
       }),
   )
