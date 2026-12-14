@@ -8,6 +8,7 @@ import (
 
 	"xbot/llm"
 	"xbot/storage"
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 )
 
@@ -321,4 +322,112 @@ func TestInFlightParentBridgeAndTombstoneGC(t *testing.T) {
 		t.Fatalf("tombstone parent DB file was NOT GC'd after last child deleted: %s", parentDBAbs)
 	}
 	_ = context.Background()
+}
+
+func TestLineageBoundedQueries_RewindOutlineWindowAndReplay(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "xbot.db")
+	mt, err := NewMultiTenant(dbPath)
+	if err != nil {
+		t.Fatalf("NewMultiTenant: %v", err)
+	}
+	defer func() { _ = mt.Close() }()
+
+	mainSess, err := mt.GetOrCreateSession("web", "bounded-main")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	u1, _ := mustAppendTurn(t, mainSess, 1, "turn-1", "ans-1")
+	_, _ = mustAppendTurn(t, mainSess, 2, "turn-2", "ans-2")
+	_, _ = mustAppendTurn(t, mainSess, 3, "turn-3", "ans-3")
+	_, _ = mustAppendTurn(t, mainSess, 4, "turn-4", "ans-4")
+	u5, _ := mustAppendTurn(t, mainSess, 5, "turn-5-dropped", "ans-5-dropped")
+	_, _ = mustAppendTurn(t, mainSess, 6, "turn-6-dropped", "ans-6-dropped")
+
+	// Rewind at turn 5 (archives turns 1..6 into rewind_archived, points leaf to turn 4).
+	if _, _, err := mt.RewindHistory("web", "bounded-main", u5); err != nil {
+		t.Fatalf("RewindHistory: %v", err)
+	}
+	// Continue with a new turn 5 on the rewound branch.
+	_, a5New := mustAppendTurn(t, mainSess, 5, "turn-5-new", "ans-5-new")
+
+	tid := mainSess.TenantID()
+	svc, err := mt.SessionServiceFor(tid)
+	if err != nil {
+		t.Fatalf("SessionServiceFor: %v", err)
+	}
+
+	// 1. Bounded Replay must include turns 1..4 + turn 5-new (10 messages), NOT dropped turns.
+	rep, err := svc.Replay(tid)
+	if err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+	if len(rep.Messages) != 10 {
+		t.Fatalf("Replay len = %d, want 10", len(rep.Messages))
+	}
+	if rep.Messages[len(rep.Messages)-1].Content != "ans-5-new" {
+		t.Fatalf("Replay last message = %q, want ans-5-new", rep.Messages[len(rep.Messages)-1].Content)
+	}
+
+	// 2. Bounded Display Window must stitch leaf + ancestor with exact total=10.
+	disp, total, err := svc.GetHistoryBeforeForDisplay(tid, 0, 4)
+	if err != nil {
+		t.Fatalf("GetHistoryBeforeForDisplay: %v", err)
+	}
+	if total != 10 || len(disp) < 4 {
+		t.Fatalf("GetHistoryBeforeForDisplay: len=%d total=%d, want len>=4 total=10", len(disp), total)
+	}
+
+	// 3. Turn outline across lineage segments (was previously missing on rewound sessions!).
+	type outlineReader interface {
+		GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error)
+	}
+	or, ok := svc.(outlineReader)
+	if !ok {
+		t.Fatalf("lineageSessionStore must implement GetTurnOutlineBefore")
+	}
+	entries, outlineTotal, hasMore, err := or.GetTurnOutlineBefore(tid, 0, 10)
+	if err != nil {
+		t.Fatalf("GetTurnOutlineBefore: %v", err)
+	}
+	if outlineTotal != 5 || len(entries) != 5 || hasMore {
+		t.Fatalf("outline = len %d total %d hasMore %v, want 5/5/false", len(entries), outlineTotal, hasMore)
+	}
+	if entries[0].Seq != 1 || entries[0].UserText != "turn-1" || entries[4].Seq != 5 || entries[4].UserText != "turn-5-new" {
+		t.Fatalf("unexpected outline entries: %#v", entries)
+	}
+
+	// Paged outline into ancestor segment.
+	older, olderTotal, olderHasMore, err := or.GetTurnOutlineBefore(tid, entries[3].DBID, 2)
+	if err != nil {
+		t.Fatalf("GetTurnOutlineBefore(paged): %v", err)
+	}
+	if olderTotal != 5 || len(older) != 2 || !olderHasMore || older[0].Seq != 2 || older[1].Seq != 3 {
+		t.Fatalf("paged outline = len %d total %d hasMore %v entries=%#v", len(older), olderTotal, olderHasMore, older)
+	}
+
+	// 4. ResolveDisplayWindowBoundAfter across lineage segments (for side jump rail).
+	type boundResolver interface {
+		ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error)
+	}
+	br, ok := svc.(boundResolver)
+	if !ok {
+		t.Fatalf("lineageSessionStore must implement ResolveDisplayWindowBoundAfter")
+	}
+	boundID, hasNewer, err := br.ResolveDisplayWindowBoundAfter(tid, u1, 1, 2)
+	if err != nil || !hasNewer || boundID <= u1 {
+		t.Fatalf("ResolveDisplayWindowBoundAfter(u1) = (%d, %v, %v), want bound>%d hasNewer=true", boundID, hasNewer, err, u1)
+	}
+
+	// 5. MaxStitchedHistoryID in O(segments).
+	type maxReader interface {
+		MaxStitchedHistoryID(tenantID int64) (int64, error)
+	}
+	mr, ok := svc.(maxReader)
+	if !ok {
+		t.Fatalf("lineageSessionStore must implement MaxStitchedHistoryID")
+	}
+	maxID, err := mr.MaxStitchedHistoryID(tid)
+	if err != nil || maxID != a5New {
+		t.Fatalf("MaxStitchedHistoryID = (%d, %v), want %d", maxID, err, a5New)
+	}
 }

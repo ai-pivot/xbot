@@ -86,21 +86,6 @@ func (m *MultiTenantSession) resolveCompressedAncestor(
 	return srcTenantID, lin.Channel, lin.ChatID, len(segs)
 }
 
-func computeTurnMetadataUpTo(recs []storage.HistoryRecord, uptoID int64) (maxTurnID uint64, promptTokens int64) {
-	for _, r := range recs {
-		if uptoID > 0 && r.HistoryID > uptoID {
-			break
-		}
-		if r.TurnID > maxTurnID {
-			maxTurnID = r.TurnID
-		}
-		if r.Type == storage.HistoryRecordMessage && r.Message.Role == "user" && !r.Message.DisplayOnly && r.ContextTokens > 0 {
-			promptTokens = r.ContextTokens
-		}
-	}
-	return maxTurnID, promptTokens
-}
-
 // PointerForkSession branches (srcChannel, srcChatID) into (dstChannel, dstChatID)
 // using an O(1) read-only parent pointer instead of copying session_messages or
 // iteration_history. Preserves full tool fidelity, KV-cache prefix, CWD, and shell env.
@@ -149,24 +134,11 @@ func (m *MultiTenantSession) PointerForkSession(
 
 	forkKind, visibility := normalizeForkMode(opts.Mode)
 
-	// Inspect source's stitched records to anchor exact uptoID and forkTurnID.
-	srcRecs, err := srcSess.SessionService().GetFullHistory(srcTenantID)
+	// Inspect source's bounded metadata in O(segments) to anchor exact uptoID and forkTurnID
+	// without loading the full append-only history table into memory.
+	uptoID, forkTurnID, err := m.resolveForkAnchorMeta(srcSess.SessionService(), srcTenantID, opts.UpToHistoryID)
 	if err != nil {
 		return storage.TenantLineage{}, fmt.Errorf("read source history %s:%s: %w", srcChannel, srcChatID, err)
-	}
-
-	var uptoID int64
-	var forkTurnID uint64
-	for _, r := range srcRecs {
-		if opts.UpToHistoryID > 0 && r.HistoryID > opts.UpToHistoryID {
-			break
-		}
-		if r.HistoryID > uptoID {
-			uptoID = r.HistoryID
-		}
-		if r.TurnID > forkTurnID {
-			forkTurnID = r.TurnID
-		}
 	}
 
 	dstLin := storage.TenantLineage{
@@ -384,42 +356,9 @@ func (m *MultiTenantSession) treeRewindHistory(channel, chatID string, historyID
 	if err != nil {
 		return llm.ChatMessage{}, 0, fmt.Errorf("open session store for rewind: %w", err)
 	}
-	records, err := svc.GetFullHistory(tenantID)
+	targetRec, prevHistoryID, prevTurnID, turnIdx, restoredPromptTokens, stitchedMaxID, err := m.resolveRewindTargetMeta(svc, tenantID, historyID)
 	if err != nil {
-		return llm.ChatMessage{}, 0, fmt.Errorf("load history for rewind: %w", err)
-	}
-
-	var targetRec *storage.HistoryRecord
-	turnIdx := 0
-	prevHistoryID := int64(0)
-	prevTurnID := uint64(0)
-	restoredPromptTokens := int64(0)
-
-	for i := range records {
-		r := &records[i]
-		if r.HistoryID == historyID {
-			targetRec = r
-			if r.Type != storage.HistoryRecordMessage || r.Message.DisplayOnly || r.Message.Role != "user" {
-				return llm.ChatMessage{}, 0, fmt.Errorf("history_id %d is not a rewindable user message", historyID)
-			}
-			turnIdx++
-			break
-		}
-		if r.HistoryID < historyID {
-			prevHistoryID = r.HistoryID
-			if r.TurnID > prevTurnID {
-				prevTurnID = r.TurnID
-			}
-			if r.Type == storage.HistoryRecordMessage && !r.Message.DisplayOnly && r.Message.Role == "user" {
-				turnIdx++
-				if r.ContextTokens > 0 {
-					restoredPromptTokens = r.ContextTokens
-				}
-			}
-		}
-	}
-	if targetRec == nil {
-		return llm.ChatMessage{}, 0, fmt.Errorf("rewind target history_id %d not found", historyID)
+		return llm.ChatMessage{}, 0, err
 	}
 
 	oldLin, err := lineageStore.GetTenantLineage(tenantID)
@@ -438,8 +377,8 @@ func (m *MultiTenantSession) treeRewindHistory(channel, chatID string, historyID
 		}
 	}
 	famMaxID := m.maxFamilyHistoryID(lineageStore, rootID, maxRaw)
-	if len(records) > 0 && records[len(records)-1].HistoryID > famMaxID {
-		famMaxID = records[len(records)-1].HistoryID
+	if stitchedMaxID > famMaxID {
+		famMaxID = stitchedMaxID
 	}
 
 	var parentCandidateID int64
@@ -498,6 +437,186 @@ func (m *MultiTenantSession) treeRewindHistory(channel, chatID string, historyID
 		TurnID:    targetRec.TurnID,
 	}
 	return target, turnIdx, nil
+}
+
+// resolveForkAnchorMeta finds (maxHistoryID, maxTurnID) <= limitUpToID using
+// indexed SQL queries when supported, falling back to GetFullHistory otherwise.
+func (m *MultiTenantSession) resolveForkAnchorMeta(svc storage.SessionStore, tenantID, limitUpToID int64) (int64, uint64, error) {
+	ls := lineageSessionStore{SessionStore: unwrapRawSessionStore(svc), mt: m, leafTenantID: tenantID}
+	segs, err := ls.resolveSegments()
+	if err == nil && len(segs) > 0 {
+		allBounded := true
+		var maxID int64
+		var maxTurn uint64
+		for _, seg := range segs {
+			rs, rErr := ls.rawStoreForSegment(seg)
+			if rErr != nil {
+				allBounded = false
+				break
+			}
+			br, ok := rs.(lineageBoundedReader)
+			if !ok {
+				allBounded = false
+				break
+			}
+			effUpTo := seg.uptoID
+			if limitUpToID > 0 && limitUpToID < effUpTo {
+				effUpTo = limitUpToID
+			}
+			id, turn, mErr := br.GetLatestHistoryMetaUpTo(seg.tenantID, effUpTo)
+			if mErr != nil {
+				return 0, 0, mErr
+			}
+			if id > maxID {
+				maxID = id
+			}
+			if turn > maxTurn {
+				maxTurn = turn
+			}
+		}
+		if allBounded {
+			return maxID, maxTurn, nil
+		}
+	}
+
+	recs, err := svc.GetFullHistory(tenantID)
+	if err != nil {
+		return 0, 0, err
+	}
+	var uptoID int64
+	var forkTurnID uint64
+	for _, r := range recs {
+		if limitUpToID > 0 && r.HistoryID > limitUpToID {
+			break
+		}
+		if r.HistoryID > uptoID {
+			uptoID = r.HistoryID
+		}
+		if r.TurnID > forkTurnID {
+			forkTurnID = r.TurnID
+		}
+	}
+	return uptoID, forkTurnID, nil
+}
+
+// resolveRewindTargetMeta resolves target record + previous history/turn/token
+// watermarks around historyID using indexed SQL probes (O(segments)) instead of
+// loading the entire append-only history table on large sessions.
+func (m *MultiTenantSession) resolveRewindTargetMeta(
+	svc storage.SessionStore,
+	tenantID, historyID int64,
+) (targetRec *storage.HistoryRecord, prevHistoryID int64, prevTurnID uint64, turnIdx int, restoredPromptTokens int64, stitchedMaxID int64, err error) {
+	ls := lineageSessionStore{SessionStore: unwrapRawSessionStore(svc), mt: m, leafTenantID: tenantID}
+	segs, sErr := ls.resolveSegments()
+	if sErr == nil && len(segs) > 0 {
+		allBounded := true
+		rawStores := make([]lineageBoundedReader, len(segs))
+		for i, seg := range segs {
+			rs, rErr := ls.rawStoreForSegment(seg)
+			if rErr != nil {
+				allBounded = false
+				break
+			}
+			br, ok := rs.(lineageBoundedReader)
+			if !ok {
+				allBounded = false
+				break
+			}
+			rawStores[i] = br
+		}
+		if allBounded {
+			for i := len(segs) - 1; i >= 0; i-- {
+				seg := segs[i]
+				if maxID, _, mErr := rawStores[i].GetLatestHistoryMetaUpTo(seg.tenantID, seg.uptoID); mErr == nil && maxID > stitchedMaxID {
+					stitchedMaxID = maxID
+				}
+				if targetRec == nil && (seg.uptoID == math.MaxInt64 || historyID <= seg.uptoID) {
+					if rec, found, fErr := rawStores[i].GetHistoryRowByID(seg.tenantID, historyID); fErr == nil && found {
+						recCopy := rec
+						targetRec = &recCopy
+					}
+				}
+			}
+			if targetRec == nil {
+				return nil, 0, 0, 0, 0, 0, fmt.Errorf("rewind target history_id %d not found", historyID)
+			}
+			if targetRec.Type != storage.HistoryRecordMessage || targetRec.Message.DisplayOnly || targetRec.Message.Role != "user" {
+				return nil, 0, 0, 0, 0, 0, fmt.Errorf("history_id %d is not a rewindable user message", historyID)
+			}
+			beforeTarget := historyID - 1
+			if beforeTarget > 0 {
+				for i, seg := range segs {
+					eff := seg.uptoID
+					if beforeTarget < eff {
+						eff = beforeTarget
+					}
+					id, turn, mErr := rawStores[i].GetLatestHistoryMetaUpTo(seg.tenantID, eff)
+					if mErr != nil {
+						return nil, 0, 0, 0, 0, 0, mErr
+					}
+					if id > prevHistoryID {
+						prevHistoryID = id
+					}
+					if turn > prevTurnID {
+						prevTurnID = turn
+					}
+					if cnt, cErr := rawStores[i].CountVisibleUserMessagesUpTo(seg.tenantID, eff); cErr == nil {
+						turnIdx += cnt
+					}
+				}
+				for i := len(segs) - 1; i >= 0; i-- {
+					seg := segs[i]
+					eff := seg.uptoID
+					if beforeTarget < eff {
+						eff = beforeTarget
+					}
+					if tok, found, tErr := rawStores[i].GetLastUserMessageContextTokensUpTo(seg.tenantID, eff); tErr == nil && found {
+						if tok > 0 {
+							restoredPromptTokens = tok
+						}
+						break
+					}
+				}
+			}
+			turnIdx++
+			return targetRec, prevHistoryID, prevTurnID, turnIdx, restoredPromptTokens, stitchedMaxID, nil
+		}
+	}
+
+	records, gErr := svc.GetFullHistory(tenantID)
+	if gErr != nil {
+		return nil, 0, 0, 0, 0, 0, fmt.Errorf("load history for rewind: %w", gErr)
+	}
+	if len(records) > 0 {
+		stitchedMaxID = records[len(records)-1].HistoryID
+	}
+	for i := range records {
+		r := &records[i]
+		if r.HistoryID == historyID {
+			targetRec = r
+			if r.Type != storage.HistoryRecordMessage || r.Message.DisplayOnly || r.Message.Role != "user" {
+				return nil, 0, 0, 0, 0, 0, fmt.Errorf("history_id %d is not a rewindable user message", historyID)
+			}
+			turnIdx++
+			break
+		}
+		if r.HistoryID < historyID {
+			prevHistoryID = r.HistoryID
+			if r.TurnID > prevTurnID {
+				prevTurnID = r.TurnID
+			}
+			if r.Type == storage.HistoryRecordMessage && !r.Message.DisplayOnly && r.Message.Role == "user" {
+				turnIdx++
+				if r.ContextTokens > 0 {
+					restoredPromptTokens = r.ContextTokens
+				}
+			}
+		}
+	}
+	if targetRec == nil {
+		return nil, 0, 0, 0, 0, 0, fmt.Errorf("rewind target history_id %d not found", historyID)
+	}
+	return targetRec, prevHistoryID, prevTurnID, turnIdx, restoredPromptTokens, stitchedMaxID, nil
 }
 
 func (m *MultiTenantSession) legacyDestructiveRewind(channel, chatID string, tenantID, historyID int64) (llm.ChatMessage, int, error) {
@@ -572,21 +691,16 @@ func (m *MultiTenantSession) SwitchRewindBranch(channel, chatID string, targetBr
 		}
 	}
 
-	// Resolve target branch's full stitched tail (history_id & turn_id & tokens).
+	// Resolve target branch's stitched tail metadata (history_id, turn_id, prompt tokens) in O(segments).
 	targetStore, err := m.SessionServiceFor(targetBranchTenantID)
 	if err != nil {
 		return fmt.Errorf("open target branch %d: %w", targetBranchTenantID, err)
 	}
-	targetRecs, err := targetStore.GetFullHistory(targetBranchTenantID)
+	targetMaxID, targetMaxTurn, err := m.resolveForkAnchorMeta(targetStore, targetBranchTenantID, 0)
 	if err != nil {
-		return fmt.Errorf("read target branch %d history: %w", targetBranchTenantID, err)
+		return fmt.Errorf("read target branch %d metadata: %w", targetBranchTenantID, err)
 	}
-
-	var targetMaxID int64
-	if len(targetRecs) > 0 {
-		targetMaxID = targetRecs[len(targetRecs)-1].HistoryID
-	}
-	targetMaxTurn, restoredPromptTokens := computeTurnMetadataUpTo(targetRecs, targetMaxID)
+	restoredPromptTokens, _ := targetStore.GetLastUserMessageContextTokens(targetBranchTenantID)
 
 	if raw, rErr := m.rawSessionStoreFor(tenantID); rErr == nil {
 		if seeder, ok := raw.(storage.HistorySequenceSeeder); ok && famMaxID > 0 {

@@ -87,6 +87,19 @@ func maxStitchedHistoryIDForTenant(ag *agent.Agent, tenantID int64) int64 {
 	if err != nil {
 		return 0
 	}
+	type stitchedMaxIDReader interface {
+		MaxStitchedHistoryID(tenantID int64) (int64, error)
+	}
+	if fast, ok := svc.(stitchedMaxIDReader); ok {
+		if maxID, mErr := fast.MaxStitchedHistoryID(tenantID); mErr == nil {
+			return maxID
+		}
+	}
+	if seeder, ok := svc.(storage.HistorySequenceSeeder); ok {
+		if maxID, mErr := seeder.MaxRawHistoryID(tenantID); mErr == nil {
+			return maxID
+		}
+	}
 	recs, err := svc.GetFullHistory(tenantID)
 	if err != nil || len(recs) == 0 {
 		return 0

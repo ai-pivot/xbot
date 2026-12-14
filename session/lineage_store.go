@@ -12,8 +12,27 @@ import (
 
 	"xbot/llm"
 	"xbot/storage"
+	"xbot/storage/common"
 	"xbot/storage/sqlite"
 )
+
+// lineageBoundedReader is optionally implemented by storage backends (SQLite)
+// to serve bounded ancestor queries via indexes in O(log N) instead of loading
+// the full append-only history table into memory.
+type lineageBoundedReader interface {
+	GetReplayRecordsUpTo(tenantID, uptoID int64) ([]storage.HistoryRecord, bool, error)
+	GetHistoryBeforeForDisplayUpTo(tenantID, beforeID, uptoID int64, limit int) ([]llm.ChatMessage, int, error)
+	GetLatestHistoryMetaUpTo(tenantID, uptoID int64) (int64, uint64, error)
+	GetMaxTurnIDUpTo(tenantID, uptoID int64) (uint64, error)
+	GetLastUserTurnIDUpTo(tenantID, uptoID int64) (uint64, error)
+	GetLastUserMessageContextTokensUpTo(tenantID, uptoID int64) (int64, bool, error)
+	LatestAskControlRecordUpTo(tenantID, uptoID int64) (int64, storage.HistoryRecordType, error)
+	HasTurnsUpTo(tenantID, uptoID int64, turnIDs []uint64) (map[uint64]bool, error)
+	GetHistoryRowByID(tenantID, historyID int64) (storage.HistoryRecord, bool, error)
+	CountVisibleUserMessagesUpTo(tenantID, uptoID int64) (int, error)
+	GetTurnOutlineBeforeUpTo(tenantID, beforeID, uptoID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error)
+	ResolveDisplayWindowBoundAfterUpTo(tenantID, targetDBID int64, targetTurnID uint64, uptoID int64, afterCount int) (int64, bool, error)
+}
 
 const (
 	// maxLineageChainWalk guards against accidental cycles or pathological chains.
@@ -146,16 +165,17 @@ func (s *lineageSessionStore) isBranched(tenantID int64) (bool, []lineageSegment
 	return len(segs) > 1, segs, nil
 }
 
-func (s *lineageSessionStore) readSegmentFullHistory(seg lineageSegment) ([]storage.HistoryRecord, error) {
-	var rawStore storage.SessionStore
-	var err error
+func (s *lineageSessionStore) rawStoreForSegment(seg lineageSegment) (storage.SessionStore, error) {
 	if seg.tenantID == s.leafTenantID {
-		rawStore = s.SessionStore
-	} else {
-		rawStore, err = s.mt.rawSessionStoreFor(seg.tenantID)
-		if err != nil {
-			return nil, err
-		}
+		return s.SessionStore, nil
+	}
+	return s.mt.rawSessionStoreFor(seg.tenantID)
+}
+
+func (s *lineageSessionStore) readSegmentFullHistory(seg lineageSegment) ([]storage.HistoryRecord, error) {
+	rawStore, err := s.rawStoreForSegment(seg)
+	if err != nil {
+		return nil, err
 	}
 	recs, err := rawStore.GetFullHistory(seg.tenantID)
 	if err != nil {
@@ -171,6 +191,41 @@ func (s *lineageSessionStore) readSegmentFullHistory(seg lineageSegment) ([]stor
 		}
 	}
 	return filtered, nil
+}
+
+// MaxStitchedHistoryID returns the highest visible HistoryID across the lineage
+// chain in O(segments) using indexed MAX(id) probes instead of full history scan.
+func (s *lineageSessionStore) MaxStitchedHistoryID(tenantID int64) (int64, error) {
+	branched, segs, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		if seeder, ok := s.SessionStore.(storage.HistorySequenceSeeder); ok {
+			return seeder.MaxRawHistoryID(tenantID)
+		}
+		recs, gErr := s.SessionStore.GetFullHistory(tenantID)
+		if gErr != nil || len(recs) == 0 {
+			return 0, gErr
+		}
+		return recs[len(recs)-1].HistoryID, nil
+	}
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		rawStore, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			continue
+		}
+		if br, ok := rawStore.(lineageBoundedReader); ok {
+			maxID, _, mErr := br.GetLatestHistoryMetaUpTo(seg.tenantID, seg.uptoID)
+			if mErr == nil && maxID > 0 {
+				return maxID, nil
+			}
+			continue
+		}
+		recs, rErr := s.readSegmentFullHistory(seg)
+		if rErr == nil && len(recs) > 0 {
+			return recs[len(recs)-1].HistoryID, nil
+		}
+	}
+	return 0, nil
 }
 
 // GetHistoryState delegates O(1) probe on the leaf store (ancestor slices <= uptoID are immutable).
@@ -304,7 +359,24 @@ func (s *lineageSessionStore) Replay(tenantID int64) (*storage.ReplayResult, err
 	collected := make([]segSlice, 0, len(segs))
 	hasCheckpoint := false
 	for i := len(segs) - 1; i >= 0; i-- {
-		recs, rErr := s.readSegmentFullHistory(segs[i])
+		seg := segs[i]
+		rawStore, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if br, ok := rawStore.(lineageBoundedReader); ok {
+			recs, segHasCP, bErr := br.GetReplayRecordsUpTo(seg.tenantID, seg.uptoID)
+			if bErr != nil {
+				return nil, bErr
+			}
+			collected = append(collected, segSlice{recs: recs})
+			if segHasCP {
+				hasCheckpoint = true
+				break
+			}
+			continue
+		}
+		recs, rErr := s.readSegmentFullHistory(seg)
 		if rErr != nil {
 			return nil, rErr
 		}
@@ -383,6 +455,54 @@ func (s *lineageSessionStore) GetHistoryBeforeForDisplay(tenantID int64, beforeI
 	if err != nil || !branched {
 		return s.SessionStore.GetHistoryBeforeForDisplay(tenantID, beforeID, limit)
 	}
+	if limit <= 0 {
+		return nil, 0, nil
+	}
+	// Fast indexed path: walk segments from newest to oldest using bounded
+	// SQLite window queries so large ancestor DBs (hundreds of MB) are never full-scanned.
+	allBounded := true
+	rawStores := make([]storage.SessionStore, len(segs))
+	for i, seg := range segs {
+		rs, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			return nil, 0, rErr
+		}
+		rawStores[i] = rs
+		if _, ok := rs.(lineageBoundedReader); !ok {
+			allBounded = false
+		}
+	}
+	if allBounded {
+		chunks := make([][]llm.ChatMessage, 0, len(segs))
+		total := 0
+		remaining := limit
+		for i := len(segs) - 1; i >= 0; i-- {
+			br := rawStores[i].(lineageBoundedReader)
+			seg := segs[i]
+			want := remaining
+			if want < 0 {
+				want = 0
+			}
+			segMsgs, segTotal, gErr := br.GetHistoryBeforeForDisplayUpTo(seg.tenantID, beforeID, seg.uptoID, want)
+			if gErr != nil {
+				return nil, 0, gErr
+			}
+			total += segTotal
+			if len(segMsgs) > 0 {
+				chunks = append(chunks, segMsgs)
+				remaining -= len(segMsgs)
+			}
+		}
+		if total == 0 {
+			return nil, 0, nil
+		}
+		var out []llm.ChatMessage
+		for i := len(chunks) - 1; i >= 0; i-- {
+			out = append(out, chunks[i]...)
+		}
+		return out, total, nil
+	}
+
 	var recs []storage.HistoryRecord
 	for _, seg := range segs {
 		segRecs, rErr := s.readSegmentFullHistory(seg)
@@ -470,6 +590,14 @@ func (s *lineageSessionStore) GetMaxTurnID(tenantID int64) (uint64, error) {
 			}
 			continue
 		}
+		if rawStore, rErr := s.rawStoreForSegment(seg); rErr == nil {
+			if br, ok := rawStore.(lineageBoundedReader); ok {
+				if t, tErr := br.GetMaxTurnIDUpTo(seg.tenantID, seg.uptoID); tErr == nil && t > maxTurn {
+					maxTurn = t
+				}
+				continue
+			}
+		}
 		recs, rErr := s.readSegmentFullHistory(seg)
 		if rErr != nil {
 			continue
@@ -495,6 +623,14 @@ func (s *lineageSessionStore) GetLastUserTurnID(tenantID int64) (uint64, error) 
 				return t, nil
 			}
 			continue
+		}
+		if rawStore, rErr := s.rawStoreForSegment(seg); rErr == nil {
+			if br, ok := rawStore.(lineageBoundedReader); ok {
+				if t, tErr := br.GetLastUserTurnIDUpTo(seg.tenantID, seg.uptoID); tErr == nil && t > 0 {
+					return t, nil
+				}
+				continue
+			}
 		}
 		recs, rErr := s.readSegmentFullHistory(seg)
 		if rErr != nil {
@@ -618,7 +754,11 @@ func (s *lineageSessionStore) GetLastUserMessageContextTokens(tenantID int64) (i
 	}
 	// If leaf has own user messages, check leaf before falling back.
 	hasLeafUser := false
-	if leafRecs, lErr := s.SessionStore.GetFullHistory(tenantID); lErr == nil {
+	if br, ok := s.SessionStore.(lineageBoundedReader); ok {
+		if _, found, cErr := br.GetLastUserMessageContextTokensUpTo(tenantID, math.MaxInt64); cErr == nil && found {
+			hasLeafUser = true
+		}
+	} else if leafRecs, lErr := s.SessionStore.GetFullHistory(tenantID); lErr == nil {
 		for _, r := range leafRecs {
 			if r.Type == storage.HistoryRecordMessage && r.Message.Role == "user" && !r.Message.DisplayOnly {
 				hasLeafUser = true
@@ -630,7 +770,16 @@ func (s *lineageSessionStore) GetLastUserMessageContextTokens(tenantID int64) (i
 		return tok, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
-		recs, rErr := s.readSegmentFullHistory(segs[i])
+		seg := segs[i]
+		if rawStore, rErr := s.rawStoreForSegment(seg); rErr == nil {
+			if br, ok := rawStore.(lineageBoundedReader); ok {
+				if t, found, tErr := br.GetLastUserMessageContextTokensUpTo(seg.tenantID, seg.uptoID); tErr == nil && found {
+					return t, nil
+				}
+				continue
+			}
+		}
+		recs, rErr := s.readSegmentFullHistory(seg)
 		if rErr != nil {
 			continue
 		}
@@ -689,6 +838,37 @@ func (s *lineageSessionStore) UpdateMessageContentNonDisplayOnly(tenantID int64,
 	return err
 }
 
+func (s *lineageSessionStore) allowedTurnsInSegments(segs []lineageSegment, turnIDs []uint64) map[uint64]bool {
+	allowed := make(map[uint64]bool, len(turnIDs))
+	if len(turnIDs) == 0 {
+		return allowed
+	}
+	for _, seg := range segs {
+		rawStore, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			continue
+		}
+		if br, ok := rawStore.(lineageBoundedReader); ok {
+			if found, fErr := br.HasTurnsUpTo(seg.tenantID, seg.uptoID, turnIDs); fErr == nil {
+				for tid := range found {
+					allowed[tid] = true
+				}
+				continue
+			}
+		}
+		recs, err := s.readSegmentFullHistory(seg)
+		if err != nil {
+			continue
+		}
+		for _, r := range recs {
+			if r.TurnID > 0 {
+				allowed[r.TurnID] = true
+			}
+		}
+	}
+	return allowed
+}
+
 func (s *lineageSessionStore) allowedTurnIDsInSegments(segs []lineageSegment) map[uint64]bool {
 	allowed := make(map[uint64]bool)
 	for _, seg := range segs {
@@ -714,8 +894,7 @@ func (s *lineageSessionStore) GetIterationHistoryByTurn(tenantID int64, turnID u
 	if err == nil && len(recs) > 0 {
 		return recs, nil
 	}
-	allowed := s.allowedTurnIDsInSegments(segs)
-	if !allowed[turnID] {
+	if !s.allowedTurnsInSegments(segs, []uint64{turnID})[turnID] {
 		return recs, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
@@ -752,7 +931,7 @@ func (s *lineageSessionStore) GetIterationHistoryByTurns(tenantID int64, turnIDs
 	if len(missing) == 0 {
 		return out, nil
 	}
-	allowed := s.allowedTurnIDsInSegments(segs)
+	allowed := s.allowedTurnsInSegments(segs, missing)
 	filteredMissing := make([]uint64, 0, len(missing))
 	for _, tid := range missing {
 		if allowed[tid] {
@@ -790,7 +969,7 @@ func (s *lineageSessionStore) GetIterationHistoryBeforeRange(tenantID int64, tur
 	if err == nil && len(recs) > 0 {
 		return recs, nil
 	}
-	if !s.allowedTurnIDsInSegments(segs)[turnID] {
+	if !s.allowedTurnsInSegments(segs, []uint64{turnID})[turnID] {
 		return recs, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
@@ -815,7 +994,7 @@ func (s *lineageSessionStore) GetIterationHistoryByNumber(tenantID int64, turnID
 	if err == nil && found {
 		return rec, true, nil
 	}
-	if !s.allowedTurnIDsInSegments(segs)[turnID] {
+	if !s.allowedTurnsInSegments(segs, []uint64{turnID})[turnID] {
 		return rec, found, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
@@ -870,7 +1049,7 @@ func (s *lineageSessionStore) GetIterationAnchorsByTurn(tenantID int64, turnID u
 	if err == nil && len(recs) > 0 {
 		return recs, nil
 	}
-	if !s.allowedTurnIDsInSegments(segs)[turnID] {
+	if !s.allowedTurnsInSegments(segs, []uint64{turnID})[turnID] {
 		return recs, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
@@ -895,7 +1074,7 @@ func (s *lineageSessionStore) GetMaxIterationForTurn(tenantID int64, turnID uint
 	if err == nil && maxIter > 0 {
 		return maxIter, nil
 	}
-	if !s.allowedTurnIDsInSegments(segs)[turnID] {
+	if !s.allowedTurnsInSegments(segs, []uint64{turnID})[turnID] {
 		return maxIter, err
 	}
 	for i := len(segs) - 2; i >= 0; i-- {
@@ -1029,9 +1208,18 @@ func (s *lineageSessionStore) LatestAskControlRecord(tenantID int64) (int64, sto
 	if err == nil && id > 0 {
 		return id, rt, nil
 	}
-	// Check ancestors bounded by segs[i].uptoID via FullHistory.
+	// Check ancestors bounded by segs[i].uptoID using indexed SQL where supported.
 	for i := len(segs) - 2; i >= 0; i-- {
-		recs, rErr := s.readSegmentFullHistory(segs[i])
+		seg := segs[i]
+		if rawStore, rErr := s.rawStoreForSegment(seg); rErr == nil {
+			if br, ok := rawStore.(lineageBoundedReader); ok {
+				if aid, art, aErr := br.LatestAskControlRecordUpTo(seg.tenantID, seg.uptoID); aErr == nil && aid > 0 {
+					return aid, art, nil
+				}
+				continue
+			}
+		}
+		recs, rErr := s.readSegmentFullHistory(seg)
 		if rErr != nil {
 			continue
 		}
@@ -1042,6 +1230,141 @@ func (s *lineageSessionStore) LatestAskControlRecord(tenantID int64) (int64, sto
 		}
 	}
 	return id, rt, err
+}
+
+// GetTurnOutlineBefore stitches paged user-turn outline entries across lineage
+// segments in O(limit) indexed SQL queries so /api/history/outline and the jump
+// rail stay fast and complete after rewind/fork.
+func (s *lineageSessionStore) GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error) {
+	type outlineReader interface {
+		GetTurnOutlineBefore(tenantID int64, beforeID int64, limit int) ([]common.TurnOutlineEntry, int, bool, error)
+	}
+	branched, segs, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		if r, ok := s.SessionStore.(outlineReader); ok {
+			return r.GetTurnOutlineBefore(tenantID, beforeID, limit)
+		}
+		return nil, 0, false, nil
+	}
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	type segOutline struct {
+		entries []common.TurnOutlineEntry
+		total   int
+		hasMore bool
+	}
+	perSeg := make([]segOutline, len(segs))
+	remaining := limit
+	total := 0
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		rawStore, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			continue
+		}
+		br, ok := rawStore.(lineageBoundedReader)
+		if !ok {
+			continue
+		}
+		if remaining > 0 {
+			entries, segTotal, segHasMore, oErr := br.GetTurnOutlineBeforeUpTo(seg.tenantID, beforeID, seg.uptoID, remaining)
+			if oErr != nil {
+				return nil, 0, false, oErr
+			}
+			perSeg[i] = segOutline{entries: entries, total: segTotal, hasMore: segHasMore}
+			total += segTotal
+			remaining -= len(entries)
+		} else {
+			_, segTotal, _, oErr := br.GetTurnOutlineBeforeUpTo(seg.tenantID, 0, seg.uptoID, 1)
+			if oErr != nil {
+				return nil, 0, false, oErr
+			}
+			perSeg[i] = segOutline{total: segTotal}
+			total += segTotal
+		}
+	}
+
+	// Recompute exact 1-based global Seq across all segments and determine hasMore.
+	prefixBefore := 0
+	hasMore := false
+	var out []common.TurnOutlineEntry
+	for i := range perSeg {
+		if len(perSeg[i].entries) > 0 {
+			if len(out) == 0 && (prefixBefore > 0 || perSeg[i].hasMore) {
+				hasMore = true
+			}
+			for _, e := range perSeg[i].entries {
+				e.Seq += prefixBefore
+				out = append(out, e)
+			}
+		}
+		prefixBefore += perSeg[i].total
+	}
+	return out, total, hasMore, nil
+}
+
+// ResolveDisplayWindowBoundAfter resolves a localized jump-to-turn window cursor
+// across lineage segments so jumping to an older turn works seamlessly after rewind/fork.
+func (s *lineageSessionStore) ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error) {
+	type boundResolver interface {
+		ResolveDisplayWindowBoundAfter(tenantID int64, targetDBID int64, targetTurnID uint64, afterCount int) (int64, bool, error)
+	}
+	branched, segs, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		if r, ok := s.SessionStore.(boundResolver); ok {
+			return r.ResolveDisplayWindowBoundAfter(tenantID, targetDBID, targetTurnID, afterCount)
+		}
+		return 0, false, nil
+	}
+	if afterCount <= 0 {
+		afterCount = 15
+	}
+	// Walk from newest to oldest to find the segment owning targetDBID / targetTurnID.
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		if targetDBID > 0 && seg.uptoID != math.MaxInt64 && targetDBID > seg.uptoID {
+			continue
+		}
+		rawStore, rErr := s.rawStoreForSegment(seg)
+		if rErr != nil {
+			continue
+		}
+		br, ok := rawStore.(lineageBoundedReader)
+		if !ok {
+			continue
+		}
+		boundID, hasNewer, rErr := br.ResolveDisplayWindowBoundAfterUpTo(seg.tenantID, targetDBID, targetTurnID, seg.uptoID, afterCount)
+		if rErr != nil {
+			continue
+		}
+		if hasNewer && boundID > 0 {
+			return boundID, true, nil
+		}
+		// If target is near the tip of an ancestor segment, check if newer segments have rows.
+		if i < len(segs)-1 {
+			for j := i + 1; j < len(segs); j++ {
+				if nextRaw, nErr := s.rawStoreForSegment(segs[j]); nErr == nil {
+					if nextBR, ok2 := nextRaw.(lineageBoundedReader); ok2 {
+						if msgs, cnt, mErr := nextBR.GetHistoryBeforeForDisplayUpTo(segs[j].tenantID, 0, segs[j].uptoID, afterCount); mErr == nil && cnt > 0 && len(msgs) > 0 {
+							return msgs[0].ID, true, nil
+						}
+					}
+				}
+			}
+		}
+		// Verify whether this segment actually contained targetDBID; if so, target is within tail.
+		if targetDBID > 0 {
+			if _, found, fErr := br.GetHistoryRowByID(seg.tenantID, targetDBID); fErr == nil && found {
+				return 0, false, nil
+			}
+		}
+	}
+	return 0, false, nil
 }
 
 func (s *lineageSessionStore) GetTimelineBefore(tenantID int64, beforeSeq int64, limit int) ([]storage.TimelineBlock, bool, int64, error) {

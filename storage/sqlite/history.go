@@ -1937,7 +1937,7 @@ func (s *SessionService) RewriteAllRowsTenantID(oldTenantID, newTenantID int64) 
 	lock := s.db.historyLock(oldTenantID)
 	lock.Lock()
 	defer lock.Unlock()
-	return s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+	err := s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
 		for _, table := range []string{"session_messages", "iteration_history", "session_timeline"} {
 			if _, err := store.Exec(
 				fmt.Sprintf(`UPDATE %s SET tenant_id = ? WHERE tenant_id = ?`, table),
@@ -1948,4 +1948,13 @@ func (s *SessionService) RewriteAllRowsTenantID(oldTenantID, newTenantID int64) 
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Checkpoint immediately so rewriting a large session DB does not leave a
+	// multi-hundred-MB WAL file behind that slows every subsequent read.
+	if conn, cErr := s.conn(); cErr == nil && conn != nil {
+		_, _ = conn.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return nil
 }
