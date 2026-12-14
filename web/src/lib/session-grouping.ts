@@ -19,9 +19,19 @@ export function isSubAgentSession(s: Pick<SessionInfo, 'chatID' | 'channel' | 't
   return s.type === 'agent' || !!s.parentChatID || isInteractiveSubAgentTenant(s.channel, s.fullKey || s.agentChatID || s.chatID)
 }
 
+export function isWebSubAgentChatID(chatID: string): boolean {
+  if (!chatID || chatID.startsWith('/')) return false
+  const slash = chatID.lastIndexOf('/')
+  if (slash <= 0 || slash === chatID.length - 1) return false
+  const tail = chatID.slice(slash + 1)
+  const colon = tail.indexOf(':')
+  return colon > 0 && colon < tail.length - 1
+}
+
 export function isInteractiveSubAgentTenant(channel: string | undefined, chatID: string): boolean {
   const ch = channel || 'web'
   if (ch === 'agent' || chatID.startsWith('agent:')) return true
+  if (ch === 'web' && isWebSubAgentChatID(chatID)) return true
   if (parseAgentChatID(chatID)) return true
   const prefix = `${ch}:`
   return chatID.startsWith(prefix) && chatID.slice(prefix.length).includes('/')
@@ -81,13 +91,24 @@ export function collapseKey(category: SessionCategory, groupKey: string): string
   return `${category}:${groupKey}`
 }
 
+export function hasActiveDescendant(s: SessionInfo, seen = new Set<string>()): boolean {
+  for (const c of s.children ?? []) {
+    const key = sessionKey(c)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (c.running === true || c.status === 'running' || c.status === 'waiting_input' || c.status === 'pending') {
+      return true
+    }
+    if (hasActiveDescendant(c, seen)) return true
+  }
+  return false
+}
+
 export function isLiveActiveSession(s: SessionInfo): boolean {
   if (s.status === 'running' || s.status === 'waiting_input' || s.status === 'pending' || s.running === true) {
     return true
   }
-  return (s.children ?? []).some(
-    (c) => c.running === true || c.status === 'running' || c.status === 'waiting_input' || c.status === 'pending',
-  )
+  return hasActiveDescendant(s)
 }
 
 export function isPinnedOrStarred(s: SessionInfo, starred: ReadonlySet<string>): boolean {

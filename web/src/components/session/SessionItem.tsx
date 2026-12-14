@@ -298,6 +298,7 @@ export const SessionItem = memo(function SessionItem({
       aria-checked={multiSelectMode && !isSubAgent && !session.synthetic ? selected : undefined}
       aria-label={multiSelectMode ? title : undefined}
       data-session-row={key}
+      data-depth={depth}
       tabIndex={0}
       draggable={!isSubAgent && !multiSelectMode && !session.synthetic && !!onDragStartItem}
       onContextMenuCapture={() => {
@@ -350,19 +351,32 @@ export const SessionItem = memo(function SessionItem({
         }
       }}
       className={cn(
-        'group relative flex w-full items-center gap-2 rounded-lg py-2 pl-3.5 pr-2.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        'group relative flex w-full items-center gap-2 rounded-lg py-2 pr-2.5 text-left transition-[background-color,transform] duration-150 active:scale-[0.988] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent/50',
+        !(isSubAgent || isForkChild) && 'pl-3.5',
         active && !multiSelectMode ? 'font-medium text-text-primary' : !session.synthetic && 'hover:bg-bg-tertiary/55',
         session.synthetic && 'cursor-default opacity-80',
         selected && 'bg-accent/15 ring-1 ring-accent/40',
       )}
       style={
         isSubAgent
-          ? { marginLeft: `${depth}rem` }
+          ? { paddingLeft: `calc(0.875rem + ${Math.min(depth, 5) * 0.95}rem)` }
           : isForkChild
-            ? { marginLeft: `${Math.min(depth, 2) * 0.85}rem` }
+            ? { paddingLeft: `calc(0.875rem + ${Math.min(depth, 2) * 0.85}rem)` }
             : undefined
       }
     >
+      {/* Subtle vertical ancestor tree rails for multi-level SubAgent nesting (depth >= 2) */}
+      {isSubAgent && depth > 1 && (
+        <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0">
+          {Array.from({ length: Math.min(depth, 5) - 1 }, (_, level) => (
+            <span
+              key={level}
+              className="absolute inset-y-0 w-px bg-border/60"
+              style={{ left: `calc(1.1rem + ${level * 0.95}rem)` }}
+            />
+          ))}
+        </span>
+      )}
       {/* V5 Quiet Editorial Active Row — soft tonal highlight (no hard border or blue stripe) */}
       {active && !multiSelectMode && (
         disableLayoutAnimation || isMobile || isTouch ? (
@@ -413,25 +427,11 @@ export const SessionItem = memo(function SessionItem({
         </span>
       ) : executing ? (
         <span
-          className="relative z-10 flex shrink-0 items-center gap-1"
+          className="relative z-10 flex shrink-0 items-center justify-center"
           aria-label={t(`session.status.${session.status === 'pending' ? 'pending' : 'running'}`)}
         >
-          <span className="flex h-3 items-end gap-[1.5px]" aria-hidden>
-            <span
-              className="w-[2px] rounded-full animate-pulse"
-              style={{ height: '65%', backgroundColor: isSubAgent ? 'var(--accent)' : 'var(--status-running)' }}
-            />
-            <span
-              className="w-[2px] rounded-full animate-pulse [animation-delay:150ms]"
-              style={{ height: '100%', backgroundColor: isSubAgent ? 'var(--accent)' : 'var(--status-running)' }}
-            />
-            <span
-              className="w-[2px] rounded-full animate-pulse [animation-delay:300ms]"
-              style={{ height: '45%', backgroundColor: isSubAgent ? 'var(--accent)' : 'var(--status-running)' }}
-            />
-          </span>
           <Loader2
-            className="size-2.5 shrink-0 animate-spin opacity-80"
+            className="size-3.5 shrink-0 animate-spin"
             style={{ color: isSubAgent ? 'var(--accent)' : 'var(--status-running)' }}
           />
         </span>

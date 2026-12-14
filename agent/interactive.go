@@ -1457,7 +1457,7 @@ func (a *Agent) SpawnInteractiveSession(
 		Role:       roleName,
 		Instance:   instance,
 		SessionKey: key,
-		ParentID:   originChatID,
+		ParentID:   a.subAgentEventParentID(placeholder.parentKey, originChatID),
 	})
 
 	// --- 阶段 2：锁外构建 config（不需要锁） ---
@@ -2812,7 +2812,7 @@ func (a *Agent) SendToInteractiveSession(
 			Role:       roleName,
 			Instance:   instance,
 			SessionKey: key,
-			ParentID:   originChatID,
+			ParentID:   a.subAgentEventParentID(ia.parentKey, originChatID),
 		})
 	}
 
@@ -3883,10 +3883,42 @@ func (a *Agent) interactiveParentAddress(parentKey string) (channel, chatID stri
 	// 这一层里 channel 分隔已经丢了，**无法由字符串还原**父 channel，任何拆分都是
 	// 猜（拆成 ("agent","web-4") 只会让行 orphan）。如实按字符串拆，保持
 	// 45b69ce5 的行为，不做假父；这类形态在生产库里 0 行（见 FIX.md §8）。
+	// 嵌套子代理的父已卸载/尚未恢复时，parentKey 仍可能是 "web:web-4/court.shoufu:main"
+	// 这样的裸子代理 key：不能拆成 ("web", "web-4/court.shoufu:main") 制造假顶层主会话；
+	// 保留为 ("agent", parentKey) 让树构建器挂到真父节点或合成 agent 父。
 	if ch, rest, ok := splitSessionAddress(parentKey); ok {
+		if ch == "web" && isWebSubAgentPath(rest) {
+			return "agent", parentKey
+		}
 		return ch, rest
 	}
 	return "", ""
+}
+
+func isWebSubAgentPath(chatID string) bool {
+	if strings.HasPrefix(chatID, "/") {
+		return false
+	}
+	slash := strings.LastIndex(chatID, "/")
+	if slash <= 0 || slash == len(chatID)-1 {
+		return false
+	}
+	tail := chatID[slash+1:]
+	colon := strings.Index(tail, ":")
+	return colon > 0 && colon < len(tail)-1
+}
+
+// subAgentEventParentID returns the direct parent identifier for subagent
+// lifecycle SSE events. For nested subagents whose direct parent is another
+// agent session, it returns "agent:<parentKey>" so the frontend attaches the
+// live row directly at depth >= 2 without jumping from depth 1 on refresh.
+func (a *Agent) subAgentEventParentID(parentKey, originChatID string) string {
+	if parentKey != "" {
+		if ch, cid := a.interactiveParentAddress(parentKey); ch == "agent" && cid != "" {
+			return sessionaddr.Agent(cid)
+		}
+	}
+	return originChatID
 }
 
 // splitSessionAddress 把会话地址 "channel:chatID" 拆回 (channel, chatID)。

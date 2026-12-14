@@ -43,7 +43,7 @@ import {
   fetchTasksList,
   type SessionAgentItem,
 } from '@/components/agent/api'
-import { flattenSubAgentTree } from '@/components/session/session-tree'
+import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
 import { FileExplorer } from '@/components/sidebar/FileExplorer'
 import { TerminalList } from '@/components/sidebar/TerminalList'
 import {
@@ -97,6 +97,7 @@ interface SubAgentEntry {
   active: boolean
   preview?: string
   updatedAt?: string
+  depth?: number
 }
 
 export function RightContextDrawer({
@@ -165,15 +166,18 @@ export function RightContextDrawer({
     setTasksHasMore(false)
   }, [sessionKey])
 
-  // Derive current session's live subagents from the session tree
+  // Derive current session's live subagents from the session tree (preserving tree depth)
   const treeSubAgents = useMemo<SubAgentEntry[]>(() => {
     if (!open || !taskSession) return []
     const activeNode = findSessionNode(sessionStore.sessions, taskSession)
     if (!activeNode) return []
     const children = activeNode.children ?? []
     if (children.length === 0) return []
-    const all = flattenSubAgentTree([{ ...activeNode, children }])
-    return all.map((agent) => toSubAgentEntryFromTree(agent, taskSession))
+    const all = flattenSubAgentTreeWithDepth([{ ...activeNode, children }])
+    return all.map(({ session: agent, depth }) => ({
+      ...toSubAgentEntryFromTree(agent, taskSession),
+      depth,
+    }))
   }, [open, sessionStore.sessions, taskSession])
 
   // Update 15s grace window deadlines when subagents or bg tasks transition to finished
@@ -889,13 +893,31 @@ function SubAgentRow({
   agent: SubAgentEntry
   onOpen: () => void
 }) {
+  const depth = Math.min(agent.depth ?? 0, 4)
   return (
     <button
       type="button"
       data-testid={`drawer-subagent-${agent.agentChatID}`}
+      data-depth={depth}
       onClick={onOpen}
-      className="group flex w-full cursor-pointer items-start gap-2 rounded-lg bg-bg-tertiary/70 px-2.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.06]"
+      style={depth > 0 ? { paddingLeft: `calc(0.625rem + ${depth * 0.85}rem)` } : undefined}
+      className="group relative flex w-full cursor-pointer items-start gap-2 rounded-lg bg-bg-tertiary/70 px-2.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.06]"
     >
+      {depth > 0 && (
+        <svg
+          aria-hidden
+          viewBox="0 0 16 16"
+          fill="none"
+          className="mt-0.5 -ml-1 size-3 shrink-0 text-text-muted/65"
+        >
+          <path
+            d="M4 1.5v7.5a4 4 0 0 0 4 4h6"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
       <span
         aria-hidden
         className={cn(

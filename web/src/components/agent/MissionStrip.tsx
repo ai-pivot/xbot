@@ -15,7 +15,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Check, Columns2, GitBranch, Square, Terminal, X } from 'lucide-react'
 
-import { flattenSubAgentTree } from '@/components/session/session-tree'
+import { flattenSubAgentTreeWithDepth } from '@/components/session/session-tree'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { TabManager } from '@/hooks/useTabManager'
 import { useTasks, type BgTask } from '@/hooks/useTasks'
@@ -156,11 +156,16 @@ export const MissionStrip = memo(function MissionStrip({
     [sessions, selector],
   )
 
-  const activeSubAgents = useMemo(() => {
+  const activeSubAgentEntries = useMemo(() => {
     if (!activeNode?.children?.length) return []
-    const all = flattenSubAgentTree([{ ...activeNode, children: activeNode.children }])
-    return all.filter(isActiveSubAgent)
+    const all = flattenSubAgentTreeWithDepth([{ ...activeNode, children: activeNode.children }])
+    return all.filter((entry) => isActiveSubAgent(entry.session))
   }, [activeNode])
+
+  const activeSubAgents = useMemo(
+    () => activeSubAgentEntries.map((entry) => entry.session),
+    [activeSubAgentEntries],
+  )
 
   const recentlyFinishedBg = useMemo(() => {
     return (allBgTasks ?? []).filter((task) => {
@@ -533,12 +538,14 @@ export const MissionStrip = memo(function MissionStrip({
                   )}
                 </div>
 
-                {activeSubAgents.map((agent) => {
+                {activeSubAgentEntries.map(({ session: agent, depth }) => {
                   const waiting = agent.status === 'waiting_input'
+                  const indentDepth = Math.min(depth, 4)
                   return (
                     <div
                       key={`${agent.channel}:${agent.chatID}`}
                       data-testid="mission-subagent-card"
+                      data-depth={indentDepth}
                       onClick={(e) => openSubAgentInSplit(agent, e.altKey)}
                       role="button"
                       tabIndex={0}
@@ -548,9 +555,25 @@ export const MissionStrip = memo(function MissionStrip({
                           openSubAgentInSplit(agent, e.altKey)
                         }
                       }}
+                      style={indentDepth > 0 ? { paddingLeft: `calc(0.625rem + ${indentDepth * 0.85}rem)` } : undefined}
                       className="group/row flex cursor-pointer flex-col gap-0.5 rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-text-primary/[0.055]"
                     >
                       <div className="flex items-center gap-2.5">
+                        {indentDepth > 0 && (
+                          <svg
+                            aria-hidden
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            className="-ml-1 size-3 shrink-0 text-text-muted/65"
+                          >
+                            <path
+                              d="M4 1.5v7.5a4 4 0 0 0 4 4h6"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        )}
                         {waiting ? (
                           <span className="mx-1 size-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" />
                         ) : (

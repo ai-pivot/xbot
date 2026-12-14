@@ -101,8 +101,89 @@ describe('SessionList', () => {
 
     expect(screen.getByText('Agent-main')).toBeInTheDocument()
     expect(screen.getByText('review/1')).toBeInTheDocument()
-    expect(screen.getByTitle('review/1').closest('[role="button"]')).toHaveStyle({ marginLeft: '1rem' })
+    const childRow = screen.getByTitle('review/1').closest('[role="button"]')
+    expect(childRow).toHaveAttribute('data-depth', '1')
+    expect(childRow).toHaveStyle({ paddingLeft: 'calc(0.875rem + 0.95rem)' })
+    expect(childRow).not.toHaveStyle({ marginLeft: '1rem' })
     expect(screen.getByText('review/1').closest('[role="button"]')?.querySelector('svg')).not.toBeNull()
+  })
+
+  it('renders 3-level nested SubAgents with progressive paddingLeft and zero marginLeft overflow', () => {
+    const depth3 = session({
+      chatID: 'web:web-4/court.worker:leaf-1',
+      channel: 'agent',
+      label: 'court.worker/leaf-1',
+      type: 'agent',
+      role: 'court.worker',
+      instance: 'leaf-1',
+      parentChannel: 'agent',
+      parentChatID: 'web:web-4/court.hubu:morning-2026-12-14',
+      running: true,
+      status: 'running',
+    })
+    const depth2 = session({
+      chatID: 'web:web-4/court.hubu:morning-2026-12-14',
+      channel: 'agent',
+      label: 'court.hubu/morning-2026-12-14',
+      type: 'agent',
+      role: 'court.hubu',
+      instance: 'morning-2026-12-14',
+      parentChannel: 'agent',
+      parentChatID: 'web:web-4/court.shoufu:main',
+      running: true,
+      status: 'running',
+      children: [depth3],
+    })
+    const depth1 = session({
+      chatID: 'web:web-4/court.shoufu:main',
+      channel: 'agent',
+      label: 'court.shoufu/main',
+      type: 'agent',
+      role: 'court.shoufu',
+      instance: 'main',
+      parentChannel: 'web',
+      parentChatID: 'web-4',
+      running: true,
+      status: 'running',
+      children: [depth2],
+    })
+    const root = session({
+      chatID: 'web-4',
+      channel: 'web',
+      label: 'web-4',
+      type: 'main',
+      children: [depth1],
+    })
+
+    renderWithProviders(
+      <SessionList
+        sessions={[root]}
+        groups={[{ key: 'today', sessions: [root] }]}
+        sortedSessions={[root]}
+        category="time"
+        collapsedGroups={new Set()}
+        onToggleGroup={vi.fn()}
+        starredIds={[]}
+        unreadIds={[]}
+        activeSession={null}
+        search=""
+        subAgents={[]}
+        onSelect={vi.fn()}
+        onToggleStar={vi.fn()}
+        onRename={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    )
+
+    const d1 = screen.getByTitle('court.shoufu/main').closest('[role="button"]')
+    const d2 = screen.getByTitle('court.hubu/morning-2026-12-14').closest('[role="button"]')
+    const d3 = screen.getByTitle('court.worker/leaf-1').closest('[role="button"]')
+    expect(d1).toHaveAttribute('data-depth', '1')
+    expect(d2).toHaveAttribute('data-depth', '2')
+    expect(d3).toHaveAttribute('data-depth', '3')
+    expect(d1).toHaveStyle({ paddingLeft: 'calc(0.875rem + 0.95rem)' })
+    expect(d2).toHaveStyle({ paddingLeft: 'calc(0.875rem + 1.9rem)' })
+    expect(d3).toHaveStyle({ paddingLeft: 'calc(0.875rem + 2.85rem)' })
   })
 
   it('searches matching SubAgents by showing their parent with the child row', () => {

@@ -34,21 +34,30 @@ export function descendantsForParent(parent: SessionInfo): SessionInfo[] {
   return result
 }
 
-export function flattenSubAgentTree(sessions: SessionInfo[]): SessionInfo[] {
-  const result: SessionInfo[] = []
+export interface SubAgentWithDepth {
+  session: SessionInfo
+  depth: number
+}
+
+export function flattenSubAgentTreeWithDepth(sessions: SessionInfo[]): SubAgentWithDepth[] {
+  const result: SubAgentWithDepth[] = []
   const seen = new Set<string>()
-  const visit = (nodes: SessionInfo[] | undefined) => {
+  const visit = (nodes: SessionInfo[] | undefined, depth: number) => {
     for (const node of nodes || []) {
       const key = sessionKey(node)
       if (!seen.has(key)) {
         seen.add(key)
-        result.push(node)
+        result.push({ session: node, depth })
       }
-      visit(node.children)
+      visit(node.children, depth + 1)
     }
   }
-  for (const session of sessions) visit(session.children)
+  for (const session of sessions) visit(session.children, 0)
   return result
+}
+
+export function flattenSubAgentTree(sessions: SessionInfo[]): SessionInfo[] {
+  return flattenSubAgentTreeWithDepth(sessions).map((entry) => entry.session)
 }
 
 export function matchesSelfOrDescendant(

@@ -27,7 +27,7 @@ import { getContextUsage, setCwd } from '@/components/agent/api'
 import { useWSConnection } from '@/hooks/useWSConnection'
 import { postAPI } from '@/lib/api'
 import { syncSettingToServer, SETTINGS_SYNCED_EVENT } from '@/lib/userSettings'
-import { DEFAULT_SESSION_CATEGORY, groupSessions, isSessionCategory, parseAgentChatID, sameSession, sessionKey, sortSessions } from '@/lib/session-grouping'
+import { DEFAULT_SESSION_CATEGORY, groupSessions, isSessionCategory, isWebSubAgentChatID, parseAgentChatID, sameSession, sessionKey, sortSessions } from '@/lib/session-grouping'
 import { clearSessionCaches, loadSessionTreeCache, saveSessionTreeCache, sessionCacheKey } from '@/lib/webCache'
 import { rememberRecentWorkDir } from '@/lib/recent-workdirs'
 import { initialActiveSession, isEmbeddedHostPage, readHostIdentity } from '@/plugin-runtime/sessionIdentity'
@@ -601,10 +601,22 @@ function isLineageForkRow(row: RawChat): boolean {
   )
 }
 
+function stripAgentPrefix(id: string): string {
+  let out = id.trim()
+  for (let i = 0; i < 3 && out.startsWith('agent:'); i++) {
+    const next = out.slice('agent:'.length)
+    if (!next) break
+    out = next
+  }
+  return out
+}
+
 function isRawAgentRow(row: RawChat, channel = row.channel, parsed = parseAgentChatID(row.full_key || row.chat_id)): boolean {
-  if (row.type === 'agent' || row.type === 'subagent' || channel === 'agent' || !!parsed || !!row.role || !!row.instance) {
+  const ch = channel || row.channel || DEFAULT_CHANNEL
+  if (row.type === 'agent' || row.type === 'subagent' || ch === 'agent' || !!parsed || !!row.role || !!row.instance) {
     return true
   }
+  if (ch === 'web' && isWebSubAgentChatID(row.chat_id || '')) return true
   if (isLineageForkRow(row)) return false
   return !!row.parent_chat_id
 }
@@ -618,25 +630,41 @@ function attachOrphanAgent(
   if (!agent.parentChannel || !agent.parentChatID) return
   if (findAgent(agentByKey, agent)) return
 
-  const parentSelector = { channel: agent.parentChannel, chatID: agent.parentChatID }
-  const parentKey = sessionKey(parentSelector)
-  const parentAgent = agentByKey.get(parentKey)
+  // Normalize legacy polluted web parent ("web", "web-4/court.shoufu:main")
+  // into its real agent parent ("agent", "web:web-4/court.shoufu:main").
+  let parentChannel = agent.parentChannel
+  let parentChatID = agent.parentChatID
+  if (parentChannel === 'web' && isWebSubAgentChatID(parentChatID)) {
+    parentChannel = 'agent'
+    parentChatID = `web:${parentChatID}`
+    agent.parentChannel = parentChannel
+    agent.parentChatID = parentChatID
+  }
+
+  const parentAgent =
+    agentByKey.get(sessionKey({ channel: parentChannel, chatID: parentChatID })) ??
+    (parentChannel === 'agent'
+      ? agentByKey.get(sessionKey({ channel: 'agent', chatID: stripAgentPrefix(parentChatID) }))
+      : undefined)
   if (parentAgent) {
     parentAgent.children = appendUniqueChild(parentAgent.children, agent)
     indexAgent(agentByKey, agent)
     return
   }
 
-  let parent = lookupMainSession(mainByKey, mainFallback, agent.parentChannel, agent.parentChatID)
-  if (!parent && agent.parentChannel === 'agent') {
-    parent = synthesizeMissingAgentParent(agent.parentChatID, agent.lastActive)
+  const isChildAgentTarget = parentChannel === 'agent' && !!parseAgentChatID(parentChatID)
+  let parent = isChildAgentTarget
+    ? undefined
+    : lookupMainSession(mainByKey, mainFallback, parentChannel, parentChatID)
+  if (!parent && parentChannel === 'agent') {
+    parent = synthesizeMissingAgentParent(stripAgentPrefix(parentChatID), agent.lastActive)
     if (parent) {
       attachOrphanAgent(parent, mainByKey, mainFallback, agentByKey)
       parent = findAgent(agentByKey, parent)
     }
   }
-  if (!parent && canSynthesizeParent(agent.parentChannel, agent.parentChatID)) {
-    parent = syntheticParentSession(agent.parentChannel, agent.parentChatID, agent.lastActive)
+  if (!parent && canSynthesizeParent(parentChannel, parentChatID)) {
+    parent = syntheticParentSession(parentChannel, parentChatID, agent.lastActive)
     indexMainSession(mainByKey, mainFallback, parent)
   }
   if (!parent) return
@@ -715,8 +743,13 @@ function findAgent(index: Map<string, SessionInfo>, agent: SessionInfo): Session
 function agentIndexKeys(agent: SessionInfo): string[] {
   const keys = new Set<string>()
   keys.add(sessionKey(agent))
-  for (const id of [agent.fullKey, agent.agentChatID]) {
-    if (id) keys.add(sessionKey({ channel: 'agent', chatID: id }))
+  for (const id of [agent.chatID, agent.fullKey, agent.agentChatID]) {
+    if (!id) continue
+    keys.add(sessionKey({ channel: 'agent', chatID: id }))
+    const canon = stripAgentPrefix(id)
+    if (canon && canon !== id) {
+      keys.add(sessionKey({ channel: 'agent', chatID: canon }))
+    }
   }
   return [...keys]
 }
@@ -744,7 +777,7 @@ function syntheticParentSession(channel: string, chatID: string, lastActive: str
 
 function canSynthesizeParent(channel: string, chatID: string): boolean {
   if (!channel || !chatID) return false
-  if (channel === 'web') return true
+  if (channel === 'web') return !isWebSubAgentChatID(chatID)
   return channel === 'cli' && looksLikeCLIChatID(chatID)
 }
 
@@ -857,8 +890,12 @@ function subAgentFromEvent(ev: SessionEvent, running: boolean, now = new Date().
   const role = parsed?.role || ev.role
   if (!role) return null
   const instance = parsed?.instance ?? ev.instance ?? ''
-  const parentChannel = parsed?.parentChannel || ev.channel || DEFAULT_CHANNEL
-  const parentChatID = parsed?.parentChatID || ev.parent_id || ev.chat_id
+  let parentChannel = parsed?.parentChannel || ev.channel || DEFAULT_CHANNEL
+  let parentChatID = parsed?.parentChatID || ev.parent_id || ev.chat_id
+  if (ev.parent_id && (ev.parent_id.startsWith('agent:') || !!parseAgentChatID(ev.parent_id))) {
+    parentChannel = 'agent'
+    parentChatID = stripAgentPrefix(ev.parent_id)
+  }
   if (!parentChatID) return null
   const fullKey = parsed && fullSessionKey
     ? fullSessionKey
@@ -915,12 +952,31 @@ function subAgentLifecycleMatcher(
   parentID: string | undefined,
   fullKey?: string,
 ) {
+  const canonFullKey = fullKey ? stripAgentPrefix(fullKey) : ''
+  const canonParentID = parentID ? stripAgentPrefix(parentID) : ''
   return (s: SessionInfo) => {
     if (s.channel !== 'agent') return false
-    if (fullKey) return s.chatID === fullKey || s.fullKey === fullKey || s.agentChatID === fullKey
+    if (fullKey) {
+      return (
+        s.chatID === fullKey ||
+        s.fullKey === fullKey ||
+        s.agentChatID === fullKey ||
+        stripAgentPrefix(s.chatID) === canonFullKey ||
+        (!!s.fullKey && stripAgentPrefix(s.fullKey) === canonFullKey)
+      )
+    }
     if (role && s.role !== role) return false
     if ((instance ?? '') && (s.instance ?? '') !== instance) return false
-    if (parentID && s.parentChatID !== parentID && s.chatID !== parentID && s.fullKey !== parentID && s.agentChatID !== parentID) return false
+    if (
+      parentID &&
+      s.parentChatID !== parentID &&
+      s.parentChatID !== canonParentID &&
+      s.chatID !== parentID &&
+      s.fullKey !== parentID &&
+      s.agentChatID !== parentID
+    ) {
+      return false
+    }
     return true
   }
 }

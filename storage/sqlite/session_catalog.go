@@ -153,11 +153,30 @@ func isCatalogExcludedRow(channel, chatID string) bool {
 	if channel == "agent" || strings.HasPrefix(chatID, "agent:") {
 		return true
 	}
+	// Legacy polluted web subagent rows such as ("web", "web-4/court.shoufu:main")
+	// carry "<parent>/<role>:<instance>" (not starting with "/") and must never
+	// enter session_catalog as top-level web sessions.
+	if channel == "web" && isWebSubAgentChatID(chatID) {
+		return true
+	}
 	if isCatalogSubAgentChatID(chatID) {
 		return true
 	}
 	prefix := channel + ":"
 	return strings.HasPrefix(chatID, prefix) && strings.Contains(chatID[len(prefix):], "/")
+}
+
+func isWebSubAgentChatID(chatID string) bool {
+	if strings.HasPrefix(chatID, "/") {
+		return false
+	}
+	slash := strings.LastIndex(chatID, "/")
+	if slash <= 0 || slash == len(chatID)-1 {
+		return false
+	}
+	tail := chatID[slash+1:]
+	colon := strings.Index(tail, ":")
+	return colon > 0 && colon < len(tail)-1
 }
 
 func isCatalogSubAgentChatID(chatID string) bool {
@@ -270,6 +289,9 @@ func (c *SessionCatalog) Sync(ctx context.Context) error {
 	if fullSync {
 		defer c.writeLock()()
 		_, _ = conn.ExecContext(ctx, `UPDATE session_catalog SET parent_channel = '', parent_chat_id = '' WHERE parent_tenant_id = 0 AND (parent_channel = '_shared' OR parent_chat_id = '_shared')`)
+		// Self-heal legacy polluted web subagent rows (e.g. ("web", "web-4/court.shoufu:main"))
+		// that previously escaped isCatalogExcludedRow and appeared as bogus top-level web sessions.
+		_, _ = conn.ExecContext(ctx, `DELETE FROM session_catalog WHERE channel = 'web' AND chat_id NOT LIKE '/%' AND instr(chat_id, '/') > 1 AND instr(substr(chat_id, instr(chat_id, '/') + 1), ':') > 1`)
 	}
 
 	c.syncMu.Lock()

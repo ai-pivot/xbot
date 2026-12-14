@@ -186,7 +186,7 @@ func listScopedSubAgents(webSQL *sql.DB, ag *agent.Agent, parents []web.UserChat
 	prefixSet := make(map[string]struct{}, len(parents)*4)
 	parentKeys := make(map[string]bool, len(parents)*2)
 	addParentPrefixes := func(ch, chatID string) {
-		if ch == "" || chatID == "" || ch == "agent" {
+		if ch == "" || chatID == "" || ch == "agent" || isInteractiveSubAgentTenant(ch, chatID) {
 			return
 		}
 		base := sessionaddr.Key(ch, chatID)
@@ -271,9 +271,15 @@ func listScopedSubAgents(webSQL *sql.DB, ag *agent.Agent, parents []web.UserChat
 	}
 
 	if ag != nil {
-		index := make(map[string]int, len(rows)+32)
+		index := make(map[string]int, len(rows)*2+32)
 		for i, row := range rows {
-			index[subAgentRowKey(row)] = i
+			k := subAgentRowKey(row)
+			index[k] = i
+			if canon := sessionaddr.TrimAgentLayers(k); canon != "" && canon != k {
+				if _, exists := index[canon]; !exists {
+					index[canon] = i
+				}
+			}
 		}
 		byChannel := ag.ListAllInteractiveSessions()
 		for _, ch := range []string{"web", "cli", "agent"} {

@@ -38,6 +38,7 @@ import { SessionItem, SessionRowMenuItems } from './SessionItem'
 import { SessionEmptyState } from './SessionEmptyState'
 import {
   collapseKey,
+  hasActiveDescendant,
   isSubAgentSession,
   sameSession,
   sessionKey,
@@ -199,11 +200,7 @@ export function SessionList({
     }
   }, [])
 
-  const isActiveSynthetic = (s: SessionInfo) =>
-    !s.synthetic ||
-    (s.children || []).some(
-      (c) => c.running || c.status === 'running' || c.status === 'pending' || c.status === 'waiting_input',
-    )
+  const isActiveSynthetic = (s: SessionInfo) => !s.synthetic || hasActiveDescendant(s)
 
   const mainSessions = useMemo(
     () => sessions.filter((s) => !isSubAgentSession(s) && isActiveSynthetic(s)),

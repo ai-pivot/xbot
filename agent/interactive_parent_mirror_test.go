@@ -235,3 +235,28 @@ func TestRestoredParentKeyFromRegistryIsNormalized(t *testing.T) {
 		t.Fatalf("restored parentKey %q → (%q,%q), want (web,web-4)", restoredParentKey, ch, chatID)
 	}
 }
+
+func TestInteractiveParentAddress_UnloadedWebChildParentAndEventParentID(t *testing.T) {
+	a := &Agent{}
+
+	// Unloaded nested web subagent parent must still report ("agent", parentKey),
+	// never degrading into a bogus ("web", "web-4/court.shoufu:main") root session.
+	ch, cid := a.interactiveParentAddress("web:web-4/court.shoufu:main")
+	if ch != "agent" || cid != "web:web-4/court.shoufu:main" {
+		t.Fatalf("interactiveParentAddress(unloaded web child) = (%q,%q), want (agent, web:web-4/court.shoufu:main)", ch, cid)
+	}
+
+	// Non-web repo channels containing "/" (no role:instance) stay untouched.
+	ghCh, ghID := a.interactiveParentAddress("github:ai-pivot/xbot#pr-346")
+	if ghCh != "github" || ghID != "ai-pivot/xbot#pr-346" {
+		t.Fatalf("interactiveParentAddress(github) = (%q,%q), want (github, ai-pivot/xbot#pr-346)", ghCh, ghID)
+	}
+
+	// subAgentEventParentID emits "agent:<parentKey>" for nested subagents and originChatID for depth-1.
+	if got := a.subAgentEventParentID("web:web-4/court.shoufu:main", "web-4"); got != "agent:web:web-4/court.shoufu:main" {
+		t.Fatalf("subAgentEventParentID(nested) = %q, want agent:web:web-4/court.shoufu:main", got)
+	}
+	if got := a.subAgentEventParentID("web:web-4", "web-4"); got != "web-4" {
+		t.Fatalf("subAgentEventParentID(depth-1) = %q, want web-4", got)
+	}
+}

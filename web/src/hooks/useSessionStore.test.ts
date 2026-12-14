@@ -2867,6 +2867,74 @@ describe('sidebar state reconciliation (trust window + lost events)', () => {
     expect(result.current.sessions[0].children ?? []).toHaveLength(0)
   })
 
+  it('attaches depth-2 SSE subagent_started directly under depth-1 parent via agent: parent_id', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/sessions/list' || url === '/api/session-tree' || url === '/api/chats') {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            active_live: [
+              {
+                chat_id: 'web-4',
+                channel: 'web',
+                label: 'web-4',
+                last_active: '2026-12-14T03:00:00Z',
+                children: [
+                  {
+                    chat_id: 'web:web-4/court.shoufu:main',
+                    full_key: 'web:web-4/court.shoufu:main',
+                    channel: 'agent',
+                    type: 'agent',
+                    label: 'court.shoufu/main',
+                    parent_channel: 'web',
+                    parent_chat_id: 'web-4',
+                    role: 'court.shoufu',
+                    instance: 'main',
+                    running: true,
+                    status: 'running',
+                    last_active: '2026-12-14T03:01:38Z',
+                  },
+                ],
+              },
+            ],
+            pinned: [],
+            sessions: [],
+            orphan_subagents: [],
+          }),
+        } as Response
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result } = renderHook(() => useSessionStoreImpl())
+    await waitFor(() => {
+      expect(result.current.sessions.map((s) => s.chatID)).toEqual(['web-4'])
+    })
+
+    await act(async () => {
+      sessionHandler?.({
+        action: 'subagent_started',
+        channel: 'web',
+        chat_id: 'web-4',
+        role: 'court.hubu',
+        instance: 'morning-2026-12-14',
+        session_key: 'web:web-4/court.hubu:morning-2026-12-14',
+        parent_id: 'agent:web:web-4/court.shoufu:main',
+      })
+      await Promise.resolve()
+    })
+
+    expect(result.current.sessions.map((s) => s.chatID)).toEqual(['web-4'])
+    const shoufu = result.current.sessions[0].children?.[0]
+    expect(shoufu?.chatID).toBe('web:web-4/court.shoufu:main')
+    expect(shoufu?.children?.map((c) => c.chatID)).toEqual([
+      'web:web-4/court.hubu:morning-2026-12-14',
+    ])
+  })
+
   it('sessions-resync refreshes WITHOUT clearing intents (restart-race protection)', async () => {
     // Backend-restart race (user report: "明明 busy 侧边栏却显示 idle"): the
     // turn auto-resumes, busy is replayed via catch-up (fresh intent), reconnect
@@ -3261,6 +3329,62 @@ describe('normalizeCanonicalSessionTree — 嵌套 orphan 的 agent 父挂载（
     expect(tree.agents.map((a) => a.chatID)).toEqual([
       'web:chat_1/court.shoufu:main',
       'agent:web:chat_1/court.shoufu:main/court.gongbu:inst-2',
+    ])
+  })
+
+  it('ignores polluted legacy web subagent row and nests depth-2 children under depth-1 even with prefix mismatch', () => {
+    const tree = normalizeCanonicalSessionTree(
+      [
+        {
+          chat_id: 'web-4',
+          channel: 'web',
+          label: 'web-4',
+          last_active: '2026-12-14T03:00:00Z',
+          children: [
+            {
+              chat_id: 'agent:web:web-4/court.shoufu:main',
+              full_key: 'agent:web:web-4/court.shoufu:main',
+              channel: 'agent',
+              type: 'agent',
+              label: 'court.shoufu/main',
+              parent_channel: 'web',
+              parent_chat_id: 'web-4',
+              role: 'court.shoufu',
+              instance: 'main',
+              running: true,
+              last_active: '2026-12-14T03:01:38Z',
+            },
+          ],
+        },
+        {
+          chat_id: 'web-4/court.shoufu:main',
+          channel: 'web',
+          label: 'web-4/court.shoufu:main',
+          last_active: '2026-11-03T00:00:00Z',
+        },
+      ] as unknown as Parameters<typeof normalizeCanonicalSessionTree>[0],
+      [
+        {
+          chat_id: 'web:web-4/court.hubu:morning-2026-12-14',
+          full_key: 'web:web-4/court.hubu:morning-2026-12-14',
+          channel: 'agent',
+          type: 'agent',
+          label: 'court.hubu/morning-2026-12-14',
+          parent_channel: 'web',
+          parent_chat_id: 'web-4/court.shoufu:main',
+          role: 'court.hubu',
+          instance: 'morning-2026-12-14',
+          running: true,
+          last_active: '2026-12-14T03:02:48Z',
+        },
+      ] as unknown as Parameters<typeof normalizeCanonicalSessionTree>[1],
+    )
+
+    expect(tree.mainSessions.map((s) => `${s.channel}:${s.chatID}`)).toEqual(['web:web-4'])
+    const shoufu = tree.mainSessions[0].children?.[0]
+    expect(shoufu?.role).toBe('court.shoufu')
+    expect(shoufu?.children?.map((c) => c.chatID)).toEqual([
+      'web:web-4/court.hubu:morning-2026-12-14',
     ])
   })
 })

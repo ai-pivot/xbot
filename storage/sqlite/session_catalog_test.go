@@ -355,3 +355,53 @@ func TestSessionCatalog_PinAndBatchArchive(t *testing.T) {
 		t.Fatalf("recent session chat_recent must not be batch-archived")
 	}
 }
+
+func TestSessionCatalog_ExcludesAndSelfHealsPollutedWebSubAgentRows(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "xbot.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+
+	// Seed a legacy polluted web subagent row directly in tenants AND session_catalog,
+	// alongside legitimate web, github (with "/"), and path-like web rows.
+	nowNs := time.Now().UnixNano()
+	for _, row := range [][2]string{
+		{"web", "web-4"},
+		{"web", "web-4/court.shoufu:main"},
+		{"web", "/repo/project:Agent-main"},
+		{"github", "ai-pivot/xbot#pr-346"},
+	} {
+		if _, err := db.Conn().Exec(
+			`INSERT INTO tenants (channel, chat_id, last_active_at) VALUES (?, ?, ?)`,
+			row[0], row[1], time.Now().Format(time.RFC3339),
+		); err != nil {
+			t.Fatalf("insert tenant %v: %v", row, err)
+		}
+	}
+	if _, err := db.Conn().Exec(
+		`INSERT INTO session_catalog (channel, chat_id, label, created_at_ns, last_active_ns, search_text) VALUES ('web', 'web-4/court.shoufu:main', 'web-4/court.shoufu:main', ?, ?, 'web-4/court.shoufu:main')`,
+		nowNs, nowNs,
+	); err != nil {
+		t.Fatalf("insert polluted catalog row: %v", err)
+	}
+
+	cat := NewSessionCatalogFromDB(db)
+	if err := cat.Sync(ctx); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	if got, _ := cat.Get("web", "web-4/court.shoufu:main"); got != nil {
+		t.Fatalf("polluted web subagent row must be self-healed out of session_catalog, got %#v", got)
+	}
+	for _, keep := range [][2]string{
+		{"web", "web-4"},
+		{"web", "/repo/project:Agent-main"},
+		{"github", "ai-pivot/xbot#pr-346"},
+	} {
+		if got, err := cat.Get(keep[0], keep[1]); err != nil || got == nil {
+			t.Fatalf("legitimate row %v must remain in session_catalog (got=%v err=%v)", keep, got, err)
+		}
+	}
+}

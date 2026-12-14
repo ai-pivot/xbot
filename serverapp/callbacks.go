@@ -2476,11 +2476,44 @@ func buildSessionTree(mains, subagents []web.UserChatWithPreview) web.SessionTre
 		}
 		normalized = append(normalized, row)
 	}
-	// 2026-11-09：agentTreeDepth 每次都循环解析 key（最多 32 层），在比较器里调用
-	// 等于 O(n log n) 次重复解析。改为排序前算一次、用下标排序。
-	depths := make([]int, len(normalized))
+	// Compute topological depth across normalized subagents so parents ALWAYS
+	// attach before children even at depth >= 3 where grandchildren share a
+	// flat root-prefixed key (e.g. "web:web-4/role:inst") and only carry their
+	// direct parent via ParentChannel="agent", ParentChatID="web:web-4/parent:inst".
+	byCanonKey := make(map[string]int, len(normalized))
 	for i := range normalized {
-		depths[i] = agentTreeDepth(normalized[i])
+		canon := sessionaddr.TrimAgentLayers(subAgentRowKey(normalized[i]))
+		if canon != "" {
+			if _, exists := byCanonKey[canon]; !exists {
+				byCanonKey[canon] = i
+			}
+		}
+	}
+	depths := make([]int, len(normalized))
+	var resolveDepth func(idx int, visiting map[int]bool) int
+	resolveDepth = func(idx int, visiting map[int]bool) int {
+		if depths[idx] > 0 {
+			return depths[idx]
+		}
+		row := normalized[idx]
+		d := agentTreeDepth(row)
+		if row.ParentChannel == "agent" && row.ParentChatID != "" {
+			parentCanon := sessionaddr.TrimAgentLayers(row.ParentChatID)
+			if pIdx, ok := byCanonKey[parentCanon]; ok && pIdx != idx && !visiting[pIdx] {
+				visiting[idx] = true
+				pd := resolveDepth(pIdx, visiting)
+				delete(visiting, idx)
+				if pd+1 > d {
+					d = pd + 1
+				}
+			}
+		}
+		depths[idx] = d
+		return d
+	}
+	visiting := make(map[int]bool, 8)
+	for i := range normalized {
+		resolveDepth(i, visiting)
 	}
 	order := make([]int, len(normalized))
 	for i := range order {
@@ -2545,6 +2578,9 @@ func rowLooksLikeSubAgent(row web.UserChatWithPreview) bool {
 	if row.Channel == "agent" || row.Type == "agent" || row.Type == "subagent" {
 		return true
 	}
+	if row.Channel == "web" && isWebSubAgentChatID(row.ChatID) {
+		return true
+	}
 	if (row.Role == "" && row.Instance == "") && (row.ForkKind != "" || row.ForkUpToHistoryID > 0 || row.LineageDepth > 0 || row.LineageRootID > 0) {
 		return false
 	}
@@ -2566,7 +2602,10 @@ func canSynthesizeSessionTreeParent(sa web.UserChatWithPreview) bool {
 	if sa.ParentChannel == "cli" {
 		return looksLikeCLIChatID(sa.ParentChatID)
 	}
-	return sa.ParentChannel == "web"
+	if sa.ParentChannel == "web" {
+		return !isWebSubAgentChatID(sa.ParentChatID)
+	}
+	return false
 }
 
 func synthesizedParentRow(sa web.UserChatWithPreview) web.UserChatWithPreview {
@@ -2657,8 +2696,14 @@ func (b *sessionTreeBuilder) indexAgent(parent sessionTreeNodeRef, childIndex in
 	path = append(path, childIndex)
 	ref := sessionTreeNodeRef{channel: "agent", chatID: child.ChatID, mainIndex: parent.mainIndex, childPath: path}
 	b.setAlias(sessionTreeKey("agent", child.ChatID), ref)
+	if canon := sessionaddr.TrimAgentLayers(child.ChatID); canon != "" && canon != child.ChatID {
+		b.setAlias(sessionTreeKey("agent", canon), ref)
+	}
 	if child.FullKey != "" {
 		b.setAlias(sessionTreeKey("agent", child.FullKey), ref)
+		if canon := sessionaddr.TrimAgentLayers(child.FullKey); canon != "" && canon != child.FullKey {
+			b.setAlias(sessionTreeKey("agent", canon), ref)
+		}
 	}
 }
 
@@ -2671,10 +2716,15 @@ func (b *sessionTreeBuilder) setAlias(key string, ref sessionTreeNodeRef) {
 }
 
 func (b *sessionTreeBuilder) resolveParent(agent web.UserChatWithPreview) (sessionTreeNodeRef, bool) {
-	// An existing or structurally parsed child is authoritative. In particular
-	// CLI child keys start with '/' too; never strip them as root mirrors.
+	// An existing agent node is authoritative when ParentChannel == "agent".
+	// Check lookupAgent FIRST, and only fall back to lookupMainParent for root
+	// mirrors (e.g. "agent:web:web-4" or "agent:cli:/repo:name"), NEVER for a
+	// subagent-shaped target like legacy ("web", "web-4/court.shoufu:main").
 	if agent.ParentChannel == "agent" {
-		if address, ok := sessionaddr.Parse(agent.ParentChatID); ok {
+		if parent, ok := b.lookupAgent(agent.ParentChatID); ok {
+			return parent, true
+		}
+		if address, ok := sessionaddr.Parse(agent.ParentChatID); ok && !isInteractiveSubAgentTenant(address.Channel, address.ChatID) {
 			if root, exists := b.lookupMainParent(address.Channel, address.ChatID); exists {
 				return root, true
 			}
@@ -2723,12 +2773,17 @@ func (b *sessionTreeBuilder) resolveAgentParent(agentChatID, lastActive string) 
 }
 
 func (b *sessionTreeBuilder) lookupAgent(chatID string) (sessionTreeNodeRef, bool) {
-	key := sessionTreeKey("agent", chatID)
-	if b.ambiguousAliases[key] {
-		return sessionTreeNodeRef{}, false
-	}
-	if ref, ok := b.aliases[key]; ok {
-		return ref, true
+	for _, candidate := range []string{chatID, sessionaddr.TrimAgentLayers(chatID)} {
+		if candidate == "" {
+			continue
+		}
+		key := sessionTreeKey("agent", candidate)
+		if b.ambiguousAliases[key] {
+			return sessionTreeNodeRef{}, false
+		}
+		if ref, ok := b.aliases[key]; ok {
+			return ref, true
+		}
 	}
 	return sessionTreeNodeRef{}, false
 }
@@ -2892,13 +2947,30 @@ func subAgentRowKey(row web.UserChatWithPreview) string {
 func upsertSubAgentRow(rows []web.UserChatWithPreview, index map[string]int, parentChannel string, s agent.InteractiveSessionInfo) []web.UserChatWithPreview {
 	row := subAgentRowFromInteractiveSession(parentChannel, s)
 	key := subAgentRowKey(row)
+	canon := sessionaddr.TrimAgentLayers(key)
 	if i, ok := index[key]; ok && i < len(rows) {
 		lastActive := rows[i].LastActive
 		rows[i] = row
 		rows[i].LastActive = lastActive
+		if canon != "" {
+			index[canon] = i
+		}
 		return rows
 	}
-	index[key] = len(rows)
+	if canon != "" && canon != key {
+		if i, ok := index[canon]; ok && i < len(rows) {
+			lastActive := rows[i].LastActive
+			rows[i] = row
+			rows[i].LastActive = lastActive
+			index[key] = i
+			return rows
+		}
+	}
+	idx := len(rows)
+	index[key] = idx
+	if canon != "" {
+		index[canon] = idx
+	}
 	return append(rows, row)
 }
 
@@ -2925,8 +2997,13 @@ func subAgentRowFromInteractiveSession(parentChannel string, s agent.Interactive
 	row.Running = s.Running
 	row.Historical = false
 	if s.ParentChannel != "" && s.ParentChatID != "" {
-		row.ParentChannel = s.ParentChannel
-		row.ParentChatID = s.ParentChatID
+		if s.ParentChannel == "web" && isWebSubAgentChatID(s.ParentChatID) {
+			row.ParentChannel = "agent"
+			row.ParentChatID = sessionaddr.Key("web", s.ParentChatID)
+		} else {
+			row.ParentChannel = s.ParentChannel
+			row.ParentChatID = s.ParentChatID
+		}
 	}
 	return row
 }
@@ -2991,8 +3068,24 @@ func subAgentDisplayLabel(role, instance, _ string) string {
 	return base
 }
 
+func isWebSubAgentChatID(chatID string) bool {
+	if strings.HasPrefix(chatID, "/") {
+		return false
+	}
+	slash := strings.LastIndex(chatID, "/")
+	if slash <= 0 || slash == len(chatID)-1 {
+		return false
+	}
+	tail := chatID[slash+1:]
+	colon := strings.Index(tail, ":")
+	return colon > 0 && colon < len(tail)-1
+}
+
 func isInteractiveSubAgentTenant(channel, chatID string) bool {
 	if channel == "agent" || strings.HasPrefix(chatID, "agent:") {
+		return true
+	}
+	if channel == "web" && isWebSubAgentChatID(chatID) {
 		return true
 	}
 	if _, ok := parseAgentTenantChatID(chatID); ok {
