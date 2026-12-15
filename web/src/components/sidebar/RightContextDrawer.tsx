@@ -431,7 +431,7 @@ export function RightContextDrawer({
   const openArtifactSplit = useCallback((art: SessionArtifact) => {
     const tabId = tabManager.openTab({
       type: 'artifact',
-      title: art.file_name || art.title,
+      title: art.title || art.file_name,
       icon: 'file',
       closable: true,
       data: {
@@ -700,8 +700,11 @@ export function RightContextDrawer({
                           className="group flex w-full cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-text-primary/[0.05]"
                         >
                           <ArtifactKindIcon kind={art.kind} className="shrink-0" />
-                          <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-text-primary">
-                            {art.file_name}
+                          <span
+                            className="min-w-0 flex-1 truncate text-[12px] font-medium text-text-primary"
+                            title={art.title && art.title !== art.file_name ? `${art.title} (${art.file_name})` : art.file_name}
+                          >
+                            {art.title || art.file_name}
                           </span>
                           {art.draft_comment_count > 0 ? (
                             <span className="shrink-0 rounded-md bg-indigo-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">

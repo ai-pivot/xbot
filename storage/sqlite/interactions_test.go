@@ -153,6 +153,37 @@ func TestInteractionService_MultiTypeArtifactsAndRevisions(t *testing.T) {
 	if _, err := svc.safeJoinRoot("../../etc/passwd"); !errors.Is(err, ErrInvalidArtifact) {
 		t.Fatalf("expected ErrInvalidArtifact for path traversal, got %v", err)
 	}
+
+	// Same basename in different subdirs gets distinct slugs + auto-extracted Markdown H1 titles
+	duchaDir := filepath.Join(dir, "ducha")
+	menxiaDir := filepath.Join(dir, "menxia")
+	_ = os.MkdirAll(duchaDir, 0o755)
+	_ = os.MkdirAll(menxiaDir, 0o755)
+	_ = os.WriteFile(filepath.Join(duchaDir, "2026-12-15.md"), []byte("# 都察院 2026-12-15\n内容 A"), 0o644)
+	_ = os.WriteFile(filepath.Join(menxiaDir, "2026-12-15.md"), []byte("# 门下省 2026-12-15\n内容 B"), 0o644)
+
+	a1, err := svc.UpsertArtifact(UpsertArtifactInput{
+		Channel:    "web",
+		ChatID:     "web-4",
+		SourcePath: filepath.Join(duchaDir, "2026-12-15.md"),
+	})
+	if err != nil {
+		t.Fatalf("UpsertArtifact ducha: %v", err)
+	}
+	a2, err := svc.UpsertArtifact(UpsertArtifactInput{
+		Channel:    "web",
+		ChatID:     "web-4",
+		SourcePath: filepath.Join(menxiaDir, "2026-12-15.md"),
+	})
+	if err != nil {
+		t.Fatalf("UpsertArtifact menxia: %v", err)
+	}
+	if a1.ID == a2.ID || a1.Slug == a2.Slug {
+		t.Fatalf("different subdirs with same basename collided: a1=%+v a2=%+v", a1, a2)
+	}
+	if a1.Title != "都察院 2026-12-15" || a2.Title != "门下省 2026-12-15" {
+		t.Fatalf("expected H1 titles, got a1=%q a2=%q", a1.Title, a2.Title)
+	}
 }
 
 func TestInteractionService_UnifiedReviewCommentsAndBatchSubmit(t *testing.T) {

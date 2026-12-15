@@ -108,6 +108,30 @@ func sanitizeSlug(in string) string {
 	return s
 }
 
+// extractMarkdownHeading extracts the first ATX H1 heading (`# Title`) from
+// leading Markdown bytes as a readable title fallback when the caller omitted
+// title or passed only a bare date/file name.
+func extractMarkdownHeading(head []byte) string {
+	for _, line := range strings.Split(string(head), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "# ") {
+			h := strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+			if len([]rune(h)) > 80 {
+				h = string([]rune(h)[:80])
+			}
+			return h
+		}
+		// Stop once non-empty non-heading content starts.
+		if !strings.HasPrefix(trimmed, "---") {
+			break
+		}
+	}
+	return ""
+}
+
 // ClassifyArtifactMimeAndKind determines the canonical MIME type and UI kind
 // from fileName, optional explicit mimeType, and leading content bytes.
 func ClassifyArtifactMimeAndKind(fileName, explicitMime string, head []byte) (mimeType, kind string) {
@@ -459,7 +483,16 @@ func (s *InteractionService) UpsertArtifact(in UpsertArtifactInput) (*protocol.S
 
 	slug := sanitizeSlug(in.Slug)
 	if strings.TrimSpace(in.Slug) == "" {
-		slug = sanitizeSlug(fileName)
+		if sp := strings.TrimSpace(in.SourcePath); sp != "" {
+			parent := filepath.Base(filepath.Dir(filepath.Clean(sp)))
+			if parent != "" && parent != "." && parent != string(filepath.Separator) && parent != "tmp" {
+				slug = sanitizeSlug(parent + "-" + strings.TrimSuffix(fileName, ext))
+			} else {
+				slug = sanitizeSlug(fileName)
+			}
+		} else {
+			slug = sanitizeSlug(fileName)
+		}
 	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
@@ -497,6 +530,11 @@ func (s *InteractionService) UpsertArtifact(in UpsertArtifactInput) (*protocol.S
 	}
 
 	mimeType, kind := ClassifyArtifactMimeAndKind(fileName, in.MimeType, head)
+	if kind == "markdown" && (title == "" || title == fileName) {
+		if h1 := extractMarkdownHeading(head); h1 != "" {
+			title = h1
+		}
+	}
 	maxBytes := maxBytesForKind(kind)
 
 	safeCh := sanitizeArtifactSegment(in.Channel, "web")
