@@ -693,6 +693,17 @@ export interface ChangedFileStat {
   removed: number
 }
 
+export interface TurnArtifactRef {
+  id?: string
+  slug?: string
+  title?: string
+  summary?: string
+  file_name?: string
+  kind?: string
+  version?: number
+  request_feedback?: boolean
+}
+
 export interface ChatMessage {
   id: string
   role: ChatMessageRole
@@ -711,6 +722,8 @@ export interface ChatMessage {
   regionsBefore?: number
   /** Compact per-file diff summary carried on folded history turns so TurnFooter Review cards survive session switches. */
   changedFiles?: ChangedFileStat[]
+  /** Compact WriteArtifact deliverable refs carried on folded history turns so TurnFooter Artifact cards survive session switches. */
+  artifacts?: TurnArtifactRef[]
   /** turn **内部**发生过的上下文压缩点（压缩在迭代边界触发 ⇒ 渲染在迭代之间、
    *  与迭代同级；Cursor 式 "context summarized"）。老数据无法定位迭代位置时，
    *  压缩以独立的 standalone 行渲染（`standalone` + `anchorTurnID`），不进此字段。 */

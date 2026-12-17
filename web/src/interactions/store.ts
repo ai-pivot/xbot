@@ -202,24 +202,34 @@ export async function refreshPendingAsks(): Promise<void> {
   return asksInFlight
 }
 
+const artifactsInFlight = new Map<string, Promise<SessionArtifact[]>>()
+const artifactsLoadedSessions = new Set<string>()
+
 export async function refreshSessionArtifacts(channel: string, chatID: string): Promise<SessionArtifact[]> {
   if (!chatID) return []
   const key = sessionScopeKey(channel, chatID)
-  try {
-    const res = await fetchArtifacts({ channel: channel || 'web', chatID })
-    const items = res.items ?? []
-    state = {
-      ...state,
-      artifactsBySession: {
-        ...state.artifactsBySession,
-        [key]: items,
-      },
-    }
-    emit()
-    return items
-  } catch {
-    return state.artifactsBySession[key] ?? []
-  }
+  const inflight = artifactsInFlight.get(key)
+  if (inflight) return inflight
+  const p = fetchArtifacts({ channel: channel || 'web', chatID })
+    .then((res) => {
+      const items = res.items ?? []
+      artifactsLoadedSessions.add(key)
+      state = {
+        ...state,
+        artifactsBySession: {
+          ...state.artifactsBySession,
+          [key]: items,
+        },
+      }
+      emit()
+      return items
+    })
+    .catch(() => state.artifactsBySession[key] ?? [])
+    .finally(() => {
+      artifactsInFlight.delete(key)
+    })
+  artifactsInFlight.set(key, p)
+  return p
 }
 
 export async function refreshTargetComments(
@@ -279,6 +289,8 @@ export async function refreshCodeDiffComments(channel: string, chatID: string): 
 }
 
 export function resetInteractionsStore(): void {
+  artifactsInFlight.clear()
+  artifactsLoadedSessions.clear()
   state = {
     pendingAsks: [],
     resolvedAsksById: {},
@@ -316,6 +328,32 @@ export function useSessionArtifacts(channel?: string, chatID?: string): SessionA
   }, [ch, cid])
   if (!cid) return []
   return snap.artifactsBySession[sessionScopeKey(ch, cid)] ?? []
+}
+
+/**
+ * Lightweight subscription for high-fanout consumers (e.g. TurnFooter cards):
+ * triggers at most one initial fetch per session if not already loaded, and
+ * reports whether the session's live artifact list has been hydrated.
+ */
+export function useSessionArtifactsState(
+  channel?: string,
+  chatID?: string,
+  enabled = true,
+): { items: SessionArtifact[]; loaded: boolean } {
+  const snap = useInteractionsStore()
+  const ch = channel || 'web'
+  const cid = chatID || ''
+  const key = cid ? sessionScopeKey(ch, cid) : ''
+  const loaded = Boolean(key && artifactsLoadedSessions.has(key))
+  useEffect(() => {
+    if (!enabled || !cid || loaded) return
+    void refreshSessionArtifacts(ch, cid)
+  }, [enabled, ch, cid, loaded])
+  if (!cid) return { items: [], loaded: false }
+  return {
+    items: snap.artifactsBySession[key] ?? [],
+    loaded,
+  }
 }
 
 export function useCodeDiffComments(channel?: string, chatID?: string): ReviewComment[] {

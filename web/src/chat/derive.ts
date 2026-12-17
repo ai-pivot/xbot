@@ -10,7 +10,7 @@
  * 不再有 find(isPartial) 启发式 —— Bug 7 根治点）。
  */
 
-import type { ChangedFileStat, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, TodoItem, TurnArtifactRef, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 import type { ChatState, LegacyRow, LiveSnapshot, Turn, TurnID } from './types'
 
 // [TURNDROP] 诊断去重（derive 每帧调用 —— 同一 turnID 的 hollow-frozen 跳过
@@ -102,6 +102,7 @@ export interface CommittedRowView {
    */
   readonly regionsBefore?: number
   readonly changedFiles?: readonly ChangedFileStat[]
+  readonly artifacts?: readonly TurnArtifactRef[]
   readonly dbID?: number
 }
 
@@ -335,6 +336,7 @@ function assistantRow(t: Turn): Row | null {
         // 更早未下发的展示区域数（D1 线的 RegionsDivider 消费；>0 渲染分隔条）。
         regionsBefore: t.phase.payload.regionsBefore,
         changedFiles: t.phase.payload.changedFiles,
+        artifacts: t.phase.payload.artifacts,
         dbID: t.phase.payload.dbID,
       }
     }

@@ -294,6 +294,20 @@ type ChangedFileStat struct {
 	Removed int    `json:"removed"`
 }
 
+// TurnArtifactRef is a compact summary of a WriteArtifact deliverable published
+// during a turn, carried on folded HistoryMessage responses so turn-bottom
+// Artifact deliverable cards survive session switches and reloads.
+type TurnArtifactRef struct {
+	ID              string `json:"id,omitempty"`
+	Slug            string `json:"slug,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Summary         string `json:"summary,omitempty"`
+	FileName        string `json:"file_name,omitempty"`
+	Kind            string `json:"kind,omitempty"`
+	Version         int    `json:"version,omitempty"`
+	RequestFeedback bool   `json:"request_feedback,omitempty"`
+}
+
 type HistoryMessage struct {
 	ID               int64              `json:"id,omitempty"`         // DB auto-increment id (stable history node)
 	HistoryID        int64              `json:"history_id,omitempty"` // alias of ID for append-only rewind (kept for client compat)
@@ -322,7 +336,10 @@ type HistoryMessage struct {
 	// ChangedFiles = 折叠历史视图的轻量文件改动汇总（仅 path + added/removed，零 diff 正文），
 	// 让切会话/刷新后每轮底部的 "N files changed +A -R > [Review]" 卡片始终可见；
 	// 点击 Review 时再经 GET /api/turn-diff 按需拉取完整 diff 与上下文。
-	ChangedFiles    []ChangedFileStat   `json:"changed_files,omitempty"`
+	ChangedFiles []ChangedFileStat `json:"changed_files,omitempty"`
+	// Artifacts = 折叠历史视图的轻量 Artifact 交付物汇总（仅元信息，零正文），
+	// 让切会话/刷新后每轮底部的 Artifact 卡片始终可见并可一键打开分屏。
+	Artifacts       []TurnArtifactRef   `json:"artifacts,omitempty"`
 	RecordType      string              `json:"record_type,omitempty"`
 	TargetHistoryID int64               `json:"target_history_id,omitempty"`
 	CompactedBy     int64               `json:"compacted_by,omitempty"`

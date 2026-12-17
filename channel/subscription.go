@@ -197,6 +197,22 @@ func formatToolLabel(name, argsJSON string) string {
 			}
 			return name + "(" + r + ")"
 		}
+	case "WriteArtifact":
+		target := strings.TrimSpace(get("title"))
+		if target == "" {
+			target = strings.TrimSpace(get("file_name"))
+		}
+		if target == "" {
+			target = strings.TrimSpace(get("slug"))
+		}
+		if target != "" {
+			return name + "(" + truncateLabel(target, budget()) + ")"
+		}
+	case "AskUser":
+		title := strings.TrimSpace(get("title"))
+		if title != "" {
+			return name + "(" + truncateLabel(title, budget()) + ")"
+		}
 	default:
 		// Generic: show first string parameter
 		for _, v := range args {
@@ -375,11 +391,13 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 			iters := pendingIters
 			regionsBefore := 0
 			var changedFiles []protocol.ChangedFileStat
+			var artifacts []protocol.TurnArtifactRef
 			if pendingTurnID > 0 {
 				if recs, ok := turnIterMap[pendingTurnID]; ok && len(recs) > 0 {
 					if foldView {
 						iters, regionsBefore = windowTurnIterations(recs)
 						changedFiles = ExtractTurnChangedFiles(recs)
+						artifacts = ExtractTurnArtifacts(recs)
 					} else {
 						iters = fullTurnIterations(recs, true)
 					}
@@ -401,6 +419,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 				// 折叠视图：该 turn 更早未下发的展示区域数（0 = 已完整下发）。
 				RegionsBefore: regionsBefore,
 				ChangedFiles:  changedFiles,
+				Artifacts:     artifacts,
 			})
 			pendingIters = nil
 		}
@@ -517,9 +536,11 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 					var iters []HistoryIteration
 					regionsBefore := 0
 					var changedFiles []protocol.ChangedFileStat
+					var artifacts []protocol.TurnArtifactRef
 					if foldView {
 						iters, regionsBefore = windowTurnIterations(recs)
 						changedFiles = ExtractTurnChangedFiles(recs)
+						artifacts = ExtractTurnArtifacts(recs)
 					} else {
 						iters = fullTurnIterations(recs, false)
 					}
@@ -550,6 +571,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 								// 折叠视图：更早未下发的展示区域数（0 = 已完整下发）。
 								RegionsBefore: regionsBefore,
 								ChangedFiles:  changedFiles,
+								Artifacts:     artifacts,
 							})
 						} else {
 							structuredRowIdx[m.TurnID] = len(history)
@@ -563,6 +585,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 								// 折叠视图：更早未下发的展示区域数（0 = 已完整下发）。
 								RegionsBefore: regionsBefore,
 								ChangedFiles:  changedFiles,
+								Artifacts:     artifacts,
 							})
 						}
 					} else if m.Content != "" && !m.Interrupted {

@@ -446,6 +446,11 @@ export function AppShell() {
         splitRight: tabManager.splitRight,
         getCwd: () => cwdRef.current,
         isMobile,
+        onSplitOpened: () => {
+          if (typeof window !== 'undefined' && window.innerWidth < 1680) {
+            setRightDrawerOpen(false)
+          }
+        },
       }),
     [tabManager.openTab, tabManager.splitRight, isMobile],
   )

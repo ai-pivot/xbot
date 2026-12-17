@@ -26,6 +26,9 @@ import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstru
 import { extractToolFilePath, FileLangLogo, getFileLangMeta } from './FileLangLogo'
 import { getToolIcon } from './toolIcons'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
+import { useSessionArtifactsState } from '@/interactions/store'
+import { useToolSession } from './ToolSessionContext'
+import { formatWriteArtifactPillParam, parseWriteArtifactTool } from './turnArtifactSummary'
 import { isToolInProgress } from './statusVisual'
 import { syntheticShortName, syntheticSubject } from './SyntheticToolCard'
 import { useI18n } from '@/providers/i18n'
@@ -138,6 +141,10 @@ export function extractToolDiffStats(tool: WebToolProgress): { adds: number; del
 
 /** Extract a short parameter hint from the tool label (text after ": "). */
 function toolParam(tool: WebToolProgress): string {
+  if (tool.name === 'WriteArtifact') {
+    const clean = formatWriteArtifactPillParam(tool)
+    if (clean) return clean
+  }
   if (tool.name === 'ApplyPatch') {
     const paths = extractApplyPatchPaths(tool)
     if (paths.length > 0) {
@@ -147,7 +154,13 @@ function toolParam(tool: WebToolProgress): string {
   }
   const label = tool.label || ''
   const idx = label.indexOf(': ')
-  return idx >= 0 ? label.slice(idx + 2) : ''
+  if (idx >= 0) {
+    const rest = label.slice(idx + 2)
+    // Never leak raw HTML/Markdown JSON payload into WriteArtifact pill
+    if (tool.name === 'WriteArtifact' && rest.trimStart().startsWith('{')) return ''
+    return rest
+  }
+  return ''
 }
 
 /** Truncate to N chars with ellipsis. */
@@ -423,8 +436,31 @@ function ToolPopoverDetail({
   iterationNumber?: number
   onClose?: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const isZh = (locale ?? 'zh-CN').startsWith('zh')
   const workspace = useWorkspaceActions()
+  const { channel, chatID } = useToolSession()
+  const isWriteArtifact = tool.name === 'WriteArtifact'
+  const { items: sessionArtifacts } = useSessionArtifactsState(
+    channel,
+    chatID ?? undefined,
+    isWriteArtifact,
+  )
+  const artifactTarget = useMemo(() => {
+    if (!isWriteArtifact) return null
+    const parsed = parseWriteArtifactTool(tool)
+    if (!parsed) return null
+    const live =
+      (parsed.id ? sessionArtifacts.find((a) => a.id === parsed.id) : undefined) ??
+      (parsed.slug ? sessionArtifacts.find((a) => a.slug === parsed.slug) : undefined) ??
+      (parsed.title ? sessionArtifacts.find((a) => a.title === parsed.title) : undefined)
+    const id = live?.id || parsed.id || ''
+    if (!id) return null
+    return {
+      id,
+      title: live?.title || parsed.title || parsed.file_name || 'Artifact',
+    }
+  }, [isWriteArtifact, tool, sessionArtifacts])
   const filePath = useMemo(() => primaryFilePathOfTool(tool), [tool])
   const primaryDiffFile = useMemo(() => {
     if (!tool.toolHints) return null
@@ -463,6 +499,27 @@ function ToolPopoverDetail({
         </code>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {artifactTarget && (
+          <button
+            type="button"
+            data-testid="popover-open-artifact"
+            title={isZh ? '在右侧分屏打开 Artifact' : 'Open Artifact in split pane'}
+            onClick={() => {
+              workspace.openArtifact?.({
+                artifactId: artifactTarget.id,
+                title: artifactTarget.title,
+                channel,
+                chatID: chatID ?? undefined,
+                split: true,
+              })
+              onClose?.()
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border-subtle bg-bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+          >
+            <Columns2 className="size-2.5" />
+            <span>{isZh ? '打开 Artifact' : 'Open Artifact'}</span>
+          </button>
+        )}
         {filePath && (
           <>
             <button

@@ -271,6 +271,21 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
                 removed: typeof f.removed === 'number' ? f.removed : 0,
               }))
           : undefined,
+      artifacts:
+        Array.isArray(m.artifacts) && m.artifacts.length > 0
+          ? m.artifacts
+              .filter((a) => a && Boolean(a.id || a.slug || a.file_name || a.title))
+              .map((a) => ({
+                id: typeof a.id === 'string' ? a.id : undefined,
+                slug: typeof a.slug === 'string' ? a.slug : undefined,
+                title: typeof a.title === 'string' ? a.title : undefined,
+                summary: typeof a.summary === 'string' ? a.summary : undefined,
+                file_name: typeof a.file_name === 'string' ? a.file_name : undefined,
+                kind: typeof a.kind === 'string' ? a.kind : undefined,
+                version: typeof a.version === 'number' ? a.version : undefined,
+                request_feedback: a.request_feedback === true ? true : undefined,
+              }))
+          : undefined,
       // turn 内压缩点（迭代之间内联渲染）—— 后端转成 `compactions`。
       compactions: Array.isArray(m.compactions)
         ? m.compactions

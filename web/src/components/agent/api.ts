@@ -71,6 +71,16 @@ export interface HistMsg {
    */
   regions_before?: number
   changed_files?: { path: string; added: number; removed: number }[]
+  artifacts?: {
+    id?: string
+    slug?: string
+    title?: string
+    summary?: string
+    file_name?: string
+    kind?: string
+    version?: number
+    request_feedback?: boolean
+  }[]
   /** SSE sequence number (present when the message was delivered via SSE
    *  before being persisted to DB). Used as a stable dedup key — no string
    *  matching needed. */
@@ -213,6 +223,16 @@ interface RegionsData {
   iterations?: unknown[]
   regions_before?: number
   changed_files?: { path: string; added: number; removed: number }[]
+  artifacts?: {
+    id?: string
+    slug?: string
+    title?: string
+    summary?: string
+    file_name?: string
+    kind?: string
+    version?: number
+    request_feedback?: boolean
+  }[]
 }
 
 /** 向**更旧**方向取一个展示区域段（段边界对齐 `mergeToolRuns` 区域 ⇒ 永不劈开工具组）。

@@ -2120,6 +2120,9 @@ function mergeTurnData(cur: Turn, h: Turn): Turn {
   const curChangedFiles = cur.phase.kind === 'committed' ? cur.phase.payload.changedFiles : undefined
   const incChangedFiles = h.phase.kind === 'committed' ? h.phase.payload.changedFiles : undefined
   const changedFiles = curChangedFiles ?? incChangedFiles
+  const curArtifacts = cur.phase.kind === 'committed' ? cur.phase.payload.artifacts : undefined
+  const incArtifacts = h.phase.kind === 'committed' ? h.phase.payload.artifacts : undefined
+  const artifacts = curArtifacts ?? incArtifacts
   // 幂等重放（每帧 history_replaced）：committed 侧逐项未变 ⇒ 复用原对象。
   // （frozen→committed 是真实相变，不走此短路。）
   if (
@@ -2127,6 +2130,7 @@ function mergeTurnData(cur: Turn, h: Turn): Turn {
     iterations === curIts &&
     content === curContent &&
     compactions === curComps &&
+    (curArtifacts !== undefined || incArtifacts === undefined) &&
     (cur.user !== null || h.user === null) &&
     (cur.requestID !== null || h.requestID === null)
   ) {
@@ -2136,9 +2140,9 @@ function mergeTurnData(cur: Turn, h: Turn): Turn {
   const its = nonEmptyArr(iterations)
   const phase: Turn['phase'] =
     text !== null
-      ? { kind: 'committed', payload: commitViaText(text, iterations as WebIteration[], compactions, regionsBefore, changedFiles, dbID) }
+      ? { kind: 'committed', payload: commitViaText(text, iterations as WebIteration[], compactions, regionsBefore, changedFiles, dbID, artifacts) }
       : its !== null
-        ? { kind: 'committed', payload: commitViaFold(its, content, 0, compactions, regionsBefore, changedFiles, dbID) }
+        ? { kind: 'committed', payload: commitViaFold(its, content, 0, compactions, regionsBefore, changedFiles, dbID, artifacts) }
         : { kind: 'frozen', data: cur.phase.kind === 'frozen' ? cur.phase.data : h.phase.kind === 'frozen' ? h.phase.data : { ...EMPTY_LIVE } }
   return { id: h.id, user: cur.user ?? h.user, phase, requestID: cur.requestID ?? h.requestID }
 }

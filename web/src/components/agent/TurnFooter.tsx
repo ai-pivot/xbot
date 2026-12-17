@@ -36,9 +36,12 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useI18n } from '@/providers/i18n'
 import type { ChatMessage, LineageNode, RewindSibling, TurnBranchPoint } from '@/types/shared'
 import { useCwd } from '@/providers/CwdProvider'
+import { useSessionArtifactsState } from '@/interactions/store'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { resolveCopyText } from './MessageActions'
 import { useToolSession } from './ToolSessionContext'
+import { TurnArtifactCards } from './TurnArtifactCards'
+import { aggregateTurnArtifacts } from './turnArtifactSummary'
 import { aggregateTurnDiffs } from './turnDiffSummary'
 import {
   submitMessageFeedback,
@@ -112,6 +115,32 @@ export const TurnFooter = memo(function TurnFooter({
   const diffSummary = useMemo(
     () => aggregateTurnDiffs(message.iterations, cwd, message.changedFiles),
     [message.iterations, cwd, message.changedFiles],
+  )
+  const hasRawArtifacts = useMemo(() => {
+    if (message.artifacts && message.artifacts.length > 0) return true
+    for (const iter of message.iterations ?? []) {
+      for (const tool of iter.tools ?? []) {
+        if (tool.name === 'WriteArtifact') return true
+      }
+    }
+    return false
+  }, [message.artifacts, message.iterations])
+  const { items: liveArtifacts, loaded: liveArtifactsLoaded } = useSessionArtifactsState(
+    channel,
+    chatID ?? undefined,
+    hasRawArtifacts,
+  )
+  const turnArtifacts = useMemo(
+    () =>
+      hasRawArtifacts
+        ? aggregateTurnArtifacts(
+            message.iterations,
+            message.artifacts,
+            liveArtifacts,
+            liveArtifactsLoaded,
+          )
+        : [],
+    [hasRawArtifacts, message.iterations, message.artifacts, liveArtifacts, liveArtifactsLoaded],
   )
   const [filesExpanded, setFilesExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -190,6 +219,16 @@ export const TurnFooter = memo(function TurnFooter({
 
   return (
     <div data-testid="turn-footer" className="mt-3 space-y-2.5 select-none">
+      {/* 0. Published Artifact Deliverable Cards (above Changed Files Review card) */}
+      {turnArtifacts.length > 0 && (
+        <TurnArtifactCards
+          artifacts={turnArtifacts}
+          channel={channel}
+          chatID={chatID ?? undefined}
+          isZh={isZh}
+        />
+      )}
+
       {/* 1. Changed Files Summary Card (`N files changed +A -R > [Review]`) */}
       {diffSummary.files.length > 0 && (
         <div

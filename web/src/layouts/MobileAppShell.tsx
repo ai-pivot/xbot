@@ -26,6 +26,8 @@ const DiffPanel = lazy(() =>
   import('@/workspace/panels/DiffPanel').then(m => ({ default: m.DiffPanel })))
 const ReviewPanel = lazy(() =>
   import('@/workspace/panels/ReviewPanel').then(m => ({ default: m.ReviewPanel })))
+const ArtifactPanel = lazy(() =>
+  import('@/workspace/panels/ArtifactPanel').then(m => ({ default: m.ArtifactPanel })))
 const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import type { SessionInfo as SessionInfoType } from '@/types/shared'
@@ -506,6 +508,24 @@ export function MobileAppShell() {
                         reviewTotalRemoved: workView.totalRemoved,
                         reviewFocusPath: workView.focusPath,
                         revealNonce: workView.revealNonce,
+                      }}
+                      api={{} as PanelProps['api']}
+                      containerApi={{} as PanelProps['containerApi']}
+                    />
+                  </Suspense>
+               ) : workView.kind === 'artifact' ? (
+                  <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+                    <ArtifactPanel
+                      params={{
+                        tabId: `mobile-artifact-${workView.artifactId}`,
+                        type: 'artifact',
+                        title: workView.title,
+                        icon: 'file',
+                        closable: true,
+                        active: true,
+                        artifactId: workView.artifactId,
+                        artifactChannel: workView.artifactChannel,
+                        artifactChatID: workView.artifactChatID,
                       }}
                       api={{} as PanelProps['api']}
                       containerApi={{} as PanelProps['containerApi']}

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"encoding/json"
+	"strings"
 
 	"xbot/protocol"
 	"xbot/storage/common"
@@ -236,6 +237,13 @@ func MapIterationRecord(rec common.IterationRecord, foldTools bool) HistoryItera
 			label := t.Label
 			if label == "" {
 				label = t.Name
+			}
+			// Normalize legacy raw-JSON WriteArtifact labels persisted before
+			// formatToolProgress gained a WriteArtifact branch.
+			if t.Name == "WriteArtifact" && t.Args != "" && (label == t.Name || strings.Contains(label, `{"`)) {
+				if clean := formatWriteArtifactLabel(t.Args); clean != "" {
+					label = clean
+				}
 			}
 			diffAdds, diffDels := protocol.ComputeToolDiffStats(t.Name, t.ToolHints, t.Detail, t.Args)
 			tp := protocol.ToolProgress{

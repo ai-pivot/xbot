@@ -153,6 +153,26 @@ func formatToolProgress(name string, args string) string {
 		} else {
 			summary = "card_create"
 		}
+	case "WriteArtifact":
+		target := strings.TrimSpace(get(m, "title"))
+		if target == "" {
+			target = strings.TrimSpace(get(m, "file_name"))
+		}
+		if target == "" {
+			target = strings.TrimSpace(get(m, "slug"))
+		}
+		if target != "" {
+			summary = fmt.Sprintf("WriteArtifact: %s", target)
+		} else {
+			summary = "WriteArtifact"
+		}
+	case "AskUser":
+		title := strings.TrimSpace(get(m, "title"))
+		if title != "" {
+			summary = fmt.Sprintf("AskUser: %s", title)
+		} else {
+			summary = "AskUser"
+		}
 	default:
 		// Unknown tools (including MCP tools): show first 150 chars of args
 		raw := truncate(args, 150)

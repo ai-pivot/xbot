@@ -64,6 +64,13 @@ export type MobileWorkView =
       focusPath?: string
       revealNonce?: number
     }
+  | {
+      kind: 'artifact'
+      title: string
+      artifactId: string
+      artifactChannel?: string
+      artifactChatID?: string
+    }
 
 let current: MobileWorkView | null = null
 const listeners = new Set<(v: MobileWorkView | null) => void>()

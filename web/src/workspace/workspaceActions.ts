@@ -55,6 +55,15 @@ export interface OpenWorkspaceReviewOptions {
   split?: boolean
 }
 
+export interface OpenWorkspaceArtifactOptions {
+  artifactId: string
+  title?: string
+  channel?: string
+  chatID?: string
+  /** 默认 true：在右侧分屏打开，方便边看左侧对话边阅览/批注 Artifact。 */
+  split?: boolean
+}
+
 export interface ParsedFileDeepLink {
   filePath: string
   line?: number
@@ -67,6 +76,7 @@ export interface WorkspaceActions {
   openFile: (rawPath: string, opts?: OpenWorkspaceFileOptions) => boolean
   openDiff: (opts: OpenWorkspaceDiffOptions) => boolean
   openReview: (opts: OpenWorkspaceReviewOptions) => boolean
+  openArtifact?: (opts: OpenWorkspaceArtifactOptions) => boolean
   openBackgroundTask: (opts: OpenWorkspaceBgTaskOptions) => boolean
 }
 
@@ -200,6 +210,7 @@ type PendingWorkspaceAction =
   | { kind: 'file'; rawPath: string; opts?: OpenWorkspaceFileOptions }
   | { kind: 'diff'; opts: OpenWorkspaceDiffOptions }
   | { kind: 'review'; opts: OpenWorkspaceReviewOptions }
+  | { kind: 'artifact'; opts: OpenWorkspaceArtifactOptions }
   | { kind: 'bg'; opts: OpenWorkspaceBgTaskOptions }
 
 let activeHandler: WorkspaceActionHandler | null = null
@@ -233,6 +244,8 @@ export function registerWorkspaceActionHandler(handler: WorkspaceActionHandler |
       handler.openDiff(queued.opts)
     } else if (queued.kind === 'review') {
       handler.openReview(queued.opts)
+    } else if (queued.kind === 'artifact') {
+      handler.openArtifact?.(queued.opts)
     } else {
       handler.openBackgroundTask(queued.opts)
     }
@@ -266,6 +279,10 @@ const DEFAULT_ACTIONS: WorkspaceActions = {
     if (activeHandler) return activeHandler.openReview(opts)
     return enqueueAndNavigate({ kind: 'review', opts })
   },
+  openArtifact(opts) {
+    if (activeHandler?.openArtifact) return activeHandler.openArtifact(opts)
+    return enqueueAndNavigate({ kind: 'artifact', opts })
+  },
   openBackgroundTask(opts) {
     if (activeHandler) return activeHandler.openBackgroundTask(opts)
     return enqueueAndNavigate({ kind: 'bg', opts })
@@ -283,6 +300,8 @@ export interface TabWorkspaceActionDeps {
   splitRight: (tabId: string) => void
   getCwd: () => string | null
   isMobile?: boolean
+  /** Optional hook called after a tab is split to the right (e.g. auto-tuck right drawer on <1680px). */
+  onSplitOpened?: () => void
 }
 
 function baseNameOf(filePath: string): string {
@@ -299,6 +318,7 @@ export function createTabWorkspaceActionHandler({
   splitRight,
   getCwd,
   isMobile = false,
+  onSplitOpened,
 }: TabWorkspaceActionDeps): WorkspaceActions {
   return {
     hasOpener: true,
@@ -423,6 +443,37 @@ export function createTabWorkspaceActionHandler({
       })
       if ((opts.split ?? true) && tabId) {
         splitRight(tabId)
+        onSplitOpened?.()
+      }
+      return true
+    },
+    openArtifact: (opts) => {
+      if (!opts.artifactId) return false
+      const title = opts.title?.trim() || 'Artifact'
+      if (isMobile) {
+        pushMobileWorkView({
+          kind: 'artifact',
+          title,
+          artifactId: opts.artifactId,
+          artifactChannel: opts.channel,
+          artifactChatID: opts.chatID,
+        })
+        return true
+      }
+      const tabId = openTab({
+        type: 'artifact',
+        title,
+        icon: 'file',
+        closable: true,
+        data: {
+          artifactId: opts.artifactId,
+          artifactChannel: opts.channel,
+          artifactChatID: opts.chatID,
+        },
+      })
+      if ((opts.split ?? true) && tabId) {
+        splitRight(tabId)
+        onSplitOpened?.()
       }
       return true
     },

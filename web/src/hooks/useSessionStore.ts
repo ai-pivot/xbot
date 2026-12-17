@@ -38,6 +38,7 @@ import {
   applyAskUpdatedEvent,
   applyReviewCommentsUpdatedEvent,
 } from '@/interactions/store'
+import { workspaceActions } from '@/workspace/workspaceActions'
 import { notifyLineageChanged } from '@/lib/sessionEvents'
 import type { SessionCategory, SessionEvent, SessionInfo, SessionSelector, SessionStatus, TodoItem } from '@/types/shared'
 import type { AskUserPrompt, AskUserQuestion } from '@/types/agent'
@@ -50,6 +51,8 @@ const COLLAPSED_GROUPS_KEY = 'xbot:session-collapsed-groups'
 const UNREAD_KEY = 'xbot:session-unread'
 const ACTIVE_CHANNEL_KEY = 'xbot:active-channel'
 const DEFAULT_CHANNEL = 'web'
+/** Deduplicates auto-open for request_feedback=true artifacts by `${id}:v${version}`. */
+const autoOpenedArtifactVersions = new Set<string>()
 const TRANSIENT_SUBAGENT_TTL_MS = 10 * 60 * 1000
 /** How long an SSE session(busy)/subagent_started event is trusted over a
  * contradicting HTTP session-tree response. The session-tree RPC reads
@@ -2148,12 +2151,41 @@ export function useSessionStoreImpl(): SessionStore {
         return
       }
       if (msg.type === 'artifact_updated') {
+        const artChannel = msg.artifact?.channel || msg.channel || DEFAULT_CHANNEL
+        const artChatID = msg.artifact?.chat_id || msg.chat_id || ''
         applyArtifactUpdatedEvent(
-          msg.channel || DEFAULT_CHANNEL,
-          msg.chat_id || '',
+          artChannel,
+          artChatID,
           msg.artifact,
           msg.artifact_deleted_id,
         )
+        const art = msg.artifact
+        if (
+          !msg.artifact_deleted_id &&
+          art?.id &&
+          art.request_feedback &&
+          art.review_status === 'waiting'
+        ) {
+          const cur = activeSessionRef.current
+          const matchesActive =
+            Boolean(cur?.chatID) &&
+            cur!.chatID === artChatID &&
+            (cur!.channel || DEFAULT_CHANNEL) === artChannel
+          const dedupKey = `${art.id}:v${art.version}`
+          if (matchesActive && !autoOpenedArtifactVersions.has(dedupKey)) {
+            if (autoOpenedArtifactVersions.size > 200) {
+              autoOpenedArtifactVersions.clear()
+            }
+            autoOpenedArtifactVersions.add(dedupKey)
+            workspaceActions.openArtifact?.({
+              artifactId: art.id,
+              title: art.title || art.file_name,
+              channel: artChannel,
+              chatID: artChatID,
+              split: true,
+            })
+          }
+        }
         return
       }
       if (msg.type === 'review_comments_updated') {
