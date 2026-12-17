@@ -286,11 +286,65 @@ func (h *RPCContext) contextUsage(ctx context.Context, senderID, channelName, ch
 		percent := float64(usage.PromptTokens) / float64(usage.MaxContextTokens) * 100
 		usage.UsagePercent = &percent
 	}
-	if hist, histErr := sessionSvc.GetHistory(tenantID, 500); histErr == nil {
-		usage.Breakdown = computeContextBreakdown(hist, usage.PromptTokens)
+	if hist, histErr := sessionSvc.GetAllMessages(tenantID); histErr == nil {
+		hydrateAssistantContentFromIterations(hist, func(turnIDs []uint64) (map[uint64][]common.IterationRecord, error) {
+			return sessionSvc.GetIterationHistoryByTurns(tenantID, turnIDs)
+		})
+		sysPrompt, toolDefsJSON := h.Ag.MeasureSystemAndToolDefs(ctx, channelName, chatID, senderID, tenantID)
+		liveSystemTokens := estimateTextTokens(sysPrompt) + estimateTextTokens(toolDefsJSON)
+		usage.Breakdown = computeContextBreakdown(hist, usage.PromptTokens, liveSystemTokens)
 	}
 	usage.UpdatedAt = time.Now().UnixMilli()
 	return usage, nil
+}
+
+// hydrateAssistantContentFromIterations mirrors agent.fillAssistantContentFromIterations:
+// in the v55+ data model, final assistant reply text lives in iteration_history rather
+// than session_messages.content. Hydrating it here keeps the Assistant bucket accurate.
+func hydrateAssistantContentFromIterations(
+	msgs []llm_pkg.ChatMessage,
+	fetch func([]uint64) (map[uint64][]common.IterationRecord, error),
+) {
+	if fetch == nil || len(msgs) == 0 {
+		return
+	}
+	finalReply := make(map[int]uint64)
+	var turnIDs []uint64
+	seen := make(map[uint64]bool)
+	for i := range msgs {
+		if msgs[i].TurnID == 0 {
+			continue
+		}
+		if i+1 < len(msgs) && msgs[i+1].TurnID == msgs[i].TurnID {
+			continue
+		}
+		m := msgs[i]
+		if m.Role != "assistant" || m.Content != "" || len(m.ToolCalls) != 0 {
+			continue
+		}
+		finalReply[i] = m.TurnID
+		if !seen[m.TurnID] {
+			seen[m.TurnID] = true
+			turnIDs = append(turnIDs, m.TurnID)
+		}
+	}
+	if len(turnIDs) == 0 {
+		return
+	}
+	recs, err := fetch(turnIDs)
+	if err != nil {
+		return
+	}
+	for i, turnID := range finalReply {
+		iterRecs := recs[turnID]
+		if len(iterRecs) == 0 {
+			continue
+		}
+		last := iterRecs[len(iterRecs)-1]
+		if last.Content != "" {
+			msgs[i].Content = last.Content
+		}
+	}
 }
 
 // estimateTextTokens approximates LLM token count for a string (CJK ~1.5 tok/rune,
@@ -315,10 +369,14 @@ func estimateTextTokens(s string) int64 {
 	return est
 }
 
-// computeContextBreakdown categorizes session history into System, User, Assistant,
-// Thinking, and Tools buckets and reconciles their sum with authoritativePromptTokens.
-func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptTokens int64) *protocol.ContextBreakdown {
+// computeContextBreakdown categorizes the active session context into System/ToolDefs,
+// User, Assistant, Thinking, and Tools buckets and reconciles their sum proportionally
+// with authoritativePromptTokens (never dumping estimation residuals into System).
+func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptTokens, liveSystemTokens int64) *protocol.ContextBreakdown {
 	var rawSys, rawUser, rawAsst, rawThink, rawTools int64
+	if liveSystemTokens > 0 {
+		rawSys += liveSystemTokens
+	}
 	for _, m := range msgs {
 		const msgOverhead int64 = 4
 		switch m.Role {
@@ -334,6 +392,19 @@ func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptToke
 			}
 			if m.ReasoningContent != "" {
 				rawThink += estimateTextTokens(m.ReasoningContent)
+			}
+			for _, ri := range m.ReasoningItems {
+				if ri.Summary != "" {
+					rawThink += estimateTextTokens(ri.Summary)
+				}
+				if ri.Content != "" {
+					rawThink += estimateTextTokens(ri.Content)
+				}
+				if ri.Summary == "" && ri.Content == "" && ri.EncryptedContent != "" {
+					// Encrypted reasoning tokens are base64-wrapped; count at ~1/6 len so
+					// Responses API thinking isn't invisible in the breakdown.
+					rawThink += int64(len(ri.EncryptedContent)/6) + 1
+				}
 			}
 			for _, tc := range m.ToolCalls {
 				rawTools += estimateTextTokens(tc.Name) + estimateTextTokens(tc.Arguments) + 8
@@ -357,14 +428,14 @@ func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptToke
 	if authoritativePromptTokens <= 0 {
 		return b
 	}
-	if rawSum <= authoritativePromptTokens {
-		// Unaccounted tokens in the authoritative prompt total correspond to the
-		// live system prompt, tool schemas, and protocol framing overhead.
-		b.System += authoritativePromptTokens - rawSum
+	if rawSum <= 0 {
+		b.System = authoritativePromptTokens
 		return b
 	}
 
-	// Scale proportionally so the breakdown sums cleanly to authoritativePromptTokens.
+	// Scale ALL 5 buckets proportionally (both upward when heuristic underestimates
+	// code/JSON/images and downward when it overestimates) so estimation residuals
+	// never inflate System / Tool Definitions.
 	scale := float64(authoritativePromptTokens) / float64(rawSum)
 	b.System = int64(float64(rawSys) * scale)
 	b.User = int64(float64(rawUser) * scale)
@@ -377,12 +448,12 @@ func computeContextBreakdown(msgs []llm_pkg.ChatMessage, authoritativePromptToke
 		switch {
 		case b.Tools >= b.Assistant && b.Tools >= b.User && b.Tools >= b.System && b.Tools >= b.Thinking:
 			b.Tools += diff
-		case b.Assistant >= b.User && b.Assistant >= b.System && b.Assistant >= b.Thinking:
-			b.Assistant += diff
-		case b.User >= b.System && b.User >= b.Thinking:
-			b.User += diff
-		case b.Thinking >= b.System:
+		case b.Thinking >= b.Assistant && b.Thinking >= b.User && b.Thinking >= b.System:
 			b.Thinking += diff
+		case b.Assistant >= b.User && b.Assistant >= b.System:
+			b.Assistant += diff
+		case b.User >= b.System:
+			b.User += diff
 		default:
 			b.System += diff
 		}

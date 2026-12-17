@@ -12,11 +12,97 @@ import (
 	"xbot/bus"
 	"xbot/channel"
 	"xbot/internal/textutil"
+	"xbot/llm"
+	"xbot/memory/letta"
 	"xbot/protocol"
 	"xbot/session"
 	"xbot/storage/common"
 	"xbot/version"
 )
+
+// MeasureSystemAndToolDefs returns the live assembled system prompt text and
+// serialized JSON of visible tool definitions for a session without creating
+// workspaces, tenants, or mutating MCP/session state. Used by telemetry context
+// breakdown so "System / Tool Defs" reflects real prompt + schema size.
+func (a *Agent) MeasureSystemAndToolDefs(ctx context.Context, channelName, chatID, senderID string, tenantID int64) (string, string) {
+	if a == nil {
+		return "", ""
+	}
+	var sysPrompt string
+	if a.pipeline != nil {
+		promptWorkDir := a.workDir
+		if ws := a.remoteWorkspace(sessionaddr.Key(channelName, chatID)); ws != "" {
+			promptWorkDir = ws
+		}
+		cwd := promptWorkDir
+		var memProvider any
+		if a.multiSession != nil {
+			if ts, ok := a.multiSession.GetSession(channelName, chatID); ok && ts != nil {
+				if dir := ts.GetCurrentDir(); dir != "" {
+					cwd = dir
+				}
+				memProvider = ts.Memory()
+			}
+		}
+		mc := NewMessageContext(
+			letta.WithUserID(ctx, senderID),
+			"",
+			nil,
+			channelName,
+			promptWorkDir,
+			"",
+			senderID,
+			chatID,
+		)
+		mc.ResumeTurn = true
+		mc.CWD = cwd
+		mc.XbotHome = a.xbotHome
+		if a.skills != nil {
+			mc.SetExtra(ExtraKeySkillsCatalog, a.skills.GetSkillsCatalog(ctx, senderID, cwd))
+		}
+		if a.agents != nil {
+			mc.SetExtra(ExtraKeyAgentsCatalog, a.agents.GetAgentsCatalog(ctx, senderID, cwd))
+		}
+		if memProvider != nil {
+			mc.SetExtra(ExtraKeyMemoryProvider, memProvider)
+		}
+		if tenantID > 0 {
+			mc.SetExtra(ExtraKeyTenantID, tenantID)
+		}
+		assembled := a.pipeline.Run(mc)
+		for _, m := range assembled {
+			if m.Role == "system" && m.Content != "" {
+				sysPrompt = m.Content
+				break
+			}
+		}
+	}
+
+	var toolDefsJSON string
+	if a.tools != nil {
+		sessionKey := sessionaddr.Key(channelName, chatID)
+		defs := visibleToolDefs(a.tools.AsDefinitionsForSession(sessionKey, tenantID), nil, channelName)
+		if len(defs) > 0 {
+			type serialToolDef struct {
+				Name        string          `json:"name"`
+				Description string          `json:"description"`
+				Parameters  []llm.ToolParam `json:"parameters,omitempty"`
+			}
+			out := make([]serialToolDef, 0, len(defs))
+			for _, d := range defs {
+				out = append(out, serialToolDef{
+					Name:        d.Name(),
+					Description: d.Description(),
+					Parameters:  d.Parameters(),
+				})
+			}
+			if raw, err := json.Marshal(out); err == nil {
+				toolDefsJSON = string(raw)
+			}
+		}
+	}
+	return sysPrompt, toolDefsJSON
+}
 
 // formatTokenCount formats a token count for display (e.g. 1234567 → "1.2M").
 func formatTokenCount(n int64) string {
