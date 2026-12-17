@@ -306,12 +306,18 @@ func (wc *WebChannel) handleArtifactByID(w http.ResponseWriter, r *http.Request)
 		}
 		w.Header().Set("Content-Type", art.MimeType)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Cache-Control", "private, max-age=60")
 		if art.SHA256 != "" {
 			w.Header().Set("ETag", fmt.Sprintf(`"%s-v%d"`, art.SHA256, art.Version))
 		}
-		if art.Kind == "html" {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
+		switch art.Kind {
+		case "html":
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';")
+		case "pdf":
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'self'; frame-ancestors 'self';")
+		default:
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self';")
 		}
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, art.FileName))

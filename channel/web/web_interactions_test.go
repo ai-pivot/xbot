@@ -79,8 +79,11 @@ func TestWebInteractions_ArtifactsContentAndCSP(t *testing.T) {
 	if recContent.Code != http.StatusOK {
 		t.Fatalf("GET content status=%d body=%s", recContent.Code, recContent.Body.String())
 	}
-	if csp := recContent.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
-		t.Fatalf("HTML artifact missing sandbox CSP header, got %q", csp)
+	if csp := recContent.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'self'") {
+		t.Fatalf("HTML artifact missing sandbox/frame-ancestors CSP header, got %q", csp)
+	}
+	if xfo := recContent.Header().Get("X-Frame-Options"); xfo != "SAMEORIGIN" {
+		t.Fatalf("HTML artifact X-Frame-Options = %q, want SAMEORIGIN", xfo)
 	}
 	if !strings.Contains(recContent.Body.String(), "<h1>Flame</h1>") {
 		t.Fatalf("unexpected content body: %s", recContent.Body.String())

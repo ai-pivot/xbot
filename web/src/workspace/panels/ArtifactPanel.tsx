@@ -138,12 +138,15 @@ export function ArtifactPanel({ params }: PanelProps) {
   const [submitting, setSubmitting] = useState(false)
   const [proceeding, setProceeding] = useState(false)
 
-  // Responsive comments rail: side-by-side when wide (>= 680px), toggleable slide-over drawer when narrow
+  // Responsive comments rail:
+  //  - NEVER auto-open an empty comments rail (0 comments -> full-width canvas!).
+  //  - Auto-open side-by-side on wide screens (>= 760px) ONLY when comments exist,
+  //    and always allow the user to toggle open/closed via the topbar button.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null)
   const [panelWidth, setPanelWidth] = useState(0)
-  const isWidePanel = panelWidth >= 680
+  const isWidePanel = panelWidth >= 760
   const isCompactBar = panelWidth > 0 && panelWidth < 520
-  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentsPref, setCommentsPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [focusMode, setFocusMode] = useState(isFocusReadingMode)
 
   useEffect(() => subscribeFocusReadingChanged(setFocusMode), [])
@@ -427,6 +430,17 @@ export function ArtifactPanel({ params }: PanelProps) {
   const contentSrc = artifactContentUrl(effectiveArtifact.id, { version: effectiveArtifact.version })
   const downloadHref = artifactContentUrl(effectiveArtifact.id, { version: effectiveArtifact.version, download: true })
   const isTextLike = ['markdown', 'html', 'code', 'csv'].includes(effectiveArtifact.kind)
+  const showCommentsRail =
+    Boolean(draftAnchor) ||
+    commentsPref === 'open' ||
+    (commentsPref === 'auto' && isWidePanel && comments.length > 0)
+  const isFullBleedHtml = !diffMode && effectiveArtifact.kind === 'html' && htmlMode === 'preview'
+  const htmlPreviewDoc =
+    effectiveArtifact.kind !== 'html'
+      ? ''
+      : effectiveArtifact.mime_type === 'image/svg+xml' || effectiveArtifact.file_name.toLowerCase().endsWith('.svg')
+        ? `<!doctype html><html><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:transparent;">${textContent}</body></html>`
+        : textContent
 
   return (
     <div ref={setPanelEl} data-testid="artifact-panel" className="flex h-full flex-col bg-bg-primary text-text-primary">
@@ -487,22 +501,25 @@ export function ArtifactPanel({ params }: PanelProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {!isWidePanel && (
-            <button
-              type="button"
-              data-testid="artifact-comments-toggle"
-              onClick={() => setCommentsOpen((v) => !v)}
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
-                commentsOpen
-                  ? 'border-app-accent/50 bg-app-accent/12 text-app-accent'
-                  : 'border-border/75 bg-bg-primary/70 text-text-secondary hover:text-text-primary',
-              )}
-            >
-              <MessageSquarePlus className="size-3" />
-              <span>{isCompactBar ? comments.length : `批注 (${comments.length})`}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="artifact-comments-toggle"
+            onClick={() => setCommentsPref(showCommentsRail ? 'closed' : 'open')}
+            title={showCommentsRail ? '收起批注栏' : '打开批注栏'}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors',
+              showCommentsRail
+                ? 'border-app-accent/50 bg-app-accent/12 text-app-accent'
+                : 'border-border/75 bg-bg-primary/70 text-text-secondary hover:text-text-primary',
+            )}
+          >
+            <MessageSquarePlus className="size-3" />
+            <span>
+              {comments.length > 0
+                ? (isCompactBar ? comments.length : `批注 (${comments.length})`)
+                : (isCompactBar ? '' : '批注')}
+            </span>
+          </button>
           {draftComments.length > 0 && (
             <button
               type="button"
@@ -558,7 +575,12 @@ export function ArtifactPanel({ params }: PanelProps) {
       {/* Main Split: Document Canvas + Responsive Margin Comments Rail */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Document / Media Canvas */}
-        <div className="relative min-w-0 flex-1 overflow-y-auto px-6 py-5">
+        <div
+          className={cn(
+            'relative min-w-0 flex-1 overflow-y-auto',
+            isFullBleedHtml ? 'overflow-hidden p-0' : 'px-6 py-5',
+          )}
+        >
           {diffMode ? (
             <div data-testid="artifact-diff-view" className="overflow-x-auto rounded-lg border border-border/70 bg-bg-secondary/25 py-2 font-mono text-[12px]">
               {diffLines.map((dl, idx) => (
@@ -646,10 +668,11 @@ export function ArtifactPanel({ params }: PanelProps) {
           ) : effectiveArtifact.kind === 'html' ? (
             htmlMode === 'preview' ? (
               <iframe
+                data-testid="artifact-html-iframe"
                 title={effectiveArtifact.title}
-                src={contentSrc}
+                srcDoc={htmlPreviewDoc}
                 sandbox="allow-scripts"
-                className="h-full min-h-[70vh] w-full rounded-lg border border-border/70 bg-white"
+                className="block h-full w-full border-0 bg-transparent"
               />
             ) : (
               <CodeLinesWithComments
@@ -720,8 +743,8 @@ export function ArtifactPanel({ params }: PanelProps) {
           )}
         </div>
 
-        {/* Right Margin Comment Rail (docked side-by-side when wide, clean slide-over drawer when narrow) */}
-        {(isWidePanel || commentsOpen || draftAnchor) && (
+        {/* Right Margin Comment Rail (hidden when 0 comments; side-by-side when wide, slide-over when narrow) */}
+        {showCommentsRail && (
         <aside
           data-testid="artifact-comments-rail"
           className={cn(
@@ -751,15 +774,17 @@ export function ArtifactPanel({ params }: PanelProps) {
                 <MessageSquarePlus className="size-3" />
                 <span>添加</span>
               </button>
-              {!isWidePanel && (
-                <button
-                  type="button"
-                  onClick={() => setCommentsOpen(false)}
-                  className="cursor-pointer rounded p-0.5 text-text-muted hover:text-text-primary"
-                >
-                  <X className="size-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                title="收起批注栏"
+                onClick={() => {
+                  setDraftAnchor(null)
+                  setCommentsPref('closed')
+                }}
+                className="cursor-pointer rounded p-0.5 text-text-muted hover:text-text-primary"
+              >
+                <X className="size-3.5" />
+              </button>
             </div>
           </div>
 
