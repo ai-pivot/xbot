@@ -1244,7 +1244,10 @@ func (o *OpenAILLM) newStreamingWithRetry(ctx context.Context, model string, mes
 	// 仅在启用 RL 采集（logprobs / routed_experts / 显式开关）时发送，避免向
 	// 严格校验未知字段的 OpenAI / Azure / 代理端点发私有字段导致 HTTP 400。
 	if o.logprobs || o.returnRoutedExperts || strings.TrimSpace(os.Getenv("XBOT_LLM_PROMPT_TOKEN_IDS")) == "1" {
-		opts = append(opts, option.WithJSONSet("return_prompt_token_ids", true))
+		opts = append(opts,
+			option.WithJSONSet("return_prompt_token_ids", true),
+			option.WithJSONSet("return_token_ids", true),
+		)
 	}
 	// 2026-12-02：SSE 必须禁用传输压缩。Go 的 http.Client 默认发
 	// `Accept-Encoding: gzip` 并**自动解压**，对 SSE 会引入缓冲/截断
