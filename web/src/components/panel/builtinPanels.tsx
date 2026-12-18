@@ -28,8 +28,6 @@ import { SessionBatchActions, SessionMultiSelectButton } from '@/components/sess
 import { NewSessionDialog } from '@/components/session/NewSessionDialog'
 import { XbotLogo } from '@/components/brand/XbotLogo'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
-import { dispatchOpenInboxDrawer } from '@/lib/sessionEvents'
-import { useInboxPolling } from '@/structured/inboxStore'
 import {
   groupSessions,
   isSubAgentSession,
@@ -90,10 +88,6 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   )
 
   const selection = useSessionSelection(filteredSessions, store, search)
-  const { unanswered: inboxUnanswered } = useInboxPolling({
-    channel: store.activeSession?.channel ?? 'web',
-    chat_id: store.activeSession?.chatID,
-  })
 
   const { sessions, subAgents, activateSession } = store
 
@@ -208,24 +202,6 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
           </div>
         </div>
       </div>
-
-      {/* 待拍板收件箱轻提示条（仅在有未处理卡片时显现；点击打开不跳页的右侧抽屉） */}
-      {inboxUnanswered > 0 && (
-        <div className="shrink-0 px-2.5 pb-1.5">
-          <button
-            type="button"
-            data-testid="sidebar-inbox-strip"
-            onClick={() => dispatchOpenInboxDrawer()}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-left text-[11.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/16 dark:text-amber-300"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-              <span className="truncate">{inboxUnanswered} 条待拍板提问 / 汇报</span>
-            </span>
-            <span className="shrink-0 text-[11px] opacity-80">抽屉处理 →</span>
-          </button>
-        </div>
-      )}
 
       {/* 仅在激活项目/归档过滤时显示可清除提示条；默认占 0px */}
       <SessionViewBar groupKeys={filteredGroups.map((g) => g.key)} />

@@ -17,6 +17,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Bot, Files, Info, ListChecks, Loader2, Menu, Plus, Settings, SquareTerminal, Wrench } from 'lucide-react'
 
 import { AgentPanel } from '@/workspace/panels/AgentPanel'
+import { GlobalAsksBadge } from '@/components/agent/GlobalAsksBadge'
 import { MobileReviewSheet } from '@/workspace/panels/MobileReviewSheet'
 const TerminalPanel = lazy(() =>
   import('@/workspace/panels/TerminalPanel').then(m => ({ default: m.TerminalPanel })))
@@ -428,6 +429,14 @@ export function MobileAppShell() {
               {view === 'agent' && !subAgentView ? <Menu className="size-5" /> : <ArrowLeft className="size-5" />}
             </Button>
             <div className="min-w-0 flex-1 truncate px-1 text-[15px] font-semibold tracking-tight">{headerTitle}</div>
+            <GlobalAsksBadge
+              onJumpToSession={(ch, cid) => {
+                setSubAgentView(null)
+                setDrawerOpen(false)
+                setView('agent')
+                void sessionStore.switchSession(cid, ch)
+              }}
+            />
             <PluginPanelContainer container="status_bar_right" />
             {topBarItems.map((item) => renderTopBarItem(item, {
               view,

@@ -32,7 +32,6 @@ import { clearSessionCaches, loadSessionTreeCache, saveSessionTreeCache, session
 import { rememberRecentWorkDir } from '@/lib/recent-workdirs'
 import { initialActiveSession, isEmbeddedHostPage, readHostIdentity } from '@/plugin-runtime/sessionIdentity'
 import { askUserResolvedTip, shouldTipAskUserResolved } from '@/lib/askUserResolved'
-import { applyStructuredDeletedToInbox, applyStructuredMessageToInbox } from '@/structured/inboxStore'
 import {
   applyArtifactUpdatedEvent,
   applyAskUpdatedEvent,
@@ -2128,22 +2127,9 @@ export function useSessionStoreImpl(): SessionStore {
         }
         return
       }
-      if (msg.type === 'structured_message') {
-        if (msg.structured?.message_id) {
-          applyStructuredMessageToInbox(msg.structured, {
-            channel: msg.channel,
-            chat_id: msg.chat_id,
-          })
-        }
-        return
-      }
-      if (msg.type === 'structured_deleted') {
-        if (Array.isArray(msg.structured_deleted_ids)) {
-          applyStructuredDeletedToInbox(msg.structured_deleted_ids, {
-            channel: msg.channel,
-            chat_id: msg.chat_id,
-          })
-        }
+      if (msg.type === 'structured_message' || msg.type === 'structured_deleted') {
+        // Legacy structured inbox events are retired in v6 (AskCards + Artifacts
+        // flow via ask_updated / artifact_updated). Ignore cleanly.
         return
       }
       if (msg.type === 'ask_updated') {

@@ -174,16 +174,6 @@ export function subscribeOpenSessionTimeMachine(
   return () => window.removeEventListener('open-session-time-machine', listener)
 }
 
-export function dispatchOpenInboxDrawer(): void {
-  window.dispatchEvent(new CustomEvent('open-inbox-drawer'))
-}
-
-export function subscribeOpenInboxDrawer(handler: () => void): () => void {
-  const listener = (): void => handler()
-  window.addEventListener('open-inbox-drawer', listener)
-  return () => window.removeEventListener('open-inbox-drawer', listener)
-}
-
 export function notifyLineageChanged(): void {
   window.dispatchEvent(new CustomEvent('xbot:lineage-changed'))
 }
