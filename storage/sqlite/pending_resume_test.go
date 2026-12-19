@@ -259,4 +259,39 @@ func TestSessionService_HasAssistantReplyAfterLastUser(t *testing.T) {
 	if !hasReply {
 		t.Fatal("expected true: final reply (no tool_calls) exists after last user")
 	}
+
+	// Regression (2026-12-19): an interrupted turn where handleCancelledRun wrote
+	// a non-display-only assistant "[interrupted]" row MUST NOT be mistaken for
+	// a completed reply — otherwise restart auto-resume always skips!
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "user", Content: "turn 4 interrupted", Timestamp: time.Now()})
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "[interrupted]", Timestamp: time.Now()})
+	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
+	if err != nil {
+		t.Fatalf("HasAssistantReplyAfterLastUser after [interrupted]: %v", err)
+	}
+	if hasReply {
+		t.Fatal("expected false: [interrupted] marker must NOT count as a completed assistant reply")
+	}
+
+	// Interactive subagent interruption prefix ("[interrupted] partial...") also
+	// must NOT count as a completed reply.
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "[interrupted] partial work", Timestamp: time.Now()})
+	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
+	if err != nil {
+		t.Fatalf("HasAssistantReplyAfterLastUser after [interrupted] prefix: %v", err)
+	}
+	if hasReply {
+		t.Fatal("expected false: [interrupted] prefixed marker must NOT count as completed reply")
+	}
+
+	// v55+ final reply row with empty Content (real text lives in iteration_history)
+	// MUST still count as a completed reply.
+	mustAddPendingResumeMsg(t, svc, tenantID, llm.ChatMessage{Role: "assistant", Content: "", Timestamp: time.Now()})
+	hasReply, err = svc.HasAssistantReplyAfterLastUser(tenantID)
+	if err != nil {
+		t.Fatalf("HasAssistantReplyAfterLastUser after v55 empty final reply: %v", err)
+	}
+	if !hasReply {
+		t.Fatal("expected true: v55+ empty-content final assistant row must count as completed reply")
+	}
 }

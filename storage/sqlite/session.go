@@ -408,6 +408,8 @@ WHERE sm.tenant_id = ?
   AND sm.role = 'assistant'
   AND COALESCE(sm.display_only, 0) = 0
   AND (sm.tool_calls IS NULL OR sm.tool_calls = '')
+  AND COALESCE(sm.content, '') <> '[interrupted]'
+  AND COALESCE(sm.content, '') NOT LIKE '[interrupted] %'
   AND sm.id > (
     SELECT sm2.id FROM session_messages sm2
     WHERE sm2.tenant_id = ? AND sm2.role = 'user' AND COALESCE(sm2.display_only, 0) = 0

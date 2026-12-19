@@ -749,6 +749,9 @@ func (s *lineageSessionStore) HasAssistantReplyAfterLastUser(tenantID int64) (bo
 			return false, nil
 		}
 		if m.Role == "assistant" && len(m.ToolCalls) == 0 {
+			if m.Interrupted || m.Content == "[interrupted]" || strings.HasPrefix(m.Content, "[interrupted] ") {
+				continue
+			}
 			return true, nil
 		}
 	}

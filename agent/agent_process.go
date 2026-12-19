@@ -311,6 +311,41 @@ func userCancelledSyntheticTool() (llm.ChatMessage, llm.ChatMessage, IterationTo
 	return assistantMsg, toolMsg, snapshot
 }
 
+func serverRestartSyntheticTool() (llm.ChatMessage, llm.ChatMessage, IterationToolSnapshot) {
+	const toolName = "server_restarted"
+	const toolID = "server_restarted"
+	const content = "Server is restarting gracefully. This turn was paused mid-execution and will resume automatically after startup."
+
+	assistantMsg, toolMsg := newSyntheticToolPair(toolName, toolID, content)
+	assistantMsg.DisplayOnly = true
+	toolMsg.DisplayOnly = true
+	snapshot := IterationToolSnapshot{
+		Name:    toolName,
+		Label:   "paused for restart",
+		Status:  string(ToolDone),
+		Summary: content,
+	}
+	return assistantMsg, toolMsg, snapshot
+}
+
+func isInterruptedAssistantPlaceholder(m llm.ChatMessage) bool {
+	if m.Role != "assistant" || len(m.ToolCalls) > 0 {
+		return false
+	}
+	return m.Interrupted || m.Content == "[interrupted]" || strings.HasPrefix(m.Content, "[interrupted] ")
+}
+
+func trimTrailingInterruptedAssistants(msgs []llm.ChatMessage) []llm.ChatMessage {
+	end := len(msgs)
+	for end > 0 && isInterruptedAssistantPlaceholder(msgs[end-1]) {
+		end--
+	}
+	if end == len(msgs) {
+		return msgs
+	}
+	return msgs[:end]
+}
+
 // wireBgNotificationDrain creates a DrainBgNotifications callback for Run()
 // that returns only notifications matching the given session key.
 func (a *Agent) wireBgNotificationDrain(sessionKey string) func() []tools.BgNotification {
@@ -674,12 +709,24 @@ func (a *Agent) handleCancelledRun(ctx context.Context, msg bus.InboundMessage, 
 		}
 		appendCancelTool(assistantMsg, toolMsg, snapshot)
 	}
-	cancelAssistantMsg, cancelToolMsg, cancelSnapshot := userCancelledSyntheticTool()
-	appendCancelTool(cancelAssistantMsg, cancelToolMsg, cancelSnapshot)
+	shuttingDown := a.IsShuttingDown()
+	if shuttingDown {
+		restartAssistantMsg, restartToolMsg, restartSnapshot := serverRestartSyntheticTool()
+		appendCancelTool(restartAssistantMsg, restartToolMsg, restartSnapshot)
+	} else {
+		cancelAssistantMsg, cancelToolMsg, cancelSnapshot := userCancelledSyntheticTool()
+		appendCancelTool(cancelAssistantMsg, cancelToolMsg, cancelSnapshot)
+	}
 
 	if len(iterHistory) > 0 {
 		cancelMsg := llm.NewAssistantMessage("[interrupted]")
 		cancelMsg.Interrupted = true
+		if shuttingDown {
+			// Graceful shutdown will auto-resume this turn after restart: keep the
+			// marker display-only so Replay() leaves the LLM context ending on the
+			// last user/tool message instead of an assistant "[interrupted]" row.
+			cancelMsg.DisplayOnly = true
+		}
 		if tid, err := strconv.ParseUint(msg.Metadata["turn_id"], 10, 64); err == nil && tid > 0 {
 			cancelMsg.TurnID = tid
 		}

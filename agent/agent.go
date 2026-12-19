@@ -475,6 +475,7 @@ type Agent struct {
 	sandboxMode        string           // "none" or "docker"
 	sandbox            tools.Sandbox    // Sandbox 实例引用（V4 新增）
 	sandboxIdleTimeout time.Duration    // 沙箱空闲超时（0 禁用）
+	shuttingDown       atomic.Bool      // true once graceful shutdown begins (distinguishes restart cancel from user cancel/unload)
 
 	// toolProviders are the ordered tool sources for the agent.
 	// Priority: agent-core(1) → runner(2) → channel(3) → plugin(4).
@@ -1304,6 +1305,26 @@ func (a *Agent) ActiveSessionKeys() []string {
 		return true
 	})
 	return keys
+}
+
+// BeginShutdown marks the Agent as entering graceful shutdown BEFORE the root
+// context is cancelled. Both main-session cancellation (handleCancelledRun) and
+// interactive subagent goroutines consult IsShuttingDown() so they preserve
+// in-flight state for restart auto-resume instead of destroying subagents or
+// recording a misleading "user cancelled with Ctrl+C" marker.
+func (a *Agent) BeginShutdown() {
+	if a == nil {
+		return
+	}
+	a.shuttingDown.Store(true)
+}
+
+// IsShuttingDown reports whether graceful shutdown has started.
+func (a *Agent) IsShuttingDown() bool {
+	if a == nil {
+		return false
+	}
+	return a.shuttingDown.Load()
 }
 
 // GetPendingAskUser returns the pending AskUser prompt for a chat, or nil.
@@ -4754,6 +4775,11 @@ func (a *Agent) buildPrompt(ctx context.Context, msg bus.InboundMessage, tenantS
 	// persist failure, msg.Content is non-empty and must NOT be dropped.
 	if msg.Metadata != nil && (msg.Metadata["resume_turn"] == "true" || (msg.Metadata["structured_delivery"] == "true" && msg.Content == "")) {
 		mc.ResumeTurn = true
+		// Strip trailing "[interrupted]" assistant placeholder(s) left by a prior
+		// cancelled turn so the resumed LLM request ends cleanly on a user/tool
+		// message instead of an assistant turn (which Anthropic/DeepSeek reject
+		// or treat as assistant prefill).
+		mc.History = trimTrailingInterruptedAssistants(mc.History)
 	}
 
 	// 注入当前工作目录（CWD）到 prompt

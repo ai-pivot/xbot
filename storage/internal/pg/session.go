@@ -345,6 +345,8 @@ func (s *sessionStore) HasAssistantReplyAfterLastUser(tenantID int64) (bool, err
 		`SELECT COUNT(*) FROM session_messages sm
 		 WHERE sm.tenant_id = $1 AND sm.role = 'assistant' AND sm.display_only = false
 		 AND (sm.tool_calls IS NULL OR sm.tool_calls = '' OR sm.tool_calls = '[]' OR sm.tool_calls = 'null')
+		 AND COALESCE(sm.content, '') <> '[interrupted]'
+		 AND COALESCE(sm.content, '') NOT LIKE '[interrupted] %'
 		 AND sm.id > (SELECT COALESCE(MAX(id), 0) FROM session_messages
 		 WHERE tenant_id = $1 AND role = 'user' AND display_only = false AND internal_only = false)`,
 		tenantID).Scan(&count)

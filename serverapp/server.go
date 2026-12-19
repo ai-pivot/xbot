@@ -1138,17 +1138,18 @@ func Run(args []string) error {
 		go sendStartupNotify(disp, cfg)
 	}
 
-	// 恢复被 graceful shutdown 中断的 agent loop
-	resumePendingTurns(ag, store, sigCh)
+	// 恢复被 graceful shutdown 中断的 agent loop（主会话 + 交互式子代理）
+	resumePendingTurns(ctx, ag, store, sigCh)
 
 	// 等待退出信号
 	sig := <-sigCh
 	log.WithField("signal", sig.String()).Warn("Received shutdown signal")
 	fmt.Println("\nShutting down...")
 
-	// 1. 收集正在运行的 agent loop，记录到 pending_resumes 以便重启后恢复。
-	// 必须在 cancel() 之前执行：cancel() 会终止所有 agent loop，
-	// cancel 之后再遍历 chatCancelCh 就取不到任何 key 了。
+	// 1. 标记优雅停机并收集正在运行的 agent loop（含主会话与交互式子代理），
+	// 记录到 pending_resumes 以便重启后自动恢复。
+	// 必须在 cancel() 之前执行：cancel() 会终止所有 agent loop 并取消子代理。
+	ag.BeginShutdown()
 	collectPendingResumes(ag, store)
 
 	// 2. 先停止外部 HTTP 入站接入（webhook / OAuth），防止停机期间继续推入新消息。
@@ -1210,57 +1211,71 @@ func Run(args []string) error {
 	return nil
 }
 
-// collectPendingResumes records all active agent loops to pending_resumes table
-// before shutdown. Called BEFORE cancel() — after cancel, chatCancelCh is empty.
+// collectPendingResumes records all active agent loops (main sessions +
+// running interactive subagents) to pending_resumes before shutdown.
+// Called BEFORE cancel() — after cancel, chatCancelCh / running subagents drain.
 func collectPendingResumes(ag *agent.Agent, store storage.Storage) {
 	if ag == nil || store == nil {
 		return
 	}
-	keys := ag.ActiveSessionKeys()
-	if len(keys) == 0 {
-		return
-	}
-	for _, key := range keys {
-		// key format: "channel:chatID"
-		idx := strings.Index(key, ":")
-		if idx < 0 {
-			continue
+	recorded := make(map[string]struct{})
+	recordOne := func(channel, chatID, senderID string) {
+		key := sessionaddr.Key(channel, chatID)
+		if _, dup := recorded[key]; dup {
+			return
 		}
-		channel := key[:idx]
-		chatID := key[idx+1:]
 		// Since v71 (one session, one DB) message content lives in the
 		// per-session DB — read it via the TenantSession, not the main DB.
 		tenant, err := ag.MultiSession().GetOrCreateSession(channel, chatID)
 		if err != nil {
 			log.WithError(err).WithField("session", key).Warn("Failed to open session for pending resume")
-			continue
+			return
 		}
 		content, err := tenant.GetLastUserMessageContent()
 		if err != nil {
 			log.WithError(err).WithField("session", key).Warn("Failed to get last user message for pending resume")
-			continue
+			return
 		}
 		if content == "" {
 			log.WithField("session", key).Warn("No user message found for pending resume, skipping")
-			continue
+			return
 		}
-		senderID, err := store.Tenant().GetSessionSenderID(channel, chatID)
-		if err != nil {
-			log.WithError(err).WithField("session", key).Warn("Failed to get sender for pending resume")
-			continue
+		if senderID == "" {
+			sid, serr := store.Tenant().GetSessionSenderID(channel, chatID)
+			if serr != nil {
+				log.WithError(serr).WithField("session", key).Warn("Failed to get sender for pending resume")
+				return
+			}
+			senderID = sid
 		}
 		if err := store.Tenant().AddPendingResume(channel, chatID, senderID); err != nil {
 			log.WithError(err).WithField("session", key).Warn("Failed to record pending resume")
-		} else {
-			log.WithField("session", key).Info("Recorded pending resume for graceful shutdown recovery")
+			return
 		}
+		recorded[key] = struct{}{}
+		log.WithField("session", key).Info("Recorded pending resume for graceful shutdown recovery")
+	}
+
+	for _, key := range ag.ActiveSessionKeys() {
+		// key format: "channel:chatID"
+		idx := strings.Index(key, ":")
+		if idx < 0 {
+			continue
+		}
+		recordOne(key[:idx], key[idx+1:], "")
+	}
+	for _, sub := range ag.RunningInteractiveSessions() {
+		if sub.Key == "" {
+			continue
+		}
+		recordOne("agent", sub.Key, sub.SenderID)
 	}
 }
 
-// resumePendingTurns re-triggers agent turns for sessions that were
-// interrupted by graceful shutdown. Called after all channels start.
-// A short delay lets web clients reconnect before the turn fires.
-func resumePendingTurns(ag *agent.Agent, store storage.Storage, sigCh chan os.Signal) {
+// resumePendingTurns re-triggers agent turns for sessions (main sessions and
+// interactive subagents) that were interrupted by graceful shutdown. Called
+// after all channels start. A short delay lets web clients reconnect first.
+func resumePendingTurns(ctx context.Context, ag *agent.Agent, store storage.Storage, sigCh chan os.Signal) {
 	if ag == nil || store == nil {
 		return
 	}
@@ -1286,23 +1301,39 @@ func resumePendingTurns(ag *agent.Agent, store storage.Storage, sigCh chan os.Si
 		return
 	}
 	for _, pr := range pending {
+		sessionKey := sessionaddr.Key(pr.Channel, pr.ChatID)
 		// Skip turns that already completed naturally between shutdown
 		// collection and cancel() — the turn finished and reply was persisted.
 		// Since v71 the reply lives in the per-session DB (TenantSession).
 		tenant, err := ag.MultiSession().GetOrCreateSession(pr.Channel, pr.ChatID)
 		if err != nil {
-			log.WithError(err).WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Error("Failed to open session for resume check, keeping record for next restart")
+			log.WithError(err).WithField("session", sessionKey).Error("Failed to open session for resume check, keeping record for next restart")
 			continue
 		}
 		hasReply, err := tenant.HasAssistantReplyAfterLastUser()
 		if err != nil {
-			log.WithError(err).WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Error("Failed to check assistant reply, keeping record for next restart")
+			log.WithError(err).WithField("session", sessionKey).Error("Failed to check assistant reply, keeping record for next restart")
 			continue
 		}
 		if hasReply {
-			log.WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Info("Turn already completed, skipping resume")
+			log.WithField("session", sessionKey).Info("Turn already completed, skipping resume")
 			if err := store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID); err != nil {
-				log.WithError(err).WithField("session", sessionaddr.Key(pr.Channel, pr.ChatID)).Warn("Failed to clear completed pending resume record")
+				log.WithError(err).WithField("session", sessionKey).Warn("Failed to clear completed pending resume record")
+			}
+			continue
+		}
+		if pr.Channel == "agent" {
+			// Interactive subagents are driven via SendToInteractiveSession
+			// (NOT bus.Inbound, which has no "agent" channel consumer).
+			log.WithFields(log.Fields{
+				"agent_key": pr.ChatID,
+				"sender_id": pr.SenderID,
+			}).Info("Resuming interrupted interactive sub-agent")
+			if err := ag.ResumeInteractiveSession(ctx, pr.ChatID, pr.SenderID); err != nil {
+				log.WithError(err).WithField("agent_key", pr.ChatID).Warn("Failed to resume interrupted interactive sub-agent")
+			}
+			if err := store.Tenant().ClearPendingResume(pr.Channel, pr.ChatID); err != nil {
+				log.WithError(err).Error("Failed to clear pending sub-agent resume record")
 			}
 			continue
 		}

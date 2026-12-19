@@ -547,6 +547,18 @@ func (a *Agent) ensureInteractiveSession(ctx context.Context, key, senderID stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Multi-level nested subagent: ensure parent chain is restored first so the
+	// parent is alive in memory to receive completion notifications and provides
+	// the root UserContext for resolving tiers/models.
+	if parentChannel == "agent" && parentChatID != "" && parentChatID != key {
+		if parentIA, ok := a.ensureInteractiveSession(ctx, parentChatID, senderID); ok && parentIA != nil {
+			parentIA.mu.Lock()
+			if UserContextFromContext(ctx) == nil && parentIA.userCtx != nil {
+				ctx = WithUserContext(ctx, parentIA.userCtx)
+			}
+			parentIA.mu.Unlock()
+		}
+	}
 	// ⛔ 恢复路径要求 ctx 带 UserContext（`buildSubAgentRunConfig` 靠它做等级查表与
 	// 主会话模型回落，见 engine_wire.go:661 的显式报错）。而结构化回执的投递来自
 	// HTTP handler / 后台 goroutine —— **没有** processMessage 注入的 UserContext。

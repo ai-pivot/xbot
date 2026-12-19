@@ -1976,6 +1976,20 @@ func (a *Agent) SpawnInteractiveSession(
 					return
 				}
 
+				// Graceful shutdown for restart: preserve the interactive session and
+				// mark it interrupted (with its TurnID) so the new process can restore
+				// and auto-resume it — do NOT destroy the session DB or mark unloaded.
+				if a.IsShuttingDown() {
+					a.markPersistedAgentStatus(placeholder, common.InteractiveAgentInterrupted, cfg.TurnID)
+					log.WithFields(log.Fields{
+						"role":     roleName,
+						"instance": instance,
+						"key":      key,
+						"turn_id":  cfg.TurnID,
+					}).Info("Background interactive session paused for graceful shutdown (will resume after restart)")
+					return
+				}
+
 				// Unload/shutdown: NO notification — the parent already knows
 				// (it triggered the unload). Sending a notification would cause
 				// the parent agent to see "[SubAgent completed]" and try to
@@ -2287,6 +2301,117 @@ func (a *Agent) SpawnInteractiveSession(
 
 // ContinueInteractiveSession continues an active interactive SubAgent by its
 // full canonical key. This is the UI/RPC entry point; it deliberately bypasses
+// RunningInteractiveSession identifies an interactive sub-agent that is
+// currently mid-Run so graceful shutdown can record it in pending_resumes.
+type RunningInteractiveSession struct {
+	Key      string
+	SenderID string
+}
+
+// RunningInteractiveSessions snapshots all live, non-destroyed interactive
+// sub-agent sessions whose Run goroutine is currently executing.
+func (a *Agent) RunningInteractiveSessions() []RunningInteractiveSession {
+	if a == nil {
+		return nil
+	}
+	var out []RunningInteractiveSession
+	a.interactiveSubAgents.Range(func(k, v any) bool {
+		key, ok := k.(string)
+		if !ok || key == "" {
+			return true
+		}
+		ia, ok := v.(*interactiveAgent)
+		if !ok || ia == nil || ia.isDestroyed() {
+			return true
+		}
+		ia.mu.Lock()
+		running := ia.running
+		senderID := ""
+		if ia.userCtx != nil && ia.userCtx.SenderID != "" {
+			senderID = ia.userCtx.SenderID
+		} else if ia.cfg != nil {
+			senderID = ia.cfg.SenderID
+		}
+		ia.mu.Unlock()
+		if running {
+			out = append(out, RunningInteractiveSession{Key: key, SenderID: senderID})
+		}
+		return true
+	})
+	return out
+}
+
+// ResumeInteractiveSession restores an interactive sub-agent interrupted by a
+// graceful server restart and drives it asynchronously via SendToInteractiveSession
+// with resume_turn=true (continuing the same TurnID + IterationStart, without
+// appending an empty user message). Unlike bus.Inbound("agent"), this directly
+// drives the interactive session and delivers completion back to its parent.
+func (a *Agent) ResumeInteractiveSession(ctx context.Context, fullKey, senderID string) error {
+	if a == nil || fullKey == "" {
+		return fmt.Errorf("full_key is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ia, ok := a.ensureInteractiveSession(ctx, fullKey, senderID)
+	if !ok || ia == nil {
+		return fmt.Errorf("failed to restore interactive session %q", fullKey)
+	}
+	if ia.isDestroyed() {
+		return destroyedSessionError(fullKey, ia.roleName, ia.instance)
+	}
+
+	ia.mu.Lock()
+	if ia.running {
+		ia.mu.Unlock()
+		return nil
+	}
+	roleName := ia.roleName
+	instance := ia.instance
+	initialized := ia.cfg != nil
+	if senderID == "" {
+		if ia.userCtx != nil && ia.userCtx.SenderID != "" {
+			senderID = ia.userCtx.SenderID
+		} else if ia.cfg != nil {
+			senderID = ia.cfg.SenderID
+		}
+	}
+	ia.mu.Unlock()
+	if !initialized {
+		return fmt.Errorf("interactive session %q is still initializing", fullKey)
+	}
+
+	parentChannel, parentChatID := parseInteractiveKeyParent(fullKey)
+	if parentChannel == "" || parentChatID == "" || roleName == "" {
+		return fmt.Errorf("invalid interactive session key %q", fullKey)
+	}
+
+	metadata := map[string]string{
+		"resume_turn": "true",
+	}
+	if instance != "" {
+		metadata["instance_id"] = instance
+	}
+	exactCtx := context.WithValue(ctx, exactInteractiveTarget{}, fullKey)
+	out, err := a.SendToInteractiveSession(exactCtx, roleName, bus.InboundMessage{
+		Channel:    parentChannel,
+		ChatID:     parentChatID,
+		SenderID:   senderID,
+		SenderName: "System Resume",
+		ChatType:   "p2p",
+		Content:    "",
+		Metadata:   metadata,
+		Time:       time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	if out != nil && out.Error != nil {
+		return out.Error
+	}
+	return nil
+}
+
 // generic inbound routing so the content cannot start a separate agent session.
 // A nil result means the asynchronous continuation was accepted, not completed.
 func (a *Agent) ContinueInteractiveSession(ctx context.Context, fullKey, content, senderID string) error {
@@ -2384,6 +2509,11 @@ func (a *Agent) SendToInteractiveSession(
 	// 与主路径 processMessage 的 structured_delivery 契约逐条对齐。
 	structuredReceipt := strings.TrimSpace(msg.Content) == "" &&
 		msg.Metadata != nil && msg.Metadata["structured_delivery"] == "true"
+	// resumeTurn：服务端重启后自动续跑被中断的交互式子代理（由 ResumeInteractiveSession 触发）。
+	// 与 structuredReceipt 一样不追加空 user 消息，且复用中断前的 TurnID 与 IterationStart。
+	resumeTurn := strings.TrimSpace(msg.Content) == "" &&
+		msg.Metadata != nil && msg.Metadata["resume_turn"] == "true"
+	skipUserAppend := structuredReceipt || resumeTurn
 
 	// 唯一解析器（与 inspect/interrupt/unload 同一实现）：精确地址 → best-effort
 	// 匹配（漏传 role 也能命中）→ 0 个/多个才报错（列出 available/candidates）。
@@ -2461,6 +2591,10 @@ func (a *Agent) SendToInteractiveSession(
 	// will drain and inject it as a synthetic tool result between iterations.
 	// The sender blocks until the message is successfully injected.
 	if ia.running {
+		if resumeTurn {
+			ia.mu.Unlock()
+			return &channelpkg.OutboundMsg{Content: "interactive session already running"}, nil
+		}
 		if ia.cfg == nil {
 			ia.mu.Unlock()
 			err := fmt.Errorf("interactive session for role %q is still initializing, please try again later", roleName)
@@ -2557,14 +2691,25 @@ func (a *Agent) SendToInteractiveSession(
 			// "database is closed"。GetOrCreateSession 缓存 miss 时自动重开
 			// （sessionDB 池），这里拿到的永远是活句柄。
 			cfg.Session = sess
-			a.assignSubAgentTurnID(&cfg, sess)
+			if resumeTurn {
+				if lastTurnID, terr := sess.GetLastUserTurnID(); terr == nil && lastTurnID > 0 {
+					cfg.TurnID = lastTurnID
+					if maxIter, ierr := sess.GetMaxIterationForTurn(lastTurnID); ierr == nil && maxIter > 0 {
+						cfg.IterationStart = maxIter
+					}
+				} else {
+					a.assignSubAgentTurnID(&cfg, sess)
+				}
+			} else {
+				a.assignSubAgentTurnID(&cfg, sess)
+			}
 		}
 	}
 
 	var newMessages []llm.ChatMessage
 	newMessages = append(newMessages, ia.systemPrompt)
 	newMessages = append(newMessages, ia.messages...)
-	if !structuredReceipt {
+	if !skipUserAppend {
 		newMessages = append(newMessages, llm.NewUserMessage(msg.Content))
 	}
 	cfg.Messages = newMessages
@@ -2614,15 +2759,18 @@ func (a *Agent) SendToInteractiveSession(
 			cfg.LastPromptTokens = promptTokens
 			cfg.LastCompletionTokens = 0
 		}
+		if resumeTurn {
+			persisted = llm.SanitizeMessages(trimTrailingInterruptedAssistants(persisted))
+		}
 		newMessages = append([]llm.ChatMessage{systemPrompt}, persisted...)
-		if !structuredReceipt {
+		if !skipUserAppend {
 			newMessages = append(newMessages, llm.NewUserMessage(msg.Content))
 		}
 		cfg.Messages = newMessages
 		ia.mu.Lock()
 		ia.messages = append([]llm.ChatMessage(nil), persisted...)
 		ia.mu.Unlock()
-		if !structuredReceipt {
+		if !skipUserAppend {
 			// TurnID stamp: the send user row must persist with this Run's turn
 			// (assignSubAgentTurnID above), same fix as the spawn path — turn_id=0
 			// rows render out of order in the session view.
@@ -2734,13 +2882,13 @@ func (a *Agent) SendToInteractiveSession(
 	// The old code only reset inside `if ia.background`, leaving foreground
 	// sessions (SubAgent spawned with explicit background=false) polluted
 	// across sends.
-	if ia.background && !structuredReceipt {
+	if ia.background && !skipUserAppend {
 		// Background mode: the user message was NOT appended to ia.messages
 		// before Run (it was only in cfg.Messages). Add it here so the
 		// write-back's out.Messages[preLen:] slicing sees it. Foreground mode
 		// appends it during write-back instead.
 		//
-		// structuredReceipt 例外：没有 user 消息可加（历史行即唯一副本）。
+		// structuredReceipt / resumeTurn 例外：没有 user 消息可加（历史行即唯一副本）。
 		ia.messages = append(ia.messages, newMessages[len(newMessages)-1])
 	}
 	ia.iterationHistory = nil
@@ -2895,6 +3043,29 @@ func (a *Agent) SendToInteractiveSession(
 			ia.mu.Unlock()
 			log.WithFields(log.Fields{"key": key, "role": roleName, "instance": instance}).
 				Warn("Run finished after its session was destroyed — result dropped (session DB is gone)")
+		}
+
+		// Graceful shutdown for restart: keep persisted status as interrupted
+		// (preserving TurnID) and do NOT cascade-cancel children so the new
+		// process restores and resumes the full subagent tree cleanly.
+		if wasCancelled && !wasInterrupted && a.IsShuttingDown() {
+			a.markPersistedAgentStatus(ia, common.InteractiveAgentInterrupted, cfg.TurnID)
+			ia.mu.Lock()
+			cancelWaiters := ia.replyWaiters
+			ia.replyWaiters = nil
+			ia.mu.Unlock()
+			cancelErr := out.Error
+			if cancelErr == nil {
+				cancelErr = context.Canceled
+			}
+			notifyReplyWaiters(cancelWaiters, out.Content, cancelErr)
+			log.WithFields(log.Fields{
+				"role":     roleName,
+				"instance": instance,
+				"key":      key,
+				"turn_id":  cfg.TurnID,
+			}).Info("Async interactive send paused for graceful shutdown (will resume after restart)")
+			return
 		}
 
 		// 注册表：正常结束 → idle。若进程在此之后被杀，重启时不会再误触发 resume；
