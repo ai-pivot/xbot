@@ -510,3 +510,103 @@ func hasMultimodalImages(content string) bool {
 		strings.Contains(content, "<media ") ||
 		(strings.Contains(content, "<file ") && strings.Contains(strings.ToLower(content), ".pdf"))
 }
+
+// hasToolViewImageRefs reports whether a tool message contains trusted tool-injected
+// view_images references (/api/files/viewimg/... or viewimg://...). We deliberately
+// restrict tool-message image parsing to viewimg refs so reading a markdown file
+// (e.g. README.md with external badge URLs) never triggers HTTP fetches or image parts.
+func hasToolViewImageRefs(content string) bool {
+	return strings.Contains(content, "](/api/files/viewimg/") ||
+		strings.Contains(content, "](viewimg://")
+}
+
+// parseToolViewImages splits a tool message carrying tool-injected viewimg
+// markdown references into clean text + image parts without adding noisy
+// "[image alt=... local=...]" captions (the tool summary already provides the
+// filename and dimensions). Non-viewimg markdown images stay literal text.
+func parseToolViewImages(ctx context.Context, content string, mc *MultimodalConfig) []imageContentPart {
+	mc = resolveMultimodalConfig(mc)
+	matches := markdownImageRe.FindAllStringSubmatchIndex(content, -1)
+	if len(matches) == 0 {
+		return []imageContentPart{{Type: "text", Text: content}}
+	}
+
+	type viewRef struct {
+		start, end int
+		alt, url   string
+	}
+	var refs []viewRef
+	for _, m := range matches {
+		u := content[m[4]:m[5]]
+		if strings.HasPrefix(u, "/api/files/viewimg/") || strings.HasPrefix(u, "viewimg://") {
+			refs = append(refs, viewRef{start: m[0], end: m[1], alt: content[m[2]:m[3]], url: u})
+		}
+	}
+	if len(refs) == 0 {
+		return []imageContentPart{{Type: "text", Text: content}}
+	}
+
+	var parts []imageContentPart
+	lastIdx := 0
+	for _, r := range refs {
+		if r.start > lastIdx {
+			if text := strings.TrimSpace(content[lastIdx:r.start]); text != "" {
+				parts = append(parts, imageContentPart{Type: "text", Text: text})
+			}
+		}
+		lastIdx = r.end
+
+		if !mc.VisionEnabled {
+			parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "vision disabled", r.url, mc)})
+			continue
+		}
+		dataURL, err := resolveImageRef(ctx, r.url, mc)
+		if err != nil {
+			parts = append(parts, imageContentPart{Type: "text", Text: imagePlaceholder(r.alt, "image load failed", r.url, mc)})
+			continue
+		}
+		var localPath string
+		if mc.ImageResolver != nil {
+			if lp, ok := mc.ImageResolver.(localPathProvider); ok {
+				if p, ok2 := lp.LocalPath(r.url); ok2 {
+					localPath = p
+				}
+			}
+		}
+		parts = append(parts, imageContentPart{
+			Type:      "image",
+			URL:       dataURL,
+			Detail:    mc.VisionDetail,
+			LocalPath: localPath,
+		})
+	}
+	if lastIdx < len(content) {
+		if text := strings.TrimSpace(content[lastIdx:]); text != "" {
+			parts = append(parts, imageContentPart{Type: "text", Text: text})
+		}
+	}
+	if len(parts) == 0 {
+		return []imageContentPart{{Type: "text", Text: content}}
+	}
+	hasMedia := false
+	for _, p := range parts {
+		if p.Type == "image" || p.Type == "media" {
+			hasMedia = true
+			break
+		}
+	}
+	if !hasMedia {
+		var sb strings.Builder
+		for _, p := range parts {
+			if p.Text == "" {
+				continue
+			}
+			if sb.Len() > 0 {
+				sb.WriteString("\n")
+			}
+			sb.WriteString(p.Text)
+		}
+		return []imageContentPart{{Type: "text", Text: sb.String()}}
+	}
+	return parts
+}

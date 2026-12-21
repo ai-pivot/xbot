@@ -136,10 +136,18 @@ func (t *ViewImageTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		return nil, err
 	}
 
+	return persistImageBytes(srcLabel, data)
+}
+
+// persistImageBytes validates raw image bytes (magic sniff, size cap, full
+// decode), persists a copy under ~/.xbot/view_images/<uuid>.<ext>, and returns
+// a ToolResult carrying the ImageInjection reference. Shared by view_image and
+// Read so both tools produce identical inline tool-result images.
+func persistImageBytes(srcLabel string, data []byte) (*ToolResult, error) {
 	ext := sniffImageExt(data)
 	if ext == "" {
 		return &ToolResult{
-			Summary: fmt.Sprintf("Error: %s is not a recognized image (png/jpeg/gif/webp/bmp/tiff). view_image only handles image files — for text files use Read.", filepath.Base(srcLabel)),
+			Summary: fmt.Sprintf("Error: %s is not a recognized image (png/jpeg/gif/webp/bmp/tiff). For text files use Read.", filepath.Base(srcLabel)),
 			IsError: true,
 		}, nil
 	}
@@ -158,7 +166,7 @@ func (t *ViewImageTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
 		if cerr != nil {
 			return &ToolResult{
-				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before calling view_image.", filepath.Base(srcLabel), cerr),
+				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before viewing.", filepath.Base(srcLabel), cerr),
 				IsError: true,
 			}, nil
 		}
@@ -167,7 +175,7 @@ func (t *ViewImageTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		img, _, derr := image.Decode(bytes.NewReader(data))
 		if derr != nil {
 			return &ToolResult{
-				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before calling view_image.", filepath.Base(srcLabel), derr),
+				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before viewing.", filepath.Base(srcLabel), derr),
 				IsError: true,
 			}, nil
 		}
@@ -195,7 +203,7 @@ func (t *ViewImageTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		dimPart = fmt.Sprintf(", %d×%d", dims.Width, dims.Height)
 	}
 	return &ToolResult{
-		Summary: fmt.Sprintf("Image loaded and injected into context: %s (%dKB%s). You can now visually analyze it in the next turn.", name, sizeKB, dimPart),
+		Summary: fmt.Sprintf("Image loaded: %s (%dKB%s).", name, sizeKB, dimPart),
 		Detail:  fmt.Sprintf("source=%s\nstored=%s\nref=%s", srcLabel, stored, ref),
 		Images: []ImageInjection{
 			{Ref: ref, Label: name},

@@ -328,9 +328,33 @@ func (g *GoogleLLM) toGeminiRequest(ctx context.Context, model string, messages 
 			if name == "" {
 				name = "tool"
 			}
+			toolText := m.Content
+			var extraImgParts []geminiPart
+			if hasToolViewImageRefs(m.Content) {
+				parts := parseToolViewImages(ctx, m.Content, g.cfg.Multimodal)
+				var tb strings.Builder
+				for _, item := range parts {
+					switch item.Type {
+					case "image":
+						if mimeType, b64, ok := splitDataURL(item.URL); ok {
+							extraImgParts = append(extraImgParts, geminiPart{
+								InlineData: &geminiInlineData{MIMEType: mimeType, Data: b64},
+							})
+						}
+					case "text":
+						if item.Text != "" {
+							if tb.Len() > 0 {
+								tb.WriteString("\n")
+							}
+							tb.WriteString(item.Text)
+						}
+					}
+				}
+				toolText = tb.String()
+			}
 			fr := geminiPart{FunctionResponse: &geminiFuncResp{
 				Name:     name,
-				Response: json.RawMessage(fmt.Sprintf(`{"result":%s}`, jsonString(m.Content))),
+				Response: json.RawMessage(fmt.Sprintf(`{"result":%s}`, jsonString(toolText))),
 			}}
 			// Gemini 硬性要求：一个 model turn 里的 N 个 functionCall，必须由
 			// **紧接着的同一个 user turn** 里的 N 个 functionResponse 一一对应。
@@ -341,10 +365,14 @@ func (g *GoogleLLM) toGeminiRequest(ctx context.Context, model string, messages 
 			// 所以这里把连续的 tool 响应合并进同一个 user turn。
 			if n := len(req.Contents); n > 0 && isToolResponseTurn(req.Contents[n-1]) {
 				req.Contents[n-1].Parts = append(req.Contents[n-1].Parts, fr)
+				req.Contents[n-1].Parts = append(req.Contents[n-1].Parts, extraImgParts...)
 			} else {
+				turnParts := make([]geminiPart, 0, 1+len(extraImgParts))
+				turnParts = append(turnParts, fr)
+				turnParts = append(turnParts, extraImgParts...)
 				req.Contents = append(req.Contents, geminiContent{
 					Role:  "user",
-					Parts: []geminiPart{fr},
+					Parts: turnParts,
 				})
 			}
 		default: // user

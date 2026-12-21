@@ -2761,27 +2761,27 @@ func (s *runState) processToolResults(ctx context.Context, response *llm.LLMResp
 			s.selfCompactRequested = true
 		}
 
-		toolMsg := llm.NewToolMessage(tc.Name, tc.ID, tc.Arguments, textutil.SanitizeText(content))
+		toolContent := textutil.SanitizeText(content)
+		if r.result != nil && len(r.result.Images) > 0 {
+			// Embed viewimg markdown refs directly inside the tool message so
+			// multimodal-capable providers (DeepSeek/Ferrite, Anthropic, Gemini)
+			// render images natively inside <tool_result> with zero fake user
+			// turn or boilerplate prose. Strict OpenAI endpoints that require
+			// text-only tool messages split these refs into a clean follow-up
+			// user message at request-build time (llm/openai.go).
+			var imgBuf strings.Builder
+			imgBuf.WriteString(strings.TrimRight(toolContent, "\n"))
+			for _, inj := range r.result.Images {
+				fmt.Fprintf(&imgBuf, "\n\n![%s](%s)", inj.Label, inj.Ref)
+			}
+			toolContent = imgBuf.String()
+		}
+
+		toolMsg := llm.NewToolMessage(tc.Name, tc.ID, tc.Arguments, toolContent)
 		if r.result != nil && r.result.Detail != "" {
 			toolMsg.Detail = r.result.Detail
 		}
 		s.messages = s.syncMessages(append(s.messages, toolMsg))
-	}
-
-	// view_image tool: images cannot ride on tool messages (OpenAI tool role
-	// is text-only). Collect the injections and append a follow-up USER
-	// message carrying the stable markdown references — the only role
-	// multimodal content parts can travel on. The LLM layer resolves the
-	// references into base64 parts at request-build time (vision on) or
-	// degrades them to placeholders (vision off).
-	var pendingImages []tools.ImageInjection
-	for _, r := range execResults {
-		if r.result != nil {
-			pendingImages = append(pendingImages, r.result.Images...)
-		}
-	}
-	if len(pendingImages) > 0 {
-		s.injectViewImages(ctx, pendingImages)
 	}
 
 	// Invalidate stale Read offloads in OffloadStore without mutating earlier
@@ -2962,48 +2962,6 @@ func (s *runState) postToolProcessing(ctx context.Context, response *llm.LLMResp
 	}
 
 	return nil
-}
-
-// injectViewImages appends the view_image tool's injections as a follow-up
-// USER message carrying stable markdown references. User role is the only
-// multimodal carrier (OpenAI tool messages are text-only) — the LLM layer
-// (llm.parseMultimodalContent) resolves each ![label](/api/files/viewimg/...)
-// reference into a base64 content part at request-build time when the model's
-// manual vision switch is on; vision off degrades them to placeholders.
-//
-// The message is persisted through the normal session pipeline (turnID
-// stamped, incremental watermark advanced) so later turns still see the image
-// the model looked at. It is marked llm.ChatMessage.Internal: it lives in the
-// LLM context but is NEVER rendered as user-visible history (it shares the
-// triggering user message's turn_id, so a renderer that treated it as user
-// input would REPLACE the user's own message — 2026-09-16 regression).
-func (s *runState) injectViewImages(ctx context.Context, injections []tools.ImageInjection) {
-	var b strings.Builder
-	b.WriteString("📷 以下图片已通过 view_image 工具加载，可直接进行视觉分析：\n\n")
-	for _, inj := range injections {
-		fmt.Fprintf(&b, "![%s](%s)\n", inj.Label, inj.Ref)
-	}
-	msg := llm.NewUserMessage(b.String())
-	msg.TurnID = s.cfg.TurnID
-	// Internal：只给模型的载体 —— 必须留在 LLM 上下文（图片引用由
-	// llm.parseMultimodalContent 在请求构建时解析），但**绝不渲染成用户消息**。
-	// 它与触发它的用户消息共用同一个 turn_id，而渲染层每个 turn 只有一个 user
-	// 槽位 ⇒ 不标记就会被当成"用户输入"顶掉用户真实消息（用户报告 2026-09-16：
-	// 上传图片后自己的消息被换成注入文案、图片地址也从 uploads/… 变成 viewimg 副本）。
-	msg.Internal = true
-	// Do NOT call AppendMessages + MarkAllPersisted here! injectViewImages runs
-	// inside processToolResults BEFORE postToolProcessing's IncrementalPersist.
-	// Calling MarkAllPersisted(len(s.messages)) here would skip persisting the
-	// preceding assistant(tool_calls) and tool result rows from this iteration.
-	// Simply append msg to s.messages so IncrementalPersist persists the full
-	// iteration batch (assistant + tool results + view_image carrier) atomically
-	// in exact chronological order.
-	s.messages = s.syncMessages(append(s.messages, msg))
-	log.Ctx(ctx).WithFields(log.Fields{
-		"images":    len(injections),
-		"turn_id":   s.cfg.TurnID,
-		"iteration": s.iterationNow(),
-	}).Info("view_image: injected user message with image references")
 }
 
 func (s *runState) waitingUserMetadata() map[string]string {

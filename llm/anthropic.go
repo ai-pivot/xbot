@@ -125,7 +125,7 @@ type anthropicToolUseBlock struct {
 type anthropicToolResultBlock struct {
 	Type         string                 `json:"type"`
 	ToolUseID    string                 `json:"tool_use_id"`
-	Content      string                 `json:"content"`
+	Content      any                    `json:"content"` // string or []contentBlock
 	IsError      bool                   `json:"is_error,omitempty"`
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
@@ -382,10 +382,38 @@ func toAnthropicMessagesWithMeta(ctx context.Context, messages []ChatMessage, th
 			var results []anthropicToolResultBlock
 			for i < len(messages) && messages[i].Role == "tool" {
 				t := messages[i]
+				var contentVal any = t.Content
+				if hasToolViewImageRefs(t.Content) {
+					parts := parseToolViewImages(ctx, t.Content, mc)
+					var trBlocks []any
+					hasImg := false
+					for _, p := range parts {
+						if p.Type == "text" && p.Text != "" {
+							trBlocks = append(trBlocks, anthropicTextBlock{Type: "text", Text: p.Text})
+						} else if p.Type == "image" {
+							if mediaType, data, ok := splitDataURL(p.URL); ok {
+								hasImg = true
+								trBlocks = append(trBlocks, anthropicImageBlock{
+									Type: "image",
+									Source: anthropicImageSource{
+										Type:      "base64",
+										MediaType: mediaType,
+										Data:      data,
+									},
+								})
+							}
+						}
+					}
+					if hasImg {
+						contentVal = trBlocks
+					} else if len(parts) == 1 && parts[0].Type == "text" {
+						contentVal = parts[0].Text
+					}
+				}
 				results = append(results, anthropicToolResultBlock{
 					Type:      "tool_result",
 					ToolUseID: t.ToolCallID,
-					Content:   t.Content,
+					Content:   contentVal,
 				})
 				i++
 			}

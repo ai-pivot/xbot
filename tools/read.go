@@ -2,13 +2,18 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"xbot/llm"
@@ -27,11 +32,12 @@ func (t *ReadTool) Name() string {
 
 func (t *ReadTool) Description() string {
 	return `Read a file and return its content.
-Each output line is prefixed with its line number (1-based) for accurate code navigation and ApplyPatch edits.
+For text files, each output line is prefixed with its line number (1-based) for accurate code navigation and ApplyPatch edits.
+When vision is enabled, Read also natively loads image files (PNG/JPEG/GIF/WebP/BMP/TIFF) directly into context and renders PDF pages when a local rasterizer (pdftoppm/mutool/PyMuPDF) is available.
 Parameters (JSON):
   - path: string, the file path to read (relative to working directory or absolute)
-  - max_lines: number, maximum lines to return (0 or omit = no limit)
-  - offset: number, start reading from this line number (1-based, 0 or omit = start from beginning)
+  - max_lines: number, maximum lines (or PDF pages) to return (0 or omit = no limit for text, up to 5 pages for PDF)
+  - offset: number, start reading from this line (or PDF page) number (1-based, 0 or omit = start from beginning)
 Example: {"path": "hello.txt"}
 Example: {"path": "hello.txt", "offset": 100, "max_lines": 50}`
 }
@@ -186,6 +192,15 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 		if info.IsDir {
 			return nil, false, fmt.Errorf("path is a directory: %s", filePath)
 		}
+		if VisionEnabled() && isImageFileExt(sandboxPath) && ctx.Sandbox != nil {
+			readCtx, readCancel := SandboxCtx()
+			data, rerr := ctx.Sandbox.ReadFile(readCtx, sandboxPath, userID)
+			readCancel()
+			if rerr == nil && sniffImageExt(data) != "" {
+				res, perr := persistImageBytes(sandboxPath, data)
+				return res, true, perr
+			}
+		}
 		if info.Size > MaxReadFileSize {
 			if offset <= 0 && maxLines <= 0 {
 				return nil, false, fmt.Errorf("file too large (%d bytes, max %d bytes): %s — specify offset and max_lines to read a slice, or use Shell with head/tail", info.Size, MaxReadFileSize, sandboxPath)
@@ -276,22 +291,31 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string, maxLines, off
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to stat file: %w", err)
 	}
+	// Probe file magic bytes BEFORE the text size cap so images up to 20MB
+	// and PDFs can be handled natively when vision is enabled.
+	if f, ferr := os.Open(resolvedPath); ferr == nil {
+		head := make([]byte, 512)
+		n, _ := io.ReadFull(f, head)
+		_ = f.Close()
+		if ext := sniffImageExt(head[:n]); ext != "" {
+			if VisionEnabled() {
+				res, ierr := readImageLocal(resolvedPath, info.Size())
+				return res, true, ierr
+			}
+			return imageReadHint(resolvedPath, ext, info.Size()), true, nil
+		}
+		if isPDFHeader(head[:n]) {
+			res, perr := readPDFLocal(readCtx, resolvedPath, info.Size(), offset, maxLines)
+			return res, true, perr
+		}
+	}
+
 	if info.Size() > MaxReadFileSize {
 		if offset <= 0 && maxLines <= 0 {
 			return nil, false, fmt.Errorf("file too large (>%d bytes): %s — pass offset and max_lines to read a slice", MaxReadFileSize, resolvedPath)
 		}
 		res, streamErr := readLocalLargeSlice(resolvedPath, info.Size(), offset, maxLines)
 		return res, true, streamErr
-	}
-
-	// 图片文件不走文本通道：显式分流到 view_image（vision 开）或明确告知未开启视觉。
-	if f, ferr := os.Open(resolvedPath); ferr == nil {
-		head := make([]byte, 512)
-		n, _ := io.ReadFull(f, head)
-		_ = f.Close()
-		if ext := sniffImageExt(head[:n]); ext != "" {
-			return imageReadHint(resolvedPath, ext, info.Size()), true, nil
-		}
 	}
 
 	// Read file with context-aware cancellation.
@@ -352,6 +376,9 @@ func readLocalLargeSlice(resolvedPath string, fileSize int64, offset, maxLines i
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
 	if ext := sniffImageExt(head[:n]); ext != "" {
+		if VisionEnabled() {
+			return readImageLocal(resolvedPath, fileSize)
+		}
 		return imageReadHint(resolvedPath, ext, fileSize), nil
 	}
 	if reason := detectBinary(string(head[:n])); reason != "" {
@@ -451,7 +478,155 @@ func binaryFileError(path, reason string) error {
 	return fmt.Errorf("binary or non-UTF-8 file (%s): %s — Read returns UTF-8 text only; use Shell (iconv / xxd / head -c / base64) to inspect or convert it", reason, path)
 }
 
-// imageReadHint 是 Read 遇到图片文件时的分流提示。
+// isImageFileExt reports whether path ends in a common image file extension.
+func isImageFileExt(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff":
+		return true
+	default:
+		return false
+	}
+}
+
+// isPDFHeader reports whether data starts with the PDF magic header (%PDF-).
+func isPDFHeader(data []byte) bool {
+	return bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("%PDF-"))
+}
+
+// readImageLocal loads a local image file directly into context via
+// persistImageBytes (matching view_image's 20MB cap and decode validation).
+func readImageLocal(resolvedPath string, fileSize int64) (*ToolResult, error) {
+	if fileSize > viewImageMaxBytes {
+		return &ToolResult{
+			Summary: fmt.Sprintf("Error: image %s is %dMB — exceeds the 20MB source cap. Compress or downscale it first.", filepath.Base(resolvedPath), fileSize>>20),
+			IsError: true,
+		}, nil
+	}
+	data, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read image file: %w", err)
+	}
+	return persistImageBytes(resolvedPath, data)
+}
+
+// readPDFLocal renders PDF pages to PNG and injects them as inline tool images
+// when vision is enabled and a local rasterizer (pdftoppm, mutool, or PyMuPDF)
+// is available. Falls back to an actionable English message otherwise.
+func readPDFLocal(ctx context.Context, resolvedPath string, fileSize int64, offset, maxPages int) (*ToolResult, error) {
+	sizeStr := fmt.Sprintf("%dKB", (fileSize+1023)>>10)
+	if fileSize < 1024 {
+		sizeStr = fmt.Sprintf("%dB", fileSize)
+	}
+	if !VisionEnabled() {
+		return NewResult(fmt.Sprintf(
+			"PDF file: %s (%s). Vision input is disabled — extract text or render pages via Shell (pdftotext / python pypdf / pymupdf).",
+			resolvedPath, sizeStr)), nil
+	}
+
+	startPage := offset
+	if startPage <= 0 {
+		startPage = 1
+	}
+	pageCount := maxPages
+	if pageCount <= 0 {
+		pageCount = 5
+	}
+	if pageCount > 10 {
+		pageCount = 10
+	}
+	endPage := startPage + pageCount - 1
+
+	tmpDir, err := os.MkdirTemp("", "xbot-pdf-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp dir for pdf render: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	renderCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	renderedPaths, rasterErr := renderPDFPagesToPNG(renderCtx, resolvedPath, tmpDir, startPage, endPage)
+	if rasterErr != nil || len(renderedPaths) == 0 {
+		return NewResult(fmt.Sprintf(
+			"PDF file: %s (%s). No local PDF rasterizer (pdftoppm / mutool / PyMuPDF) succeeded (%v). "+
+				"Render pages to PNG via Shell (e.g. `pip install pymupdf` or `pdftoppm -png -r 150`) and inspect them with Read or view_image.",
+			resolvedPath, sizeStr, rasterErr)), nil
+	}
+
+	var images []ImageInjection
+	var labels []string
+	baseName := filepath.Base(resolvedPath)
+	for i, pngPath := range renderedPaths {
+		data, rerr := os.ReadFile(pngPath)
+		if rerr != nil {
+			continue
+		}
+		pageLabel := fmt.Sprintf("%s#page=%d.png", baseName, startPage+i)
+		res, perr := persistImageBytes(pageLabel, data)
+		if perr != nil || res == nil || res.IsError || len(res.Images) == 0 {
+			continue
+		}
+		images = append(images, res.Images...)
+		labels = append(labels, fmt.Sprintf("page %d", startPage+i))
+	}
+	if len(images) == 0 {
+		return NewResult(fmt.Sprintf(
+			"PDF file: %s (%s). Rendered pages could not be decoded — use Shell + pymupdf/pdftoppm to render and inspect PNGs.",
+			resolvedPath, sizeStr)), nil
+	}
+	return &ToolResult{
+		Summary: fmt.Sprintf("PDF rendered (%s, %s): %d page(s) loaded (%s).",
+			baseName, sizeStr, len(images), strings.Join(labels, ", ")),
+		Images: images,
+	}, nil
+}
+
+func renderPDFPagesToPNG(ctx context.Context, pdfPath, outDir string, startPage, endPage int) ([]string, error) {
+	if pdftoppm, err := exec.LookPath("pdftoppm"); err == nil {
+		prefix := filepath.Join(outDir, "page")
+		cmd := exec.CommandContext(ctx, pdftoppm,
+			"-png", "-r", "150",
+			"-f", strconv.Itoa(startPage),
+			"-l", strconv.Itoa(endPage),
+			pdfPath, prefix)
+		if out, rerr := cmd.CombinedOutput(); rerr == nil {
+			matches, _ := filepath.Glob(filepath.Join(outDir, "page-*.png"))
+			sort.Strings(matches)
+			if len(matches) > 0 {
+				return matches, nil
+			}
+		} else if len(out) > 0 {
+			_ = out
+		}
+	}
+	if mutool, err := exec.LookPath("mutool"); err == nil {
+		outPattern := filepath.Join(outDir, "page-%03d.png")
+		pageRange := fmt.Sprintf("%d-%d", startPage, endPage)
+		cmd := exec.CommandContext(ctx, mutool, "draw", "-r", "150", "-o", outPattern, pdfPath, pageRange)
+		if _, rerr := cmd.CombinedOutput(); rerr == nil {
+			matches, _ := filepath.Glob(filepath.Join(outDir, "page-*.png"))
+			sort.Strings(matches)
+			if len(matches) > 0 {
+				return matches, nil
+			}
+		}
+	}
+	if py, err := exec.LookPath("python3"); err == nil {
+		script := "import sys, fitz; doc=fitz.open(sys.argv[1]); s=max(0,int(sys.argv[3])-1); e=min(len(doc),int(sys.argv[4])); " +
+			"[doc[i].get_pixmap(dpi=150).save(f'{sys.argv[2]}/page-{i+1:03d}.png') for i in range(s,e)]"
+		cmd := exec.CommandContext(ctx, py, "-c", script, pdfPath, outDir, strconv.Itoa(startPage), strconv.Itoa(endPage))
+		if _, rerr := cmd.CombinedOutput(); rerr == nil {
+			matches, _ := filepath.Glob(filepath.Join(outDir, "page-*.png"))
+			sort.Strings(matches)
+			if len(matches) > 0 {
+				return matches, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no rasterizer available")
+}
+
+// imageReadHint returns a fallback hint when Read encounters an image with vision disabled.
 func imageReadHint(path, ext string, size int64) *ToolResult {
 	var sizeStr string
 	if size < 1024 {
@@ -461,15 +636,11 @@ func imageReadHint(path, ext string, size int64) *ToolResult {
 	}
 	if VisionEnabled() {
 		return NewResult(fmt.Sprintf(
-			"%s 是图片文件（%s，%s）。Read 只返回文本，读不出像素 —— 请用 "+
-				"view_image({\"path\": %q}) 把图片加载进上下文，然后再做视觉分析。",
+			"%s is an image file (%s, %s). Call view_image({\"path\": %q}) to inspect it visually.",
 			path, ext, sizeStr, path))
 	}
 	return NewResult(fmt.Sprintf(
-		"%s 是图片文件（%s，%s），但**当前没有开启视觉输入**（vision 开关关闭），"+
-			"Read 无法把它变成文本。两条路：① 让运行者打开视觉开关（config.json 的 "+
-			"vision.enabled=true 或环境变量 XBOT_VISION=1）后用 view_image；"+
-			"② 在本轮用程序化分析（Shell + python 的 cv2 / PIL / tesseract 读像素、OCR 文字）。"+
-			"注意：不要把图片当文本读，会得到二进制乱码。",
+		"%s is an image file (%s, %s), but vision input is currently disabled. "+
+			"Either enable vision (config.json vision.enabled=true or XBOT_VISION=1) or inspect it programmatically via Shell (PIL/cv2/tesseract).",
 		path, ext, sizeStr))
 }

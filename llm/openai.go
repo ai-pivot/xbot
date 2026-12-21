@@ -491,26 +491,76 @@ func trimExcessUserImages(userParts map[int][]imageContentPart, userOrder []int,
 	}
 }
 
+// supportsMultimodalToolMessage reports whether an OpenAI-compatible endpoint
+// accepts multimodal content arrays (text + image_url) inside role="tool".
+// DeepSeek/Ferrite/vLLM/SGLang render role="tool" image blocks natively inside
+// <tool_result> (matching Claude Code / Anthropic), whereas official
+// api.openai.com chat completions historically requires string-only tool content.
+// Override via XBOT_TOOL_IMAGE_INLINE=1|0.
+func supportsMultimodalToolMessage(baseURL string) bool {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("XBOT_TOOL_IMAGE_INLINE"))); v != "" {
+		return v == "1" || v == "true" || v == "yes"
+	}
+	low := strings.ToLower(strings.TrimSpace(baseURL))
+	if low == "" {
+		// Default OpenAI SDK target is api.openai.com.
+		return false
+	}
+	if strings.Contains(low, "api.openai.com") {
+		return false
+	}
+	return true
+}
+
 func toOpenAIMessages(ctx context.Context, messages []ChatMessage, thinkingMode string, mc *MultimodalConfig) []openai.ChatCompletionMessageParamUnion {
+	return toOpenAIMessagesWithOpts(ctx, messages, thinkingMode, mc, true)
+}
+
+func toOpenAIMessagesWithOpts(ctx context.Context, messages []ChatMessage, thinkingMode string, mc *MultimodalConfig, inlineToolImages bool) []openai.ChatCompletionMessageParamUnion {
 	thinkingEnabled := thinkingMode != "" && thinkingMode != "disabled"
 	reasoningHistoryObserved := hasAssistantReasoningHistory(messages)
 
-	// Pre-parse multimodal user messages so we can enforce per-request image budget
-	// cleanly across the full conversation without touching messages when <= limit.
-	userParts := make(map[int][]imageContentPart)
-	var userOrder []int
+	// Pre-parse multimodal user and tool messages so we can enforce per-request
+	// image budget cleanly across the full conversation without touching messages
+	// when <= limit.
+	mediaParts := make(map[int][]imageContentPart)
+	var mediaOrder []int
 	for i, msg := range messages {
 		if msg.Role == "user" && hasMultimodalImages(msg.Content) {
-			userParts[i] = parseMultimodalContent(ctx, msg.Content, mc)
-			userOrder = append(userOrder, i)
+			mediaParts[i] = parseMultimodalContent(ctx, msg.Content, mc)
+			mediaOrder = append(mediaOrder, i)
+		} else if msg.Role == "tool" && hasToolViewImageRefs(msg.Content) {
+			mediaParts[i] = parseToolViewImages(ctx, msg.Content, mc)
+			mediaOrder = append(mediaOrder, i)
 		}
 	}
-	if len(userOrder) > 0 {
-		trimExcessUserImages(userParts, userOrder, maxImagesPerRequest())
+	if len(mediaOrder) > 0 {
+		trimExcessUserImages(mediaParts, mediaOrder, maxImagesPerRequest())
 	}
 
 	result := make([]openai.ChatCompletionMessageParamUnion, 0, len(messages))
+	var deferredToolImages []openai.ChatCompletionContentPartUnionParam
+	flushDeferredToolImages := func() {
+		if len(deferredToolImages) == 0 {
+			return
+		}
+		parts := make([]openai.ChatCompletionContentPartUnionParam, 0, len(deferredToolImages)+1)
+		parts = append(parts, openai.TextContentPart("Attached image(s) from tool output:"))
+		parts = append(parts, deferredToolImages...)
+		result = append(result, openai.ChatCompletionMessageParamUnion{
+			OfUser: &openai.ChatCompletionUserMessageParam{
+				Content: openai.ChatCompletionUserMessageParamContentUnion{
+					OfArrayOfContentParts: parts,
+				},
+			},
+		})
+		deferredToolImages = nil
+	}
+
 	for i, msg := range messages {
+		if msg.Role != "tool" {
+			flushDeferredToolImages()
+		}
 		switch msg.Role {
 		case "system":
 			result = append(result, openai.SystemMessage(msg.Content))
@@ -518,7 +568,7 @@ func toOpenAIMessages(ctx context.Context, messages []ChatMessage, thinkingMode 
 			// Multimodal user messages: image references (markdown / legacy
 			// <image> tags) become image_url content parts when vision is
 			// enabled; otherwise they degrade to text placeholders.
-			parts := userParts[i]
+			parts := mediaParts[i]
 			if len(parts) > 1 {
 				// Multi-part message with images
 				var contentParts []openai.ChatCompletionContentPartUnionParam
@@ -612,9 +662,72 @@ func toOpenAIMessages(ctx context.Context, messages []ChatMessage, thinkingMode 
 				result = append(result, openai.AssistantMessage(msg.Content))
 			}
 		case "tool":
-			result = append(result, openai.ToolMessage(msg.Content, msg.ToolCallID))
+			parts := mediaParts[i]
+			hasImg := false
+			for _, p := range parts {
+				if isImageContentPart(p) {
+					hasImg = true
+					break
+				}
+			}
+			if !hasImg {
+				if len(parts) == 1 && parts[0].Type == "text" && parts[0].Text != msg.Content {
+					result = append(result, openai.ToolMessage(parts[0].Text, msg.ToolCallID))
+				} else {
+					result = append(result, openai.ToolMessage(msg.Content, msg.ToolCallID))
+				}
+				continue
+			}
+			if inlineToolImages {
+				rawParts := make([]map[string]any, 0, len(parts))
+				for _, p := range parts {
+					switch p.Type {
+					case "text":
+						if p.Text != "" {
+							rawParts = append(rawParts, map[string]any{"type": "text", "text": p.Text})
+						}
+					case "image":
+						imgObj := map[string]any{"url": p.URL}
+						if p.Detail != "" {
+							imgObj["detail"] = p.Detail
+						}
+						rawParts = append(rawParts, map[string]any{"type": "image_url", "image_url": imgObj})
+					}
+				}
+				rawTool := map[string]any{
+					"role":         "tool",
+					"tool_call_id": msg.ToolCallID,
+					"content":      rawParts,
+				}
+				jsonData, _ := json.Marshal(rawTool)
+				overridden := param.Override[openai.ChatCompletionToolMessageParam](json.RawMessage(jsonData))
+				result = append(result, openai.ChatCompletionMessageParamUnion{
+					OfTool: &overridden,
+				})
+			} else {
+				var textBuf strings.Builder
+				for _, p := range parts {
+					switch p.Type {
+					case "text":
+						if p.Text != "" {
+							if textBuf.Len() > 0 {
+								textBuf.WriteString("\n")
+							}
+							textBuf.WriteString(p.Text)
+						}
+					case "image":
+						imgParam := openai.ChatCompletionContentPartImageImageURLParam{URL: p.URL}
+						if p.Detail != "" {
+							imgParam.Detail = p.Detail
+						}
+						deferredToolImages = append(deferredToolImages, openai.ImageContentPart(imgParam))
+					}
+				}
+				result = append(result, openai.ToolMessage(textBuf.String(), msg.ToolCallID))
+			}
 		}
 	}
+	flushDeferredToolImages()
 	return result
 }
 
@@ -769,7 +882,7 @@ func modelMaxOutputTokens(model string) int {
 }
 
 func (o *OpenAILLM) buildParams(ctx context.Context, model string, messages []ChatMessage, tools []ToolDefinition, thinkingMode string, stream bool) openai.ChatCompletionNewParams {
-	openaiMessages := toOpenAIMessages(ctx, messages, thinkingMode, o.mm)
+	openaiMessages := toOpenAIMessagesWithOpts(ctx, messages, thinkingMode, o.mm, supportsMultimodalToolMessage(o.baseURL))
 
 	p := openai.ChatCompletionNewParams{
 		Model:    model,
