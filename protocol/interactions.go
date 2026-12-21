@@ -24,20 +24,23 @@ type AskAnswer struct {
 // AskCard is the unified blocking/decision interaction primitive (collapsing
 // legacy ask_user, approval, and decision cards into one Rewind-immune table).
 type AskCard struct {
-	ID           string      `json:"id"`
-	Channel      string      `json:"channel"`
-	ChatID       string      `json:"chat_id"`
-	SenderID     string      `json:"sender_id,omitempty"`
-	Title        string      `json:"title"`
-	Prompt       string      `json:"prompt"`
-	Mode         string      `json:"mode"`     // "single" | "multi" | "confirm" | "text"
-	Severity     string      `json:"severity"` // "normal" | "warning" | "danger"
-	Options      []AskOption `json:"options,omitempty"`
-	ArtifactID   string      `json:"artifact_id,omitempty"`
-	Status       string      `json:"status"` // "pending" | "answered" | "dismissed" | "expired"
-	Answer       *AskAnswer  `json:"answer,omitempty"`
-	CreatedAtNS  int64       `json:"created_at_ns"`
-	ResolvedAtNS int64       `json:"resolved_at_ns,omitempty"`
+	ID            string      `json:"id"`
+	Channel       string      `json:"channel"`
+	ChatID        string      `json:"chat_id"`
+	SenderID      string      `json:"sender_id,omitempty"`
+	Title         string      `json:"title"`
+	Prompt        string      `json:"prompt"`
+	Mode          string      `json:"mode"`     // "single" | "multi" | "confirm" | "text"
+	Severity      string      `json:"severity"` // "normal" | "warning" | "danger"
+	Options       []AskOption `json:"options,omitempty"`
+	ArtifactID    string      `json:"artifact_id,omitempty"`
+	OriginSession string      `json:"origin_session,omitempty"`
+	OriginAgent   string      `json:"origin_agent,omitempty"`
+	CorrelationID string      `json:"correlation_id,omitempty"`
+	Status        string      `json:"status"` // "pending" | "answered" | "dismissed" | "expired"
+	Answer        *AskAnswer  `json:"answer,omitempty"`
+	CreatedAtNS   int64       `json:"created_at_ns"`
+	ResolvedAtNS  int64       `json:"resolved_at_ns,omitempty"`
 }
 
 // SessionArtifact indexes a real disk-backed multi-type deliverable belonging
@@ -46,6 +49,9 @@ type SessionArtifact struct {
 	ID                string `json:"id"`
 	Channel           string `json:"channel"`
 	ChatID            string `json:"chat_id"`
+	RootChannel       string `json:"root_channel,omitempty"`
+	RootChatID        string `json:"root_chat_id,omitempty"`
+	OriginAgent       string `json:"origin_agent,omitempty"`
 	Slug              string `json:"slug"`
 	Title             string `json:"title"`
 	Summary           string `json:"summary,omitempty"`

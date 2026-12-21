@@ -1,0 +1,24 @@
+{
+  "id": "xbot.preview",
+  "name": "Dev Server Preview",
+  "version": "0.1.0",
+  "description": "Zero-dependency lightweight iframe preview panel with Desktop/Tablet/Mobile viewport switcher for local dev servers.",
+  "author": "xbot",
+  "runtime": "web",
+  "permissions": [
+    "ui"
+  ],
+  "web": {
+    "entry": "index.js",
+    "contributes": [
+      {
+        "kind": "view",
+        "id": "xbot.preview.panel",
+        "container": "main",
+        "title": "Preview",
+        "icon": "globe",
+        "entry": "index.js"
+      }
+    ]
+  }
+}

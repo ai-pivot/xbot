@@ -58,9 +58,9 @@ import (
 
 const (
 	// maxImageEdgePx caps the longest image side before sending to the API.
-	// Beyond 1568px, vision token cost grows quadratically while detail gain
-	// is negligible (Anthropic/OpenAI optimal native vision tile bound).
-	maxImageEdgePx = 1568
+	// 2048px preserves crisp UI text, pixel-level layout details, and fine
+	// sheet-music / CAD notation without excessive downscale blur.
+	maxImageEdgePx = 2048
 	// maxImageBytes caps the processed inline size (base64 inflates by 4/3 —
 	// 4MB raw ≈ 5.3MB data URL; OpenAI hard limit 20MB, Anthropic 5MB).
 	maxImageBytes = 4 << 20
@@ -69,9 +69,9 @@ const (
 	resolveMaxBody     = 200 << 20 // 200MB download cap (supports large video/audio/pdf before Files API)
 	// Local file read limit to prevent OOM when reading unexpectedly huge files.
 	maxLocalFileReadBytes = 200 << 20 // 200MB
-	// LRU budget.
-	imageCacheMaxEntries = 32
-	imageCacheMaxBytes   = 128 << 20 // 128MB
+	// LRU budget (large enough for multi-turn visual sessions with 100+ images).
+	imageCacheMaxEntries = 256
+	imageCacheMaxBytes   = 512 << 20 // 512MB
 )
 
 // viewimgIDRe constrains viewimg ids to filesystem-safe characters. The id is
@@ -566,8 +566,14 @@ func processImage(raw []byte, mime string) ([]byte, string, bool, error) {
 	}
 	img, format, err := decodeImage(raw)
 	if err != nil {
-		// Unknown/undecodable format (heic/avif/...) — pass through as-is;
-		// the API either accepts it or the caller's degrade path explains.
+		// If magic bytes identify a natively supported format (png/jpeg/webp/bmp/tiff),
+		// decode failure means the payload is corrupted or truncated — reject it so
+		// callers degrade gracefully to a text placeholder instead of sending broken
+		// bytes that cause HTTP 400 on every subsequent LLM request.
+		if format != "" {
+			return nil, "", false, fmt.Errorf("corrupted %s image: %w", format, err)
+		}
+		// Unknown format (heic/avif/...) — pass through as-is.
 		return raw, mime, false, nil
 	}
 	_ = format
@@ -599,23 +605,26 @@ func processImage(raw []byte, mime string) ([]byte, string, bool, error) {
 	}
 	encoded := buf.Bytes()
 
-	// Still over budget with jpeg? One progressive squeeze at q70.
-	if len(encoded) > maxImageBytes && outMime == "image/jpeg" {
-		buf.Reset()
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 70}); err == nil {
-			if q70 := buf.Bytes(); len(q70) < len(encoded) {
-				encoded = q70
+	// Still over budget? For PNG, fall back to JPEG q85 -> q70; for JPEG, q70.
+	if len(encoded) > maxImageBytes {
+		for _, q := range []int{85, 70} {
+			buf.Reset()
+			if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err == nil {
+				if jq := buf.Bytes(); len(jq) < len(encoded) {
+					encoded = jq
+					outMime = "image/jpeg"
+					if len(encoded) <= maxImageBytes {
+						break
+					}
+				}
 			}
 		}
 	}
 
-	// Preserve tiny UI icons / small PNGs verbatim; compress large (>128KB) opaque PNGs
-	// down to compact JPEG whenever JPEG is less than half the original raw size.
-	if !changed && strings.HasPrefix(mime, "image/png") && len(raw) <= 128*1024 {
+	// Keep PNG lossless whenever it fits maxImageBytes (avoids JPEG ringing on
+	// crisp UI screenshots, diagrams, CAD drawings, and sheet music).
+	if !changed && strings.HasPrefix(mime, "image/png") && len(raw) <= maxImageBytes {
 		return raw, mime, false, nil
-	}
-	if !hasAlpha && outMime == "image/jpeg" && strings.HasPrefix(mime, "image/png") && len(raw) > 128*1024 && len(encoded)*2 < len(raw) && len(encoded) <= maxImageBytes {
-		return encoded, outMime, true, nil
 	}
 
 	// If the ORIGINAL raw bytes are smaller than what we produced AND the
@@ -782,12 +791,12 @@ func hasAlphaChannel(img image.Image) bool {
 	}
 }
 
-// encodeMIME picks the output format: bmp/tiff → png (lossless, API-safe);
-// sources with alpha → png (preserve transparency — UI screenshots etc.);
-// opaque sources → jpeg (compact).
+// encodeMIME picks the output format: png/bmp/tiff → png (lossless, preserves
+// crisp UI text, diagrams, and sheet music); sources with alpha → png;
+// opaque jpeg/webp → jpeg.
 func encodeMIME(img image.Image, hasAlpha bool, srcMIME string) string {
 	switch {
-	case strings.HasPrefix(srcMIME, "image/bmp"), strings.HasPrefix(srcMIME, "image/tiff"):
+	case strings.HasPrefix(srcMIME, "image/png"), strings.HasPrefix(srcMIME, "image/bmp"), strings.HasPrefix(srcMIME, "image/tiff"):
 		return "image/png"
 	case hasAlpha:
 		return "image/png"

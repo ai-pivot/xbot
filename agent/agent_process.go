@@ -93,6 +93,90 @@ func (a *Agent) injectSystemNotes(messages []llm.ChatMessage, channel, chatID st
 	return messages
 }
 
+// HasActiveBackgroundWork reports whether the session still has running
+// background tasks/sub-agents or undelivered background notifications that
+// will wake the parent conversation. Used by non-interactive CLI mode (-p) so
+// it does not prematurely exit on an intermediate outbound message while a
+// background SubAgent or task is still executing.
+func (a *Agent) HasActiveBackgroundWork(channel, chatID string) bool {
+	if a == nil {
+		return false
+	}
+	sessionKey := qualifyChatID(channel, chatID)
+	if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
+		if len(bgMgr.ListRunning(sessionKey)) > 0 {
+			return true
+		}
+	}
+	for _, s := range a.ListInteractiveSessions(channel, chatID) {
+		if s.Running {
+			return true
+		}
+	}
+	if len(a.pendingBgNotifications(sessionKey)) > 0 {
+		return true
+	}
+	return a.peekStructuredQueueLen(sessionKey) > 0
+}
+
+// HasActiveSubAgents reports whether the session still has running background
+// SubAgents, interactive sub-agent sessions, or undelivered non-shell
+// notifications (e.g. SubAgent completions) that will wake the parent turn.
+// Unlike HasActiveBackgroundWork, this deliberately ignores long-lived
+// background Shell daemons (e.g. dev servers, QEMU, worker processes) so
+// non-interactive CLI mode (-p) does not hang indefinitely after emitting its
+// final answer.
+func (a *Agent) HasActiveSubAgents(channel, chatID string) bool {
+	if a == nil {
+		return false
+	}
+	sessionKey := qualifyChatID(channel, chatID)
+	if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
+		if len(bgMgr.ListRunningSubAgents(sessionKey)) > 0 {
+			return true
+		}
+	}
+	for _, s := range a.ListInteractiveSessions(channel, chatID) {
+		if s.Running {
+			return true
+		}
+	}
+	for _, n := range a.pendingBgNotifications(sessionKey) {
+		if _, isShell := n.(*tools.BackgroundTask); !isShell {
+			return true
+		}
+	}
+	return a.peekStructuredQueueLen(sessionKey) > 0
+}
+
+// CleanupSessionBgTasks terminates and removes all background Shell tasks
+// belonging to (channel, chatID). Called on non-interactive CLI exit so
+// orphaned background daemons cannot hold stdout/stderr pipes open.
+func (a *Agent) CleanupSessionBgTasks(channel, chatID string) {
+	if a == nil {
+		return
+	}
+	sessionKey := qualifyChatID(channel, chatID)
+	if bgMgr := a.bgTaskMgr.Load(); bgMgr != nil {
+		bgMgr.CleanupSession(sessionKey)
+	}
+}
+
+// IsSessionBusy reports whether the main chat worker for (channel, chatID) is
+// currently processing a turn.
+func (a *Agent) IsSessionBusy(channel, chatID string) bool {
+	if a == nil {
+		return false
+	}
+	sessionKey := qualifyChatID(channel, chatID)
+	if st, ok := a.bgSessionStates.Load(sessionKey); ok {
+		if ss, ok := st.(*bgSessionState); ok && ss != nil {
+			return ss.busy.Load()
+		}
+	}
+	return false
+}
+
 func (a *Agent) enqueueBgNotification(notif tools.BgNotification) {
 	sessionKey := notif.SessionKey()
 	a.bgRunPendingMu.Lock()
@@ -127,6 +211,42 @@ func (a *Agent) takePendingBgNotifications(sessionKey string) []tools.BgNotifica
 	pending := a.bgRunPending[sessionKey]
 	delete(a.bgRunPending, sessionKey)
 	return pending
+}
+
+// takeUnclaimedBgNotifications takes all pending notifications for sessionKey
+// EXCEPT those in skip (e.g. owner-retained background tasks waiting for their
+// sub-agent session to restore), leaving skipped notifications safely queued.
+func (a *Agent) takeUnclaimedBgNotifications(sessionKey string, skip []tools.BgNotification) []tools.BgNotification {
+	if len(skip) == 0 {
+		return a.takePendingBgNotifications(sessionKey)
+	}
+	a.bgRunPendingMu.Lock()
+	defer a.bgRunPendingMu.Unlock()
+	pending := a.bgRunPending[sessionKey]
+	if len(pending) == 0 {
+		return nil
+	}
+	var taken, kept []tools.BgNotification
+	for _, n := range pending {
+		skipped := false
+		for _, s := range skip {
+			if sameBgNotification(n, s) {
+				skipped = true
+				break
+			}
+		}
+		if skipped {
+			kept = append(kept, n)
+		} else {
+			taken = append(taken, n)
+		}
+	}
+	if len(kept) == 0 {
+		delete(a.bgRunPending, sessionKey)
+	} else {
+		a.bgRunPending[sessionKey] = kept
+	}
+	return taken
 }
 
 // sameBgNotification 判断两条通知是不是**同一条事件实例**。
@@ -272,6 +392,13 @@ func backgroundNotificationSyntheticTool(notif tools.BgNotification, seq int) (l
 		label = fmt.Sprintf("bg:%s", n.Record.ID)
 		summary = fmt.Sprintf("后台任务 %s · interrupted", n.Record.ID)
 		hints = tools.EncodeSyntheticToolHints(tools.InterruptedTaskHints(n))
+	case *tools.StructuredNotice:
+		toolName = "structured_notice"
+		toolID = fmt.Sprintf("struct_cancel_%d", seq)
+		toolContent = n.Content
+		label = "structured_notice"
+		summary = "收到结构化回执"
+		hints = tools.EncodeSyntheticToolHints(tools.MessageHints("structured", toolContent))
 	default:
 		return llm.ChatMessage{}, llm.ChatMessage{}, IterationToolSnapshot{}, false
 	}
@@ -475,12 +602,35 @@ func (a *Agent) drainAndProcessNotifications(sessionKey string) {
 		a.flushStructuredQueueAsUserMessage(sessionKey)
 	}
 
-	ownerHandled := false
+	var ownerClaimed []tools.BgNotification
 	for _, n := range a.pendingBgNotifications(sessionKey) {
-		ownerHandled = a.routeBackgroundTaskToOwner(n) || ownerHandled
+		if a.routeBackgroundTaskToOwner(n) {
+			ownerClaimed = append(ownerClaimed, n)
+		}
 	}
-	if ownerHandled {
-		return
+	// If owner routing claimed/retained every notification currently queued on
+	// this sessionKey, stop here without disturbing retained items. Otherwise
+	// continue so sibling non-owner notifications are still processed.
+	if len(ownerClaimed) > 0 {
+		if remaining := a.pendingBgNotifications(sessionKey); len(remaining) <= len(ownerClaimed) {
+			allClaimed := true
+			for _, rem := range remaining {
+				found := false
+				for _, claimed := range ownerClaimed {
+					if sameBgNotification(rem, claimed) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					allClaimed = false
+					break
+				}
+			}
+			if allClaimed {
+				return
+			}
+		}
 	}
 	// ⚠️ 校验必须在 take **之前**。
 	//
@@ -496,7 +646,7 @@ func (a *Agent) drainAndProcessNotifications(sessionKey string) {
 		return
 	}
 
-	mine := a.takePendingBgNotifications(sessionKey)
+	mine := a.takeUnclaimedBgNotifications(sessionKey, ownerClaimed)
 	if len(mine) == 0 {
 		return
 	}
@@ -556,6 +706,12 @@ func (a *Agent) drainAndProcessNotifications(sessionKey string) {
 			content = fmt.Sprintf("⏰ [定时任务触发] %s", n.Message)
 			senderID = n.SenderID()
 		case *tools.AsyncMessageNotification:
+			content = n.Content
+			senderID = n.SenderID()
+		case *tools.InterruptedTaskNotice:
+			content = n.FormatNotification()
+			senderID = n.SenderID()
+		case *tools.StructuredNotice:
 			content = n.Content
 			senderID = n.SenderID()
 		default:

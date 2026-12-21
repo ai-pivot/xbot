@@ -81,7 +81,7 @@ type DB struct {
 	lockFile *os.File
 }
 
-const schemaVersion = 84
+const schemaVersion = 85
 const historyLockStripes = 64
 
 // dbLockEntry 是进程内对某个数据库文件持有的 flock，带引用计数。
@@ -782,6 +782,9 @@ CREATE TABLE IF NOT EXISTS session_timeline (
 	}
 	if _, err := db.Conn().Exec(interactionsTablesDDL); err != nil {
 		log.WithError(err).Warn("ensure v84 interactions tables failed; continuing")
+	}
+	if err := ensureV85InteractionColumns(db.Conn()); err != nil {
+		log.WithError(err).Warn("ensure v85 interaction columns failed; continuing")
 	}
 	if _, err := db.Conn().Exec(interactionsIndexesDDL); err != nil {
 		log.WithError(err).Warn("ensure v84 interactions indexes failed; continuing")

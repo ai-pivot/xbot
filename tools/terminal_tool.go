@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xbot/internal/sessionaddr"
 	"xbot/internal/textutil"
 	"xbot/llm"
 	log "xbot/logger"
@@ -151,23 +152,37 @@ func (t *TerminalTool) Execute(toolCtx *ToolContext, rawInput string) (*ToolResu
 	}
 
 	mgr := t.manager()
+	owner := terminalOwnerScope(toolCtx)
 	switch action {
 	case "start":
-		return t.execStart(parentCtx, toolCtx, mgr, args)
+		return t.execStart(parentCtx, toolCtx, mgr, owner, args)
 	case "write":
-		return t.execWrite(parentCtx, mgr, args)
+		return t.execWrite(parentCtx, mgr, owner, args)
 	case "read":
-		return t.execRead(parentCtx, mgr, args)
+		return t.execRead(parentCtx, mgr, owner, args)
 	case "close":
-		return t.execClose(mgr, args)
+		return t.execClose(mgr, owner, args)
 	case "list":
-		return t.execList(mgr)
+		return t.execList(mgr, owner)
 	default:
 		return nil, fmt.Errorf("unknown action %q (expected one of: start, write, read, close, list)", args.Action)
 	}
 }
 
-func (t *TerminalTool) execStart(ctx context.Context, toolCtx *ToolContext, mgr *TerminalManager, args *terminalToolArgs) (*ToolResult, error) {
+func terminalOwnerScope(ctx *ToolContext) string {
+	if ctx == nil {
+		return ""
+	}
+	if k := strings.TrimSpace(ctx.CallerSessionKey); k != "" {
+		return k
+	}
+	if ctx.Channel != "" && ctx.ChatID != "" {
+		return sessionaddr.Key(ctx.Channel, ctx.ChatID)
+	}
+	return ""
+}
+
+func (t *TerminalTool) execStart(ctx context.Context, toolCtx *ToolContext, mgr *TerminalManager, owner string, args *terminalToolArgs) (*ToolResult, error) {
 	if strings.TrimSpace(args.Command) == "" {
 		return nil, fmt.Errorf("command is required for action \"start\"")
 	}
@@ -184,7 +199,7 @@ func (t *TerminalTool) execStart(ctx context.Context, toolCtx *ToolContext, mgr 
 	rows := clampInt(args.Rows, defaultTerminalRows, minTerminalRows, maxTerminalRows)
 	yieldDur := clampYieldMS(args.YieldMS, defaultStartYieldMS)
 
-	sess, err := mgr.Start(args.Command, cwd, cols, rows)
+	sess, err := mgr.StartForOwner(owner, args.Command, cwd, cols, rows)
 	if err != nil {
 		return NewErrorResult(fmt.Sprintf("failed to start terminal session: %v", err)), nil
 	}
@@ -194,11 +209,11 @@ func (t *TerminalTool) execStart(ctx context.Context, toolCtx *ToolContext, mgr 
 	return NewResult(formatTerminalOutput(sess.id, alive, exitCode, out, dropped)), nil
 }
 
-func (t *TerminalTool) execWrite(ctx context.Context, mgr *TerminalManager, args *terminalToolArgs) (*ToolResult, error) {
+func (t *TerminalTool) execWrite(ctx context.Context, mgr *TerminalManager, owner string, args *terminalToolArgs) (*ToolResult, error) {
 	if strings.TrimSpace(args.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required for action \"write\"")
 	}
-	sess, ok := mgr.Get(args.SessionID)
+	sess, ok := mgr.GetForOwner(owner, args.SessionID)
 	if !ok {
 		return NewErrorResult(fmt.Sprintf("terminal session %q not found", args.SessionID)), nil
 	}
@@ -232,11 +247,11 @@ func (t *TerminalTool) execWrite(ctx context.Context, mgr *TerminalManager, args
 	return NewResult(formatTerminalOutput(sess.id, alive, exitCode, out, dropped)), nil
 }
 
-func (t *TerminalTool) execRead(ctx context.Context, mgr *TerminalManager, args *terminalToolArgs) (*ToolResult, error) {
+func (t *TerminalTool) execRead(ctx context.Context, mgr *TerminalManager, owner string, args *terminalToolArgs) (*ToolResult, error) {
 	if strings.TrimSpace(args.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required for action \"read\"")
 	}
-	sess, ok := mgr.Get(args.SessionID)
+	sess, ok := mgr.GetForOwner(owner, args.SessionID)
 	if !ok {
 		return NewErrorResult(fmt.Sprintf("terminal session %q not found", args.SessionID)), nil
 	}
@@ -250,19 +265,19 @@ func (t *TerminalTool) execRead(ctx context.Context, mgr *TerminalManager, args 
 	return NewResult(formatTerminalOutput(sess.id, alive, exitCode, out, dropped)), nil
 }
 
-func (t *TerminalTool) execClose(mgr *TerminalManager, args *terminalToolArgs) (*ToolResult, error) {
+func (t *TerminalTool) execClose(mgr *TerminalManager, owner string, args *terminalToolArgs) (*ToolResult, error) {
 	if strings.TrimSpace(args.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required for action \"close\"")
 	}
-	exitCode, found := mgr.Close(args.SessionID)
+	exitCode, found := mgr.CloseForOwner(owner, args.SessionID)
 	if !found {
 		return NewErrorResult(fmt.Sprintf("terminal session %q not found", args.SessionID)), nil
 	}
 	return NewResult(fmt.Sprintf("Closed terminal session %s (exit_code: %d)", args.SessionID, exitCode)), nil
 }
 
-func (t *TerminalTool) execList(mgr *TerminalManager) (*ToolResult, error) {
-	items := mgr.List()
+func (t *TerminalTool) execList(mgr *TerminalManager, owner string) (*ToolResult, error) {
+	items := mgr.ListForOwner(owner)
 	if len(items) == 0 {
 		return NewResult("No active or recent terminal sessions."), nil
 	}
@@ -422,8 +437,13 @@ func (m *TerminalManager) ensureReaper() {
 	})
 }
 
-// Start creates and launches a new interactive PTY session.
+// Start creates and launches a new interactive PTY session (unscoped owner).
 func (m *TerminalManager) Start(command, cwd string, cols, rows int) (*terminalSession, error) {
+	return m.StartForOwner("", command, cwd, cols, rows)
+}
+
+// StartForOwner creates and launches a new interactive PTY session scoped to owner.
+func (m *TerminalManager) StartForOwner(owner, command, cwd string, cols, rows int) (*terminalSession, error) {
 	m.ensureReaper()
 	m.SweepIdle()
 
@@ -462,6 +482,7 @@ func (m *TerminalManager) Start(command, cwd string, cols, rows int) (*terminalS
 	now := time.Now()
 	sess := &terminalSession{
 		id:         id,
+		owner:      owner,
 		command:    command,
 		proc:       proc,
 		ring:       newTerminalRingBuffer(bufCap),
@@ -484,7 +505,14 @@ func (m *TerminalManager) Start(command, cwd string, cols, rows int) (*terminalS
 	return sess, nil
 }
 
-// Get retrieves a session by ID.
+func ownerAllowed(sessionOwner, callerOwner string) bool {
+	if callerOwner == "" || sessionOwner == "" {
+		return sessionOwner == callerOwner
+	}
+	return sessionOwner == callerOwner
+}
+
+// Get retrieves a session by ID (unscoped).
 func (m *TerminalManager) Get(id string) (*terminalSession, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -492,10 +520,30 @@ func (m *TerminalManager) Get(id string) (*terminalSession, bool) {
 	return s, ok
 }
 
-// Close terminates a session and removes it from the manager.
+// GetForOwner retrieves a session by ID only if it belongs to owner.
+func (m *TerminalManager) GetForOwner(owner, id string) (*terminalSession, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok || !ownerAllowed(s.owner, owner) {
+		return nil, false
+	}
+	return s, true
+}
+
+// Close terminates a session and removes it from the manager (unscoped).
 func (m *TerminalManager) Close(id string) (int, bool) {
+	return m.CloseForOwner("", id)
+}
+
+// CloseForOwner terminates a session only if it belongs to owner (empty owner closes any for admin/tests).
+func (m *TerminalManager) CloseForOwner(owner, id string) (int, bool) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
+	if ok && owner != "" && s.owner != owner {
+		m.mu.Unlock()
+		return -1, false
+	}
 	if ok {
 		delete(m.sessions, id)
 	}
@@ -509,13 +557,21 @@ func (m *TerminalManager) Close(id string) (int, bool) {
 	return exitCode, true
 }
 
-// List returns active and recently exited sessions sorted by session ID.
+// List returns all active and recently exited sessions sorted by session ID.
 func (m *TerminalManager) List() []TerminalSessionInfo {
+	return m.ListForOwner("")
+}
+
+// ListForOwner returns active and recently exited sessions visible to owner.
+func (m *TerminalManager) ListForOwner(owner string) []TerminalSessionInfo {
 	m.SweepIdle()
 
 	m.mu.Lock()
 	snapshot := make([]*terminalSession, 0, len(m.sessions))
 	for _, s := range m.sessions {
+		if owner != "" && s.owner != owner {
+			continue
+		}
 		snapshot = append(snapshot, s)
 	}
 	m.mu.Unlock()
@@ -611,6 +667,7 @@ func (m *TerminalManager) trimExitedLocked() {
 
 type terminalSession struct {
 	id        string
+	owner     string
 	command   string
 	proc      *ptyProcess
 	ring      *terminalRingBuffer

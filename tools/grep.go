@@ -48,6 +48,10 @@ func (t *GrepTool) Parameters() []llm.ToolParam {
 		{Name: "include", Type: "string", Description: "Glob pattern to filter which files to search (e.g., \"*.go\", \"*.{ts,tsx}\")", Required: false},
 		{Name: "ignore_case", Type: "boolean", Description: "Perform case-insensitive matching (defaults to false). Set true when the target may contain mixed-case characters", Required: false},
 		{Name: "context_lines", Type: "integer", Description: "Number of context lines to show before and after each match (defaults to 0)", Required: false},
+		{Name: "output_mode", Type: "string", Description: `Output mode: "content" (default, matching lines), "files_with_matches" (file paths only — saves tokens), or "count" (match count per file)`, Required: false},
+		{Name: "multiline", Type: "boolean", Description: "Enable multiline matching where `.` matches newlines (defaults to false)", Required: false},
+		{Name: "head_limit", Type: "integer", Description: "Optional limit on returned matches/files (default 200)", Required: false},
+		{Name: "offset", Type: "integer", Description: "Optional number of matches/files to skip before applying head_limit", Required: false},
 	}
 }
 
@@ -58,6 +62,10 @@ type grepParams struct {
 	Include      string `json:"include"`
 	IgnoreCase   bool   `json:"ignore_case"`
 	ContextLines int    `json:"context_lines"`
+	OutputMode   string `json:"output_mode"`
+	Multiline    bool   `json:"multiline"`
+	HeadLimit    int    `json:"head_limit"`
+	Offset       int    `json:"offset"`
 }
 
 // grepMatch represents a single match result.
@@ -103,7 +111,7 @@ func (t *GrepTool) Execute(ctx *ToolContext, input string) (*ToolResult, error) 
 	}
 
 	// 非沙箱模式：本地搜索
-	return t.executeLocal(ctx, params.Pattern, params.Path, params.Include, params.IgnoreCase, params.ContextLines)
+	return t.executeLocalWithOpts(ctx, params)
 }
 
 // convertGoRE2ToERE converts a Go RE2 regex pattern to a POSIX ERE pattern
@@ -527,6 +535,26 @@ func splitBraceAlternatives(s string) []string {
 // 系统调用（readdir, read）是阻塞的，无法被 context 超时打断，
 // 因此将搜索放在独立 goroutine 中执行，通过 select 强制超时返回。
 func (t *GrepTool) executeLocal(ctx *ToolContext, pattern, path, include string, ignoreCase bool, contextLines int) (*ToolResult, error) {
+	return t.executeLocalWithOpts(ctx, &grepParams{
+		Pattern:      pattern,
+		Path:         path,
+		Include:      include,
+		IgnoreCase:   ignoreCase,
+		ContextLines: contextLines,
+	})
+}
+
+func (t *GrepTool) executeLocalWithOpts(ctx *ToolContext, params *grepParams) (*ToolResult, error) {
+	pattern := params.Pattern
+	path := params.Path
+	include := params.Include
+	ignoreCase := params.IgnoreCase
+	contextLines := params.ContextLines
+	outputMode := strings.ToLower(strings.TrimSpace(params.OutputMode))
+	if outputMode == "" {
+		outputMode = "content"
+	}
+
 	parentCtx := context.Background()
 	if ctx != nil && ctx.Ctx != nil {
 		parentCtx = ctx.Ctx
@@ -536,6 +564,9 @@ func (t *GrepTool) executeLocal(ctx *ToolContext, pattern, path, include string,
 
 	// Compile regex
 	regexPattern := pattern
+	if params.Multiline && !strings.HasPrefix(regexPattern, "(?s)") {
+		regexPattern = "(?s)" + regexPattern
+	}
 	if ignoreCase {
 		regexPattern = "(?i)" + regexPattern
 	}
@@ -629,6 +660,53 @@ func (t *GrepTool) executeLocal(ctx *ToolContext, pattern, path, include string,
 
 		if len(matches) == 0 {
 			return NewResultWithTips("No matches found.", "尝试换一个关键词，或检查路径/正则是否正确。"), nil
+		}
+
+		// Optional output_mode formatting ("files_with_matches" / "count") + pagination.
+		if outputMode == "files_with_matches" || outputMode == "count" {
+			fileOrder := make([]string, 0)
+			fileCounts := make(map[string]int)
+			for _, m := range matches {
+				if _, seen := fileCounts[m.File]; !seen {
+					fileOrder = append(fileOrder, m.File)
+				}
+				fileCounts[m.File]++
+			}
+			start := params.Offset
+			if start < 0 {
+				start = 0
+			}
+			if start > len(fileOrder) {
+				start = len(fileOrder)
+			}
+			sliced := fileOrder[start:]
+			if params.HeadLimit > 0 && len(sliced) > params.HeadLimit {
+				sliced = sliced[:params.HeadLimit]
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Found matches in %d file(s):\n\n", len(fileOrder))
+			for _, f := range sliced {
+				if outputMode == "count" {
+					fmt.Fprintf(&sb, "%s: %d\n", f, fileCounts[f])
+				} else {
+					sb.WriteString(f)
+					sb.WriteByte('\n')
+				}
+			}
+			return NewResultWithTips(strings.TrimRight(sb.String(), "\n"), "使用 Read 或 Grep(output_mode=\"content\") 查看具体匹配内容。"), nil
+		}
+
+		// Apply optional offset / head_limit pagination in content mode.
+		if params.Offset > 0 {
+			if params.Offset >= len(matches) {
+				matches = nil
+			} else {
+				matches = matches[params.Offset:]
+			}
+		}
+		if params.HeadLimit > 0 && len(matches) > params.HeadLimit {
+			matches = matches[:params.HeadLimit]
+			truncated = true
 		}
 
 		// Format output
@@ -747,7 +825,8 @@ func (t *GrepTool) doLocalGrep(ctx context.Context, toolCtx *ToolContext, baseDi
 			includePatterns = expandBracePattern(include)
 		}
 
-		// Walk the directory and search files
+		// Walk the directory and search files (honoring repository .gitignore)
+		ignoreMatcher := loadGitIgnoreMatcher(baseDir)
 		err := filepath.WalkDir(baseDir, func(walkPath string, d os.DirEntry, walkErr error) error {
 			// Check context cancellation (Ctrl+C or timeout)
 			if cerr := ctx.Err(); cerr != nil {
@@ -757,11 +836,14 @@ func (t *GrepTool) doLocalGrep(ctx context.Context, toolCtx *ToolContext, baseDi
 				return nil // skip inaccessible files
 			}
 
-			// Skip hidden and common build/cache directories
+			// Skip hidden, common build/cache directories, and .gitignore matches
 			if d.IsDir() {
-				if walkPath != baseDir && (strings.HasPrefix(d.Name(), ".") || grepIgnoredDirs[d.Name()]) {
+				if walkPath != baseDir && (strings.HasPrefix(d.Name(), ".") || grepIgnoredDirs[d.Name()] || ignoreMatcher.ShouldIgnore(walkPath, true)) {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			if ignoreMatcher.ShouldIgnore(walkPath, false) {
 				return nil
 			}
 

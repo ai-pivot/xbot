@@ -1079,6 +1079,37 @@ func (m *MultiTenantSession) evictSessionDB(sessionKey string, tenantID int64) {
 	m.closeSessionDB(tenantID)
 }
 
+// HibernateSession evicts a session from the in-memory tenant cache and closes
+// its MCP connections and SQLite file handle WITHOUT deleting the backing DB
+// file or tenants row. Used for idle interactive sub-agent TTL hibernation so
+// memory and file descriptors are reclaimed while full conversation history
+// survives on disk for transparent restoration on next access.
+func (m *MultiTenantSession) HibernateSession(channel, chatID string) {
+	if m == nil || channel == "" || chatID == "" {
+		return
+	}
+	key := sessKey(channel, chatID)
+	m.mu.Lock()
+	sess, ok := m.tenantCache[key]
+	var tenantID int64
+	if ok {
+		tenantID = sess.TenantID()
+		delete(m.tenantCache, key)
+	} else if m.store != nil {
+		if id, err := m.store.Tenant().GetTenantIDByChannelChatID(channel, chatID); err == nil {
+			tenantID = id
+		}
+	}
+	m.mu.Unlock()
+
+	if ok && sess != nil {
+		sess.Close()
+	}
+	if tenantID != 0 {
+		m.evictSessionDB(key, tenantID)
+	}
+}
+
 // DestroySession completely removes a tenant session: cache eviction, DB deletion
 // (with CASCADE to messages), and MCP cleanup. Used when SubAgent sessions end
 // their lifecycle to prevent stale data leaking into future sessions with the

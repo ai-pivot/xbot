@@ -663,6 +663,90 @@ func initSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS ix_llm_files_expires ON llm_file_handles(expires_at)`,
 
+		// ── Unified v6/v85 interactions (AskCards, Multi-Type Artifacts, ReviewComments) ──
+		`CREATE TABLE IF NOT EXISTS ask_cards (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			sender_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			prompt TEXT NOT NULL,
+			mode TEXT NOT NULL DEFAULT 'single',
+			severity TEXT NOT NULL DEFAULT 'normal',
+			options_json TEXT NOT NULL DEFAULT '[]',
+			artifact_id TEXT NOT NULL DEFAULT '',
+			origin_session TEXT NOT NULL DEFAULT '',
+			origin_agent TEXT NOT NULL DEFAULT '',
+			correlation_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			answer_json TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			resolved_at_ns BIGINT NOT NULL DEFAULT 0
+		)`,
+		`ALTER TABLE ask_cards ADD COLUMN IF NOT EXISTS origin_session TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ask_cards ADD COLUMN IF NOT EXISTS origin_agent TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE ask_cards ADD COLUMN IF NOT EXISTS correlation_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_ask_cards_session_status ON ask_cards(channel, chat_id, status, created_at_ns DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_ask_cards_pending_global ON ask_cards(status, created_at_ns DESC) WHERE status = 'pending'`,
+
+		`CREATE TABLE IF NOT EXISTS session_artifacts (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			root_channel TEXT NOT NULL DEFAULT '',
+			root_chat_id TEXT NOT NULL DEFAULT '',
+			origin_agent TEXT NOT NULL DEFAULT '',
+			slug TEXT NOT NULL,
+			title TEXT NOT NULL,
+			summary TEXT NOT NULL DEFAULT '',
+			file_name TEXT NOT NULL,
+			rel_path TEXT NOT NULL,
+			mime_type TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			sha256 TEXT NOT NULL DEFAULT '',
+			version INTEGER NOT NULL DEFAULT 1,
+			request_feedback INTEGER NOT NULL DEFAULT 0,
+			review_status TEXT NOT NULL DEFAULT 'none',
+			created_at_ns BIGINT NOT NULL,
+			updated_at_ns BIGINT NOT NULL,
+			UNIQUE(channel, chat_id, slug)
+		)`,
+		`ALTER TABLE session_artifacts ADD COLUMN IF NOT EXISTS root_channel TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE session_artifacts ADD COLUMN IF NOT EXISTS root_chat_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE session_artifacts ADD COLUMN IF NOT EXISTS origin_agent TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_artifacts_session ON session_artifacts(channel, chat_id, updated_at_ns DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_session_artifacts_root ON session_artifacts(root_channel, root_chat_id, updated_at_ns DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS artifact_revisions (
+			artifact_id TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			rel_path TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			sha256 TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			PRIMARY KEY (artifact_id, version)
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS review_comments (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			chat_id TEXT NOT NULL,
+			target_type TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			target_version INTEGER NOT NULL DEFAULT 0,
+			file_path TEXT NOT NULL DEFAULT '',
+			anchor_type TEXT NOT NULL,
+			anchor_json TEXT NOT NULL DEFAULT '{}',
+			body TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'draft',
+			batch_id TEXT NOT NULL DEFAULT '',
+			created_at_ns BIGINT NOT NULL,
+			updated_at_ns BIGINT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_review_comments_target ON review_comments(target_type, target_id, status, created_at_ns ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pg_review_comments_session_draft ON review_comments(channel, chat_id, status) WHERE status = 'draft'`,
+
 		// ── Seed: shared tenant ──
 		`INSERT INTO tenants (id, channel, chat_id) OVERRIDING SYSTEM VALUE
 		 VALUES (0, '_shared', '_shared')

@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -292,11 +293,13 @@ func (s *InteractionService) CreateAsk(card protocol.AskCard) (*protocol.AskCard
 	_, err = s.db.Conn().Exec(`
 		INSERT INTO ask_cards
 		(id, channel, chat_id, sender_id, title, prompt, mode, severity,
-		 options_json, artifact_id, status, answer_json, created_at_ns, resolved_at_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0)`,
+		 options_json, artifact_id, origin_session, origin_agent, correlation_id,
+		 status, answer_json, created_at_ns, resolved_at_ns)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0)`,
 		card.ID, card.Channel, card.ChatID, card.SenderID,
 		card.Title, card.Prompt, card.Mode, card.Severity,
-		string(optsJSON), card.ArtifactID, card.Status, card.CreatedAtNS,
+		string(optsJSON), card.ArtifactID, card.OriginSession, card.OriginAgent, card.CorrelationID,
+		card.Status, card.CreatedAtNS,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert ask_card: %w", err)
@@ -309,7 +312,8 @@ func (s *InteractionService) CreateAsk(card protocol.AskCard) (*protocol.AskCard
 func (s *InteractionService) GetAsk(id string) (*protocol.AskCard, error) {
 	row := s.db.Conn().QueryRow(`
 		SELECT id, channel, chat_id, sender_id, title, prompt, mode, severity,
-		       options_json, artifact_id, status, answer_json, created_at_ns, resolved_at_ns
+		       options_json, artifact_id, origin_session, origin_agent, correlation_id,
+		       status, answer_json, created_at_ns, resolved_at_ns
 		  FROM ask_cards WHERE id = ?`, id)
 	card, err := scanAskCard(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -339,7 +343,8 @@ func (s *InteractionService) ListAsks(channel, chatID, status string, limit int)
 		args = append(args, status)
 	}
 	q := `SELECT id, channel, chat_id, sender_id, title, prompt, mode, severity,
-	             options_json, artifact_id, status, answer_json, created_at_ns, resolved_at_ns
+	             options_json, artifact_id, origin_session, origin_agent, correlation_id,
+	             status, answer_json, created_at_ns, resolved_at_ns
 	        FROM ask_cards`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
@@ -427,7 +432,8 @@ func scanAskCard(scanner interface{ Scan(...any) error }) (*protocol.AskCard, er
 	err := scanner.Scan(
 		&c.ID, &c.Channel, &c.ChatID, &c.SenderID,
 		&c.Title, &c.Prompt, &c.Mode, &c.Severity,
-		&optsJSON, &c.ArtifactID, &c.Status, &ansJSON,
+		&optsJSON, &c.ArtifactID, &c.OriginSession, &c.OriginAgent, &c.CorrelationID,
+		&c.Status, &ansJSON,
 		&c.CreatedAtNS, &c.ResolvedAtNS,
 	)
 	if err != nil {
@@ -526,7 +532,7 @@ func (s *InteractionService) UpsertArtifact(in UpsertArtifactInput) (*protocol.S
 		} else {
 			head = in.Content
 		}
-		srcReader = strings.NewReader(string(in.Content))
+		srcReader = bytes.NewReader(in.Content)
 	}
 
 	mimeType, kind := ClassifyArtifactMimeAndKind(fileName, in.MimeType, head)
@@ -619,13 +625,21 @@ func (s *InteractionService) UpsertArtifact(in UpsertArtifactInput) (*protocol.S
 		}
 		cleanupTmp = false
 
+		rootCh := strings.TrimSpace(in.RootChannel)
+		rootChat := strings.TrimSpace(in.RootChatID)
+		if rootCh == "" {
+			rootCh = in.Channel
+		}
+		if rootChat == "" {
+			rootChat = in.ChatID
+		}
 		_, err = s.db.Conn().Exec(`
 			INSERT INTO session_artifacts
-			(id, channel, chat_id, slug, title, summary, file_name, rel_path,
+			(id, channel, chat_id, root_channel, root_chat_id, origin_agent, slug, title, summary, file_name, rel_path,
 			 mime_type, kind, size_bytes, sha256, version, request_feedback,
 			 review_status, created_at_ns, updated_at_ns)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-			artifactID, in.Channel, in.ChatID, slug, title, in.Summary, fileName, relPath,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+			artifactID, in.Channel, in.ChatID, rootCh, rootChat, strings.TrimSpace(in.OriginAgent), slug, title, in.Summary, fileName, relPath,
 			mimeType, kind, written, sumHex, boolInt(in.RequestFeedback), reviewStatus, now, now,
 		)
 		if err != nil {
@@ -660,6 +674,13 @@ func (s *InteractionService) UpsertArtifact(in UpsertArtifactInput) (*protocol.S
 			return nil, fmt.Errorf("atomic replace artifact: %w", err)
 		}
 		cleanupTmp = false
+		// If the artifact changed file extension (e.g. .md -> .html), remove the
+		// stale live file at the old path now that it has been archived in .revisions/.
+		if existingRel != "" && existingRel != relPath {
+			if oldAbs, pErr := s.safeJoinRoot(existingRel); pErr == nil && oldAbs != dstAbs {
+				_ = os.Remove(oldAbs)
+			}
+		}
 
 		_, err = s.db.Conn().Exec(`
 			UPDATE session_artifacts
@@ -723,7 +744,8 @@ func (s *InteractionService) safeJoinRoot(relPath string) (string, error) {
 // GetArtifact fetches one artifact by ID including its live draft comment count.
 func (s *InteractionService) GetArtifact(id string) (*protocol.SessionArtifact, error) {
 	row := s.db.Conn().QueryRow(`
-		SELECT a.id, a.channel, a.chat_id, a.slug, a.title, a.summary, a.file_name, a.rel_path,
+		SELECT a.id, a.channel, a.chat_id, a.root_channel, a.root_chat_id, a.origin_agent,
+		       a.slug, a.title, a.summary, a.file_name, a.rel_path,
 		       a.mime_type, a.kind, a.size_bytes, a.sha256, a.version, a.request_feedback,
 		       a.review_status, a.created_at_ns, a.updated_at_ns,
 		       COALESCE((SELECT COUNT(*) FROM review_comments c
@@ -753,7 +775,8 @@ func (s *InteractionService) ListArtifacts(channel, chatID string, limit int) ([
 		args = append(args, chatID)
 	}
 	q := `
-		SELECT a.id, a.channel, a.chat_id, a.slug, a.title, a.summary, a.file_name, a.rel_path,
+		SELECT a.id, a.channel, a.chat_id, a.root_channel, a.root_chat_id, a.origin_agent,
+		       a.slug, a.title, a.summary, a.file_name, a.rel_path,
 		       a.mime_type, a.kind, a.size_bytes, a.sha256, a.version, a.request_feedback,
 		       a.review_status, a.created_at_ns, a.updated_at_ns,
 		       COALESCE((SELECT COUNT(*) FROM review_comments c
@@ -829,15 +852,31 @@ func (s *InteractionService) ResolveArtifactDiskPath(artifactID string, version 
 	}
 	rel := art.RelPath
 	if version > 0 && version < art.Version {
+		var revSize int64
+		var revSHA string
+		var revCreated int64
 		if qerr := s.db.Conn().QueryRow(`
-			SELECT rel_path FROM artifact_revisions
+			SELECT rel_path, size_bytes, sha256, created_at_ns FROM artifact_revisions
 			 WHERE artifact_id = ? AND version = ?`, artifactID, version,
-		).Scan(&rel); qerr != nil {
+		).Scan(&rel, &revSize, &revSHA, &revCreated); qerr != nil {
 			if errors.Is(qerr, sql.ErrNoRows) {
 				return "", nil, ErrArtifactNotFound
 			}
 			return "", nil, fmt.Errorf("lookup artifact revision: %w", qerr)
 		}
+		revCopy := *art
+		revCopy.Version = version
+		revCopy.RelPath = rel
+		revCopy.SizeBytes = revSize
+		revCopy.SHA256 = revSHA
+		revCopy.UpdatedAtNS = revCreated
+		revExt := filepath.Ext(rel)
+		curExt := filepath.Ext(revCopy.FileName)
+		if revExt != "" && !strings.EqualFold(revExt, curExt) {
+			revCopy.FileName = strings.TrimSuffix(revCopy.FileName, curExt) + revExt
+			revCopy.MimeType, revCopy.Kind = ClassifyArtifactMimeAndKind(revCopy.FileName, "", nil)
+		}
+		art = &revCopy
 	}
 	abs, err := s.safeJoinRoot(rel)
 	if err != nil {
@@ -868,21 +907,33 @@ func (s *InteractionService) UpdateArtifactReviewStatus(id, reviewStatus string)
 // DeleteArtifact deletes an artifact, its revisions, its review comments, and
 // best-effort removes its backing disk files.
 func (s *InteractionService) DeleteArtifact(id string) (*protocol.SessionArtifact, error) {
+	wm := s.db.writeMutex()
+	wm.Lock()
+	defer wm.Unlock()
+
 	art, err := s.GetArtifact(id)
 	if err != nil {
 		return nil, err
 	}
 	revs, _ := s.ListArtifactRevisions(id)
 
-	wm := s.db.writeMutex()
-	wm.Lock()
-	defer wm.Unlock()
-
-	_, _ = s.db.Conn().Exec(`DELETE FROM review_comments WHERE target_type = 'artifact' AND target_id = ?`, id)
-	_, _ = s.db.Conn().Exec(`DELETE FROM artifact_revisions WHERE artifact_id = ?`, id)
-	_, err = s.db.Conn().Exec(`DELETE FROM session_artifacts WHERE id = ?`, id)
+	tx, err := s.db.Conn().Begin()
 	if err != nil {
+		return nil, fmt.Errorf("begin delete artifact tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err = tx.Exec(`DELETE FROM review_comments WHERE target_type = 'artifact' AND target_id = ?`, id); err != nil {
+		return nil, fmt.Errorf("delete artifact comments: %w", err)
+	}
+	if _, err = tx.Exec(`DELETE FROM artifact_revisions WHERE artifact_id = ?`, id); err != nil {
+		return nil, fmt.Errorf("delete artifact revisions: %w", err)
+	}
+	if _, err = tx.Exec(`DELETE FROM session_artifacts WHERE id = ?`, id); err != nil {
 		return nil, fmt.Errorf("delete session_artifact: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit delete artifact tx: %w", err)
 	}
 
 	for _, r := range revs {
@@ -897,7 +948,8 @@ func scanSessionArtifact(scanner interface{ Scan(...any) error }) (*protocol.Ses
 	var a protocol.SessionArtifact
 	var reqFeedback int
 	err := scanner.Scan(
-		&a.ID, &a.Channel, &a.ChatID, &a.Slug, &a.Title, &a.Summary, &a.FileName, &a.RelPath,
+		&a.ID, &a.Channel, &a.ChatID, &a.RootChannel, &a.RootChatID, &a.OriginAgent,
+		&a.Slug, &a.Title, &a.Summary, &a.FileName, &a.RelPath,
 		&a.MimeType, &a.Kind, &a.SizeBytes, &a.SHA256, &a.Version, &reqFeedback,
 		&a.ReviewStatus, &a.CreatedAtNS, &a.UpdatedAtNS, &a.DraftCommentCount,
 	)
@@ -906,6 +958,168 @@ func scanSessionArtifact(scanner interface{ Scan(...any) error }) (*protocol.Ses
 	}
 	a.RequestFeedback = reqFeedback != 0
 	return &a, nil
+}
+
+// ListArtifactsWithSubAgents lists artifacts belonging directly to (rootChannel, rootChatID)
+// PLUS artifacts created by its descendant sub-agents (tagged with root_channel/root_chat_id).
+func (s *InteractionService) ListArtifactsWithSubAgents(rootChannel, rootChatID string, limit int) ([]protocol.SessionArtifact, error) {
+	if strings.TrimSpace(rootChannel) == "" || strings.TrimSpace(rootChatID) == "" {
+		return s.ListArtifacts(rootChannel, rootChatID, limit)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	q := `
+		SELECT a.id, a.channel, a.chat_id, a.root_channel, a.root_chat_id, a.origin_agent,
+		       a.slug, a.title, a.summary, a.file_name, a.rel_path,
+		       a.mime_type, a.kind, a.size_bytes, a.sha256, a.version, a.request_feedback,
+		       a.review_status, a.created_at_ns, a.updated_at_ns,
+		       COALESCE((SELECT COUNT(*) FROM review_comments c
+		                  WHERE c.target_type = 'artifact' AND c.target_id = a.id AND c.status = 'draft'), 0)
+		  FROM session_artifacts a
+		 WHERE (a.channel = ? AND a.chat_id = ?)
+		    OR (a.root_channel = ? AND a.root_chat_id = ?)
+		 ORDER BY a.updated_at_ns DESC LIMIT ?`
+	rows, err := s.db.Conn().Query(q, rootChannel, rootChatID, rootChannel, rootChatID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list session_artifacts with subagents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]protocol.SessionArtifact, 0)
+	for rows.Next() {
+		art, err := scanSessionArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *art)
+	}
+	return out, rows.Err()
+}
+
+// DeleteSessionInteractions removes all ask_cards, session_artifacts (and disk files),
+// artifact_revisions, and review_comments owned by (channel, chatID) and its sub-agents.
+func (s *InteractionService) DeleteSessionInteractions(channel, chatID string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(chatID) == "" {
+		return nil
+	}
+	if strings.TrimSpace(channel) == "" {
+		channel = "web"
+	}
+	wm := s.db.writeMutex()
+	wm.Lock()
+	defer wm.Unlock()
+
+	var pathsToRemove []string
+	if rows, err := s.db.Conn().Query(`
+		SELECT id, rel_path FROM session_artifacts
+		 WHERE (channel = ? AND chat_id = ?) OR (root_channel = ? AND root_chat_id = ?)`,
+		channel, chatID, channel, chatID,
+	); err == nil {
+		var artIDs []string
+		for rows.Next() {
+			var id, rel string
+			if rows.Scan(&id, &rel) == nil {
+				artIDs = append(artIDs, id)
+				pathsToRemove = append(pathsToRemove, rel)
+			}
+		}
+		_ = rows.Close()
+		for _, id := range artIDs {
+			if rrows, rerr := s.db.Conn().Query(`SELECT rel_path FROM artifact_revisions WHERE artifact_id = ?`, id); rerr == nil {
+				for rrows.Next() {
+					var r string
+					if rrows.Scan(&r) == nil {
+						pathsToRemove = append(pathsToRemove, r)
+					}
+				}
+				_ = rrows.Close()
+			}
+		}
+	}
+
+	tx, err := s.db.Conn().Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete session interactions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, _ = tx.Exec(`DELETE FROM ask_cards WHERE channel = ? AND chat_id = ?`, channel, chatID)
+	_, _ = tx.Exec(`DELETE FROM review_comments WHERE channel = ? AND chat_id = ?`, channel, chatID)
+	_, _ = tx.Exec(`DELETE FROM artifact_revisions WHERE artifact_id IN (
+		SELECT id FROM session_artifacts
+		 WHERE (channel = ? AND chat_id = ?) OR (root_channel = ? AND root_chat_id = ?)
+	)`, channel, chatID, channel, chatID)
+	_, _ = tx.Exec(`DELETE FROM session_artifacts
+		 WHERE (channel = ? AND chat_id = ?) OR (root_channel = ? AND root_chat_id = ?)`,
+		channel, chatID, channel, chatID)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete session interactions: %w", err)
+	}
+
+	for _, rel := range pathsToRemove {
+		if abs, pErr := s.safeJoinRoot(rel); pErr == nil {
+			_ = os.Remove(abs)
+		}
+	}
+	return nil
+}
+
+// ExpirePendingAsks marks all pending ask_cards for (channel, chatID) as expired
+// (used on session Rewind / branch switch so stale questions never linger).
+func (s *InteractionService) ExpirePendingAsks(channel, chatID string) (int64, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(chatID) == "" {
+		return 0, nil
+	}
+	if strings.TrimSpace(channel) == "" {
+		channel = "web"
+	}
+	wm := s.db.writeMutex()
+	wm.Lock()
+	defer wm.Unlock()
+	res, err := s.db.Conn().Exec(`
+		UPDATE ask_cards SET status = 'expired', resolved_at_ns = ?
+		 WHERE channel = ? AND chat_id = ? AND status = 'pending'`,
+		time.Now().UnixNano(), channel, chatID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("expire pending asks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// CopySessionArtifactsForFork clones artifact files & metadata from source session
+// into the forked session so historical TurnArtifactCards remain openable instead
+// of showing "deleted".
+func (s *InteractionService) CopySessionArtifactsForFork(srcChannel, srcChatID, dstChannel, dstChatID string) error {
+	if s == nil || s.db == nil || srcChatID == "" || dstChatID == "" {
+		return nil
+	}
+	arts, err := s.ListArtifacts(srcChannel, srcChatID, 200)
+	if err != nil || len(arts) == 0 {
+		return err
+	}
+	for _, art := range arts {
+		abs, _, rerr := s.ResolveArtifactDiskPath(art.ID, 0)
+		if rerr != nil {
+			continue
+		}
+		_, _ = s.UpsertArtifact(UpsertArtifactInput{
+			Channel:         dstChannel,
+			ChatID:          dstChatID,
+			RootChannel:     dstChannel,
+			RootChatID:      dstChatID,
+			OriginAgent:     art.OriginAgent,
+			Slug:            art.Slug,
+			Title:           art.Title,
+			Summary:         art.Summary,
+			FileName:        art.FileName,
+			MimeType:        art.MimeType,
+			SourcePath:      abs,
+			RequestFeedback: false, // forked copy is read-only reference, not awaiting approval again
+		})
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

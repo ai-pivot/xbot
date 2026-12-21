@@ -333,8 +333,10 @@ type bgSessionState struct {
 
 	// msgCh is the delivery channel this session's chatProcessLoop drains.
 	// Stored so the reorder path can re-project the queue order onto it.
-	// Nil for states created without a chatWorker (tests).
-	msgCh chan bus.InboundMessage
+	// Guarded by msgChMu + msgChClosed so shutdown close never races with ReorderQueue/admit.
+	msgChMu     sync.Mutex
+	msgChClosed bool
+	msgCh       chan bus.InboundMessage
 
 	// inflightAdmits counts admits currently between queueAppend and the
 	// completion of their channel send. While it is > 0 the message is already
@@ -628,6 +630,11 @@ type Agent struct {
 	// sync.Map provides atomic Load/Store/Delete/LoadOrStore, no additional mutex needed
 	interactiveSubAgents sync.Map
 
+	// waitReplyMu guards waitReplyEdges (callerKey -> targetKey) for cycle
+	// detection in DeliverToInteractive(wait_reply=true).
+	waitReplyMu    sync.Mutex
+	waitReplyEdges map[string]string
+
 	// messageSender allows sending messages to any Channel via Dispatcher.
 	messageSender bus.MessageSender
 	// registerAgentChannel registers an AgentChannel in the Dispatcher.
@@ -674,6 +681,9 @@ type Agent struct {
 
 	// goalManager 管理当前会话的 Goal 生命周期
 	goalManager *GoalManager
+
+	// modeManager tracks per-session execution mode (normal | plan | autonomous).
+	modeManager *ModeManager
 
 	// channelPromptProviders channel 特化 prompt 提供者列表（由外部注入）
 	channelPromptProviders []ChannelPromptProvider
@@ -1076,8 +1086,11 @@ func (a *Agent) RewindHistory(channel, chatID string, historyID int64) (protocol
 	a.activeTurnCompactions.Delete(progressKey)
 	a.clearStreamState(progressKey)
 	a.resolvePendingAskUser(channel, chatID, "rewound")
+	a.expireSessionPendingAsks(channel, chatID)
 	if channel == "agent" {
 		a.syncInteractiveSessionAfterRewind(chatID)
+	} else {
+		a.interruptChildrenOfParent(progressKey)
 	}
 	result := protocol.HistoryRewindResult{
 		TargetHistoryID: target.ID,
@@ -1116,10 +1129,31 @@ func (a *Agent) SwitchRewindBranch(channel, chatID string, targetTenantID int64)
 	a.activeTurnCompactions.Delete(progressKey)
 	a.clearStreamState(progressKey)
 	a.resolvePendingAskUser(channel, chatID, "branch_switched")
+	a.expireSessionPendingAsks(channel, chatID)
+	if channel == "agent" {
+		a.syncInteractiveSessionAfterRewind(chatID)
+	} else {
+		a.interruptChildrenOfParent(progressKey)
+	}
 	a.emitSessionState(protocol.SessionEvent{
 		Channel: channel, ChatID: chatID, Action: "history_rewound",
 	})
 	return nil
+}
+
+// expireSessionPendingAsks expires any pending v6 AskCards belonging to
+// (channel, chatID) when the session is rewound or switched to another branch.
+func (a *Agent) expireSessionPendingAsks(channel, chatID string) {
+	if a == nil || a.multiSession == nil || a.multiSession.Store() == nil {
+		return
+	}
+	if prov, ok := a.multiSession.Store().(interface {
+		Interactions() common.InteractionStore
+	}); ok {
+		if svc := prov.Interactions(); svc != nil {
+			_, _ = svc.ExpirePendingAsks(channel, chatID)
+		}
+	}
 }
 
 // DeleteRewindArchive removes or tombstones an archived rewind timeline owned by (channel, chatID).
@@ -1753,129 +1787,6 @@ func clonePendingAskUser(pending *protocol.ProgressEvent) *protocol.ProgressEven
 	return &result
 }
 
-func (a *Agent) sendPendingAskUserCancelAck(msg bus.InboundMessage) {
-	if err := a.sendMessage(msg.Channel, msg.ChatID, "", map[string]string{
-		"cancelled": "true",
-		"no_patch":  "true",
-	}); err != nil {
-		log.WithError(err).Warn("Failed to send pending AskUser cancel ack")
-	}
-}
-
-// isCancelCommand 判定一条入站消息是否是取消命令（/cancel 或其别名 /stop）。
-//
-// /stop 别名（2026-09-28）：飞书原生 CoT「停止生成」按钮的平台默认行为是向机器人
-// 发一条 "/Stop" 消息（大小写不定），而非 card.action.trigger —— 不识别它时该消息
-// 会落进普通消息路径被当成用户 prompt 发给 LLM。两个拦截点（agent.Run 的入站拦截 +
-// RemoteTransport.SendMessage 的 cancel 消息类型判定）统一用本谓词，保证别名行为
-// 与 /cancel 完全一致：大小写不敏感、容忍首尾空白、整词匹配（/stopped /stopall 等
-// 前缀相似词不误判）。
-func isCancelCommand(content string) bool {
-	switch strings.TrimSpace(strings.ToLower(content)) {
-	case "/cancel", "/stop":
-		return true
-	default:
-		return false
-	}
-}
-
-func (a *Agent) interceptCancel(msg bus.InboundMessage) {
-	cancelKey := sessionaddr.Key(msg.Channel, msg.ChatID)
-	log.WithField("cancel_key", cancelKey).Info("Received /cancel request")
-	a.cancelStateMu.Lock()
-	if ch, ok := a.chatCancelCh.Load(cancelKey); ok {
-		// Record the request synchronously. The cancel listener may not consume
-		// the channel before teardown snapshots reqCtx.
-		a.pendingCancel.Store(cancelKey, true)
-		sent := false
-		select {
-		case ch.(chan struct{}) <- struct{}{}:
-			sent = true
-		default:
-			log.WithField("cancel_key", cancelKey).Warn("Cancel signal already sent (buffer full)")
-		}
-		// A prompt may have been stored just before the active Run returned.
-		// Clear it, but never replace the active cancellation with an early ack.
-		a.resolvePendingAskUser(msg.Channel, msg.ChatID, "cancelled")
-		a.cancelStateMu.Unlock()
-		// Persist ask_answer OUTSIDE cancelStateMu so slow SQLite I/O never
-		// blocks /cancel or turn lifecycle across all sessions.
-		if a.multiSession != nil {
-			if sess, err := a.multiSession.GetOrCreateSession(msg.Channel, msg.ChatID); err == nil {
-				if _, err := sess.AppendAskAnswer("[cancelled]"); err != nil {
-					log.WithError(err).Warn("Failed to append ask_answer for cancelled AskUser (active Run)")
-				}
-			}
-		}
-		if sent {
-			log.Info("Cancel signal sent to processing goroutine")
-			if existingID, ok := a.sessionMsgIDs.Load(qualifyChatID(msg.Channel, msg.ChatID)); ok {
-				if id, ok := existingID.(string); ok {
-					a.addReactionToMessage(msg.Channel, msg.ChatID, id, "CrossMark")
-				}
-			}
-		}
-		return
-	}
-	if a.resolvePendingAskUser(msg.Channel, msg.ChatID, "cancelled") {
-		// Persist ask_answer to invalidate the pending ask_question record.
-		// Without this, Replay() finds an unanswered ask_question on reload
-		// and restores the AskUser prompt — the user sees it again after
-		// refresh even though they cancelled.
-		if a.multiSession != nil {
-			if sess, err := a.multiSession.GetOrCreateSession(msg.Channel, msg.ChatID); err == nil {
-				if _, err := sess.AppendAskAnswer("[cancelled]"); err != nil {
-					log.WithError(err).Warn("Failed to append ask_answer for cancelled AskUser")
-				}
-			}
-		}
-		a.pendingCancel.Delete(cancelKey)
-		a.cancelStateMu.Unlock()
-		// AskUser 交互结束（用户 cancel）：WaitingUser 暂停解除、turn 终止 ⇒
-		// 会话必须回到 idle，**无条件**发射 session(idle)。
-		//
-		// ⛔ 旧代码把 idle 发射门控在 `ss.busy.Load()` 上（当时 WaitingUser 暂停
-		// 期间有意保持 ss.busy=true 以防 chatWorker drain 通知）。但暂停语义后来
-		// 改为 busy=false（busy ⇔ iterating —— 见 chatProcessLoop 的 WaitingUser
-		// 分支：`ss.busy.Store(false)`），该闸门因此**恒假** ⇒ 真实取消路径永不发
-		// idle ⇒ 前端状态机的 activeTurn 永不清（busyFallback = activeTurn !== null）、
-		// 会话状态永停在 waiting/running ⇒ 输入框卡 busy（用户 2026-09-28：
-		// 「askuser 在被用户取消后，前端还是渲染为 busy」）。
-		//
-		// ss.busy 仍显式复位（幂等）以覆盖旧版残留 busy=true 的窗口。
-		// SenderID: session owner —— 漏填时对 web 渠道走无过滤
-		// fan-out 分支（广播给所有用户，多用data署下暴露会话元数据）。取消者 = 会话 owner。
-		if state, ok := a.bgSessionStates.Load(cancelKey); ok {
-			a.markSessionIdleAndDrainQueue(state.(*bgSessionState), cancelKey, true)
-		}
-		a.emitSessionIdleIfNoActiveRun(cancelKey, msg.Channel, msg.ChatID, msg.SenderID)
-		a.sendPendingAskUserCancelAck(msg)
-		log.WithField("cancel_key", cancelKey).Info("Cancelled pending AskUser prompt")
-		return
-	}
-
-	// An AskUser panel cancel (ask_user_response cancelled:true, routed here
-	// from web.go with the ask_user_cancel marker) reaching a state with NO
-	// active Run and NO pending prompt means the AskUser interaction has
-	// already fully resolved (answer processed via this or another client,
-	// or the WaitingUser turn already ended). This is a stale/duplicate cancel
-	// — arming pendingCancel here would poison the user's NEXT message: its
-	// Run starts and registerActiveCancelState immediately cancels it
-	// ("cancel 掉 AskUser 后，下一条消息被取消了"). Ignore it entirely.
-	if msg.Metadata != nil && msg.Metadata["ask_user_cancel"] == "true" {
-		a.cancelStateMu.Unlock()
-		log.WithField("cancel_key", cancelKey).Info("AskUser cancel ignored: no active Run and no pending AskUser prompt")
-		return
-	}
-
-	// The request is queued or waiting for a semaphore. Its worker consumes
-	// this marker before processMessage starts and sends the acknowledgement
-	// only after the cancellation has completed.
-	a.pendingCancel.Store(cancelKey, true)
-	a.cancelStateMu.Unlock()
-	log.WithField("cancel_key", cancelKey).Info("Cancel pending: request not yet active, will cancel when it starts")
-}
-
 // progressSeqFor returns the **per-session** structured-progress seq counter.
 //
 // ⛔ 2026-10-17（resume 丢事件的真根因）：此前 buildMainRunConfig 每个 Run 新建
@@ -1935,68 +1846,6 @@ func (a *Agent) emitSessionIdleIfCurrent(chatKey, channel, chatID, senderID stri
 	a.emitSessionState(protocol.SessionEvent{
 		Channel: channel, ChatID: chatID, Action: "idle", SenderID: senderID,
 	})
-}
-
-func (a *Agent) registerActiveCancelState(cancelKey string, cancelCh chan struct{}, reqCancel context.CancelFunc) bool {
-	a.cancelStateMu.Lock()
-	defer a.cancelStateMu.Unlock()
-	// 新一轮 = 新的 run-done 通道。绝不复用上一轮的（那条已经 close，等待方会
-	// 立刻返回并谎报"已取消"）。
-	a.runDoneChs.Store(cancelKey, make(chan struct{}))
-	a.chatCancelCh.Store(cancelKey, cancelCh)
-	_, pending := a.pendingCancel.LoadAndDelete(cancelKey)
-	if pending {
-		reqCancel()
-	}
-	return pending
-}
-
-func (a *Agent) finishActiveCancelState(cancelKey string, reqCtx context.Context, reqCancel context.CancelFunc) bool {
-	a.cancelStateMu.Lock()
-	defer a.cancelStateMu.Unlock()
-	if _, pending := a.pendingCancel.LoadAndDelete(cancelKey); pending {
-		reqCancel()
-	}
-	wasCancelled := reqCtx.Err() == context.Canceled
-	a.chatCancelCh.Delete(cancelKey)
-	reqCancel()
-	a.closeRunDone(cancelKey)
-	return wasCancelled
-}
-
-// closeRunDone 关闭该会话当前轮的 run-done 通道（幂等：重复 close 会 panic，
-// 所以必须先 LoadAndDelete 拿到"这一次"的独占所有权）。
-// 调用方必须持有 cancelStateMu（与 chatCancelCh 的摘除保持同一临界区）。
-func (a *Agent) closeRunDone(cancelKey string) {
-	if v, ok := a.runDoneChs.LoadAndDelete(cancelKey); ok {
-		if done, ok := v.(chan struct{}); ok {
-			close(done)
-		}
-	}
-}
-
-// ActiveRunDone 返回该会话**当前轮**的完成信号：通道关闭 ⇒ 这一轮真的跑完了
-// （processMessage 返回、cancel 注册已摘除）。ok=false ⇒ 当前没有活跃轮次，
-// 此时 /cancel 是无操作，调用方必须立即返回成功（不等待）。
-//
-// 这是唯一被授权回答"取消是否已经生效"的接口：chatCancelCh 的存在只说明
-// "有活跃轮次"，不代表取消已经生效 —— 生效点在这里关闭的那一刻。
-func (a *Agent) ActiveRunDone(ch, chatID string) (<-chan struct{}, bool) {
-	if ch == "" || chatID == "" {
-		return nil, false
-	}
-	cancelKey := sessionaddr.Key(ch, chatID)
-	a.cancelStateMu.Lock()
-	defer a.cancelStateMu.Unlock()
-	if _, active := a.chatCancelCh.Load(cancelKey); !active {
-		return nil, false
-	}
-	if v, ok := a.runDoneChs.Load(cancelKey); ok {
-		if done, ok := v.(chan struct{}); ok {
-			return done, true
-		}
-	}
-	return nil, false
 }
 
 // cleanupStaleCancelState —— chatProcessLoop 的「最后防线」兜底（2026-10-01 cancel 无效事故）。
@@ -2417,10 +2266,28 @@ func initServices(a *Agent, cfg Config, multiSession *session.MultiTenantSession
 	if offloadDir == "" {
 		offloadDir = filepath.Join(cfg.WorkDir, ".xbot", "offload_store")
 	}
+	// Scale offload thresholds for large-context models (>=256K) so routine
+	// file reads and shell outputs (READMEs, source files, verifier tables)
+	// stay inline instead of being truncated at 5KB.
+	offloadMaxTokens := 2000
+	offloadMaxBytes := 10240
+	if cfg.MaxContextTokens >= 256_000 {
+		offloadMaxTokens = 25600
+		offloadMaxBytes = 64000
+	}
+	if raw := strings.TrimSpace(os.Getenv("XBOT_OFFLOAD_MAX_BYTES")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			offloadMaxBytes = v
+			offloadMaxTokens = v * 2 / 5
+			if offloadMaxTokens < 1000 {
+				offloadMaxTokens = 1000
+			}
+		}
+	}
 	a.offloadStore = NewOffloadStore(OffloadConfig{
 		StoreDir:        offloadDir,
-		MaxResultTokens: 2000,
-		MaxResultBytes:  10240,
+		MaxResultTokens: offloadMaxTokens,
+		MaxResultBytes:  offloadMaxBytes,
 		CleanupAgeDays:  7,
 	})
 
@@ -2622,10 +2489,49 @@ func New(cfg Config) (*Agent, error) {
 
 	// 5. 初始化各类服务（修改 agent 指针）
 	initServices(agent, cfg, multiSession, registry)
+	if multiSession != nil {
+		multiSession.SetOnSessionEvict(agent.CleanupSessionRuntime)
+		// Wire default local InteractionStore hooks so CLI local/headless mode
+		// and embedded agents always support AskUser & WriteArtifact without
+		// "not wired in this runtime" failures. serverapp upgrades these with
+		// live SSE broadcasting when running as a server.
+		if prov, ok := multiSession.Store().(interface {
+			Interactions() common.InteractionStore
+		}); ok {
+			if isvc := prov.Interactions(); isvc != nil {
+				tools.SetInteractionHooks(
+					func(card protocol.AskCard) (*protocol.AskCard, error) {
+						return isvc.CreateAsk(card)
+					},
+					func(in tools.ArtifactWriteInput) (*protocol.SessionArtifact, error) {
+						return isvc.UpsertArtifact(common.UpsertArtifactInput{
+							Channel:         in.Channel,
+							ChatID:          in.ChatID,
+							RootChannel:     in.RootChannel,
+							RootChatID:      in.RootChatID,
+							OriginAgent:     in.OriginAgent,
+							Slug:            in.Slug,
+							Title:           in.Title,
+							Summary:         in.Summary,
+							FileName:        in.FileName,
+							MimeType:        in.MimeType,
+							Content:         in.Content,
+							SourcePath:      in.SourcePath,
+							RequestFeedback: in.RequestFeedback,
+						})
+					},
+				)
+			}
+		}
+	}
 
 	// 5b. Register builtin hooks on the shared hookManager.
 	// Uses the same approvalState instance stored on the Agent.
+	agent.hookManager.SetApprovalState(agent.approvalState)
 	agent.hookManager.RegisterBuiltin(hooks.LoggingCallback())
+	agent.modeManager = NewModeManager()
+	agent.hookManager.RegisterBuiltin(agent.modeManager.PreToolUseHook())
+	agent.hookManager.RegisterBuiltin(hooks.PermissionPolicyCallback(nil))
 	agent.hookManager.RegisterBuiltin(hooks.ApprovalCallback(agent.approvalState))
 
 	// 5b-2. Create checkpoint state and register checkpoint hook for rewind file rollback.
@@ -3166,12 +3072,11 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 	}
 
 	// Check if we already have a store for this session.
-	if _, ok := a.checkpointStores.Load(sessionKey); ok {
-		// Store exists — just point the shared state at it and ensure CLI has the state.
-		if raw, ok := a.checkpointStores.Load(sessionKey); ok {
-			a.checkpointState.SetStore(raw.(*tools.CheckpointStore))
-		}
+	if raw, ok := a.checkpointStores.Load(sessionKey); ok {
+		store := raw.(*tools.CheckpointStore)
+		a.checkpointState.SetStoreForSession(sessionKey, store)
 		if channel == "cli" {
+			a.checkpointState.SetStore(store)
 			a.wireCheckpointStateToCLI()
 		}
 		return
@@ -3186,8 +3091,9 @@ func (a *Agent) ensureCheckpointStore(ctx context.Context, sessionKey, channel, 
 	}
 
 	a.checkpointStores.Store(sessionKey, store)
-	a.checkpointState.SetStore(store)
+	a.checkpointState.SetStoreForSession(sessionKey, store)
 	if channel == "cli" {
+		a.checkpointState.SetStore(store)
 		a.wireCheckpointStateToCLI()
 	}
 
@@ -3280,9 +3186,29 @@ func (a *Agent) Run(ctx context.Context) error {
 		chatQueues[key] = q
 
 		wg.Go(func() {
-			a.chatWorker(ctx, key, q)
+			tryEvict := func(ss *bgSessionState) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if cur, exists := chatQueues[key]; !exists || cur != q {
+					return true
+				}
+				if len(q) > 0 || ss.busy.Load() || ss.inflightAdmits.Load() > 0 {
+					return false
+				}
+				ss.queueMu.Lock()
+				qLen := len(ss.queue)
+				ss.queueMu.Unlock()
+				if qLen > 0 || len(a.pendingBgNotifications(key)) > 0 || a.peekStructuredQueueLen(key) > 0 {
+					return false
+				}
+				delete(chatQueues, key)
+				return true
+			}
+			a.chatWorkerWithEvict(ctx, key, q, tryEvict)
 			mu.Lock()
-			delete(chatQueues, key)
+			if cur, exists := chatQueues[key]; exists && cur == q {
+				delete(chatQueues, key)
+			}
 			mu.Unlock()
 		})
 		return q
@@ -3480,14 +3406,14 @@ func (a *Agent) getSemaphoreForMessage(msg bus.InboundMessage) chan struct{} {
 // chatWorker 处理单个 chat 的消息队列，保证同一 chat 内顺序处理。
 // 通过信号量控制并发：获取信号量后才开始处理，处理完释放。
 // 信号量在每次处理消息时动态选择，以支持用户中途设置/取消自定义 LLM。
-// chatWorker 处理单个 chat 的消息队列。
+// chatWorkerWithEvict 处理单个 chat 的消息队列，并在持续空闲超过 defaultChatWorkerIdleTTL 后自动退出回收 goroutine。
 // 主循环持续从 ch 取消息并分发：
 //   - 指令消息（/version, /help 等）：独立 goroutine 立即执行，不阻塞
 //   - 普通消息：发送到内部 msgCh，由专门的 goroutine 串行处理（带信号量 + cancel）
 //   - bg通知信号：当chatProcessLoop空闲时，drain并处理pending通知
 //
 // 这样即使普通消息正在长时间处理（LLM 推理），主循环仍能取出并执行命令消息。
-func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.InboundMessage) {
+func (a *Agent) chatWorkerWithEvict(ctx context.Context, chatKey string, ch <-chan bus.InboundMessage, tryEvict func(*bgSessionState) bool) {
 	// 内部普通消息队列：主循环写入，processLoop 消费
 	msgCh := make(chan bus.InboundMessage, 32)
 
@@ -3522,10 +3448,27 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 	// msgCh, so ReorderQueue never observes a closed ss.msgCh while wg.Wait()
 	// drains chatProcessLoop.
 	defer func() {
-		close(msgCh)
+		ss.msgChMu.Lock()
+		if !ss.msgChClosed {
+			ss.msgChClosed = true
+			close(msgCh)
+		}
+		ss.msgChMu.Unlock()
 		wg.Wait()
 	}()
 	defer a.bgSessionStates.Delete(chatKey)
+
+	idleTimer := time.NewTimer(defaultChatWorkerIdleTTL)
+	defer idleTimer.Stop()
+	resetIdle := func() {
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(defaultChatWorkerIdleTTL)
+	}
 
 	for {
 		select {
@@ -3533,6 +3476,7 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 			if !ok {
 				return
 			}
+			resetIdle()
 			if ctx.Err() != nil {
 				return
 			}
@@ -3565,11 +3509,10 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 					clipanic.Go("agent.chatWorker.concurrentCommand", func() {
 						// 并发命令即时处理：无 turn 概念，立即 ack（不预分配
 						// turnID，也不产生 turn_started 事件）。
+						// Do NOT call resetSessionState here — doing so would wipe
+						// sessionFinalSent/sessionMsgIDs of a concurrently running turn;
+						// sendCommandReply bypasses sessionFinalSent via command_reply=true.
 						acknowledgeInboundDelivery(m, bus.DeliveryResult{})
-						// 清除 sessionFinalSent：command 不走 processMessage，
-						// 需要手动清除否则 sendMessage 会被拦截
-						cmdKey := qualifyChatID(m.Channel, m.ChatID)
-						a.resetSessionState(cmdKey)
 
 						// 命令行**落库**（display_only=1 + record_type='command'）：只给 UI
 						// 展示、刷新后仍在、永不进 LLM 上下文。输入行先落，输出行在
@@ -3614,7 +3557,15 @@ func (a *Agent) chatWorker(ctx context.Context, chatKey string, ch <-chan bus.In
 			a.admitToMsgCh(ctx, chatKey, msg, ss, msgCh)
 
 		case <-ss.notifyCh:
+			resetIdle()
 			a.handleBgNotifySignal(chatKey, ss)
+
+		case <-idleTimer.C:
+			if tryEvict != nil && tryEvict(ss) {
+				log.WithField("chat_key", chatKey).Debug("Evicted idle chatWorker to reclaim goroutines")
+				return
+			}
+			idleTimer.Reset(defaultChatWorkerIdleTTL)
 
 		case <-ctx.Done():
 			return
@@ -3670,20 +3621,40 @@ func (a *Agent) admitToMsgCh(ctx context.Context, chatKey string, msg bus.Inboun
 		a.emitQueueState(msg.Channel, msg.ChatID, ss)
 	}
 	ss.inflightAdmits.Add(1)
-	select {
-	case msgCh <- msg:
-		// Message entered the channel. For queued messages, chatProcessLoop's
-		// queueDequeue will find and remove the shadow entry (added above, BEFORE
-		// this send — no race). For non-queued messages, queueDequeue returns
-		// false (empty shadow queue — never added) and the message is processed
-		// normally without any StagingTray flash.
-	case <-ctx.Done():
-		// Context cancelled — remove the shadow entry so it doesn't linger.
+	ss.msgChMu.Lock()
+	if ss.msgChClosed {
+		ss.msgChMu.Unlock()
+		ss.inflightAdmits.Add(-1)
 		if queued {
 			ss.queueMarkCancelled(msg.RequestID)
 			a.emitQueueState(msg.Channel, msg.ChatID, ss)
 		}
+		return
 	}
+	select {
+	case msgCh <- msg:
+		ss.msgChMu.Unlock()
+		ss.inflightAdmits.Add(-1)
+		return
+	default:
+		ss.msgChMu.Unlock()
+	}
+	// Channel full — block until space or shutdown without holding msgChMu.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.WithField("session_key", chatKey).Warnf("admitToMsgCh: channel closed during shutdown (%v)", r)
+			}
+		}()
+		select {
+		case msgCh <- msg:
+		case <-ctx.Done():
+			if queued {
+				ss.queueMarkCancelled(msg.RequestID)
+				a.emitQueueState(msg.Channel, msg.ChatID, ss)
+			}
+		}
+	}()
 	ss.inflightAdmits.Add(-1)
 }
 
@@ -3875,14 +3846,16 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 			// 避免伪告警（gap 由后续正常分配自然对齐）。
 			if !resumeTurn {
 				if prev := ss.lastTurnID.Load(); prev > 0 {
-					if turnID < prev {
-						log.WithFields(log.Fields{
-							"session_key":  chatKey,
-							"prev_turn_id": prev,
-							"new_turn_id":  turnID,
-							"delta":        int64(turnID) - int64(prev),
-						}).Error("TURN_ID_INVARIANT_VIOLATION: TurnID must be strictly increasing — got non-increasing value")
-					} else if turnID > prev && turnID != prev+1 {
+					if turnID <= prev {
+						// Self-heal monotonic TurnID (e.g. if a concurrent reorder or
+						// legacy admission produced a non-increasing id).
+						turnID = ss.nextTurnID()
+						if msg.Metadata == nil {
+							msg.Metadata = map[string]string{}
+						}
+						msg.Metadata["turn_id"] = strconv.FormatUint(turnID, 10)
+						ss.setActiveTurn(turnID)
+					} else if turnID != prev+1 {
 						log.WithFields(log.Fields{
 							"session_key":  chatKey,
 							"prev_turn_id": prev,
@@ -3891,9 +3864,6 @@ func (a *Agent) chatProcessLoop(ctx context.Context, chatKey string, ch <-chan b
 						}).Warn("TURN_ID_GAP: TurnID jumped — intermediate turn(s) may have been lost")
 					}
 				}
-				// resume 不更新 lastTurnID 基线：复用 id 来自 DB（非计数器分配），
-				// 可能小于当前基线（如中断期间插入过通知 turn）——存储它会让下一个
-				// 正常分配触发伪 TURN_ID_GAP 告警。
 				ss.lastTurnID.Store(turnID)
 			}
 			a.emitTurnStarted(msg, turnID)
@@ -4408,8 +4378,13 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 	// structured_delivery: an answer/decision/text was already persisted as a
 	// structured row by the API before delivery. The turn must not persist a
 	// second user row for it — same skip semantics as resume_turn (empty content).
+	// structured_delivery only skips eager-save when Content == "" (caller
+	// already persisted the structured row to session_messages). When Content
+	// is non-empty (e.g. recoverPendingMailbox or fallback inline delivery),
+	// persist it normally and ack mailbox_id after durable commit.
 	resumeTurn := msg.Metadata != nil &&
-		(msg.Metadata["resume_turn"] == "true" || msg.Metadata["structured_delivery"] == "true")
+		(msg.Metadata["resume_turn"] == "true" ||
+			(msg.Metadata["structured_delivery"] == "true" && strings.TrimSpace(msg.Content) == ""))
 
 	// 运行 Agent 循环（统一 Run）
 	// Eager-save user message BEFORE Run() so incrementally persisted assistant/tool
@@ -4438,6 +4413,13 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		historyID, err := tenantSession.AppendMessage(userMsg)
 		if err != nil {
 			return nil, fmt.Errorf("eager-save user message: %w", err)
+		}
+		// Durable at-least-once mailbox ACK: only mark the mailbox row acked
+		// AFTER its content is safely committed to session_messages.
+		if msg.Metadata != nil && msg.Metadata["mailbox_id"] != "" {
+			if mbID, parseErr := strconv.ParseInt(msg.Metadata["mailbox_id"], 10, 64); parseErr == nil && mbID > 0 {
+				a.ackMailboxIDs(mbID)
+			}
 		}
 		if len(messages) > 0 && messages[len(messages)-1].Role == "user" {
 			messages[len(messages)-1].ID = historyID
@@ -4563,8 +4545,13 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 			"last_consolidated": lastConsolidated,
 		}).Info("Auto-memorize: starting incremental consolidation")
 		if a.tryAddLifecycle() {
-			go func(mem memory.MemoryProvider, messages []llm.ChatMessage, chatID string, llmClient llm.LLM, model string, lastCons int) {
+			go func(mem memory.MemoryProvider, sess *session.TenantSession, messages []llm.ChatMessage, chatID string, llmClient llm.LLM, model string, lastCons int) {
 				defer a.lifecycleWG.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						log.WithField("chat_id", chatID).Errorf("Auto-memorize: recovered panic: %v", r)
+					}
+				}()
 
 				// Cancel when the Agent is closed (lifecycleStopCh is closed by
 				// Close()) so consolidation never touches a closed DB / released
@@ -4615,11 +4602,19 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 					log.WithError(err).WithField("chat_id", chatID).Warn("Auto-memorize: consolidation failed")
 					return
 				}
+				// Advance the persisted consolidation watermark so subsequent turns
+				// only process newly added messages instead of re-extracting from 0.
+				if result.OK && result.NewLastConsolidated > lastCons && sess != nil {
+					if err := sess.SetLastConsolidated(result.NewLastConsolidated); err != nil {
+						log.WithError(err).WithField("chat_id", chatID).Warn("Auto-memorize: failed to persist last_consolidated watermark")
+					}
+				}
 				log.WithFields(log.Fields{
-					"chat_id": chatID,
-					"ok":      result.OK,
+					"chat_id":               chatID,
+					"ok":                    result.OK,
+					"new_last_consolidated": result.NewLastConsolidated,
 				}).Info("Auto-memorize: consolidation completed")
-			}(mem, out.Messages, msg.ChatID, cfg.LLMClient, cfg.Model, lastConsolidated)
+			}(mem, tenantSession, out.Messages, msg.ChatID, cfg.LLMClient, cfg.Model, lastConsolidated)
 		}
 	} else if mem != nil && len(out.Messages) == 0 {
 		log.Ctx(ctx).WithFields(log.Fields{
@@ -4769,6 +4764,7 @@ func (a *Agent) buildPrompt(ctx context.Context, msg bus.InboundMessage, tenantS
 		msg.SenderID,
 		msg.ChatID,
 	)
+	mc.MessageTime = msg.Time
 
 	// Resume turn: skip user message synthesis (already in DB history).
 	// Note: when structured_delivery falls back to inline delivery after a DB
@@ -4801,9 +4797,17 @@ func (a *Agent) buildPrompt(ctx context.Context, msg bus.InboundMessage, tenantS
 		projectDir = promptWorkDir
 	}
 
-	mc.SetExtra(ExtraKeySkillsCatalog, a.skills.GetSkillsCatalog(ctx, msg.SenderID, projectDir))
-	mc.SetExtra(ExtraKeyAgentsCatalog, a.agents.GetAgentsCatalog(ctx, msg.SenderID, projectDir))
-	mc.SetExtra(ExtraKeyMemoryProvider, tenantSession.Memory())
+	if a.tools == nil || !a.tools.IsDisabled("Skill") {
+		mc.SetExtra(ExtraKeySkillsCatalog, a.skills.GetSkillsCatalog(ctx, msg.SenderID, projectDir))
+	}
+	if a.tools == nil || !a.tools.IsDisabled("SubAgent") {
+		mc.SetExtra(ExtraKeyAgentsCatalog, a.agents.GetAgentsCatalog(ctx, msg.SenderID, projectDir))
+	}
+	if a.tools != nil && a.tools.IsDisabled("memory_search") && a.tools.IsDisabled("memory_add") {
+		mc.SetExtra(ExtraKeyDisableMemoryPrompt, true)
+	} else {
+		mc.SetExtra(ExtraKeyMemoryProvider, tenantSession.Memory())
+	}
 	permUsers := userCtx.PermUsers
 	mc.SetExtra(ExtraKeyPermUsers, permUsers)
 	mc.Ctx = withPermControlEnabled(mc.Ctx, IsPermControlEnabled(permUsers))
@@ -5280,9 +5284,14 @@ func (a *Agent) outboundTurnID(chName, chatID string, meta map[string]string, ex
 func (a *Agent) sendMessage(chName, chatID, content string, metadata ...map[string]string) error {
 	key := qualifyChatID(chName, chatID)
 
-	// 工具已发送最终回复 → 跳过后续所有消息（进度更新、LLM 最终回复等）
-	if _, sent := a.sessionFinalSent.Load(key); sent {
-		return nil
+	isCommandReply := len(metadata) > 0 && metadata[0]["command_reply"] == "true"
+
+	// 工具已发送最终回复 → 跳过后续所有消息（进度更新、LLM 最终回复等），
+	// 但并发命令的独立回执（command_reply=true）不受影响。
+	if !isCommandReply {
+		if _, sent := a.sessionFinalSent.Load(key); sent {
+			return nil
+		}
 	}
 
 	msg := channel.OutboundMsg{
@@ -5887,6 +5896,7 @@ func (a *Agent) CleanupSessionFiles(channel, chatID string) {
 	if a.offloadStore != nil {
 		a.offloadStore.CleanSession(sessionKey)
 	}
+	a.CleanupSessionRuntime(sessionKey)
 }
 
 // periodicCleanup runs offload and mask stale cleanup on a 6-hour ticker.

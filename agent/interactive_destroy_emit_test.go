@@ -80,6 +80,10 @@ func TestDestroyInteractiveSessionEmitsOncePerKey(t *testing.T) {
 // subagent_stopped(removed) — previously the eviction was silent, leaving the
 // sidebar row until the next tree refresh. Running sessions must never be
 // reaped.
+// TestCleanupExpiredSessionsEmitsRemovedSubagentStopped verifies that TTL
+// cleanup hibernates expired idle sessions (evicting from in-memory map without
+// destroying DB history or emitting destructive Removed=true events) while
+// never touching running sessions.
 func TestCleanupExpiredSessionsEmitsRemovedSubagentStopped(t *testing.T) {
 	events := &destroyEventChannel{}
 	a := &Agent{channelFinder: func(name string) (channel.Channel, bool) {
@@ -97,20 +101,19 @@ func TestCleanupExpiredSessionsEmitsRemovedSubagentStopped(t *testing.T) {
 		roleName: "build",
 		instance: "keep",
 		lastUsed: time.Now().Add(-2 * defaultInteractiveSessionTTL),
-		running:  true, // running sessions are never reaped (parent may block on Run)
+		running:  true, // running sessions are never hibernated (parent may block on Run)
 	})
 
 	a.cleanupExpiredSessions()
 
-	if len(events.events) != 1 {
-		t.Fatalf("cleanup must emit exactly one removed event (running sessions must not be reaped), got %#v", events.events)
+	if _, ok := a.interactiveSubAgents.Load(key); ok {
+		t.Fatal("expired idle session should be hibernated (evicted from memory)")
 	}
-	ev := events.events[0]
-	if ev.Action != "subagent_stopped" || !ev.Removed || ev.SessionKey != key {
-		t.Fatalf("TTL eviction event = %#v", ev)
+	if len(events.events) != 0 {
+		t.Fatalf("hibernation must NOT emit destructive Removed=true event, got %#v", events.events)
 	}
 	if _, ok := a.interactiveSubAgents.Load(runningKey); !ok {
-		t.Fatal("running session was reaped by TTL cleanup")
+		t.Fatal("running session was evicted by TTL cleanup")
 	}
 }
 

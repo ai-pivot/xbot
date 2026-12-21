@@ -35,7 +35,7 @@
  */
 import { memo, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { Zap, X, Bell, ChevronDown, ChevronRight, Trash2, Inbox, User, GripVertical } from 'lucide-react'
+import { Zap, X, Bell, ChevronDown, ChevronRight, Trash2, Inbox, User, GripVertical, Pencil } from 'lucide-react'
 import type { QueueItemPayload } from '@/types/shared'
 import { cn } from '@/lib/utils'
 import { computeReorder } from '@/lib/reorder'
@@ -118,6 +118,7 @@ export interface StagingTrayProps {
   busy: boolean
   onCancel: (msgID: string) => void
   onInterject: (msgID: string) => void
+  onEdit?: (msgID: string) => void
   onClear: () => void
   /** Commit a new queue order (msg ids, head first) after a drag. Omit to
    *  disable dragging entirely (read-only tray). */
@@ -153,6 +154,7 @@ function QueueCard({
   busy,
   onCancel,
   onInterject,
+  onEdit,
   leaving,
   entering,
   dragEnabled,
@@ -165,6 +167,7 @@ function QueueCard({
   busy: boolean
   onCancel: (msgID: string) => void
   onInterject: (msgID: string) => void
+  onEdit?: (msgID: string) => void
   leaving: boolean
   /** 这条目**首次出现**（入场动画只在那一刻播一次；重排移动 DOM 不重播，见组件里
    *  `enteringIDs` 的注释）。 */
@@ -277,6 +280,21 @@ function QueueCard({
               必须能把它立刻插进正在跑的 turn，否则只能干等队列逐条执行。
               显隐判据用**可寻址性**（`msg_id` 存在）而不是"是不是通知"：无 msg_id
               的行（不可寻址的通知/resume 行）点了也发不出去，故不渲染按钮。 */}
+          {item.msg_id && onEdit && !isNotification && (
+            <button
+              type="button"
+              data-testid="staging-edit-btn"
+              aria-label="编辑并移回输入框"
+              title="撤回至输入框编辑"
+              onClick={(e) => {
+                e.stopPropagation()
+                onEdit(item.msg_id)
+              }}
+              className="flex size-6 items-center justify-center rounded text-text-muted hover:bg-bg-tertiary hover:text-text-primary"
+            >
+              <Pencil className="size-3" />
+            </button>
+          )}
           {item.msg_id && (
             <button
               type="button"
@@ -316,6 +334,7 @@ export const StagingTray = memo(function StagingTray({
   busy,
   onCancel,
   onInterject,
+  onEdit,
   onClear,
   onReorder,
 }: StagingTrayProps) {
@@ -656,6 +675,7 @@ export const StagingTray = memo(function StagingTray({
                 busy={busy}
                 onCancel={handleCancel}
                 onInterject={onInterject}
+                onEdit={onEdit}
                 leaving={leavingIDs.has(id)}
                 entering={enteringIDs.has(id)}
                 dragEnabled={Boolean(onReorder) && Boolean(id)}

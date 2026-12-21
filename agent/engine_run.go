@@ -76,17 +76,18 @@ type runState struct {
 	sessionCtx *hooks.SessionContext
 
 	// Loop state
-	toolsUsed          []string
-	waitingUser        bool
-	waitingQuestion    string
-	waitingMetadata    map[string]string
-	persistenceErr     error
-	lastContent        string
-	compressRetryCount int
-	lengthRetryCount   int
-	compressAttempts   int
-	lastCompressIter   int
-	curIteration       int
+	toolsUsed            []string
+	waitingUser          bool
+	waitingQuestion      string
+	waitingMetadata      map[string]string
+	persistenceErr       error
+	lastContent          string
+	compressRetryCount   int
+	lengthRetryCount     int
+	emptyReplyRetryCount int
+	compressAttempts     int
+	lastCompressIter     int
+	curIteration         int
 
 	// selfCompactRequested: set by the compact_context tool result (agent-
 	// initiated compaction — config agent.allow_self_compact, default off).
@@ -190,9 +191,14 @@ type runState struct {
 	// the agent is stuck in a loop — executeToolCalls replaces the duplicate
 	// calls with a fake "loop detected" tool result instead of running them.
 	// See detectIterationLoop / fakeLoopToolResults.
-	lastIterSignature string // "" = no previous iteration (first iter)
-	lastIterHadError  bool   // whether the previous iteration's tool execution had an error
-	loopDetected      bool   // set by detectIterationLoop; consumed (and reset) by executeToolCalls
+	lastIterSignature  string   // "" = no previous iteration (first iter)
+	lastIterHadError   bool     // whether the previous iteration's tool execution had an error
+	recentToolSigs     []string // sliding window of tool-only signatures for period 1-4 cycle detection
+	consecutiveFailSig string   // repeated identical failing tool signature
+	consecutiveFails   int      // count of consecutive identical failing tool calls
+	loopDetected       bool     // set by detectIterationLoop; consumed (and reset) by executeToolCalls
+	stopAfterTool      bool     // set when a tool requests hard pause (e.g. v6 AskUser)
+	stopAfterToolReply string   // optional plain-text fallback for non-Web channels
 	// loopBreakCount counts CONSECUTIVE loop-breaker interceptions in this
 	// Run. When it reaches maxLoopBreaks the Run is force-terminated: the model
 	// is stuck repeating itself and further iterations just burn tokens (the
@@ -602,6 +608,7 @@ func (s *runState) buildOutput(ob *channel.OutboundMsg) *RunOutput {
 	}
 	out.LastPromptTokens = s.tokenTracker.PromptTokens()
 	out.LastCompletionTokens = s.tokenTracker.CompletionTokens()
+	out.LastCachedTokens = int64(s.localCachedTokens)
 	s.tokenTracker.SaveState(s.cfg.SaveTokenState)
 	return out
 }
@@ -1487,6 +1494,41 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 			}
 		}
 
+		// empty reply after reasoning (finish_reason=stop, no tool calls, empty content,
+		// non-empty reasoning_content): e.g. premature <EOS> or fail-closed malformed DSML
+		// block dropped by the serving engine. Auto-retry up to maxEmptyReplyRetries times,
+		// snapshotting the empty turn and advancing RL trace to preserve prefix continuity.
+		if response.FinishReason == llm.FinishReasonStop &&
+			strings.TrimSpace(cleanContent) == "" &&
+			strings.TrimSpace(response.ReasoningContent) != "" {
+			const maxEmptyReplyRetries = 2
+			if s.emptyReplyRetryCount < maxEmptyReplyRetries {
+				s.emptyReplyRetryCount++
+				log.Ctx(ctx).WithFields(log.Fields{
+					"finish_reason":     response.FinishReason,
+					"content_len":       len(cleanContent),
+					"reasoning_len":     len(response.ReasoningContent),
+					"iteration":         s.curIteration,
+					"empty_reply_retry": s.emptyReplyRetryCount,
+				}).Warn("Model stopped after reasoning without emitting content or tool calls, auto-retrying with continuation nudge")
+				if s.structuredProgress != nil {
+					s.progressMu.Lock()
+					s.structuredProgress.Content = cleanContent
+					s.structuredProgress.ReasoningContent = response.ReasoningContent
+					s.progressMu.Unlock()
+					if s.structuredProgress.Iteration > 0 {
+						s.snapshotCompletedIteration(s.structuredProgress.Iteration)
+					}
+				}
+				s.advanceRLTrace(ctx)
+				s.messages = append(s.messages,
+					llm.NewAssistantMessage("[No tool call or final reply was emitted after reasoning.]"),
+					llm.NewUserMessage("Your previous turn produced reasoning without emitting a tool call or final reply. Directly issue your next tool call or final answer now."),
+				)
+				return nil, true
+			}
+		}
+
 		output := cleanContent
 		if response.FinishReason == llm.FinishReasonLength {
 			output += "\n\n⚠️ Output was truncated (reached max output token limit). Use /set-llm max_output_tokens=<n> to increase."
@@ -1572,6 +1614,7 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 		return out, false
 	}
 	s.lengthRetryCount = 0
+	s.emptyReplyRetryCount = 0
 	return nil, false
 }
 
@@ -1659,34 +1702,106 @@ func (s *runState) detectIterationLoop(ctx context.Context, response *llm.LLMRes
 	// iteration's REAL tool calls be intercepted by fakeLoopToolResults.
 	s.loopDetected = false
 
-	// Build a signature: content + each tool call (name + arguments).
+	// Build signatures: full (content + tool_calls) and tool-calls-only (ignores prose rephrasing).
 	sig := loopSignature(response.Content, response.ToolCalls)
+	toolSig := toolCallsOnlySignature(response.ToolCalls)
 
-	// Only trigger when: the experimental breaker is enabled, previous
-	// iteration exists, signature matches exactly, and the previous iteration
-	// did NOT end with a tool error (an error is a legitimate reason for the
-	// model to retry the same call). Disabled by default — opt in via
-	// config.Agent.Experimental.IterationLoopDetection; signature tracking
-	// below still runs either way so toggling takes effect immediately.
-	if s.loopDetectionEnabled && s.lastIterSignature != "" && sig == s.lastIterSignature && !s.lastIterHadError {
-		s.loopDetected = true
-		iterNum := 0
-		if s.structuredProgress != nil {
-			iterNum = s.structuredProgress.Iteration
+	// Track consecutive identical failing tool calls so repeated failures cannot spin forever.
+	if s.lastIterHadError && toolSig != "" && toolSig == s.consecutiveFailSig {
+		s.consecutiveFails++
+	} else if s.lastIterHadError && toolSig != "" {
+		s.consecutiveFailSig = toolSig
+		s.consecutiveFails = 1
+	} else if !s.lastIterHadError {
+		s.consecutiveFailSig = ""
+		s.consecutiveFails = 0
+	}
+
+	// Only trigger when: the breaker is enabled AND one of:
+	//  (a) consecutive iterations produced identical content + tool_calls with no prior tool error
+	//  (b) period 2..4 oscillation cycle in tool-call-only signatures (ignoring prose rephrasing)
+	//  (c) >= 5 consecutive identical failing tool calls
+	if s.loopDetectionEnabled {
+		exactDup := s.lastIterSignature != "" && sig == s.lastIterSignature && !s.lastIterHadError
+		cyclePeriod := 0
+		if !exactDup && toolSig != "" && !s.lastIterHadError {
+			cyclePeriod = detectToolCycle(append(s.recentToolSigs, toolSig))
 		}
-		log.Ctx(ctx).WithFields(log.Fields{
-			"chat_id":    s.cfg.ChatID,
-			"turn_id":    s.cfg.TurnID,
-			"iteration":  iterNum,
-			"tool_count": len(response.ToolCalls),
-		}).Warn("ITERATION_LOOP_DETECTED: consecutive iterations produced identical content + tool_calls, replacing duplicate calls with loop-breaker tool result")
-
+		repeatedFail := s.consecutiveFails >= 5
+		if exactDup || cyclePeriod > 0 || repeatedFail {
+			s.loopDetected = true
+			iterNum := 0
+			if s.structuredProgress != nil {
+				iterNum = s.structuredProgress.Iteration
+			}
+			log.Ctx(ctx).WithFields(log.Fields{
+				"chat_id":       s.cfg.ChatID,
+				"turn_id":       s.cfg.TurnID,
+				"iteration":     iterNum,
+				"tool_count":    len(response.ToolCalls),
+				"cycle_period":  cyclePeriod,
+				"repeated_fail": repeatedFail,
+			}).Warn("ITERATION_LOOP_DETECTED: stuck/oscillating iterations detected, replacing duplicate calls with loop-breaker tool result")
+		}
 	}
 
 	// Update state for the next iteration. Reset error flag; it will be set
 	// by executeToolCalls / handleLLMError if this iteration's tools error.
 	s.lastIterSignature = sig
 	s.lastIterHadError = false
+	if toolSig != "" {
+		s.recentToolSigs = append(s.recentToolSigs, toolSig)
+		if len(s.recentToolSigs) > 12 {
+			s.recentToolSigs = s.recentToolSigs[len(s.recentToolSigs)-12:]
+		}
+	} else {
+		s.recentToolSigs = nil
+	}
+}
+
+// toolCallsOnlySignature hashes only tool names + arguments, ignoring prose
+// rephrasing so period 2-4 oscillation cycles (A->B->A->B) are caught.
+func toolCallsOnlySignature(toolCalls []llm.ToolCall) string {
+	if len(toolCalls) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, tc := range toolCalls {
+		b.WriteString(tc.Name)
+		b.WriteByte(0x1E)
+		b.WriteString(tc.Arguments)
+		b.WriteByte(0x1E)
+	}
+	return b.String()
+}
+
+// detectToolCycle checks whether the tail of sigs forms an exact repeated
+// multi-step oscillation cycle of period p in [2, 4] (e.g. A,B,A,B or A,B,C,A,B,C).
+// Requires at least 2 distinct tool signatures inside the period so single-call
+// repetition (A,A,A,A) remains governed by exactDup / consecutiveFails.
+func detectToolCycle(sigs []string) int {
+	n := len(sigs)
+	for p := 2; p <= 4; p++ {
+		if n < 2*p {
+			continue
+		}
+		match := true
+		distinct := false
+		first := sigs[n-p]
+		for i := 0; i < p; i++ {
+			if sigs[n-p+i] != sigs[n-2*p+i] {
+				match = false
+				break
+			}
+			if sigs[n-p+i] != first {
+				distinct = true
+			}
+		}
+		if match && distinct {
+			return p
+		}
+	}
+	return 0
 }
 
 // loopSignature produces a deterministic signature of an iteration's output:
@@ -1703,21 +1818,6 @@ func loopSignature(content string, toolCalls []llm.ToolCall) string {
 		b.WriteByte(0x1E)
 	}
 	return b.String()
-}
-
-// stripRenameHints removes the auto-naming rename hint from all user messages.
-// Called after detecting a config set session_name tool call — once the agent
-// has renamed the session, the hint is stale and should not influence later iterations.
-func (s *runState) stripRenameHints() {
-	for i := range s.messages {
-		if s.messages[i].Role != "user" {
-			continue
-		}
-		if !strings.Contains(s.messages[i].Content, "当前会话名") {
-			continue
-		}
-		s.messages[i].Content = stripRenameHint(s.messages[i].Content)
-	}
 }
 
 // stripRenameHint removes the rename hint block from a user message content.
@@ -1907,7 +2007,9 @@ func (s *runState) maybeCompress(ctx context.Context) error {
 				"self_compact": explicitCompress,
 				"auto":         autoCompress,
 			}).Warn("context compression failed — continuing the turn with the uncompressed context (best-effort)")
+			s.progressMu.Lock()
 			s.compressWarning = "⚠️ 上下文压缩失败，已跳过本次压缩并继续执行（原上下文保留）：" + err.Error()
+			s.progressMu.Unlock()
 			s.notifyProgress("")
 			return nil
 		}
@@ -2633,11 +2735,19 @@ func (s *runState) processToolResults(ctx context.Context, response *llm.LLMResp
 		// Check sessionFinalSent
 		if s.cfg.SessionFinalSentCallback != nil && s.cfg.SessionFinalSentCallback() {
 			s.autoNotify = false
+			s.progressMu.Lock()
 			s.progressLines = nil
+			s.progressMu.Unlock()
 		}
 
 		if r.result != nil && r.result.WaitingUser {
 			s.setWaitingUser(r.result.Summary, r.result.Metadata)
+		}
+		if r.result != nil && r.result.StopAfterTool {
+			s.stopAfterTool = true
+			if r.result.Detail != "" {
+				s.stopAfterToolReply = r.result.Detail
+			}
 		}
 
 		// Agent-initiated compaction (compact_context tool, config
@@ -2674,34 +2784,23 @@ func (s *runState) processToolResults(ctx context.Context, response *llm.LLMResp
 		s.injectViewImages(ctx, pendingImages)
 	}
 
-	// Invalidate stale Read offloads after any tool execution
+	// Invalidate stale Read offloads in OffloadStore without mutating earlier
+	// messages in-place (in-place PurgeStaleMessages rewrote older tool rows and
+	// busted the LLM KV/radix prefix cache from that earlier tool call forward).
 	if s.cfg.OffloadStore != nil {
 		staleIDs := s.cfg.OffloadStore.InvalidateStaleReads(ctx, s.offloadSessionKey, s.cfg.WorkspaceRoot, "", s.cfg.OriginUserID)
 		if len(staleIDs) > 0 {
 			log.Ctx(ctx).WithFields(log.Fields{
 				"stale_count": len(staleIDs),
 				"stale_ids":   staleIDs,
-			}).Info("Stale offloads detected and invalidated")
-			s.messages = s.syncMessages(s.cfg.OffloadStore.PurgeStaleMessages(s.offloadSessionKey, s.messages))
+			}).Info("Stale offloads detected and invalidated (prefix preserved)")
 		}
 	}
 
-	// Detect session_name config change and strip rename hints from user messages.
-	// The rename hint (⚠️ 当前会话名) is injected by UserMessageMiddleware on the
-	// first user message. Once the agent renames the session, this hint becomes
-	// stale and should be removed to prevent repeated rename attempts in later iterations.
-	for _, tc := range response.ToolCalls {
-		if tc.Name == "config" {
-			var args struct {
-				Action string `json:"action"`
-				Key    string `json:"key"`
-			}
-			if json.Unmarshal([]byte(tc.Arguments), &args) == nil && args.Action == "set" && args.Key == "session_name" {
-				s.stripRenameHints()
-				break
-			}
-		}
-	}
+	// Do NOT mutate Turn 1's user message in-place with stripRenameHints() once
+	// session_name is changed — rewriting message[1] mid-turn invalidates the
+	// entire turn's KV prefix cache. The model already sees the config tool's
+	// success result in the current iteration.
 }
 
 // systemReminderInsertEvery 是 reminder 的注入周期（**N2a 保持原样：10 轮**）。
@@ -2852,6 +2951,15 @@ func (s *runState) postToolProcessing(ctx context.Context, response *llm.LLMResp
 			WaitingUser: true, Metadata: s.waitingUserMetadata(),
 		})
 	}
+	if s.stopAfterTool {
+		log.Ctx(ctx).Info("Tool requested hard pause (StopAfterTool, e.g. AskUser), ending turn safely")
+		return s.buildOutput(&channel.OutboundMsg{
+			Channel:   s.cfg.Channel,
+			ChatID:    s.cfg.ChatID,
+			Content:   s.stopAfterToolReply,
+			ToolsUsed: s.toolsUsed,
+		})
+	}
 
 	return nil
 }
@@ -2883,17 +2991,14 @@ func (s *runState) injectViewImages(ctx context.Context, injections []tools.Imag
 	// 槽位 ⇒ 不标记就会被当成"用户输入"顶掉用户真实消息（用户报告 2026-09-16：
 	// 上传图片后自己的消息被换成注入文案、图片地址也从 uploads/… 变成 viewimg 副本）。
 	msg.Internal = true
-	if s.cfg.Session != nil {
-		if historyIDs, err := s.cfg.Session.AppendMessages([]llm.ChatMessage{msg}); err != nil {
-			log.Ctx(ctx).WithError(err).Warn("view_image: persist injected user message failed — message still enters the in-memory context")
-		} else if len(historyIDs) > 0 {
-			msg.ID = historyIDs[0]
-		}
-	}
+	// Do NOT call AppendMessages + MarkAllPersisted here! injectViewImages runs
+	// inside processToolResults BEFORE postToolProcessing's IncrementalPersist.
+	// Calling MarkAllPersisted(len(s.messages)) here would skip persisting the
+	// preceding assistant(tool_calls) and tool result rows from this iteration.
+	// Simply append msg to s.messages so IncrementalPersist persists the full
+	// iteration batch (assistant + tool results + view_image carrier) atomically
+	// in exact chronological order.
 	s.messages = s.syncMessages(append(s.messages, msg))
-	if s.cfg.Session != nil && s.persistence != nil {
-		s.persistence.MarkAllPersisted(len(s.messages))
-	}
 	log.Ctx(ctx).WithFields(log.Fields{
 		"images":    len(injections),
 		"turn_id":   s.cfg.TurnID,
@@ -3087,6 +3192,16 @@ func (s *runState) injectSyntheticToolPair(
 	// 读取路径（投影合并）就不再用时间戳猜（同秒并列/时区/回落方向都会错位）。
 	assistantMsg.Iteration = iteration
 	toolMsg.Iteration = iteration
+
+	// Flush any unpersisted messages (e.g. assistant reply recorded in
+	// maybeContinueTurn right before this synthetic continuation pair) BEFORE
+	// appending the synthetic pair directly and advancing the watermark.
+	if s.persistence != nil {
+		if err := s.persistence.IncrementalPersist(s.messages); err != nil {
+			s.persistenceErr = fmt.Errorf("persist pending messages before synthetic tool pair: %w", err)
+			return s.persistenceErr
+		}
+	}
 
 	if s.cfg.Session != nil {
 		historyIDs, err := s.cfg.Session.AppendMessages([]llm.ChatMessage{assistantMsg, toolMsg})

@@ -18,6 +18,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"xbot/internal/sessionaddr"
@@ -61,8 +62,21 @@ func (a *Agent) persistInteractiveAgent(ia *interactiveAgent, status string) {
 	if svc == nil {
 		return
 	}
-	parentChannel, parentChatID := splitParentKey(ia.parentKey)
-
+	ia.mu.Lock()
+	if ia.isDestroyed() && status != common.InteractiveAgentUnloaded {
+		ia.mu.Unlock()
+		return
+	}
+	parentKey := ia.parentKey
+	roleName := ia.roleName
+	instance := ia.instance
+	groupID := ia.groupID
+	task := ia.task
+	background := ia.background
+	modelName := ia.modelName()
+	subID := ia.subID
+	lastError := ia.lastError
+	lastReply := ia.lastReply
 	originUserID := ""
 	if ia.userCtx != nil {
 		originUserID = ia.userCtx.SenderID
@@ -71,36 +85,33 @@ func (a *Agent) persistInteractiveAgent(ia *interactiveAgent, status string) {
 	parentAgentID := ""
 	if ia.cfg != nil {
 		workspaceRoot = ia.cfg.WorkspaceRoot
-		// cfg.AgentID 由 `parentAgentID + "/" + roleName` 拼成，父 agent 是主会话
-		// 时 parentAgentID 为空，于是值变成 "/court.shoufu"（前导斜杠）。
-		// 这里只清理**落库的展示字段**：不动 cfg.AgentID 本身，因为
-		// engine.go 的 BgSessionKey 规则依赖「AgentID 是否含 /」来区分主 Agent
-		// 与 SubAgent，改了会让子代理的后台任务不再隔离（见
-		// TestBuildToolContext_BgSessionKeyCanonical）。
 		parentAgentID = strings.Trim(ia.cfg.AgentID, "/")
 	}
+	ia.mu.Unlock()
 
-	agentKey := sessionaddr.Agent(ia.roleName + "/" + ia.instance)
+	parentChannel, parentChatID := splitParentKey(parentKey)
+
+	agentKey := sessionaddr.Agent(roleName + "/" + instance)
 	if parentChannel != "" && parentChatID != "" {
-		agentKey = sessionaddr.Agent(interactiveKey(parentChannel, parentChatID, ia.roleName, ia.instance))
+		agentKey = sessionaddr.Agent(interactiveKey(parentChannel, parentChatID, roleName, instance))
 	}
 	rec := common.InteractiveAgentRecord{
 		AgentKey:      agentKey,
 		ParentChannel: parentChannel,
 		ParentChatID:  parentChatID,
-		RoleName:      ia.roleName,
-		Instance:      ia.instance,
-		GroupID:       ia.groupID,
-		Task:          ia.task,
-		Background:    ia.background,
+		RoleName:      roleName,
+		Instance:      instance,
+		GroupID:       groupID,
+		Task:          task,
+		Background:    background,
 		Status:        status,
-		ModelName:     ia.modelName(),
-		SubID:         ia.subID,
+		ModelName:     modelName,
+		SubID:         subID,
 		OriginUserID:  originUserID,
 		WorkspaceRoot: workspaceRoot,
 		ParentAgentID: parentAgentID,
-		LastError:     ia.lastError,
-		LastReply:     ia.lastReply,
+		LastError:     lastError,
+		LastReply:     lastReply,
 	}
 	if err := svc.Upsert(rec); err != nil {
 		log.WithError(err).WithField("agent_key", rec.AgentKey).
@@ -164,12 +175,17 @@ func (a *Agent) restoreInteractiveTree(ctx context.Context, parentChannel, paren
 			continue
 		}
 		restored++
-		// 递归恢复它的孩子。子代理的 parent 记录是
-		//   (channel=<同一 channel>, chatID="<本节点的 chatID>/<role>:<instance>")
-		// —— 与写入侧保持一致；旧实现查 ("agent", "<role>/<instance>")，
-		// 和 DB 里存的格式对不上，孙代理永远恢复不出来。
-		childChatID := rec.ParentChatID + "/" + rec.RoleName + ":" + rec.Instance
-		a.restoreInteractiveTree(ctx, rec.ParentChannel, childChatID, depth+1)
+		// 递归恢复它的孩子。子代理的 parent 记录可能是
+		//   1) (rec.ParentChannel, originChatID + "/" + role + ":" + instance)（2+ 层真实 mapKey）
+		//   2) (rec.ParentChannel, rec.ParentChatID + "/" + role + ":" + instance)（层次化完整路径）
+		// 两边都查（幂等），确保深度 >= 3（曾孙及以上）与兄弟分支都能完整恢复。
+		originChat, _ := restoreMapKey(rec)
+		childFlatChatID := originChat + "/" + rec.RoleName + ":" + rec.Instance
+		a.restoreInteractiveTree(ctx, rec.ParentChannel, childFlatChatID, depth+1)
+		childNestedChatID := rec.ParentChatID + "/" + rec.RoleName + ":" + rec.Instance
+		if childNestedChatID != childFlatChatID {
+			a.restoreInteractiveTree(ctx, rec.ParentChannel, childNestedChatID, depth+1)
+		}
 	}
 	if restored > 0 {
 		log.WithFields(log.Fields{
@@ -192,11 +208,54 @@ func (a *Agent) restoreInteractiveTree(ctx context.Context, parentChannel, paren
 // 因此 origin chatID 就是第一个 "/" 之前那段。两处一旦走偏，恢复出来的实例
 // 会挂在错 key 下，父代理随后报
 // "no sub-agent with instance=… in your sub-agent tree"。
-func restoreMapKey(rec common.InteractiveAgentRecord) (originChatID, mapKey string) {
-	originChatID = rec.ParentChatID
-	if i := strings.Index(originChatID, "/"); i > 0 {
-		originChatID = originChatID[:i]
+// extractOriginChatID strips trailing "/<role>:<instance>" segments from
+// parentChatID while preserving leading filesystem paths (e.g. CLI "/home/u/repo").
+func extractOriginChatID(parentChatID string) string {
+	cur := parentChatID
+	for {
+		slash := strings.LastIndex(cur, "/")
+		if slash <= 0 || slash == len(cur)-1 {
+			return cur
+		}
+		tail := cur[slash+1:]
+		colon := strings.Index(tail, ":")
+		if colon <= 0 || colon >= len(tail)-1 {
+			return cur
+		}
+		cur = cur[:slash]
 	}
+}
+
+// reconstructCallChainFromParent rebuilds the ancestor role call-chain from
+// parentChatID's trailing "/<role>:<instance>" segments + the agent's own role
+// so restored sub-agents enforce MaxSubAgentDepth identically to freshly spawned ones.
+func reconstructCallChainFromParent(parentChatID, roleName string) []string {
+	var roles []string
+	cur := parentChatID
+	for {
+		slash := strings.LastIndex(cur, "/")
+		if slash <= 0 || slash == len(cur)-1 {
+			break
+		}
+		tail := cur[slash+1:]
+		colon := strings.Index(tail, ":")
+		if colon <= 0 || colon >= len(tail)-1 {
+			break
+		}
+		roles = append(roles, tail[:colon])
+		cur = cur[:slash]
+	}
+	for i, j := 0, len(roles)-1; i < j; i, j = i+1, j-1 {
+		roles[i], roles[j] = roles[j], roles[i]
+	}
+	if roleName != "" {
+		roles = append(roles, roleName)
+	}
+	return roles
+}
+
+func restoreMapKey(rec common.InteractiveAgentRecord) (originChatID, mapKey string) {
+	originChatID = extractOriginChatID(rec.ParentChatID)
 	return originChatID, interactiveKey(rec.ParentChannel, originChatID, rec.RoleName, rec.Instance)
 }
 
@@ -223,19 +282,12 @@ func (a *Agent) restoreOneAgent(ctx context.Context, rec common.InteractiveAgent
 		}
 	}
 
-	// 1) 重新解析 role 定义（以磁盘上的定义为准；文件被删则明确失败）。
-	role, err := a.lookupRoleDefinition(rec.RoleName)
+	// 1) 重新解析 role 定义（含用户/项目级 .agents 目录；文件被删则明确失败）。
+	role, err := a.lookupRoleDefinitionForWorkspace(rec.RoleName, rec.WorkspaceRoot)
 	if err != nil {
 		return err
 	}
 
-	// 2) 重建 RunConfig：复用 spawn 的构造路径，保证工具集/提示词/模型与首次一致。
-	//
-	// 提示词必须带 role rules（如 roles/RULES.md）：这里只传 role.SystemPrompt 的话，
-	// 重启后恢复出来的子代理会静默丢掉自己声明的规则（2026-10-22 review 发现的绕过路径）。
-	// 渲染/归属用 origin chatID（= parentChatID 去掉 "/<role>:<instance>" 后缀），
-	// 不能把带后缀的 parentChatID 当成聊天 ID 传下去 —— 那会让子代理把消息
-	// 路由到 "web-4/court.shoufu:main" 这种不存在的会话。
 	parentMsg := bus.InboundMessage{
 		Channel:  rec.ParentChannel,
 		ChatID:   originChatID,
@@ -243,9 +295,17 @@ func (a *Agent) restoreOneAgent(ctx context.Context, rec common.InteractiveAgent
 		Content:  rec.Task,
 	}
 	parentCtx := a.buildParentToolContext(ctx, rec.ParentChannel, originChatID, rec.OriginUserID, parentMsg)
+	if rec.WorkspaceRoot != "" {
+		parentCtx.WorkspaceRoot = rec.WorkspaceRoot
+		parentCtx.WorkingDir = rec.WorkspaceRoot
+	}
+	modelSpec := rec.ModelName
+	if rec.SubID != "" && rec.ModelName != "" && !strings.Contains(rec.ModelName, "|") {
+		modelSpec = rec.SubID + "|" + rec.ModelName
+	}
 	cfg, err := a.buildSubAgentRunConfig(
 		ctx, parentCtx, rec.Task, tools.RoleSystemPrompt(role), role.AllowedTools, role.Capabilities,
-		role.Name, true, rec.Instance, rec.ModelName)
+		role.Name, true, rec.Instance, modelSpec)
 	if err != nil {
 		return err
 	}
@@ -280,16 +340,22 @@ func (a *Agent) restoreOneAgent(ctx context.Context, rec common.InteractiveAgent
 	// iterations, but neither SSE nor GetActiveProgress sees any live updates.
 	a.wireSubAgentProgress(mapKey, originChatID, &cfg)
 
+	restoredUserCtx := UserContextFromContext(ctx)
+	if restoredUserCtx == nil && rec.OriginUserID != "" {
+		restoredUserCtx = &UserContext{SenderID: rec.OriginUserID}
+	}
 	ia := &interactiveAgent{
 		roleName:     rec.RoleName,
 		instance:     rec.Instance,
 		groupID:      rec.GroupID,
+		subID:        rec.SubID,
 		task:         rec.Task,
 		background:   rec.Background,
 		cfg:          &cfg,
 		systemPrompt: cfg.Messages[0], // 见上：拼装链的第一条，缺了就 got 0
-		userCtx:      UserContextFromContext(ctx),
+		userCtx:      restoredUserCtx,
 		parentKey:    rec.ParentChannel + ":" + rec.ParentChatID,
+		callChain:    reconstructCallChainFromParent(rec.ParentChatID, rec.RoleName),
 		lastUsed:     time.Now(),
 		lastError:    rec.LastError,
 		lastReply:    rec.LastReply,
@@ -320,19 +386,16 @@ func (a *Agent) restoreOneAgent(ctx context.Context, rec common.InteractiveAgent
 
 	a.retryOwnerNotifications(mapKey)
 
-	// 5) 注册 AgentChannel（SendMessage 的寻址依赖它）。
+	// 5) 注册作用域化的 AgentChannel（按完整 mapKey 隔离，避免不同会话同名子代理互相劫持）。
 	if a.registerAgentChannel != nil {
 		sendFn := func(sendCtx context.Context, task string) (string, error) {
-			// AgentChannel 的 sendFn 是「投递」语义：把消息交给这个子代理的
-			// 会话继续处理即可，不在这里等它的完整回复（否则 SendMessage 会被
-			// 长任务卡住，见 tools/send_message.go 的「立刻成功」约束）。
 			if err := a.ContinueInteractiveSession(sendCtx, mapKey, task, rec.OriginUserID); err != nil {
 				return "", err
 			}
 			return "delivered to " + rec.AgentKey, nil
 		}
-		legacyKey := sessionaddr.Agent(rec.RoleName + "/" + rec.Instance)
-		if regErr := a.registerAgentChannel(legacyKey, sendFn); regErr != nil {
+		scopedKey := sessionaddr.Agent(mapKey)
+		if regErr := a.registerAgentChannel(scopedKey, sendFn); regErr != nil {
 			log.WithError(regErr).WithField("agent_key", rec.AgentKey).
 				Warn("Restore: AgentChannel registration failed (SendMessage routing unavailable for this agent)")
 		}
@@ -399,6 +462,25 @@ func (a *Agent) resumeIfPreviouslyRunning(rec common.InteractiveAgentRecord, ia 
 // renamed after spawn)」并整棵子树跳过 —— 生产窗口内实测 250 条，根因只有这一个。
 // 2026-10-31：与 spawn 侧对齐，磁盘查不到时回落到 embed 定义。
 func (a *Agent) lookupRoleDefinition(roleName string) (*tools.SubAgentRole, error) {
+	return a.lookupRoleDefinitionForWorkspace(roleName, "")
+}
+
+func (a *Agent) lookupRoleDefinitionForWorkspace(roleName, workspaceRoot string) (*tools.SubAgentRole, error) {
+	// Check project-level .agents / .xbot/agents first when workspaceRoot is known.
+	if workspaceRoot != "" {
+		for _, candidateDir := range []string{
+			filepath.Join(workspaceRoot, ".xbot", "agents"),
+			filepath.Join(workspaceRoot, ".agents"),
+		} {
+			if roles, err := tools.LoadAgentRoles(candidateDir); err == nil {
+				for i := range roles {
+					if roles[i].Name == roleName {
+						return &roles[i], nil
+					}
+				}
+			}
+		}
+	}
 	dir := a.agentsDir
 	roles, err := tools.LoadAgentRoles(dir)
 	if err != nil {
@@ -516,18 +598,28 @@ func decideRestore(inMemory bool, rec *common.InteractiveAgentRecord, getErr err
 	return restoreYes
 }
 
-func (a *Agent) restoreFromRegistryIfPresent(ctx context.Context, key, roleName string) bool {
+func (a *Agent) restoreFromRegistryIfPresent(ctx context.Context, key, parentKey, roleName string) bool {
 	_, inMemory := a.interactiveSubAgents.Load(key)
 	svc := a.interactiveAgentSvc()
 	if svc == nil {
 		return false
 	}
 	rec, err := svc.Get(sessionaddr.Agent(key))
+	if (err != nil || rec == nil) && parentKey != "" {
+		if pCh, pChat := splitParentKey(parentKey); pCh != "" && pChat != "" {
+			if _, _, role, instance := parseInteractiveKeyTail(key); role != "" {
+				nestedAgentKey := sessionaddr.Agent(interactiveKey(pCh, pChat, role, instance))
+				if nestedRec, nestedErr := svc.Get(nestedAgentKey); nestedErr == nil && nestedRec != nil {
+					rec, err = nestedRec, nil
+				}
+			}
+		}
+	}
 	if err != nil || rec == nil {
 		if _, _, role, instance := parseInteractiveKeyTail(key); role != "" && instance != "" {
 			if legacyRec, legacyErr := svc.Get(sessionaddr.Agent(role + "/" + instance)); legacyErr == nil && legacyRec != nil &&
 				legacyRec.ParentChannel != "" && legacyRec.ParentChatID != "" &&
-				interactiveKey(legacyRec.ParentChannel, legacyRec.ParentChatID, legacyRec.RoleName, legacyRec.Instance) == key {
+				interactiveKey(legacyRec.ParentChannel, extractOriginChatID(legacyRec.ParentChatID), legacyRec.RoleName, legacyRec.Instance) == key {
 				rec, err = legacyRec, nil
 			}
 		}

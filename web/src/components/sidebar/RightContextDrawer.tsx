@@ -706,6 +706,14 @@ export function RightContextDrawer({
                           >
                             {art.title || art.file_name}
                           </span>
+                          {art.origin_agent && (
+                            <span
+                              title={`子代理: ${art.origin_agent}`}
+                              className="max-w-[72px] shrink-0 truncate rounded bg-indigo-500/10 px-1 py-px font-mono text-[9.5px] text-indigo-600 dark:text-indigo-300"
+                            >
+                              {art.origin_agent}
+                            </span>
+                          )}
                           {art.draft_comment_count > 0 ? (
                             <span className="shrink-0 rounded-md bg-indigo-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
                               {art.draft_comment_count}

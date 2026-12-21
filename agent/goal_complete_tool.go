@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
+	"time"
 	"xbot/internal/sessionaddr"
 
 	"xbot/llm"
@@ -62,6 +66,35 @@ func (t *setGoalCompleteTool) Execute(ctx *tools.ToolContext, input string) (*to
 	}
 
 	sessionKey := sessionaddr.Key(ctx.Channel, ctx.ChatID)
+
+	// If the goal carries a verification command, execute it and refuse completion
+	// on non-zero exit so the agent actually verifies its work before stopping.
+	if g := t.manager.Get(sessionKey); g != nil && strings.TrimSpace(g.VerifyCmd) != "" {
+		vctx, cancel := context.WithTimeout(ctx.Ctx, 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(vctx, "sh", "-c", g.VerifyCmd)
+		if ctx.CurrentDir != "" {
+			cmd.Dir = ctx.CurrentDir
+		} else if ctx.WorkspaceRoot != "" {
+			cmd.Dir = ctx.WorkspaceRoot
+		}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil {
+			snippet := out.String()
+			if len(snippet) > 4000 {
+				snippet = snippet[len(snippet)-4000:]
+			}
+			res := tools.NewResultWithTips(
+				fmt.Sprintf("❌ Verification command failed (`%s`): %v\n\nOutput:\n%s", g.VerifyCmd, err, snippet),
+				"Goal completion rejected because verification failed. Fix the failures and re-run set_goal_complete.",
+			)
+			res.IsError = true
+			return res, nil
+		}
+	}
+
 	t.manager.Complete(sessionKey, a.Summary)
 
 	// Real-time frontend update: emit a progress event carrying the completed

@@ -36,6 +36,7 @@ import {
   applyArtifactUpdatedEvent,
   applyAskUpdatedEvent,
   applyReviewCommentsUpdatedEvent,
+  resyncInteractionsForSession,
 } from '@/interactions/store'
 import { workspaceActions } from '@/workspace/workspaceActions'
 import { notifyLineageChanged } from '@/lib/sessionEvents'
@@ -2058,6 +2059,8 @@ export function useSessionStoreImpl(): SessionStore {
       timer = setTimeout(() => {
         timer = null
         void refresh()
+        const cur = activeSessionRef.current
+        resyncInteractionsForSession(cur?.channel, cur?.chatID)
       }, 300)
     }
     window.addEventListener('sessions-resync', handler)
@@ -2075,6 +2078,8 @@ export function useSessionStoreImpl(): SessionStore {
     const handler = () => {
       if (document.visibilityState !== 'visible') return
       void refresh()
+      const cur = activeSessionRef.current
+      resyncInteractionsForSession(cur?.channel, cur?.chatID)
     }
     document.addEventListener('visibilitychange', handler)
     return () => document.removeEventListener('visibilitychange', handler)
@@ -2153,10 +2158,16 @@ export function useSessionStoreImpl(): SessionStore {
           art.review_status === 'waiting'
         ) {
           const cur = activeSessionRef.current
-          const matchesActive =
+          const curCh = cur?.channel || DEFAULT_CHANNEL
+          const matchesDirect =
             Boolean(cur?.chatID) &&
             cur!.chatID === artChatID &&
-            (cur!.channel || DEFAULT_CHANNEL) === artChannel
+            curCh === artChannel
+          const matchesRoot =
+            Boolean(cur?.chatID && art.root_chat_id) &&
+            cur!.chatID === art.root_chat_id &&
+            curCh === (art.root_channel || DEFAULT_CHANNEL)
+          const matchesActive = matchesDirect || matchesRoot
           const dedupKey = `${art.id}:v${art.version}`
           if (matchesActive && !autoOpenedArtifactVersions.has(dedupKey)) {
             if (autoOpenedArtifactVersions.size > 200) {

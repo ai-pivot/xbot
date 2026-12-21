@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -226,6 +227,26 @@ func (ss *bgSessionState) queueReorder(msgIDs []string) []string {
 
 	ss.queue = append(listed, rest...)
 
+	// Preserve strictly ascending TurnID invariant across reordered entries:
+	// collect the existing positive TurnIDs, sort ascending, and re-assign them
+	// in the new queue order so dequeue never hits TURN_ID_INVARIANT_VIOLATION.
+	turnIDs := make([]uint64, 0, len(ss.queue))
+	for _, e := range ss.queue {
+		if e.TurnID > 0 {
+			turnIDs = append(turnIDs, e.TurnID)
+		}
+	}
+	if len(turnIDs) > 1 {
+		sort.Slice(turnIDs, func(i, j int) bool { return turnIDs[i] < turnIDs[j] })
+		ti := 0
+		for i := range ss.queue {
+			if ss.queue[i].TurnID > 0 && ti < len(turnIDs) {
+				ss.queue[i].TurnID = turnIDs[ti]
+				ti++
+			}
+		}
+	}
+
 	order := make([]string, 0, len(ss.queue))
 	for _, e := range ss.queue {
 		order = append(order, e.MsgID)
@@ -289,8 +310,34 @@ drain:
 			return false // stable: unranked entries keep drained order
 		}
 	})
+	// Re-assign positive pre-allocated turn_ids in ascending order to match the
+	// new delivery order (prevents TURN_ID_INVARIANT_VIOLATION on dequeue).
+	var msgTurnIDs []uint64
 	for _, m := range drained {
-		ch <- m
+		if m.Metadata != nil {
+			if tid, err := strconv.ParseUint(m.Metadata["turn_id"], 10, 64); err == nil && tid > 0 {
+				msgTurnIDs = append(msgTurnIDs, tid)
+			}
+		}
+	}
+	if len(msgTurnIDs) > 1 {
+		sort.Slice(msgTurnIDs, func(i, j int) bool { return msgTurnIDs[i] < msgTurnIDs[j] })
+		ti := 0
+		for i := range drained {
+			if drained[i].Metadata != nil {
+				if tid, err := strconv.ParseUint(drained[i].Metadata["turn_id"], 10, 64); err == nil && tid > 0 && ti < len(msgTurnIDs) {
+					drained[i].Metadata["turn_id"] = strconv.FormatUint(msgTurnIDs[ti], 10)
+					ti++
+				}
+			}
+		}
+	}
+	for _, m := range drained {
+		select {
+		case ch <- m:
+		default:
+			// Guard against theoretical overflow if a concurrent producer raced.
+		}
 	}
 	return len(drained)
 }
@@ -358,7 +405,11 @@ func (a *Agent) ReorderQueue(channelName, chatID string, msgIDs []string) bool {
 		return false // already in this order
 	}
 	if ss.msgCh != nil {
-		reorderChannel(ss.msgCh, order)
+		ss.msgChMu.Lock()
+		if !ss.msgChClosed {
+			reorderChannel(ss.msgCh, order)
+		}
+		ss.msgChMu.Unlock()
 	}
 
 	log.WithFields(log.Fields{

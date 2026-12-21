@@ -43,10 +43,12 @@ func TestSSESubAgentProgressAndStreamUseAgentRoute(t *testing.T) {
 		t.Fatalf("lost progress identity: %#v", progress.Progress)
 	}
 	wc.SendProgress(key, &protocol.ProgressEvent{ChatID: "agent:" + key, TurnID: 7, Iteration: 1, StreamContent: "live content"})
-	// Iteration-bearing stream frames keep the progress_structured envelope;
-	// the frontend normalizer extracts the stream payload without losing iter.
-	stream := assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeProgress, 2)
-	if stream.Progress == nil || stream.Progress.StreamContent != "live content" || stream.Progress.TurnID != 7 {
+	// Stream-only frames coalesce as stateless stream_content even when carrying
+	// Iteration >= 1 (all live LLM callbacks stamp Iteration >= 1); TurnID and
+	// Iteration are preserved on Progress so the frontend stays aligned without
+	// flooding sendCh or evicting the 512-slot replay ring.
+	stream := assertSSEMessage(t, readSSEEvent(t, reader), protocol.MsgTypeStreamContent, 2)
+	if stream.Progress == nil || stream.Progress.StreamContent != "live content" || stream.Progress.TurnID != 7 || stream.Progress.Iteration != 1 {
 		t.Fatalf("lost stream payload: %#v", stream.Progress)
 	}
 	if got := wc.getEventStream(sessionRouteKey("web", key)).lastSeq(); got != 0 {

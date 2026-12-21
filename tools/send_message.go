@@ -172,9 +172,26 @@ func (t *SendMessageTool) Execute(ctx *ToolContext, raw string) (*ToolResult, er
 		return t.sendToUserBoard(ctx, addr, params)
 	}
 
+	// Inter-agent ping-pong circuit breaker: prevent two autonomous agents from
+	// entering an unbounded message loop burning tokens. Replies (answer/decision)
+	// are exempt so legitimate RPC responses are never throttled.
+	kindNorm := strings.ToLower(strings.TrimSpace(params.Kind))
+	if kindNorm != "answer" && kindNorm != "decision" && isInterAgentRateLimitedAddr(addr) {
+		callerKey := ""
+		if ctx != nil {
+			callerKey = strings.TrimSpace(ctx.CallerSessionKey)
+			if callerKey == "" && ctx.Channel != "" && ctx.ChatID != "" {
+				callerKey = sessionaddr.Key(ctx.Channel, ctx.ChatID)
+			}
+		}
+		if err := checkInterAgentRateLimit(callerKey, addr); err != nil {
+			return nil, err
+		}
+	}
+
 	// 结构化分支：kind 缺省/为 text 时完全走旧路径（零回归）。
-	if kind := strings.ToLower(strings.TrimSpace(params.Kind)); kind != "" && kind != "text" {
-		return t.sendStructured(ctx, addr, kind, params)
+	if kindNorm != "" && kindNorm != "text" {
+		return t.sendStructured(ctx, addr, kindNorm, params)
 	}
 
 	// Dispatch by address prefix using HasPrefix for robustness.
@@ -271,13 +288,13 @@ func resolveParentAddress(ctx *ToolContext) (string, error) {
 	if !ok || channel == "" || rest == "" {
 		return "", fmt.Errorf(`to="parent": cannot parse parent session from %q`, key)
 	}
-	// 父仍是 agent：`channel:chat/role:instance` ⇒ 取最后一段角色地址。
-	if j := strings.LastIndex(rest, "/"); j > 0 {
-		role, instance, ok := strings.Cut(rest[j+1:], ":")
-		if !ok || role == "" || instance == "" {
-			return "", fmt.Errorf(`to="parent": parent agent key %q is malformed`, parent)
+	// 父仍是 agent：仅当 rest 末尾是 "/<role>:<instance>" 时才是父代理，
+	// 避免把 CLI 路径（如 "/home/smith/repo"）误当成格式错误的 agent key。
+	if j := strings.LastIndex(rest, "/"); j > 0 && j < len(rest)-1 {
+		tail := rest[j+1:]
+		if role, instance, hasColon := strings.Cut(tail, ":"); hasColon && role != "" && instance != "" {
+			return "agent:" + role + "/" + instance, nil
 		}
-		return "agent:" + role + "/" + instance, nil
 	}
 	return "session:" + channel + ":" + rest, nil
 }
@@ -1267,4 +1284,65 @@ func sendMessageWithCtx(ctx *ToolContext, channelName, chatID, content string) (
 		return senderCtx.SendMessageCtx(ctx.Ctx, channelName, chatID, content)
 	}
 	return ctx.MessageSender.SendMessage(channelName, chatID, content)
+}
+
+const (
+	interAgentRateLimitWindow = 60 * time.Second
+	interAgentRateLimitMax    = 12
+)
+
+var (
+	interAgentRateMu     sync.Mutex
+	interAgentRateWindow = make(map[string][]time.Time)
+)
+
+func isInterAgentRateLimitedAddr(addr string) bool {
+	if strings.HasPrefix(addr, "agent:") ||
+		strings.HasPrefix(addr, "group:") ||
+		strings.HasPrefix(addr, "peer:") ||
+		strings.HasPrefix(addr, "session:") {
+		return true
+	}
+	if a, ok := sessionaddr.Parse(addr); ok && isAgentSessionChannel(a.Channel) {
+		return true
+	}
+	return false
+}
+
+// checkInterAgentRateLimit enforces a sliding-window limit per (caller, target)
+// pair to stop runaway inter-agent ping-pong loops.
+func checkInterAgentRateLimit(callerKey, target string) error {
+	if callerKey == "" || target == "" {
+		return nil
+	}
+	key := callerKey + "->" + target
+	now := time.Now()
+	cutoff := now.Add(-interAgentRateLimitWindow)
+
+	interAgentRateMu.Lock()
+	defer interAgentRateMu.Unlock()
+
+	// Periodically prune expired keys if the map grows large.
+	if len(interAgentRateWindow) > 512 {
+		for k, times := range interAgentRateWindow {
+			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
+				delete(interAgentRateWindow, k)
+			}
+		}
+	}
+
+	recent := interAgentRateWindow[key]
+	kept := recent[:0]
+	for _, ts := range recent {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= interAgentRateLimitMax {
+		interAgentRateWindow[key] = kept
+		return fmt.Errorf("inter-agent rate limit exceeded: sent %d messages from %q to %q within %s (possible ping-pong loop; pause and aggregate instead of chatting back-and-forth)",
+			len(kept), callerKey, target, interAgentRateLimitWindow)
+	}
+	interAgentRateWindow[key] = append(kept, now)
+	return nil
 }

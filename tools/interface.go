@@ -308,11 +308,12 @@ type SubAgentManager interface {
 
 // ToolResult 工具执行结果
 type ToolResult struct {
-	Summary     string `json:"summary,omitempty"` // 精简结果，log用
-	Detail      string `json:"detail,omitempty"`  // 详细内容
-	Tips        string `json:"tips,omitempty"`    // 操作指引，帮助 LLM 理解下一步操作
-	WaitingUser bool   `json:"-"`                 // 控制字段：是否等待用户响应（不进入 LLM 上下文）
-	IsError     bool   `json:"-"`                 // 控制字段：工具本身执行成功但底层操作失败（如 shell 非零退出码），影响进度图标
+	Summary       string `json:"summary,omitempty"` // 精简结果，log用
+	Detail        string `json:"detail,omitempty"`  // 详细内容
+	Tips          string `json:"tips,omitempty"`    // 操作指引，帮助 LLM 理解下一步操作
+	WaitingUser   bool   `json:"-"`                 // 控制字段：是否等待用户响应（不进入 LLM 上下文）
+	StopAfterTool bool   `json:"-"`                 // 控制字段：本轮工具结果落库后立即安全停步（如 AskUser），防止模型继续执行高危工具
+	IsError       bool   `json:"-"`                 // 控制字段：工具本身执行成功但底层操作失败（如 shell 非零退出码），影响进度图标
 	// CompactRequested: control field — the compact_context tool sets this so the
 	// engine triggers a context compression before the next LLM call (same path
 	// as maybeCompress's threshold trigger, but agent-initiated: the model judged

@@ -28,10 +28,19 @@ import {
   Maximize2,
   Minimize2,
   Pencil,
+  RotateCcw,
   Send,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
+
+import {
+  computeWordDiff,
+  detectLanguageFromPath,
+  highlightCodeLine,
+  revertTurnDiff,
+  type WordDiffSegment,
+} from '@/workspace/panels/reviewDiffUtils'
 
 import type { PanelProps } from '@/workspace/panels/types'
 import {
@@ -94,8 +103,12 @@ function setBoundedCache(key: string, val: TurnFileContextPayload): void {
 }
 
 interface ParsedHunk {
+  oldStart: number
+  oldCount: number
   newStart: number
+  newCount: number
   newEnd: number
+  header: string
   lines: DiffLine[]
 }
 
@@ -106,14 +119,17 @@ function splitDiffIntoHunks(file: DiffFile): ParsedHunk[] {
   for (const dl of file.lines) {
     if (dl.kind === 'hunk') {
       if (current) hunks.push(current)
-      // Parse `@@ -oldStart,oldLen +newStart,newLen @@`
-      const m = /\+(\d+)(?:,(\d+))?/.exec(dl.text)
-      const ns = m ? Number(m[1]) : 1
-      current = { newStart: ns, newEnd: ns - 1, lines: [] }
+      // Parse `@@ -oldStart,oldCount +newStart,newCount @@`
+      const m = /-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?/.exec(dl.text)
+      const os = m ? Number(m[1]) : 1
+      const oc = m ? (m[2] !== undefined ? Number(m[2]) : 1) : 0
+      const ns = m ? Number(m[3]) : 1
+      const nc = m ? (m[4] !== undefined ? Number(m[4]) : 1) : 0
+      current = { oldStart: os, oldCount: oc, newStart: ns, newCount: nc, newEnd: ns - 1, header: dl.text, lines: [] }
       continue
     }
     if (!current) {
-      current = { newStart: dl.newNum ?? 1, newEnd: (dl.newNum ?? 1) - 1, lines: [] }
+      current = { oldStart: dl.oldNum ?? 1, oldCount: 0, newStart: dl.newNum ?? 1, newCount: 0, newEnd: (dl.newNum ?? 1) - 1, header: '', lines: [] }
     }
     current.lines.push(dl)
     if (dl.newNum !== undefined) {
@@ -123,6 +139,29 @@ function splitDiffIntoHunks(file: DiffFile): ParsedHunk[] {
   }
   if (current && current.lines.length > 0) hunks.push(current)
   return hunks
+}
+
+/** Pair consecutive del+add lines inside a hunk for intra-line word-diff highlights. */
+function buildWordDiffMap(lines: DiffLine[]): Map<number, WordDiffSegment[]> {
+  const map = new Map<number, WordDiffSegment[]>()
+  let i = 0
+  while (i < lines.length) {
+    if (lines[i].kind === 'del') {
+      const delStart = i
+      while (i < lines.length && lines[i].kind === 'del') i++
+      const addStart = i
+      while (i < lines.length && lines[i].kind === 'add') i++
+      const pairCount = Math.min(addStart - delStart, i - addStart)
+      for (let k = 0; k < pairCount; k++) {
+        const { oldParts, newParts } = computeWordDiff(lines[delStart + k].text, lines[addStart + k].text)
+        map.set(delStart + k, oldParts)
+        map.set(addStart + k, newParts)
+      }
+    } else {
+      i++
+    }
+  }
+  return map
 }
 
 interface GapExpandState {
@@ -401,11 +440,15 @@ const ContextCodeLine = memo(function ContextCodeLine({
 
 const HunkCodeLine = memo(function HunkCodeLine({
   dl,
+  lang,
+  wordDiff,
   canComment,
   isSelected,
   onStartComment,
 }: {
   dl: DiffLine
+  lang?: string
+  wordDiff?: WordDiffSegment[]
   canComment?: boolean
   isSelected?: boolean
   onStartComment?: (e: React.MouseEvent, lineNum: number, side: 'old' | 'new' | 'context', text: string) => void
@@ -427,6 +470,13 @@ const HunkCodeLine = memo(function HunkCodeLine({
       : 'text-text-muted/40'
   const num = isDel ? dl.oldNum : (dl.newNum ?? dl.oldNum)
   const side: 'old' | 'new' | 'context' = isDel ? 'old' : isAdd ? 'new' : 'context'
+  const highlightedHTML = useMemo(
+    () => (wordDiff ? null : highlightCodeLine(dl.text, lang)),
+    [dl.text, lang, wordDiff],
+  )
+  const changeBg = isAdd
+    ? 'rounded-xs bg-emerald-500/28 px-0.5 text-emerald-950 dark:text-emerald-100'
+    : 'rounded-xs bg-rose-500/28 px-0.5 text-rose-950 dark:text-rose-100'
 
   return (
     <div className={`group/cline flex font-mono text-[12px] leading-[1.55] ${rowCls}`}>
@@ -447,9 +497,28 @@ const HunkCodeLine = memo(function HunkCodeLine({
       <span className={`w-4 shrink-0 select-none text-center ${markerCls}`}>
         {marker}
       </span>
-      <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-3 text-text-primary">
-        {dl.text}
-      </span>
+      {wordDiff ? (
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-3 text-text-primary">
+          {wordDiff.map((seg, idx) =>
+            seg.changed ? (
+              <span key={idx} className={changeBg}>
+                {seg.text}
+              </span>
+            ) : (
+              <span key={idx}>{seg.text}</span>
+            ),
+          )}
+        </span>
+      ) : highlightedHTML ? (
+        <span
+          className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-3 text-text-primary hljs-inline"
+          dangerouslySetInnerHTML={{ __html: highlightedHTML }}
+        />
+      ) : (
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-all pr-3 text-text-primary">
+          {dl.text}
+        </span>
+      )}
     </div>
   )
 })
@@ -458,6 +527,9 @@ function ExpandableReviewDiff({
   file,
   contextPayload,
   canComment,
+  canRevert,
+  revertingKey,
+  onRevertHunk,
   fileComments,
   activeComposer,
   savingComment,
@@ -470,6 +542,9 @@ function ExpandableReviewDiff({
   file: TurnChangedFile
   contextPayload?: TurnFileContextPayload
   canComment: boolean
+  canRevert?: boolean
+  revertingKey?: string | null
+  onRevertHunk?: (filePath: string, hunk: ParsedHunk, idx: number) => void
   fileComments: ReviewComment[]
   activeComposer: ActiveLineComposer | null
   savingComment: boolean
@@ -479,6 +554,7 @@ function ExpandableReviewDiff({
   onEditComment: (id: string, body: string) => Promise<void>
   onDeleteComment: (id: string) => Promise<void>
 }) {
+  const lang = useMemo(() => detectLanguageFromPath(file.path), [file.path])
   const effectiveDiff = contextPayload?.diff || file.diff
   const parsed = useMemo(
     () => parseUnifiedDiff(effectiveDiff, [file.path]),
@@ -673,14 +749,33 @@ function ExpandableReviewDiff({
 
       {hunks.map((hunk, idx) => {
         const nextHunk = hunks[idx + 1]
+        const wordDiffMap = buildWordDiffMap(hunk.lines)
+        const hunkKey = `${file.path}#${idx}`
         return (
           <div key={`hunk-${idx}`}>
+            {canRevert && onRevertHunk && (
+              <div className="flex items-center justify-between border-y border-border/40 bg-bg-secondary/40 px-2.5 py-0.5 font-mono text-[10.5px] text-text-muted">
+                <span className="truncate">{hunk.header || `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`}</span>
+                <button
+                  type="button"
+                  data-testid={`review-revert-hunk-${idx}`}
+                  disabled={revertingKey === hunkKey}
+                  onClick={() => onRevertHunk(file.path, hunk, idx)}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10.5px] text-text-secondary transition-colors hover:bg-rose-500/15 hover:text-rose-600 disabled:opacity-45 dark:hover:text-rose-400"
+                >
+                  {revertingKey === hunkKey ? <Loader2 className="size-2.5 animate-spin" /> : <RotateCcw className="size-2.5" />}
+                  <span>回滚此块</span>
+                </button>
+              </div>
+            )}
             {hunk.lines.map((dl, li) => {
               const num = dl.kind === 'del' ? dl.oldNum : (dl.newNum ?? dl.oldNum)
               return (
                 <div key={`h-${idx}-${li}`}>
                   <HunkCodeLine
                     dl={dl}
+                    lang={lang}
+                    wordDiff={wordDiffMap.get(li)}
                     canComment={canComment}
                     isSelected={isLineSelected(num)}
                     onStartComment={handleLineClick}
@@ -746,11 +841,14 @@ export function ReviewPanelContent({
   const [activeComposer, setActiveComposer] = useState<ActiveLineComposer | null>(null)
   const [savingComment, setSavingComment] = useState(false)
   const [submittingBatch, setSubmittingBatch] = useState(false)
+  const [revertingKey, setRevertingKey] = useState<string | null>(null)
   const [focusMode, setFocusMode] = useState(isFocusReadingMode)
+  const activeFileIndexRef = useRef(0)
 
   useEffect(() => subscribeFocusReadingChanged(setFocusMode), [])
 
   const canComment = Boolean(chatID)
+  const canRevert = Boolean(chatID && turnID && turnID > 0)
 
   const filePathsSet = useMemo(() => new Set(files.map((f) => f.path)), [files])
   const relevantComments = useMemo(
@@ -854,6 +952,90 @@ export function ReviewPanelContent({
     if (!focusPath) return
     scrollToFile(focusPath)
   }, [focusPath, revealNonce, scrollToFile])
+
+  // Keyboard navigation across changed files: j = next file, k = previous file.
+  useEffect(() => {
+    if (files.length <= 1) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === 'j') {
+        activeFileIndexRef.current = (activeFileIndexRef.current + 1) % files.length
+        scrollToFile(files[activeFileIndexRef.current].path)
+      } else if (e.key === 'k') {
+        activeFileIndexRef.current = (activeFileIndexRef.current - 1 + files.length) % files.length
+        scrollToFile(files[activeFileIndexRef.current].path)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [files, scrollToFile])
+
+  const handleRevertFile = useCallback(
+    async (filePath: string) => {
+      if (!chatID || !turnID || revertingKey) return
+      setRevertingKey(filePath)
+      try {
+        const res = await revertTurnDiff({
+          channel: channel || 'web',
+          chatID,
+          turnID,
+          path: filePath,
+        })
+        if (!res.ok) {
+          toast.error(res.error || '回滚文件失败')
+          return
+        }
+        contextCache.delete(`${channel || 'web'}:${chatID}:${turnID}:${filePath}`)
+        toast.success(`已回滚文件：${filePath}`)
+      } finally {
+        setRevertingKey(null)
+      }
+    },
+    [channel, chatID, revertingKey, turnID],
+  )
+
+  const handleRevertHunk = useCallback(
+    async (filePath: string, hunk: ParsedHunk, idx: number) => {
+      if (!chatID || !turnID || revertingKey) return
+      const key = `${filePath}#${idx}`
+      setRevertingKey(key)
+      try {
+        const hunkLines = hunk.lines.map((dl) => {
+          const prefix = dl.kind === 'add' ? '+' : dl.kind === 'del' ? '-' : ' '
+          return prefix + dl.text
+        })
+        const res = await revertTurnDiff({
+          channel: channel || 'web',
+          chatID,
+          turnID,
+          path: filePath,
+          oldStart: hunk.oldStart,
+          oldCount: hunk.oldCount,
+          newStart: hunk.newStart,
+          newCount: hunk.newCount,
+          hunkLines,
+        })
+        if (!res.ok) {
+          toast.error(res.error || '回滚代码块失败')
+          return
+        }
+        contextCache.delete(`${channel || 'web'}:${chatID}:${turnID}:${filePath}`)
+        toast.success(`已回滚代码块 #${idx + 1}：${filePath}`)
+      } finally {
+        setRevertingKey(null)
+      }
+    },
+    [channel, chatID, revertingKey, turnID],
+  )
 
   const handleStartComment = useCallback(
     (
@@ -970,7 +1152,15 @@ export function ReviewPanelContent({
         batch_id: res.batch_id,
         submitted: res.submitted,
       })
-      toast.success(`已发送 ${res.submitted.length} 条代码 Review 批注给 Agent`)
+      if (res.dispatched === false) {
+        toast.warning(
+          res.dispatch_error
+            ? `已保存 ${res.submitted.length} 条 Review 批注，但投递给 Agent 失败：${res.dispatch_error}`
+            : `已保存 ${res.submitted.length} 条 Review 批注，但未能自动投递给 Agent`,
+        )
+      } else {
+        toast.success(`已发送 ${res.submitted.length} 条代码 Review 批注给 Agent`)
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交 Review 失败')
     } finally {
@@ -1205,6 +1395,23 @@ export function ReviewPanelContent({
                       -{file.removed}
                     </span>
                   </span>
+                  {canRevert && (
+                    <button
+                      type="button"
+                      data-testid={`review-revert-file-${file.fileName}`}
+                      disabled={revertingKey === file.path}
+                      onClick={() => void handleRevertFile(file.path)}
+                      title="回滚此文件到本轮修改前"
+                      className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-1.5 text-[10.5px] text-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-600 disabled:opacity-45 dark:hover:text-rose-400"
+                    >
+                      {revertingKey === file.path ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <RotateCcw className="size-3" />
+                      )}
+                      <span className="hidden sm:inline">回滚</span>
+                    </button>
+                  )}
                   {wsActions.hasOpener && (
                     <div className="flex items-center gap-0.5 opacity-60 transition-opacity group-hover/revfile:opacity-100">
                       <button
@@ -1239,6 +1446,9 @@ export function ReviewPanelContent({
                     file={file}
                     contextPayload={ctx}
                     canComment={canComment}
+                    canRevert={canRevert}
+                    revertingKey={revertingKey}
+                    onRevertHunk={(fp, hunk, idx) => void handleRevertHunk(fp, hunk, idx)}
                     fileComments={fileComments}
                     activeComposer={activeComposer}
                     savingComment={savingComment}

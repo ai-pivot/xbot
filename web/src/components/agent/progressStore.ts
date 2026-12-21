@@ -684,13 +684,27 @@ export class ProgressStore {
   }
 
   /**
-   * Apply stream-only fields (streaming_tools) without replacing the snapshot.
-   * Called for stream_content events that carry tool-name detection (generating).
+   * Apply stream-only fields (streaming_tools, streamStats) without replacing the snapshot.
+   * Called for stream_content events that carry tool-name detection (generating) or live tok/s.
    */
-  setStreamOnlyFields(opts: { streamingTools?: WebToolProgress[] }): void {
+  setStreamOnlyFields(opts: {
+    streamingTools?: WebToolProgress[]
+    streamStats?: StreamStatsInfo | null
+  }): void {
     this.mutate((draft) => {
       if (opts.streamingTools) {
         draft.streamingTools = opts.streamingTools
+      }
+      if (opts.streamStats) {
+        const prev = draft.streamStats
+        const next = opts.streamStats
+        draft.streamStats = {
+          ttftMs: next.ttftMs > 0 ? next.ttftMs : (prev?.ttftMs ?? 0),
+          tpotMs: next.tpotMs > 0 ? next.tpotMs : (prev?.tpotMs ?? 0),
+          tokensPerSec: next.tokensPerSec > 0 ? next.tokensPerSec : (prev?.tokensPerSec ?? 0),
+          totalMs: next.totalMs > 0 ? next.totalMs : (prev?.totalMs ?? 0),
+          chunks: next.chunks > 0 ? next.chunks : (prev?.chunks ?? 0),
+        }
       }
     })
   }

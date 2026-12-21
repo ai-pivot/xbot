@@ -112,8 +112,9 @@ type anthropicMessage struct {
 	Content any    `json:"content"` // string or []contentBlock
 }
 type anthropicTextBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type         string                 `json:"type"`
+	Text         string                 `json:"text"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 type anthropicToolUseBlock struct {
 	Type  string          `json:"type"`
@@ -122,10 +123,11 @@ type anthropicToolUseBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 type anthropicToolResultBlock struct {
-	Type      string `json:"type"`
-	ToolUseID string `json:"tool_use_id"`
-	Content   string `json:"content"`
-	IsError   bool   `json:"is_error,omitempty"`
+	Type         string                 `json:"type"`
+	ToolUseID    string                 `json:"tool_use_id"`
+	Content      string                 `json:"content"`
+	IsError      bool                   `json:"is_error,omitempty"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 type anthropicCacheControl struct {
 	Type string `json:"type"` // "ephemeral"
@@ -396,7 +398,60 @@ func toAnthropicMessagesWithMeta(ctx context.Context, messages []ChatMessage, th
 			i++
 		}
 	}
+	applyAnthropicRollingCacheBreakpoints(msgs)
 	return msgs, usedFilesAPI
+}
+
+// applyAnthropicRollingCacheBreakpoints tags up to 2 recent user/tool_result
+// message boundaries with cache_control={"type":"ephemeral"}. Together with the
+// tools and static system breakpoints this stays within Anthropic's 4-breakpoint
+// limit while cutting multi-turn input cost by ~5-10x on Claude models.
+func applyAnthropicRollingCacheBreakpoints(msgs []anthropicMessage) {
+	// Only add rolling conversation breakpoints on multi-turn histories (>= 2
+	// non-system messages); single-turn prompts already cache system + tools.
+	if len(msgs) < 2 {
+		return
+	}
+	const maxRollingBreakpoints = 2
+	cc := &anthropicCacheControl{Type: "ephemeral"}
+	tagged := 0
+	for idx := len(msgs) - 1; idx >= 0 && tagged < maxRollingBreakpoints; idx-- {
+		if msgs[idx].Role != "user" {
+			continue
+		}
+		switch content := msgs[idx].Content.(type) {
+		case string:
+			if content == "" {
+				continue
+			}
+			msgs[idx].Content = []any{
+				anthropicTextBlock{
+					Type:         "text",
+					Text:         content,
+					CacheControl: cc,
+				},
+			}
+			tagged++
+		case []any:
+			if len(content) == 0 {
+				continue
+			}
+			for j := len(content) - 1; j >= 0; j-- {
+				switch b := content[j].(type) {
+				case anthropicTextBlock:
+					b.CacheControl = cc
+					content[j] = b
+					tagged++
+					j = -1
+				case anthropicToolResultBlock:
+					b.CacheControl = cc
+					content[j] = b
+					tagged++
+					j = -1
+				}
+			}
+		}
+	}
 }
 
 // toAnthropicTools 将工具定义转为 Anthropic tools（input_schema 为 JSON Schema）

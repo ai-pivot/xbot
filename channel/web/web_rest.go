@@ -1533,3 +1533,68 @@ func (wc *WebChannel) handleSessionsArchiveBatchPOST(w http.ResponseWriter, r *h
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"archived_count": n})
 }
+
+func (wc *WebChannel) handleSessionMode(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if wc.callbacks.RPCHandler == nil {
+		jsonErrorResponse(w, http.StatusServiceUnavailable, "RPC handler not configured")
+		return
+	}
+	identity := RPCIdentity{SenderID: senderID}
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		ch := q.Get("channel")
+		cid := q.Get("chat_id")
+		if cid == "" {
+			sel := wc.GetCurrentSession(senderID)
+			ch = sel.Channel
+			cid = sel.ChatID
+		}
+		if ch == "" {
+			ch = "web"
+		}
+		params, _ := json.Marshal(map[string]any{"channel": ch, "chat_id": cid})
+		res, err := wc.callbacks.RPCHandler("get_session_mode", params, identity)
+		if err != nil {
+			jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res)
+	case http.MethodPost:
+		var body struct {
+			Channel string `json:"channel"`
+			ChatID  string `json:"chat_id"`
+			Mode    string `json:"mode"`
+		}
+		if err := decodeJSONBody(r, &body, false); err != nil {
+			jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if body.ChatID == "" {
+			sel := wc.GetCurrentSession(senderID)
+			body.Channel = sel.Channel
+			body.ChatID = sel.ChatID
+		}
+		if body.Channel == "" {
+			body.Channel = "web"
+		}
+		params, _ := json.Marshal(body)
+		res, err := wc.callbacks.RPCHandler("set_session_mode", params, identity)
+		if err != nil {
+			jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res)
+	default:
+		jsonErrorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}

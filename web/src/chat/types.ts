@@ -424,7 +424,11 @@ export type DomainEvent =
       readonly iteration: IterNum | null
       /** 全量累积文本（覆盖语义 —— 后端 delta_push 默认关闭）。 */
       readonly content: string | undefined
+      /** 增量文本（delta_push 开启时追加到当前迭代 content）。 */
+      readonly contentDelta?: string | undefined
       readonly reasoning: string | undefined
+      /** 增量思考文本（delta_push 开启时追加到当前迭代 reasoning）。 */
+      readonly reasoningDelta?: string | undefined
       readonly streamingTools: readonly WebToolProgress[] | undefined
       readonly genui: string | undefined
       /** 实时流式时序（stream_stats：tokens/sec / TTFT）。每个 stream SSE

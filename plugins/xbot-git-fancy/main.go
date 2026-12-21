@@ -87,6 +87,24 @@ func handleWebPluginRPC(p *protocol.WebPluginRPCParams) (*protocol.WebPluginRPCR
 		return gitDiff(cwd, path, commit)
 	case "branches":
 		return gitBranches(cwd)
+	case "stage":
+		path, _ := params["path"].(string)
+		return gitStage(cwd, path)
+	case "unstage":
+		path, _ := params["path"].(string)
+		return gitUnstage(cwd, path)
+	case "create_commit":
+		message, _ := params["message"].(string)
+		return gitCreateCommit(cwd, message)
+	case "checkout":
+		branch, _ := params["branch"].(string)
+		create, _ := params["create"].(bool)
+		return gitCheckout(cwd, branch, create)
+	case "create_pr":
+		title, _ := params["title"].(string)
+		body, _ := params["body"].(string)
+		base, _ := params["base"].(string)
+		return gitCreatePR(cwd, title, body, base)
 	default:
 		return rpcErr(fmt.Sprintf("unknown method: %s", p.Method)), nil
 	}
@@ -565,6 +583,111 @@ func gitBranches(cwd string) (*protocol.WebPluginRPCResult, error) {
 	}
 	sort.Strings(branches)
 	return rpcOK(map[string]any{"current": strings.TrimSpace(current), "branches": branches}), nil
+}
+
+func validateRelGitPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "-") || filepath.IsAbs(p) || strings.Contains(p, "..") {
+		return "", fmt.Errorf("invalid path %q", p)
+	}
+	return p, nil
+}
+
+func gitStage(cwd, path string) (*protocol.WebPluginRPCResult, error) {
+	if !isGitRepo(cwd) {
+		return rpcErr("not a git repository"), nil
+	}
+	clean, err := validateRelGitPath(path)
+	if err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	args := []string{"add", "--", "."}
+	if clean != "" {
+		args = []string{"add", "--", clean}
+	}
+	if _, err := runGit(cwd, args...); err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	return rpcOK(map[string]any{"staged": clean}), nil
+}
+
+func gitUnstage(cwd, path string) (*protocol.WebPluginRPCResult, error) {
+	if !isGitRepo(cwd) {
+		return rpcErr("not a git repository"), nil
+	}
+	clean, err := validateRelGitPath(path)
+	if err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	args := []string{"reset", "HEAD", "--"}
+	if clean != "" {
+		args = append(args, clean)
+	}
+	if _, err := runGit(cwd, args...); err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	return rpcOK(map[string]any{"unstaged": clean}), nil
+}
+
+func gitCreateCommit(cwd, message string) (*protocol.WebPluginRPCResult, error) {
+	if !isGitRepo(cwd) {
+		return rpcErr("not a git repository"), nil
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return rpcErr("commit message is required"), nil
+	}
+	out, err := runGit(cwd, "commit", "-m", message)
+	if err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	return rpcOK(map[string]any{"ok": true, "output": strings.TrimSpace(out)}), nil
+}
+
+func gitCheckout(cwd, branch string, create bool) (*protocol.WebPluginRPCResult, error) {
+	if !isGitRepo(cwd) {
+		return rpcErr("not a git repository"), nil
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return rpcErr("invalid branch name"), nil
+	}
+	args := []string{"checkout"}
+	if create {
+		args = append(args, "-b")
+	}
+	args = append(args, branch)
+	if _, err := runGit(cwd, args...); err != nil {
+		return rpcErr(err.Error()), nil
+	}
+	return rpcOK(map[string]any{"branch": branch}), nil
+}
+
+func gitCreatePR(cwd, title, body, base string) (*protocol.WebPluginRPCResult, error) {
+	if !isGitRepo(cwd) {
+		return rpcErr("not a git repository"), nil
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return rpcErr("gh CLI not found on PATH (install GitHub CLI to create PRs)"), nil
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return rpcErr("PR title is required"), nil
+	}
+	args := []string{"pr", "create", "--title", title, "--body", body}
+	if strings.TrimSpace(base) != "" && !strings.HasPrefix(strings.TrimSpace(base), "-") {
+		args = append(args, "--base", strings.TrimSpace(base))
+	}
+	cmd := exec.Command("gh", args...)
+	cmd.Dir = cwd
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return rpcErr(fmt.Sprintf("gh pr create: %s", strings.TrimSpace(string(out)))), nil
+	}
+	return rpcOK(map[string]any{"url": strings.TrimSpace(string(out))}), nil
 }
 
 // keep time import for potential future use (compile-time stable).

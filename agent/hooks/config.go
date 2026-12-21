@@ -47,31 +47,47 @@ func LoadHooksConfig(xbotHome string, projectDir string) ([]*ConfigLayer, *HookC
 	layers := make([]*ConfigLayer, 0, 3)
 	merged := &HookConfig{Hooks: make(map[string][]EventGroup)}
 
-	// 1. User layer (~/.xbot/hooks.json)
-	userPath := filepath.Join(xbotHome, "hooks.json")
-	if cfg, err := loadConfigFile(userPath); err != nil {
-		return nil, nil, fmt.Errorf("user hooks config %s: %w", userPath, err)
-	} else if cfg != nil {
-		layers = append(layers, &ConfigLayer{Path: userPath, Config: *cfg})
-		merged = mergeConfigs(merged, cfg)
+	seenPaths := make(map[string]struct{}, 3)
+	canonPath := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if eval, err := filepath.EvalSymlinks(p); err == nil {
+			return eval
+		}
+		return filepath.Clean(p)
 	}
-
-	// 2. Project & local layers — only when projectDir is non-empty
-	if projectDir != "" {
-		projectPath := filepath.Join(projectDir, ".xbot", "hooks.json")
-		if cfg, err := loadConfigFile(projectPath); err != nil {
-			return nil, nil, fmt.Errorf("project hooks config %s: %w", projectPath, err)
-		} else if cfg != nil {
-			layers = append(layers, &ConfigLayer{Path: projectPath, Config: *cfg})
+	loadLayer := func(label, p string) error {
+		key := canonPath(p)
+		if _, dup := seenPaths[key]; dup {
+			return nil
+		}
+		cfg, err := loadConfigFile(p)
+		if err != nil {
+			return fmt.Errorf("%s hooks config %s: %w", label, p, err)
+		}
+		if cfg != nil {
+			seenPaths[key] = struct{}{}
+			layers = append(layers, &ConfigLayer{Path: p, Config: *cfg})
 			merged = mergeConfigs(merged, cfg)
 		}
+		return nil
+	}
 
-		localPath := filepath.Join(projectDir, ".xbot", "hooks.local.json")
-		if cfg, err := loadConfigFile(localPath); err != nil {
-			return nil, nil, fmt.Errorf("local hooks config %s: %w", localPath, err)
-		} else if cfg != nil {
-			layers = append(layers, &ConfigLayer{Path: localPath, Config: *cfg})
-			merged = mergeConfigs(merged, cfg)
+	// 1. User layer (~/.xbot/hooks.json)
+	if err := loadLayer("user", filepath.Join(xbotHome, "hooks.json")); err != nil {
+		return nil, nil, err
+	}
+
+	// 2. Project & local layers — only when projectDir is non-empty.
+	// Deduplicated against user layer (e.g. when projectDir == $HOME so
+	// <projectDir>/.xbot/hooks.json resolves to ~/.xbot/hooks.json).
+	if projectDir != "" {
+		if err := loadLayer("project", filepath.Join(projectDir, ".xbot", "hooks.json")); err != nil {
+			return nil, nil, err
+		}
+		if err := loadLayer("local", filepath.Join(projectDir, ".xbot", "hooks.local.json")); err != nil {
+			return nil, nil, err
 		}
 	}
 

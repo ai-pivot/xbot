@@ -313,6 +313,12 @@ func registerChannels(disp *channel.Dispatcher, cfg *config.Config, msgBus *bus.
 	// nil is fine — the resolver still handles view_images refs and data: URLs.
 	var imgProvider web.OSSProvider
 
+	// Wire AskUser / WriteArtifact runtime hooks unconditionally so CLI,
+	// Feishu, and headless runtimes work even when Web UI is disabled.
+	// If cfg.Web.Enable is true below, buildWebCallbacksWithWeb re-wires them
+	// with the live Web SSE broadcaster attached.
+	wireInteractionCallbacks(ag, nil)
+
 	if cfg.Web.Enable {
 		if store != nil {
 			webCh = web.NewWebChannel(web.WebChannelConfig{

@@ -105,6 +105,10 @@ export async function readFile(path: string, signal?: AbortSignal): Promise<FsRe
   return postAPI<FsReadResult>('/api/fs/read', { path }, { signal })
 }
 
+export async function writeFile(path: string, content: string): Promise<{ ok: boolean; path: string; size: number }> {
+  return postAPI<{ ok: boolean; path: string; size: number }>('/api/fs/write', { path, content })
+}
+
 export async function searchFiles(
   query: string,
   path: string,

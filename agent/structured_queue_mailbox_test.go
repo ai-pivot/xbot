@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -67,12 +68,32 @@ func TestRecoverPendingMailbox_PersistsAcrossRestart(t *testing.T) {
 	if msgs[0].Channel != "web" || msgs[0].ChatID != "web-4" || msgs[0].SenderID != "sub-1" {
 		t.Fatalf("recovered inbound = %+v", msgs[0])
 	}
+	if msgs[0].Content != "report across restart" {
+		t.Fatalf("recovered content = %q, want %q", msgs[0].Content, "report across restart")
+	}
+	mbIDStr := msgs[0].Metadata["mailbox_id"]
+	mbID, err := strconv.ParseInt(mbIDStr, 10, 64)
+	if err != nil || mbID <= 0 {
+		t.Fatalf("expected deferred mailbox_id metadata for at-least-once ACK, got %q (err=%v)", mbIDStr, err)
+	}
+	// Before processMessage durably persists the user message, the mailbox row
+	// must remain pending (true at-least-once: survives a second crash).
+	destsBeforeAck, err := mt2.Store().Mailbox().ListPendingMailboxDestinations()
+	if err != nil {
+		t.Fatalf("ListPendingMailboxDestinations before ACK: %v", err)
+	}
+	if len(destsBeforeAck) != 1 {
+		t.Fatalf("pending destinations before durable commit ACK = %+v, want 1", destsBeforeAck)
+	}
+	// Once processMessage commits the user message and calls ackMailboxIDs, the
+	// mailbox row is cleared.
+	ag2.ackMailboxIDs(mbID)
 	destsAfter, err := mt2.Store().Mailbox().ListPendingMailboxDestinations()
 	if err != nil {
-		t.Fatalf("ListPendingMailboxDestinations after recovery: %v", err)
+		t.Fatalf("ListPendingMailboxDestinations after ACK: %v", err)
 	}
 	if len(destsAfter) != 0 {
-		t.Fatalf("pending destinations after recovery = %+v, want empty (acked)", destsAfter)
+		t.Fatalf("pending destinations after ACK = %+v, want empty (acked)", destsAfter)
 	}
 }
 

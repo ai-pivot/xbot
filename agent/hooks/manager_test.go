@@ -161,21 +161,38 @@ func TestManager_Emit_DecisionPriority(t *testing.T) {
 	}
 }
 
-// TestManager_Emit_MaxHandlers verifies that at most 10 handlers execute.
+// TestManager_Emit_MaxHandlers verifies that builtins are never truncated and
+// configured external handlers are capped at 20.
 func TestManager_Emit_MaxHandlers(t *testing.T) {
 	m := newTestManager(t)
 
-	var executed atomic.Int32
-	for i := 0; i < 15; i++ {
+	var builtinExecuted atomic.Int32
+	for i := 0; i < 6; i++ {
 		idx := i
 		m.RegisterBuiltin(&CallbackHook{
 			Name: fmt.Sprintf("hook-%d", idx),
 			Fn: func(ctx context.Context, event Event) (*Result, error) {
-				executed.Add(1)
+				builtinExecuted.Add(1)
 				return &Result{Decision: "allow"}, nil
 			},
 		})
 	}
+
+	var configExecuted atomic.Int32
+	m.RegisterExecutor(&testExecutor{
+		typeVal: "stub",
+		executeFn: func(ctx context.Context, def *HookDef, event Event) (*Result, error) {
+			configExecuted.Add(1)
+			return &Result{Decision: "allow"}, nil
+		},
+	})
+	defs := make([]HookDef, 25)
+	for i := range defs {
+		defs[i] = HookDef{Type: "stub", Command: fmt.Sprintf("cmd-%d", i)}
+	}
+	m.mu.Lock()
+	m.config.Hooks["SessionStart"] = []EventGroup{{Matcher: "", Hooks: defs}}
+	m.mu.Unlock()
 
 	evt := &managerTestEvent{mName: "SessionStart"}
 	dec, err := m.Emit(context.Background(), evt)
@@ -185,8 +202,11 @@ func TestManager_Emit_MaxHandlers(t *testing.T) {
 	if dec.Action != Allow {
 		t.Fatalf("expected Allow, got %s", dec.Action)
 	}
-	if got := executed.Load(); got != 10 {
-		t.Fatalf("expected exactly 10 handler executions, got %d", got)
+	if got := builtinExecuted.Load(); got != 6 {
+		t.Fatalf("expected all 6 builtins to execute, got %d", got)
+	}
+	if got := configExecuted.Load(); got != 20 {
+		t.Fatalf("expected configured handlers capped at 20, got %d", got)
 	}
 }
 

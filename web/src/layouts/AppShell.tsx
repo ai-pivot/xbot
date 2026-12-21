@@ -19,6 +19,7 @@ import { PanelDockProvider, PanelDock } from '@/components/panel/PanelLayout'
 import { TopRail, BottomRailBadges } from '@/components/panel/rails'
 import { registerBuiltinPanels } from '@/components/panel/builtinPanels'
 import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
+import { ShortcutsCheatsheetDialog } from '@/components/workspace/ShortcutsCheatsheetDialog'
 import { LineagePopover } from '@/components/session/LineagePopover'
 import { EdgePeekDrawer } from '@/layouts/EdgePeekDrawer'
 import { RightContextDrawer, type RightDrawerView } from '@/components/sidebar/RightContextDrawer'
@@ -132,6 +133,7 @@ export function AppShell() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [paletteMode, setPaletteMode] = useState<PaletteMode>('all')
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [bootReplayNonce, setBootReplayNonce] = useState(0)
   const [focusReadingMode, setFocusReadingMode] = useState(false)
   const prevWorkTabCountRef = useRef(0)
@@ -322,11 +324,17 @@ export function AppShell() {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
       const key = e.key.toLowerCase()
       if (key === 'k') {
-        const inRichEditor = Boolean(document.activeElement?.closest('.ProseMirror'))
-        if (inRichEditor) return
+        // Reserve ⌘K / Ctrl+K globally for Command Palette even when composer
+        // has focus (inline Markdown link edit lives on ⌘⇧K / selection toolbar).
         e.preventDefault()
         setPaletteMode('all')
         setPaletteOpen((prev) => !prev)
+      } else if (key === ',') {
+        e.preventDefault()
+        setSettingsOpen((prev) => !prev)
+      } else if (key === '/') {
+        e.preventDefault()
+        setShortcutsOpen((prev) => !prev)
       } else if (key === 'p') {
         e.preventDefault()
         setPaletteMode('files')
@@ -734,6 +742,12 @@ export function AppShell() {
               </Suspense>
               <DebugToolbar />
               <GlobalAsksBadge
+                resolveSessionTitle={(ch, cid) => {
+                  const match = sessionStore.sessions.find(
+                    (s) => s.chatID === cid && (s.channel || 'web') === (ch || 'web'),
+                  )
+                  return match?.label || undefined
+                }}
                 onJumpToSession={(ch, cid) => {
                   openAgentSessionTab(tabManager, cid, ch)
                   void sessionStore.switchSession(cid, ch)
@@ -798,6 +812,7 @@ export function AppShell() {
         tabManager={tabManager}
       />
       <SessionTimeMachine tabManager={tabManager} />
+      <ShortcutsCheatsheetDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <WorkspaceBootSequence replayNonce={bootReplayNonce} />
       </div>
     </PanelDockProvider>

@@ -494,6 +494,14 @@ export function SessionStatsPanel({
                       <span className="text-muted-foreground">{t('plugins.sessionStats.total')}</span>
                       <span className="font-mono font-semibold tabular-nums">{fmtTokens(sessionTotal)}</span>
                     </div>
+                    {(stats?.estimated_cost_usd ?? 0) > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="text-muted-foreground">Est. Cost</span>
+                        <span className="font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                          ${(stats?.estimated_cost_usd ?? 0).toFixed(4)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </Card>

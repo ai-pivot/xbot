@@ -22,6 +22,7 @@ import (
 
 const (
 	maxFileReadSize    = 2 << 20 // 2MB maximum file content for read endpoint
+	maxFileWriteSize   = 4 << 20 // 4MB safety limit for web editor saves
 	maxSearchDepth     = 3       // maximum directory depth for recursive search
 	defaultSearchLimit = 50      // default number of search results
 	maxSearchLimit     = 200     // maximum number of search results
@@ -627,6 +628,87 @@ func (wc *WebChannel) handleFsStat(w http.ResponseWriter, r *http.Request) {
 		Size:    info.Size(),
 		ModTime: info.ModTime(),
 		Mode:    info.Mode().String(),
+	})
+}
+
+// POST /api/fs/write — atomically persists text edits from the Web FilePanel.
+func (wc *WebChannel) handleFsWritePOST(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	if senderID == "" {
+		jsonErrorResponse(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	rawPath := strings.TrimSpace(body.Path)
+	if rawPath == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	if strings.HasPrefix(rawPath, "embedded:") {
+		jsonErrorResponse(w, http.StatusForbidden, "embedded files are read-only")
+		return
+	}
+	if len(body.Content) > maxFileWriteSize {
+		jsonErrorResponse(w, http.StatusRequestEntityTooLarge, "file too large to save via web editor")
+		return
+	}
+	absPath, err := resolveSafePath(rawPath)
+	if err != nil {
+		if errors.Is(err, errPathTraversal) {
+			jsonErrorResponse(w, http.StatusForbidden, "access denied: path traversal")
+			return
+		}
+		jsonErrorResponse(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mode := os.FileMode(0o644)
+	if info, statErr := os.Stat(absPath); statErr == nil {
+		if info.IsDir() {
+			jsonErrorResponse(w, http.StatusBadRequest, "cannot overwrite a directory")
+			return
+		}
+		mode = info.Mode().Perm()
+	}
+	dir := filepath.Dir(absPath)
+	tmp, err := os.CreateTemp(dir, ".xbot-save-*.tmp")
+	if err != nil {
+		jsonErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("create temp file: %v", err))
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(body.Content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		jsonErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("write file: %v", err))
+		return
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		jsonErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("chmod file: %v", err))
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		jsonErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("close temp file: %v", err))
+		return
+	}
+	if err := os.Rename(tmpName, absPath); err != nil {
+		_ = os.Remove(tmpName)
+		jsonErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("rename temp file: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"path": absPath,
+		"size": len(body.Content),
 	})
 }
 

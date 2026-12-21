@@ -14,9 +14,10 @@
  * （plugin-runtime/editorRegistry.ts）——ctx.ui.openFileTab 返回的 EditorHandle
  * 的跳行/高亮/选区/语言/内容/视图方法都路由到这里。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type * as monacoNs from 'monaco-editor'
 import { Loader2 } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { MonacoEditor } from '@/components/file/MonacoEditor'
 import { MarkdownPreview } from '@/components/file/MarkdownPreview'
@@ -31,7 +32,7 @@ import {
   type FileViewMode,
 } from '@/components/file/fileTypes'
 import { useFileContent } from '@/hooks/useFileContent'
-import { joinPath, parentPath } from '@/hooks/useFileSystem'
+import { joinPath, parentPath, writeFile } from '@/hooks/useFileSystem'
 import { useI18n } from '@/providers/i18n'
 import { attachEditor } from '@/plugin-runtime/editorRegistry'
 import { useDockviewContext } from '@/workspace/types'
@@ -56,6 +57,56 @@ export function FilePanel({ params, api }: PanelProps) {
   const language = languageOverride ?? languageOf(fileName)
 
   const { content, loading, error, setContent, imageUrl } = useFileContent({ filePath, ws, cwd: cwd.cwd })
+  const isEmbedded = filePath.startsWith('embedded:')
+  const absPath = useMemo(() => {
+    if (!filePath) return ''
+    if (filePath.startsWith('/') || isEmbedded) return filePath
+    return cwd.cwd ? joinPath(cwd.cwd, filePath) : filePath
+  }, [filePath, cwd.cwd, isEmbedded])
+  const [savedContent, setSavedContent] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const prevLoadedKeyRef = useRef<string>('')
+  useEffect(() => {
+    if (loading) {
+      prevLoadedKeyRef.current = ''
+      return
+    }
+    const key = `${absPath}:${error ?? ''}`
+    if (prevLoadedKeyRef.current !== key) {
+      prevLoadedKeyRef.current = key
+      setSavedContent(content)
+    }
+  }, [loading, absPath, error, content])
+  const dirty = !isEmbedded && !isImage && !loading && !error && savedContent !== null && content !== savedContent
+
+  const handleSave = useCallback(async () => {
+    if (isEmbedded || isImage || !absPath || !dirty || saving) return
+    setSaving(true)
+    try {
+      await writeFile(absPath, content)
+      setSavedContent(content)
+      toast.success(`Saved ${fileName}`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Save failed')
+    } finally {
+      setSaving(false)
+    }
+  }, [isEmbedded, isImage, absPath, dirty, saving, content, fileName])
+
+  useEffect(() => {
+    if (isEmbedded || isImage) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        // Only intercept when this FilePanel is active/focused
+        if (!api?.isActive) return
+        e.preventDefault()
+        void handleSave()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [api, isEmbedded, isImage, handleSave])
+
   const [mode, setMode] = useState<FileViewMode>(
     () => params.fileViewMode ?? defaultViewMode(fileName),
   )
@@ -246,6 +297,10 @@ export function FilePanel({ params, api }: PanelProps) {
         mode={mode}
         onModeChange={canToggle ? setMode : undefined}
         canToggle={canToggle}
+        dirty={dirty}
+        saving={saving}
+        readOnly={isEmbedded}
+        onSave={isEmbedded ? undefined : () => void handleSave()}
       />
       <div className="min-h-0 flex-1">
         {loading ? (
@@ -275,7 +330,8 @@ export function FilePanel({ params, api }: PanelProps) {
           <MonacoEditor
             value={content}
             language={language}
-            onChange={setContent}
+            readOnly={isEmbedded}
+            onChange={isEmbedded ? undefined : setContent}
             onEditorMount={(ed, monaco) => {
               editorRef.current = ed
               monacoRef.current = monaco

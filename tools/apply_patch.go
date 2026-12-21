@@ -446,9 +446,31 @@ func (io patchIO) writeFile(resolvedPath, content string, mode os.FileMode) erro
 			return fmt.Errorf("mkdir %s: %w", dir, err)
 		}
 	}
-	if err := os.WriteFile(resolvedPath, []byte(content), mode); err != nil {
+	// Atomic temp-file + rename prevents half-written files on crash/disk error.
+	tmp, err := os.CreateTemp(dir, ".xbot-patch-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp for %s: %w", resolvedPath, err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
 		return fmt.Errorf("write %s: %w", resolvedPath, err)
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("chmod %s: %w", resolvedPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("close %s: %w", resolvedPath, err)
+	}
+	if err := os.Rename(tmpName, resolvedPath); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("rename %s: %w", resolvedPath, err)
+	}
+	RecordFileRead(io.ctx, resolvedPath, []byte(content))
 	return nil
 }
 
@@ -881,6 +903,19 @@ func formatMatchLineNums(indices []int) string {
 // ============================================================================
 
 func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
+	// Optimistic concurrency guard (local mode): verify no externally modified
+	// file is silently clobbered before committing ANY write in this multi-file patch.
+	if !io.useSandbox {
+		for _, p := range plan.fileOrder {
+			vf := plan.files[p]
+			if !vf.dirty || !vf.existed {
+				continue
+			}
+			if err := CheckFileUnmodified(io.ctx, vf.resolvedPath); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Write all created/modified files first, then remove deleted files.
 	for _, p := range plan.fileOrder {
 		vf := plan.files[p]
@@ -899,6 +934,7 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 		if err := io.removeFile(vf.resolvedPath); err != nil {
 			return nil, fmt.Errorf("failed to commit patch delete %s: %w", vf.displayPath, err)
 		}
+		ClearFileReadStamp(io.ctx, vf.resolvedPath)
 	}
 
 	var summaryLines []string

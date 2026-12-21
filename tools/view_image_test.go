@@ -182,6 +182,24 @@ func TestViewImage_AbsoluteInsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestViewImage_CorruptedPNGRejected(t *testing.T) {
+	ws := t.TempDir()
+	// Valid PNG magic header + truncated/corrupted payload (repros IDAT truncation 400).
+	badPNG := append([]byte("\x89PNG\r\n\x1a\n"), []byte{0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R', 0x00}...)
+	if err := os.WriteFile(filepath.Join(ws, "broken.png"), badPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewViewImageTool()
+	args, _ := json.Marshal(map[string]string{"path": "broken.png"})
+	res, err := tool.Execute(viewImageToolCtx(ws), string(args))
+	if err != nil {
+		t.Fatalf("expected structured ToolResult error, got err=%v", err)
+	}
+	if !res.IsError || len(res.Images) != 0 {
+		t.Fatalf("corrupted PNG must be rejected without image injection, got %+v", res)
+	}
+}
+
 // viewImagesDirForTest resolves the real view_images dir (the tool uses
 // config.XbotHome() — in tests this is the process HOME-based path).
 func viewImagesDirForTest(t *testing.T) string {

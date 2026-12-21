@@ -318,17 +318,22 @@ func (t *SessionMCPRemoteTool) Execute(ctx *ToolContext, input string) (*ToolRes
 		return nil, fmt.Errorf("MCP call %s/%s: %w", t.serverName, t.tool.Name, err)
 	}
 
-	content := formatMCPResult(result)
+	content, images := formatMCPResultWithImages(result, t.serverName)
 
 	if result.IsError {
 		log.WithFields(log.Fields{
 			"server": t.serverName,
 			"tool":   t.tool.Name,
 		}).Warnf("MCP tool returned error: %s", content)
-		return NewResult("Error: " + content), nil
+		res := NewResult("Error: " + content)
+		res.IsError = true
+		res.Images = images
+		return res, nil
 	}
 
-	return NewResult(content), nil
+	res := NewResult(content)
+	res.Images = images
+	return res, nil
 }
 
 // ---- MCP 工具激活机制 ----

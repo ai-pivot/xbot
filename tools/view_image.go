@@ -21,6 +21,9 @@ import (
 	"context"
 	"fmt"
 	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,6 +33,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 
 	"xbot/config"
 	"xbot/llm"
@@ -50,7 +56,7 @@ func (t *ViewImageTool) Description() string {
 		"Requires the current model's vision switch to be enabled (models without vision see a placeholder). " +
 		"Use for analyzing charts, screenshots, downloaded images, or generated pictures. " +
 		"Path supports workspace-relative paths; url accepts http(s) and /api/files/download references. " +
-		"Images are preprocessed (longest edge ≤ 2048px). Multiple images injected in one turn are subject to the per-request image budget (most recent 8 win)."
+		"Images are preprocessed (longest edge ≤ 2048px, lossless PNG preserved up to 4MB). All injected images remain available in context with no image-count cap."
 }
 
 func (t *ViewImageTool) Parameters() []llm.ToolParam {
@@ -144,10 +150,29 @@ func (t *ViewImageTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		}, nil
 	}
 
-	// Dimensions for the summary (cheap header decode — no full pixel decode).
+	// Full decode validation for natively supported formats so corrupted or
+	// truncated images (e.g. broken PNG IDAT chunks) fail cleanly at tool time
+	// instead of poisoning conversation history with undecodable bytes (HTTP 400).
 	dims := image.Config{}
-	if cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data)); cerr == nil {
+	if ext == "gif" {
+		cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
+		if cerr != nil {
+			return &ToolResult{
+				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before calling view_image.", filepath.Base(srcLabel), cerr),
+				IsError: true,
+			}, nil
+		}
 		dims = cfg
+	} else {
+		img, _, derr := image.Decode(bytes.NewReader(data))
+		if derr != nil {
+			return &ToolResult{
+				Summary: fmt.Sprintf("Error: image %s is corrupted or truncated (%v) and cannot be decoded. Fix or regenerate the file before calling view_image.", filepath.Base(srcLabel), derr),
+				IsError: true,
+			}, nil
+		}
+		b := img.Bounds()
+		dims = image.Config{Width: b.Dx(), Height: b.Dy()}
 	}
 
 	// Persist into the shared view_images dir (stable reference target —

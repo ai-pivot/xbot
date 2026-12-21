@@ -583,6 +583,7 @@ func registerSettingsHandlers(t RPCTable, h *RPCContext) {
 		SenderName string            `json:"sender_name"`
 		ChatType   string            `json:"chat_type"`
 		RequestID  string            `json:"request_id"`
+		Media      []string          `json:"media,omitempty"`
 		Metadata   map[string]string `json:"metadata,omitempty"`
 	}) (any, error) {
 		msg := bus.InboundMessage{
@@ -593,6 +594,7 @@ func registerSettingsHandlers(t RPCTable, h *RPCContext) {
 			SenderName: p.SenderName,
 			ChatType:   p.ChatType,
 			RequestID:  p.RequestID,
+			Media:      p.Media,
 			Metadata:   p.Metadata,
 		}
 		select {
@@ -1362,7 +1364,137 @@ func registerSessionHandlers(t RPCTable, h *RPCContext) {
 			// plugin/CLI consumers can render a zero-state panel.
 			return &common.TenantUsageStats{RecentIterations: []common.UsageIterationRow{}, ByModel: []common.UsageModelRow{}}, nil
 		}
+		var totalCost float64
+		for i := range stats.ByModel {
+			row := &stats.ByModel[i]
+			row.EstimatedCostUSD = llm_pkg.EstimateCostUSD(row.Model, row.InputTokens, row.OutputTokens, row.CachedTokens)
+			totalCost += row.EstimatedCostUSD
+		}
+		if totalCost == 0 && stats.CurrentModel != "" {
+			totalCost = llm_pkg.EstimateCostUSD(stats.CurrentModel, stats.InputTokens, stats.OutputTokens, stats.CachedTokens)
+		}
+		stats.EstimatedCostUSD = totalCost
 		return stats, nil
+	})
+	t["get_session_mode"] = rpc1(func(ctx context.Context, p struct {
+		Channel string `json:"channel"`
+		ChatID  string `json:"chat_id"`
+	}) (any, error) {
+		channelName, chatID, err := h.resolveOwnedSession(ctx, p.Channel, p.ChatID, "web")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"channel": channelName,
+			"chat_id": chatID,
+			"mode":    string(h.Ag.GetSessionMode(channelName, chatID)),
+		}, nil
+	})
+	t["set_session_mode"] = rpc1(func(ctx context.Context, p struct {
+		Channel string `json:"channel"`
+		ChatID  string `json:"chat_id"`
+		Mode    string `json:"mode"`
+	}) (any, error) {
+		channelName, chatID, err := h.resolveOwnedSession(ctx, p.Channel, p.ChatID, "web")
+		if err != nil {
+			return nil, err
+		}
+		parsed, ok := agent.ParseExecutionMode(p.Mode)
+		if !ok {
+			return nil, fmt.Errorf("invalid mode %q (want normal, plan, or autonomous)", p.Mode)
+		}
+		h.Ag.SetSessionMode(channelName, chatID, parsed)
+		return map[string]any{
+			"channel": channelName,
+			"chat_id": chatID,
+			"mode":    string(parsed),
+		}, nil
+	})
+
+	// ── Unified v6 Interaction RPCs (shared by CLI, TUI, Feishu, and plugins) ──
+	t["list_asks"] = rpc1(func(ctx context.Context, p struct {
+		Channel string `json:"channel"`
+		ChatID  string `json:"chat_id"`
+		Status  string `json:"status"`
+	}) (any, error) {
+		if err := h.requireMultiSession(); err != nil {
+			return nil, err
+		}
+		prov, ok := h.Ag.MultiSession().Store().(interactionStoreProvider)
+		if !ok || prov.Interactions() == nil {
+			return []protocol.AskCard{}, nil
+		}
+		if p.ChatID == "" {
+			return prov.Interactions().ListAsks("", "", p.Status, 200)
+		}
+		channelName, chatID, err := h.resolveOwnedSession(ctx, p.Channel, p.ChatID, "web")
+		if err != nil {
+			return nil, err
+		}
+		return prov.Interactions().ListAsks(channelName, chatID, p.Status, 100)
+	})
+	t["respond_ask"] = rpc1(func(ctx context.Context, p struct {
+		ID          string   `json:"id"`
+		Action      string   `json:"action"`
+		SelectedIDs []string `json:"selected_ids"`
+		FreeText    string   `json:"free_text"`
+	}) (any, error) {
+		if err := h.requireMultiSession(); err != nil {
+			return nil, err
+		}
+		prov, ok := h.Ag.MultiSession().Store().(interactionStoreProvider)
+		if !ok || prov.Interactions() == nil {
+			return nil, fmt.Errorf("interaction store unavailable")
+		}
+		if strings.TrimSpace(p.ID) == "" {
+			return nil, fmt.Errorf("id is required")
+		}
+		action := strings.TrimSpace(p.Action)
+		if action == "" {
+			action = "confirm"
+		}
+		return prov.Interactions().RespondAsk(p.ID, protocol.AskAnswer{
+			Action:      action,
+			SelectedIDs: p.SelectedIDs,
+			FreeText:    p.FreeText,
+		})
+	})
+	t["list_artifacts"] = rpc1(func(ctx context.Context, p struct {
+		Channel string `json:"channel"`
+		ChatID  string `json:"chat_id"`
+	}) (any, error) {
+		if err := h.requireMultiSession(); err != nil {
+			return nil, err
+		}
+		prov, ok := h.Ag.MultiSession().Store().(interactionStoreProvider)
+		if !ok || prov.Interactions() == nil {
+			return []protocol.SessionArtifact{}, nil
+		}
+		channelName, chatID, err := h.resolveOwnedSession(ctx, p.Channel, p.ChatID, "web")
+		if err != nil {
+			return nil, err
+		}
+		return prov.Interactions().ListArtifacts(channelName, chatID, 200)
+	})
+	t["list_review_comments"] = rpc1(func(ctx context.Context, p struct {
+		Channel    string `json:"channel"`
+		ChatID     string `json:"chat_id"`
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+		Status     string `json:"status"`
+	}) (any, error) {
+		if err := h.requireMultiSession(); err != nil {
+			return nil, err
+		}
+		prov, ok := h.Ag.MultiSession().Store().(interactionStoreProvider)
+		if !ok || prov.Interactions() == nil {
+			return []protocol.ReviewComment{}, nil
+		}
+		channelName, chatID, err := h.resolveOwnedSession(ctx, p.Channel, p.ChatID, "web")
+		if err != nil {
+			return nil, err
+		}
+		return prov.Interactions().ListReviewComments(channelName, chatID, p.TargetType, p.TargetID, p.Status)
 	})
 	// Trend chart data: fixed-width buckets aggregated ENTIRELY in SQL over the
 	// full iteration_history table. The detail list above is capped at ≤500 rows

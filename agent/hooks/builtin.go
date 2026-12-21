@@ -224,111 +224,158 @@ func CheckpointCallback(cs *CheckpointState) *CallbackHook {
 	}
 }
 
-// handleCheckpointPre snapshots the file before a FileCreate/FileReplace
-// operation.
+func checkpointSessionKey(channel, chatID string) string {
+	if channel == "" && chatID == "" {
+		return ""
+	}
+	if channel == "" {
+		return chatID
+	}
+	return channel + ":" + chatID
+}
+
+// handleCheckpointPre snapshots target file(s) before FileCreate, FileReplace,
+// or ApplyPatch operations.
 func handleCheckpointPre(ctx context.Context, cs *CheckpointState, e *PreToolUseEvent) {
-	// No store == this session has no rewind support. Only CLI sessions get a
-	// CheckpointStore (see Agent.ensureCheckpointStore), but this hook is
-	// registered globally for every channel. Skip early: staging a snapshot that
-	// can never be persisted would leak pending entries for the whole session and
-	// made handleCheckpointPost panic on the nil store.
-	if cs.Store() == nil {
+	sessionKey := checkpointSessionKey(e.Channel, e.ChatID)
+	if cs.StoreForSession(sessionKey) == nil {
 		return
 	}
 
 	toolName := e.ToolName_
-	if toolName != "FileCreate" && toolName != "FileReplace" {
+	wd := tools.WorkingDirFromContext(ctx)
+	if wd == "" {
+		wd, _ = os.Getwd()
+	}
+	paths := ExtractModifiedFiles(toolName, e.ToolInput_, wd)
+	if len(paths) == 0 {
 		return
 	}
 
-	filePath := extractFilePath(e.ToolInput_)
-	if filePath == "" {
-		log.WithField("tool", toolName).Warn("checkpoint hook: empty file path from input")
-		return
-	}
+	for _, filePath := range paths {
+		var content []byte
+		existed := false
+		if info, err := os.Stat(filePath); err == nil {
+			if info.Size() > maxCheckpointFileSize {
+				continue // skip large files
+			}
+			content, err = os.ReadFile(filePath)
+			if err != nil {
+				continue
+			}
+			existed = true
+		}
 
-	// Resolve to absolute path using working directory from context.
-	if !filepath.IsAbs(filePath) {
-		wd := tools.WorkingDirFromContext(ctx)
-		if wd == "" {
-			wd, _ = os.Getwd()
-		}
-		if wd != "" {
-			filePath = filepath.Join(wd, filePath)
-		}
+		cs.SetPendingForSession(sessionKey, filePath, tools.FileSnapshot{
+			TurnIdx:    cs.TurnIdxForSession(sessionKey),
+			ToolName:   toolName,
+			FilePath:   filePath,
+			Existed:    existed,
+			ContentB64: base64.StdEncoding.EncodeToString(content),
+		})
 	}
-	filePath = filepath.Clean(filePath)
-
-	// Read current file content (if it exists).
-	var content []byte
-	existed := false
-	if info, err := os.Stat(filePath); err == nil {
-		if info.Size() > maxCheckpointFileSize {
-			return // skip large files
-		}
-		content, err = os.ReadFile(filePath)
-		if err != nil {
-			return // can't read, skip
-		}
-		existed = true
-	}
-
-	cs.SetPending(filePath, tools.FileSnapshot{
-		TurnIdx:    cs.TurnIdx(),
-		ToolName:   toolName,
-		FilePath:   filePath,
-		Existed:    existed,
-		ContentB64: base64.StdEncoding.EncodeToString(content),
-	})
 }
 
-// handleCheckpointPost confirms the snapshot if the tool succeeded, or
-// discards it on failure.
+// handleCheckpointPost confirms the snapshot(s) if the tool succeeded, or
+// discards them on failure.
 func handleCheckpointPost(ctx context.Context, cs *CheckpointState, e *PostToolUseEvent) {
-	// Guard: cs.Store() is nil for every non-CLI channel. Without this the
-	// write below dereferences a nil CheckpointStore interface and panics.
-	store := cs.Store()
+	sessionKey := checkpointSessionKey(e.Channel, e.ChatID)
+	store := cs.StoreForSession(sessionKey)
 	if store == nil {
 		return
 	}
 
 	toolName := e.ToolName_
-	if toolName != "FileCreate" && toolName != "FileReplace" {
+	wd := tools.WorkingDirFromContext(ctx)
+	if wd == "" {
+		wd, _ = os.Getwd()
+	}
+	paths := e.ModifiedFiles
+	if len(paths) == 0 {
+		paths = ExtractModifiedFiles(toolName, e.ToolInput_, wd)
+	}
+	if len(paths) == 0 {
 		return
 	}
 
-	// Parse the file path from tool input to look up the pending entry.
-	filePath := extractFilePath(e.ToolInput_)
-	if filePath != "" {
-		if !filepath.IsAbs(filePath) {
-			wd := tools.WorkingDirFromContext(ctx)
-			if wd == "" {
-				wd, _ = os.Getwd()
-			}
-			if wd != "" {
-				filePath = filepath.Join(wd, filePath)
+	for _, filePath := range paths {
+		snap, found := cs.GetAndDeletePendingForSession(sessionKey, filePath)
+		if !found {
+			continue
+		}
+		if e.ToolError != "" {
+			continue
+		}
+		if writeErr := store.Write(snap); writeErr != nil {
+			log.WithError(writeErr).Warn("checkpoint hook: failed to write snapshot")
+		} else {
+			log.WithFields(log.Fields{"turn": snap.TurnIdx, "tool": toolName, "file": snap.FilePath, "existed": snap.Existed}).Debug("checkpoint hook: snapshot saved")
+		}
+	}
+}
+
+// ExtractModifiedFiles extracts clean absolute target file paths touched by
+// built-in file-editing tools (FileCreate, FileReplace, ApplyPatch). Used by
+// both CheckpointCallback and PostToolUseEvent.ModifiedFiles (for LSP/linter plugins).
+func ExtractModifiedFiles(toolName string, input map[string]any, workingDir string) []string {
+	var rawPaths []string
+	switch toolName {
+	case "FileCreate", "FileReplace":
+		if p := extractFilePath(input); p != "" {
+			rawPaths = append(rawPaths, p)
+		}
+	case "ApplyPatch":
+		if input != nil {
+			if patch, ok := input["patch"].(string); ok && patch != "" {
+				rawPaths = extractApplyPatchPaths(patch)
 			}
 		}
-		filePath = filepath.Clean(filePath)
+	default:
+		return nil
 	}
-
-	snap, found := cs.GetAndDeletePending(filePath)
-
-	if !found {
-		return
+	if len(rawPaths) == 0 {
+		return nil
 	}
-
-	// Tool failed — discard the snapshot.
-	if e.ToolError != "" {
-		return
+	seen := make(map[string]struct{}, len(rawPaths))
+	out := make([]string, 0, len(rawPaths))
+	for _, p := range rawPaths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) && workingDir != "" {
+			p = filepath.Join(workingDir, p)
+		}
+		p = filepath.Clean(p)
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
 	}
+	return out
+}
 
-	// Tool succeeded — write snapshot to store.
-	if writeErr := store.Write(snap); writeErr != nil {
-		log.WithError(writeErr).Warn("checkpoint hook: failed to write snapshot")
-	} else {
-		log.WithFields(log.Fields{"turn": snap.TurnIdx, "tool": toolName, "file": snap.FilePath, "existed": snap.Existed}).Debug("checkpoint hook: snapshot saved")
+func extractApplyPatchPaths(patch string) []string {
+	prefixes := []string{
+		"*** Update File: ",
+		"*** Add File: ",
+		"*** Delete File: ",
+		"*** Move to: ",
 	}
+	var out []string
+	for _, line := range strings.Split(patch, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(trimmed, pfx) {
+				if p := strings.TrimSpace(strings.TrimPrefix(trimmed, pfx)); p != "" {
+					out = append(out, p)
+				}
+				break
+			}
+		}
+	}
+	return out
 }
 
 // extractFilePath extracts the file path from tool input map.

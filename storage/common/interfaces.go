@@ -413,6 +413,8 @@ type InteractiveAgentStore interface {
 	// MarkOrphanedIdleUnloaded flips idle rows whose session no longer exists
 	// (and whose key is not live) to unloaded; returns rows changed.
 	MarkOrphanedIdleUnloaded(liveKeys []string) (int64, error)
+	// PruneUnloaded permanently deletes unloaded tombstone rows older than olderThan.
+	PruneUnloaded(olderThan time.Duration) (int64, error)
 	ListActive(cutoff time.Time, includeUnloaded bool) ([]AgentActivity, error)
 	// ListSessionAgentsPage returns cursor-paginated subagents scoped to a parent session (including nested descendants).
 	ListSessionAgentsPage(q SessionAgentsQuery) (SessionAgentsPage, error)

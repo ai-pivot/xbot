@@ -110,7 +110,9 @@ func loadAgentRolesNamespaced(dir, prefix string) ([]SubAgentRole, error) {
 				Warn("Failed to parse agent file, skipping")
 			continue
 		}
-		role.Name = prefix + "." + role.Name
+		if !strings.HasPrefix(role.Name, prefix+".") {
+			role.Name = prefix + "." + role.Name
+		}
 		roles = append(roles, role)
 	}
 	return roles, nil
@@ -163,7 +165,9 @@ func loadAgentRolesSandboxDir(ctx context.Context, dir, prefix string, sb Sandbo
 		if err != nil {
 			return nil, fmt.Errorf("parse agent file %s: %w", path, err)
 		}
-		role.Name = prefix + role.Name
+		if prefix != "" && !strings.HasPrefix(role.Name, prefix) {
+			role.Name = prefix + role.Name
+		}
 		roles = append(roles, role)
 	}
 	return roles, nil
@@ -354,11 +358,15 @@ func parseFrontmatter(fm string) (name, description, model string, tools, rules 
 		}
 	}
 
-	// 校验 name 格式：允许 Unicode 字母（含中文）、数字、连字符、下划线
+	// 校验 name 格式：允许 Unicode 字母（含中文）、数字、连字符、下划线与命名空间点号
+	// （不能以 '.' 开头/结尾，也不能含连续 '..'）。
 	if name != "" {
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
+			return "", "", "", nil, nil, SubAgentCapabilities{}, fmt.Errorf("invalid agent name %q: dots must separate non-empty namespace segments", name)
+		}
 		for _, c := range name {
-			if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '-' && c != '_' {
-				return "", "", "", nil, nil, SubAgentCapabilities{}, fmt.Errorf("invalid agent name %q: only letters (including CJK), digits, hyphens and underscores are allowed", name)
+			if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '-' && c != '_' && c != '.' {
+				return "", "", "", nil, nil, SubAgentCapabilities{}, fmt.Errorf("invalid agent name %q: only letters (including CJK), digits, hyphens, underscores and dots are allowed", name)
 			}
 		}
 	}

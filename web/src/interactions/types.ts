@@ -24,6 +24,10 @@ export interface AskCard {
   artifact_id?: string
   status: 'pending' | 'answered' | 'dismissed' | 'expired' | string
   answer?: AskAnswer
+  /** Sub-agent provenance when a sub-agent initiated this AskCard. */
+  origin_session?: string
+  origin_agent?: string
+  correlation_id?: string
   created_at_ns: number
   resolved_at_ns?: number
 }
@@ -56,6 +60,10 @@ export interface SessionArtifact {
   request_feedback: boolean
   review_status: 'none' | 'waiting' | 'proceeded' | 'commented' | string
   draft_comment_count: number
+  /** Parent root session & sub-agent provenance when published by a sub-agent. */
+  root_channel?: string
+  root_chat_id?: string
+  origin_agent?: string
   created_at_ns: number
   updated_at_ns: number
 }

@@ -189,3 +189,85 @@ func resolveReviewFallbackPath(workDir, rawPath string, allowOutsideWorkDir bool
 	}
 	return candidate
 }
+
+// POST /api/turn-diff/revert — surgical per-file or per-hunk revert backed by
+// shadow.git checkpoints (no full-turn destructive rewind).
+func (wc *WebChannel) handleTurnDiffRevert(w http.ResponseWriter, r *http.Request) {
+	senderID := senderIDFromContext(r.Context())
+	userID := userIDFromContext(r.Context())
+
+	var body struct {
+		Channel  string   `json:"channel"`
+		ChatID   string   `json:"chat_id"`
+		TurnID   int      `json:"turn_id"`
+		Path     string   `json:"path"`
+		Mode     string   `json:"mode"` // "file" (default) | "hunk"
+		NewStart int      `json:"new_start,omitempty"`
+		OldLines []string `json:"old_lines,omitempty"`
+		NewLines []string `json:"new_lines,omitempty"`
+	}
+	if err := decodeJSONBody(r, &body, false); err != nil {
+		jsonErrorResponse(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	channelName := strings.TrimSpace(body.Channel)
+	if channelName == "" {
+		channelName = "web"
+	}
+	chatID := strings.TrimSpace(body.ChatID)
+	filePath := strings.TrimSpace(body.Path)
+	if chatID == "" || filePath == "" {
+		jsonErrorResponse(w, http.StatusBadRequest, "chat_id and path are required")
+		return
+	}
+	if !wc.canAccessSession(r.Context(), userID, senderID, channelName, chatID) {
+		jsonErrorResponse(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	if mode == "" {
+		mode = "file"
+	}
+
+	baseWorkDir := wc.workDir
+	if wc.store != nil {
+		if tenantID, err := wc.store.Tenant().GetTenantIDByChannelChatID(channelName, chatID); err == nil && tenantID > 0 {
+			if cwd, cerr := wc.store.Tenant().GetTenantCWD(tenantID); cerr == nil && strings.TrimSpace(cwd) != "" {
+				baseWorkDir = strings.TrimSpace(cwd)
+			}
+		}
+	}
+
+	switch mode {
+	case "hunk":
+		if baseWorkDir == "" {
+			jsonErrorResponse(w, http.StatusBadRequest, "workspace directory unavailable")
+			return
+		}
+		if err := tools.RevertHunk(baseWorkDir, filePath, body.NewStart, body.OldLines, body.NewLines); err != nil {
+			jsonErrorResponse(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "hunk", "path": filePath})
+	case "file":
+		if body.TurnID <= 0 {
+			jsonErrorResponse(w, http.StatusBadRequest, "turn_id is required for file revert")
+			return
+		}
+		sessionKey := sessionaddr.Key(channelName, chatID)
+		baseDir := filepath.Join(config.XbotHome(), "checkpoints", sessionKey)
+		store, err := tools.NewCheckpointStore(baseDir)
+		if err != nil {
+			jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := store.RevertFile(body.TurnID, filePath); err != nil {
+			jsonErrorResponse(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "file", "path": filePath, "turn_id": body.TurnID})
+	default:
+		jsonErrorResponse(w, http.StatusBadRequest, "mode must be 'file' or 'hunk'")
+	}
+}

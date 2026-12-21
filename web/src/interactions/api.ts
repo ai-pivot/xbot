@@ -49,7 +49,7 @@ export async function fetchAsks(params?: {
 export async function respondAsk(
   askID: string,
   answer: AskAnswer,
-): Promise<{ ask: AskCard; dispatched: boolean }> {
+): Promise<{ ask: AskCard; dispatched: boolean; dispatch_error?: string }> {
   const res = await backendFetch(`/api/asks/${encodeURIComponent(askID)}/respond`, {
     method: 'POST',
     credentials: 'include',
@@ -104,7 +104,12 @@ export async function fetchArtifactText(artifactID: string, version?: number): P
 export async function proceedArtifact(
   artifactID: string,
   note?: string,
-): Promise<{ artifact: SessionArtifact; submitted?: ReviewComment[]; dispatched: boolean }> {
+): Promise<{
+  artifact: SessionArtifact
+  submitted?: ReviewComment[]
+  dispatched: boolean
+  dispatch_error?: string
+}> {
   const res = await backendFetch(`/api/artifacts/${encodeURIComponent(artifactID)}/proceed`, {
     method: 'POST',
     credentials: 'include',
@@ -190,7 +195,12 @@ export async function submitReviewComments(input: {
   target_id?: string
   ids?: string[]
   summary?: string
-}): Promise<{ batch_id?: string; submitted: ReviewComment[]; dispatched: boolean }> {
+}): Promise<{
+  batch_id?: string
+  submitted: ReviewComment[]
+  dispatched: boolean
+  dispatch_error?: string
+}> {
   const res = await backendFetch('/api/review-comments/submit', {
     method: 'POST',
     credentials: 'include',

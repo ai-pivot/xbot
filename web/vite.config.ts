@@ -80,7 +80,18 @@ export default defineConfig(({ mode }) => {
         // （旧 HTML 引用旧 JS hash，SW 拦截导航返回旧 HTML → 加载旧 JS）。
         // HTML 始终走网络（NetworkFirst），JS/CSS/assets 走 precache。
         globPatterns: ['**/*.{js,css,svg,png,ico,woff2}'],
-        globIgnores: ['**/index.html'],
+        // Exclude heavy lazy chunks (Monaco ~4MB, language workers ~9MB, Cytoscape,
+        // Mermaid diagram chunks) from eager SW precache — they load on demand and
+        // are cached via runtimeCaching below, shrinking SW install from ~23MB to <3MB.
+        globIgnores: [
+          '**/index.html',
+          '**/vendor-monaco*',
+          '**/vendor-xterm*',
+          '**/*.worker-*.js',
+          '**/*worker*.js',
+          '**/cytoscape*',
+          '**/*Diagram-*.js',
+        ],
         // WebPush handler (push / notificationclick) — plain script, imported
         // by the generated Workbox SW.
         importScripts: ['/push-sw.js'],
@@ -93,9 +104,19 @@ export default defineConfig(({ mode }) => {
         // SKIP_WAITING. clientsClaim takes control of existing tabs immediately.
         skipWaiting: true,
         clientsClaim: true,
-        // Precache up to 8MB (monaco/katex/highlight are large but cacheable)
-        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        // Cap precached single files at 2MB (lazy heavy assets use runtime CacheFirst)
+        maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
         runtimeCaching: [
+          // Lazy heavy JS/CSS chunks (Monaco, workers, Mermaid diagrams): CacheFirst on demand
+          {
+            urlPattern: ({ url }) => /\/assets\/(vendor-monaco|vendor-xterm|.*worker|cytoscape|.*Diagram)/.test(url.pathname),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'lazy-heavy-assets',
+              expiration: { maxEntries: 40, maxAgeSeconds: 30 * 24 * 60 * 60 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
           // HTML (navigation): NetworkFirst —— 始终从服务器获取最新 index.html，
           // 网络失败时才用缓存。这防止 SW 缓存旧 HTML（引用旧 JS hash）导致
           // 版本倒退（用户报告：普通刷新后版本回退到旧 JS）。
@@ -208,11 +229,13 @@ export default defineConfig(({ mode }) => {
       // purely a preload-hint removal (dynamic import() still fetches them
       // on demand — zero functional change).
       resolveDependencies(_filename: string, deps: string[]) {
+        // Vite passes paths prefixed with "assets/" (e.g. "assets/vendor-monaco-xxx.js"),
+        // so match both bare and directory-prefixed chunk paths.
         return deps.filter(
           (dep) =>
-            !/^vendor-monaco/.test(dep) &&
-            !/^vendor-xterm/.test(dep) &&
-            !/^vendor-tiptap/.test(dep),
+            !/(^|\/)vendor-monaco/.test(dep) &&
+            !/(^|\/)vendor-xterm/.test(dep) &&
+            !/(^|\/)vendor-tiptap/.test(dep),
         )
       },
     },

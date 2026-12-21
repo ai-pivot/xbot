@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,21 +17,29 @@ import (
 // InteractionCallbacks connects WebChannel's /api/asks, /api/artifacts, and
 // /api/review-comments endpoints to the backing InteractionService.
 type InteractionCallbacks struct {
-	ListAsks            func(channel, chatID, status string, limit int) ([]protocol.AskCard, error)
-	CountPendingAsks    func(channel, chatID string) (int, error)
-	GetAsk              func(id string) (*protocol.AskCard, error)
-	RespondAsk          func(id string, answer protocol.AskAnswer) (*protocol.AskCard, error)
-	ListArtifacts       func(channel, chatID string, limit int) ([]protocol.SessionArtifact, error)
-	GetArtifact         func(id string) (*protocol.SessionArtifact, error)
-	ListRevisions       func(artifactID string) ([]protocol.ArtifactRevision, error)
-	ResolveArtifactPath func(artifactID string, version int) (string, *protocol.SessionArtifact, error)
-	UpdateReviewStatus  func(artifactID, status string) (*protocol.SessionArtifact, error)
-	DeleteArtifact      func(artifactID string) (*protocol.SessionArtifact, error)
-	ListComments        func(channel, chatID, targetType, targetID, status string) ([]protocol.ReviewComment, error)
-	CreateComment       func(c protocol.ReviewComment) (*protocol.ReviewComment, error)
-	UpdateComment       func(id string, body, status *string) (*protocol.ReviewComment, error)
-	DeleteComment       func(id string) (*protocol.ReviewComment, error)
-	SubmitComments      func(channel, chatID, targetType, targetID string, ids []string) (string, []protocol.ReviewComment, error)
+	ListAsks                   func(channel, chatID, status string, limit int) ([]protocol.AskCard, error)
+	CountPendingAsks           func(channel, chatID string) (int, error)
+	GetAsk                     func(id string) (*protocol.AskCard, error)
+	RespondAsk                 func(id string, answer protocol.AskAnswer) (*protocol.AskCard, error)
+	ListArtifacts              func(channel, chatID string, limit int) ([]protocol.SessionArtifact, error)
+	ListArtifactsWithSubAgents func(rootChannel, rootChatID string, limit int) ([]protocol.SessionArtifact, error)
+	GetArtifact                func(id string) (*protocol.SessionArtifact, error)
+	ListRevisions              func(artifactID string) ([]protocol.ArtifactRevision, error)
+	ResolveArtifactPath        func(artifactID string, version int) (string, *protocol.SessionArtifact, error)
+	UpdateReviewStatus         func(artifactID, status string) (*protocol.SessionArtifact, error)
+	DeleteArtifact             func(artifactID string) (*protocol.SessionArtifact, error)
+	ListComments               func(channel, chatID, targetType, targetID, status string) ([]protocol.ReviewComment, error)
+	CreateComment              func(c protocol.ReviewComment) (*protocol.ReviewComment, error)
+	UpdateComment              func(id string, body, status *string) (*protocol.ReviewComment, error)
+	DeleteComment              func(id string) (*protocol.ReviewComment, error)
+	SubmitComments             func(channel, chatID, targetType, targetID string, ids []string) (string, []protocol.ReviewComment, error)
+	// DispatchToAgentSession delivers Proceed / ReviewComments prompts directly
+	// to an interactive sub-agent (channel="agent") instead of bus.Inbound,
+	// preventing the main agent from running inside a sub-agent's DB.
+	DispatchToAgentSession func(ctx context.Context, agentKey, content, senderID string) error
+	// DeliverAskAnswerToOrigin routes a confirmed AskCard answer back to the
+	// originating sub-agent (and completes any correlated interaction task).
+	DeliverAskAnswerToOrigin func(ctx context.Context, card *protocol.AskCard, prompt, senderID string) error
 }
 
 // BroadcastAskUpdated pushes an AskCard create/resolve update over SSE/WS.
@@ -158,25 +167,39 @@ func (wc *WebChannel) handleAskByID(w http.ResponseWriter, r *http.Request) {
 		}
 		wc.BroadcastAskUpdated(card)
 
-		// Deliver the user's decision directly into the session when confirmed.
+		// Deliver the user's decision directly into the originating session when confirmed.
 		dispatched := false
+		dispatchErr := ""
 		if card.Status == "answered" {
 			prompt := formatAskResponsePrompt(card)
 			identity := wc.inboundIdentityFromRequest(r)
-			_, _, _, _, _, _, derr := wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
-				Channel: card.Channel,
-				ChatID:  card.ChatID,
-				Content: prompt,
-			})
+			var derr error
+			if strings.TrimSpace(card.OriginSession) != "" && cb.DeliverAskAnswerToOrigin != nil {
+				derr = cb.DeliverAskAnswerToOrigin(r.Context(), card, prompt, identity.SenderID)
+			} else if card.Channel == "agent" && cb.DispatchToAgentSession != nil {
+				derr = cb.DispatchToAgentSession(r.Context(), card.ChatID, prompt, identity.SenderID)
+			} else {
+				_, _, _, _, _, _, derr = wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
+					Channel: card.Channel,
+					ChatID:  card.ChatID,
+					Content: prompt,
+				})
+			}
 			if derr == nil {
 				dispatched = true
+			} else {
+				dispatchErr = derr.Error()
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"ok":         true,
 			"ask":        card,
 			"dispatched": dispatched,
-		})
+		}
+		if dispatchErr != "" {
+			resp["dispatch_error"] = dispatchErr
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -247,7 +270,14 @@ func (wc *WebChannel) handleArtifacts(w http.ResponseWriter, r *http.Request) {
 		identity := wc.inboundIdentityFromRequest(r)
 		channel = wc.inferAPISessionChannel(identity.SenderID, chatID)
 	}
-	items, err := cb.ListArtifacts(channel, chatID, 100)
+	includeSubagents := q.Get("include_subagents") != "0"
+	var items []protocol.SessionArtifact
+	var err error
+	if includeSubagents && channel != "" && channel != "agent" && chatID != "" && cb.ListArtifactsWithSubAgents != nil {
+		items, err = cb.ListArtifactsWithSubAgents(channel, chatID, 100)
+	} else {
+		items, err = cb.ListArtifacts(channel, chatID, 100)
+	}
 	if err != nil {
 		jsonErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
@@ -313,7 +343,10 @@ func (wc *WebChannel) handleArtifactByID(w http.ResponseWriter, r *http.Request)
 		}
 		switch art.Kind {
 		case "html":
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';")
+			// Enforce CSP `sandbox allow-scripts` so direct navigation to
+			// /api/artifacts/{id}/content runs HTML in an opaque origin and
+			// cannot read XBot's localStorage/cookies or call same-origin APIs.
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';")
 		case "pdf":
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'self'; frame-ancestors 'self';")
 		default:
@@ -367,17 +400,26 @@ func (wc *WebChannel) handleArtifactByID(w http.ResponseWriter, r *http.Request)
 
 		prompt := formatArtifactProceedPrompt(art, body.Note, submitted)
 		identity := wc.inboundIdentityFromRequest(r)
-		_, _, _, _, _, _, derr := wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
-			Channel: art.Channel,
-			ChatID:  art.ChatID,
-			Content: prompt,
-		})
-		writeJSON(w, http.StatusOK, map[string]any{
+		var derr error
+		if art.Channel == "agent" && cb.DispatchToAgentSession != nil {
+			derr = cb.DispatchToAgentSession(r.Context(), art.ChatID, prompt, identity.SenderID)
+		} else {
+			_, _, _, _, _, _, derr = wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
+				Channel: art.Channel,
+				ChatID:  art.ChatID,
+				Content: prompt,
+			})
+		}
+		resp := map[string]any{
 			"ok":         true,
 			"artifact":   art,
 			"submitted":  submitted,
 			"dispatched": derr == nil,
-		})
+		}
+		if derr != nil {
+			resp["dispatch_error"] = derr.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -553,17 +595,26 @@ func (wc *WebChannel) handleReviewCommentSubpath(w http.ResponseWriter, r *http.
 
 		prompt := formatReviewCommentsBatchPrompt(body.TargetType, art, body.Summary, submitted)
 		identity := wc.inboundIdentityFromRequest(r)
-		_, _, _, _, _, _, derr := wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
-			Channel: body.Channel,
-			ChatID:  body.ChatID,
-			Content: prompt,
-		})
-		writeJSON(w, http.StatusOK, map[string]any{
+		var derr error
+		if body.Channel == "agent" && cb.DispatchToAgentSession != nil {
+			derr = cb.DispatchToAgentSession(r.Context(), body.ChatID, prompt, identity.SenderID)
+		} else {
+			_, _, _, _, _, _, derr = wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
+				Channel: body.Channel,
+				ChatID:  body.ChatID,
+				Content: prompt,
+			})
+		}
+		resp := map[string]any{
 			"ok":         true,
 			"batch_id":   batchID,
 			"submitted":  submitted,
 			"dispatched": derr == nil,
-		})
+		}
+		if derr != nil {
+			resp["dispatch_error"] = derr.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 

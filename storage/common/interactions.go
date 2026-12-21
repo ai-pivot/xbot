@@ -19,6 +19,9 @@ var (
 type UpsertArtifactInput struct {
 	Channel         string
 	ChatID          string
+	RootChannel     string
+	RootChatID      string
+	OriginAgent     string
 	Slug            string
 	Title           string
 	Summary         string
@@ -41,6 +44,7 @@ type InteractionStore interface {
 	UpsertArtifact(in UpsertArtifactInput) (*protocol.SessionArtifact, error)
 	GetArtifact(id string) (*protocol.SessionArtifact, error)
 	ListArtifacts(channel, chatID string, limit int) ([]protocol.SessionArtifact, error)
+	ListArtifactsWithSubAgents(rootChannel, rootChatID string, limit int) ([]protocol.SessionArtifact, error)
 	ListArtifactRevisions(artifactID string) ([]protocol.ArtifactRevision, error)
 	ResolveArtifactDiskPath(artifactID string, version int) (string, *protocol.SessionArtifact, error)
 	UpdateArtifactReviewStatus(id, reviewStatus string) (*protocol.SessionArtifact, error)
@@ -52,4 +56,8 @@ type InteractionStore interface {
 	DeleteReviewComment(id string) (*protocol.ReviewComment, error)
 	ListReviewComments(channel, chatID, targetType, targetID, status string) ([]protocol.ReviewComment, error)
 	SubmitReviewComments(channel, chatID, targetType, targetID string, ids []string) (string, []protocol.ReviewComment, error)
+
+	DeleteSessionInteractions(channel, chatID string) error
+	ExpirePendingAsks(channel, chatID string) (int64, error)
+	CopySessionArtifactsForFork(srcChannel, srcChatID, dstChannel, dstChatID string) error
 }

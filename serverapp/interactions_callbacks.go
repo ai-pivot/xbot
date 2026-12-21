@@ -1,6 +1,7 @@
 package serverapp
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -52,6 +53,9 @@ func wireInteractionCallbacks(ag *agent.Agent, broadcaster any) *web.Interaction
 			art, err := svc.UpsertArtifact(common.UpsertArtifactInput{
 				Channel:         in.Channel,
 				ChatID:          in.ChatID,
+				RootChannel:     in.RootChannel,
+				RootChatID:      in.RootChatID,
+				OriginAgent:     in.OriginAgent,
 				Slug:            in.Slug,
 				Title:           in.Title,
 				Summary:         in.Summary,
@@ -66,27 +70,44 @@ func wireInteractionCallbacks(ag *agent.Agent, broadcaster any) *web.Interaction
 			}
 			if ib != nil {
 				ib.BroadcastArtifactUpdated(art.Channel, art.ChatID, art, "")
+				if art.RootChannel != "" && art.RootChatID != "" &&
+					(art.RootChannel != art.Channel || art.RootChatID != art.ChatID) {
+					ib.BroadcastArtifactUpdated(art.RootChannel, art.RootChatID, art, "")
+				}
 			}
 			return art, nil
 		},
 	)
 
 	return &web.InteractionCallbacks{
-		ListAsks:            svc.ListAsks,
-		CountPendingAsks:    svc.CountPendingAsks,
-		GetAsk:              svc.GetAsk,
-		RespondAsk:          svc.RespondAsk,
-		ListArtifacts:       svc.ListArtifacts,
-		GetArtifact:         svc.GetArtifact,
-		ListRevisions:       svc.ListArtifactRevisions,
-		ResolveArtifactPath: svc.ResolveArtifactDiskPath,
-		UpdateReviewStatus:  svc.UpdateArtifactReviewStatus,
-		DeleteArtifact:      svc.DeleteArtifact,
-		ListComments:        svc.ListReviewComments,
-		CreateComment:       svc.CreateReviewComment,
-		UpdateComment:       svc.UpdateReviewComment,
-		DeleteComment:       svc.DeleteReviewComment,
-		SubmitComments:      svc.SubmitReviewComments,
+		ListAsks:                   svc.ListAsks,
+		CountPendingAsks:           svc.CountPendingAsks,
+		GetAsk:                     svc.GetAsk,
+		RespondAsk:                 svc.RespondAsk,
+		ListArtifacts:              svc.ListArtifacts,
+		ListArtifactsWithSubAgents: svc.ListArtifactsWithSubAgents,
+		GetArtifact:                svc.GetArtifact,
+		ListRevisions:              svc.ListArtifactRevisions,
+		ResolveArtifactPath:        svc.ResolveArtifactDiskPath,
+		UpdateReviewStatus:         svc.UpdateArtifactReviewStatus,
+		DeleteArtifact:             svc.DeleteArtifact,
+		ListComments:               svc.ListReviewComments,
+		CreateComment:              svc.CreateReviewComment,
+		UpdateComment:              svc.UpdateReviewComment,
+		DeleteComment:              svc.DeleteReviewComment,
+		SubmitComments:             svc.SubmitReviewComments,
+		DispatchToAgentSession: func(ctx context.Context, agentKey, content, senderID string) error {
+			return ag.ContinueInteractiveSession(ctx, agentKey, content, senderID)
+		},
+		DeliverAskAnswerToOrigin: func(ctx context.Context, card *protocol.AskCard, prompt, senderID string) error {
+			if card == nil || strings.TrimSpace(card.OriginSession) == "" {
+				return fmt.Errorf("missing origin session")
+			}
+			if card.CorrelationID != "" {
+				tools.CompleteInteractionTask(strings.TrimSpace(card.CorrelationID), card.Status, prompt)
+			}
+			return ag.ContinueInteractiveSession(ctx, card.OriginSession, prompt, senderID)
+		},
 	}
 }
 
@@ -147,13 +168,16 @@ func mirrorLegacyUserBoardToInteractions(ag *agent.Agent, broadcaster any, chann
 			title = "Decision Required"
 		}
 		if card, err := svc.CreateAsk(protocol.AskCard{
-			Channel:  channel,
-			ChatID:   chatID,
-			SenderID: senderID,
-			Title:    title,
-			Prompt:   prompt,
-			Mode:     mode,
-			Options:  opts,
+			Channel:       channel,
+			ChatID:        chatID,
+			SenderID:      senderID,
+			Title:         title,
+			Prompt:        prompt,
+			Mode:          mode,
+			Options:       opts,
+			OriginSession: strings.TrimSpace(in.OriginSession),
+			OriginAgent:   strings.TrimSpace(in.OriginAgent),
+			CorrelationID: strings.TrimSpace(in.CorrelationID),
 		}); err == nil && ib != nil {
 			ib.BroadcastAskUpdated(card)
 		}

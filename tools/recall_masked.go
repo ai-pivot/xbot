@@ -27,9 +27,14 @@ type RecallMaskedTool struct {
 
 // recallMaskedParams 参数
 type recallMaskedParams struct {
-	ID    string `json:"id"`              // 要召回的 mask ID
-	List  bool   `json:"list,omitempty"`  // 列出所有已遮蔽的 observation
-	Limit int    `json:"limit,omitempty"` // 返回内容最大 rune 数（默认 8000，最大 16000）
+	ID           string `json:"id"`                      // 要召回的 mask ID
+	List         bool   `json:"list,omitempty"`          // 列出所有已遮蔽的 observation
+	Offset       int    `json:"offset,omitempty"`        // 起始 rune 偏移
+	Limit        int    `json:"limit,omitempty"`         // 返回内容最大 rune 数（默认 8000，最大 16000）
+	Pattern      string `json:"pattern,omitempty"`       // 可选正则检索
+	StartLine    int    `json:"start_line,omitempty"`    // 可选 1-based 起始行号
+	EndLine      int    `json:"end_line,omitempty"`      // 可选 1-based 结束行号
+	ContextLines int    `json:"context_lines,omitempty"` // 配合 pattern 的上下文行数
 }
 
 const (
@@ -54,6 +59,11 @@ func (t *RecallMaskedTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
 		{Name: "id", Type: "string", Description: "Mask ID (from 📂 [masked:mk_xxxx] markers, e.g. mk_1234abcd). Required unless list=true.", Required: false},
 		{Name: "list", Type: "boolean", Description: "If true, list all masked observations without retrieving content", Required: false},
+		{Name: "pattern", Type: "string", Description: "Optional Go regex pattern to search matching lines inside the masked content", Required: false},
+		{Name: "context_lines", Type: "integer", Description: "Context lines around regex matches (default: 2)", Required: false},
+		{Name: "start_line", Type: "integer", Description: "Optional 1-based start line for line slicing", Required: false},
+		{Name: "end_line", Type: "integer", Description: "Optional 1-based end line for line slicing", Required: false},
+		{Name: "offset", Type: "integer", Description: "Rune offset for pagination (default: 0)", Required: false},
 		{Name: "limit", Type: "integer", Description: "Max chars to return (default: 8000, max: 16000)", Required: false},
 	}
 }
@@ -117,9 +127,33 @@ func (t *RecallMaskedTool) recallByID(tenantID int64, params recallMaskedParams)
 		limit = recallMaskedMaxLimit
 	}
 
+	if params.Pattern != "" || params.StartLine > 0 || params.EndLine > 0 {
+		out, serr := formatRecallSearchOrLines(params.ID, content, params.Pattern, params.StartLine, params.EndLine, params.ContextLines, limit)
+		if serr != nil {
+			return nil, serr
+		}
+		return NewResult(out), nil
+	}
+
 	runes := []rune(content)
 	totalRunes := len(runes)
 	totalBytes := len(content)
+
+	offset := params.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > 0 {
+		if offset >= totalRunes {
+			return NewResult(fmt.Sprintf("⚠️ offset %d exceeds total length %d runes", offset, totalRunes)), nil
+		}
+		end := offset + limit
+		if end > totalRunes {
+			end = totalRunes
+		}
+		header := fmt.Sprintf("📂 [%s] %s\nbytes:%d runes:%d-%d/%d", params.ID, toolName, totalBytes, offset, end, totalRunes)
+		return NewResult(header + "\n" + string(runes[offset:end])), nil
+	}
 
 	header := fmt.Sprintf("📂 [%s] %s\n", params.ID, toolName)
 	header += fmt.Sprintf("bytes:%d runes:%d", totalBytes, totalRunes)

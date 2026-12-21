@@ -189,6 +189,11 @@ export function RightDrawerOverviewPopover({
                     >
                       {art.title || art.file_name}
                     </span>
+                    {art.origin_agent && (
+                      <span className="max-w-[68px] shrink-0 truncate rounded bg-indigo-500/10 px-1 py-px font-mono text-[9.5px] text-indigo-600 dark:text-indigo-300">
+                        {art.origin_agent}
+                      </span>
+                    )}
                     {art.draft_comment_count > 0 ? (
                       <span className="rounded bg-indigo-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
                         {art.draft_comment_count}

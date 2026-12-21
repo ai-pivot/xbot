@@ -13,22 +13,23 @@ import (
 
 // backend implements Storage for PostgreSQL.
 type backend struct {
-	pool     *pgxpool.Pool
-	session  SessionStore // per-session or shared (tenant_id-filtered)
-	tenant   TenantStore
-	memory   MemoryStore
-	config   ConfigStore
-	cron     CronStore
-	trigger  event.TriggerStore
-	oauth    OAuthTokenStore
-	agents   InteractiveAgentStore
-	groups   GroupStore
-	activity ActivityStore
-	runners  RunnerStore
-	mailbox  MailboxStore
-	catalog  SessionCatalogStore
-	bgtasks  BackgroundTaskStore
-	llmFiles LLMFileStore
+	pool         *pgxpool.Pool
+	session      SessionStore // per-session or shared (tenant_id-filtered)
+	tenant       TenantStore
+	memory       MemoryStore
+	config       ConfigStore
+	cron         CronStore
+	trigger      event.TriggerStore
+	oauth        OAuthTokenStore
+	agents       InteractiveAgentStore
+	groups       GroupStore
+	activity     ActivityStore
+	runners      RunnerStore
+	mailbox      MailboxStore
+	catalog      SessionCatalogStore
+	bgtasks      BackgroundTaskStore
+	llmFiles     LLMFileStore
+	interactions common.InteractionStore
 }
 
 // NewStorage creates a Storage backed by PostgreSQL.
@@ -68,6 +69,7 @@ func NewStorageWithPool(pool *pgxpool.Pool) (Storage, error) {
 	pg.catalog = newSessionCatalogStore(pool)
 	pg.bgtasks = newBackgroundTaskStore(pool)
 	pg.llmFiles = newLLMFileStore(pool)
+	pg.interactions = newInteractionStore(pool, "")
 	pg.session = newSessionStore(pool) // shared pool, tenant_id-filtered
 	return pg, nil
 }
@@ -89,6 +91,7 @@ func (s *backend) Mailbox() MailboxStore                    { return s.mailbox }
 func (s *backend) SessionCatalog() SessionCatalogStore      { return s.catalog }
 func (s *backend) BackgroundTasks() BackgroundTaskStore     { return s.bgtasks }
 func (s *backend) LLMFiles() LLMFileStore                   { return s.llmFiles }
+func (s *backend) Interactions() common.InteractionStore    { return s.interactions }
 func (s *backend) Close() error                             { s.pool.Close(); return nil }
 
 // CopySessionFrom copies a session's conversation into another session.

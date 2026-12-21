@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -26,7 +27,7 @@ func (t *ReadTool) Name() string {
 
 func (t *ReadTool) Description() string {
 	return `Read a file and return its content.
-Each output line is prefixed with its line number (1-based), useful for Edit tool's line mode.
+Each output line is prefixed with its line number (1-based) for accurate code navigation and ApplyPatch edits.
 Parameters (JSON):
   - path: string, the file path to read (relative to working directory or absolute)
   - max_lines: number, maximum lines to return (0 or omit = no limit)
@@ -80,9 +81,12 @@ func (t *ReadTool) Execute(ctx *ToolContext, input string) (*ToolResult, error) 
 	}
 
 	// 非沙箱模式：本地读取
-	result, err := t.executeLocal(ctx, params.Path)
+	result, prePaginated, err := t.executeLocal(ctx, params.Path, params.MaxLines, params.Offset)
 	if err != nil {
 		return nil, err
+	}
+	if prePaginated {
+		return result, nil
 	}
 	return applyLineLimit(result, params.MaxLines, params.Offset), nil
 }
@@ -204,7 +208,7 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 				return nil, false, binaryFileError(filePath, reason)
 			}
 			if output == "" {
-				return NewResultWithTips(fmt.Sprintf("(offset %d exceeds file length — file has no content from this line)", startLine), "如需修改此文件，优先使用 Edit 工具。"), true, nil
+				return NewResult(fmt.Sprintf("(offset %d exceeds file length — file has no content from this line)", startLine)), true, nil
 			}
 			lines := strings.Split(output, "\n")
 			maxLineNum := startLine + len(lines) - 1
@@ -214,7 +218,7 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 				numbered[i] = fmt.Sprintf("%*d\t%s", width, startLine+i, line)
 			}
 			summary := strings.Join(numbered, "\n") + fmt.Sprintf("\n\n... [paginated from large file (%d bytes): lines %d-%d]", info.Size, startLine, maxLineNum)
-			return NewResultWithTips(summary, "如需修改此文件，优先使用 Edit 工具。"), true, nil
+			return NewResult(summary), true, nil
 		}
 	}
 
@@ -231,11 +235,11 @@ func (t *ReadTool) executeInSandbox(ctx *ToolContext, filePath string, offset, m
 		return nil, false, binaryFileError(filePath, reason)
 	}
 
-	return NewResultWithTips(output, "如需修改此文件，优先使用 Edit 工具。"), false, nil
+	return NewResult(output), false, nil
 }
 
 // executeLocal 在本地读取文件
-func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult, error) {
+func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string, maxLines, offset int) (*ToolResult, bool, error) {
 	// Per-tool timeout: 10s for single file I/O
 	parentCtx := context.Background()
 	if ctx != nil && ctx.Ctx != nil {
@@ -264,16 +268,20 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// File size check to prevent OOM on large files
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to stat file: %w", err)
+		return nil, false, fmt.Errorf("failed to stat file: %w", err)
 	}
 	if info.Size() > MaxReadFileSize {
-		return nil, fmt.Errorf("file too large (>%d bytes): %s — use Shell with head/tail to read portions", MaxReadFileSize, resolvedPath)
+		if offset <= 0 && maxLines <= 0 {
+			return nil, false, fmt.Errorf("file too large (>%d bytes): %s — pass offset and max_lines to read a slice", MaxReadFileSize, resolvedPath)
+		}
+		res, streamErr := readLocalLargeSlice(resolvedPath, info.Size(), offset, maxLines)
+		return res, true, streamErr
 	}
 
 	// 图片文件不走文本通道：显式分流到 view_image（vision 开）或明确告知未开启视觉。
@@ -282,7 +290,7 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 		n, _ := io.ReadFull(f, head)
 		_ = f.Close()
 		if ext := sniffImageExt(head[:n]); ext != "" {
-			return imageReadHint(resolvedPath, ext, info.Size()), nil
+			return imageReadHint(resolvedPath, ext, info.Size()), true, nil
 		}
 	}
 
@@ -311,7 +319,7 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 	// the select below randomly picks between readCtx.Done() and ch when
 	// both are ready — causing a flaky test on fast CI runners.
 	if readCtx.Err() != nil {
-		return nil, fmt.Errorf("read timed out or cancelled: %w", readCtx.Err())
+		return nil, false, fmt.Errorf("read timed out or cancelled: %w", readCtx.Err())
 	}
 
 	select {
@@ -319,17 +327,82 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string) (*ToolResult,
 		// Context cancelled — the goroutine will leak if I/O is truly stuck
 		// (NFS hang), but this is rare. The fd is closed by defer when the
 		// goroutine eventually returns.
-		return nil, fmt.Errorf("read timed out or cancelled: %w", readCtx.Err())
+		return nil, false, fmt.Errorf("read timed out or cancelled: %w", readCtx.Err())
 	case res := <-ch:
 		if res.err != nil {
-			return nil, fmt.Errorf("failed to read file: %w", res.err)
+			return nil, false, fmt.Errorf("failed to read file: %w", res.err)
 		}
 		content := string(res.data)
 		if reason := detectBinary(content); reason != "" {
-			return nil, binaryFileError(resolvedPath, reason)
+			return nil, false, binaryFileError(resolvedPath, reason)
 		}
-		return NewResultWithTips(content, "如需修改此文件，优先使用 Edit 工具。"), nil
+		RecordFileRead(ctx, resolvedPath, res.data)
+		return NewResult(content), false, nil
 	}
+}
+
+func readLocalLargeSlice(resolvedPath string, fileSize int64, offset, maxLines int) (*ToolResult, error) {
+	f, err := os.Open(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open large file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	// Probe head for binary/image before streaming lines.
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	if ext := sniffImageExt(head[:n]); ext != "" {
+		return imageReadHint(resolvedPath, ext, fileSize), nil
+	}
+	if reason := detectBinary(string(head[:n])); reason != "" {
+		return nil, binaryFileError(resolvedPath, reason)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek large file: %w", err)
+	}
+
+	startLine := offset
+	if startLine <= 0 {
+		startLine = 1
+	}
+	limit := maxLines
+	if limit <= 0 {
+		limit = 500
+	}
+	endLine := startLine + limit - 1
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var collected []string
+	lineNum := 0
+	for {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil && readErr != io.EOF {
+			return nil, fmt.Errorf("stream read large file: %w", readErr)
+		}
+		if line != "" || readErr != io.EOF {
+			lineNum++
+			if lineNum >= startLine && lineNum <= endLine {
+				collected = append(collected, strings.TrimRight(line, "\r\n"))
+			}
+			if lineNum >= endLine {
+				break
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+	}
+	if len(collected) == 0 {
+		return NewResult(fmt.Sprintf("(offset %d exceeds file length — file has %d lines)", startLine, lineNum)), nil
+	}
+	maxLineNum := startLine + len(collected) - 1
+	width := len(fmt.Sprintf("%d", maxLineNum))
+	numbered := make([]string, len(collected))
+	for i, l := range collected {
+		numbered[i] = fmt.Sprintf("%*d\t%s", width, startLine+i, l)
+	}
+	summary := strings.Join(numbered, "\n") + fmt.Sprintf("\n\n... [paginated from large file (%d bytes): lines %d-%d]", fileSize, startLine, maxLineNum)
+	return NewResult(summary), nil
 }
 
 // binaryProbeBytes is how much of a file Read inspects when deciding whether it

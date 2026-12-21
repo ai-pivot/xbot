@@ -362,16 +362,13 @@ func (t *TodoWriteTool) Execute(ctx *ToolContext, input string) (*ToolResult, er
 		}
 	}
 	if len(todos) == 0 {
-		return NewResultWithTips("TODO 列表已清空", "所有 TODO 已清除。继续执行剩余任务。"), nil
+		return NewResult("Todo list cleared."), nil
 	}
-	statusStr := fmt.Sprintf("TODO 列表已更新: %d/%d 完成", done, len(todos))
+	statusStr := fmt.Sprintf("Todo list updated: %d/%d done", done, len(todos))
 	if doing > 0 {
-		statusStr += fmt.Sprintf("（%d 项进行中）", doing)
+		statusStr += fmt.Sprintf(" (%d in progress)", doing)
 	}
-	return NewResultWithTips(
-		statusStr,
-		fmt.Sprintf("检查下一项未完成的 TODO 继续推进。(%d 项完成 / %d 项总计)", done, len(todos)),
-	), nil
+	return NewResult(statusStr), nil
 }
 
 // --- TodoListTool ---

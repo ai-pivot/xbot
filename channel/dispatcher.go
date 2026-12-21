@@ -16,9 +16,14 @@ const (
 	dispatcherEnqueueTimeout   = 5 * time.Second
 )
 
+const dispatcherMaxOverflow = 1024
+
 type channelRunner struct {
 	ch        Channel
 	queue     chan OutboundMsg
+	mu        sync.Mutex
+	overflow  []OutboundMsg
+	notifyCh  chan struct{}
 	stopCh    chan struct{}
 	stopOnce  sync.Once
 	startOnce sync.Once
@@ -26,9 +31,10 @@ type channelRunner struct {
 
 func newChannelRunner(ch Channel) *channelRunner {
 	return &channelRunner{
-		ch:     ch,
-		queue:  make(chan OutboundMsg, dispatcherChannelQueueSize),
-		stopCh: make(chan struct{}),
+		ch:       ch,
+		queue:    make(chan OutboundMsg, dispatcherChannelQueueSize),
+		notifyCh: make(chan struct{}, 1),
+		stopCh:   make(chan struct{}),
 	}
 }
 
@@ -131,19 +137,37 @@ func (d *Dispatcher) enqueue(runner *channelRunner, outMsg OutboundMsg) {
 		return
 	}
 
-	timer := time.NewTimer(dispatcherEnqueueTimeout)
-	defer timer.Stop()
+	// Never block Dispatcher.Run() on a single slow channel (which would stall
+	// unrelated channels like Web/CLI for up to 5s per message). Spill into a
+	// bounded per-channel overflow ring drained by this channel's own worker.
+	runner.mu.Lock()
+	if len(runner.overflow) >= dispatcherMaxOverflow {
+		runner.mu.Unlock()
+		log.WithField("channel", outMsg.Channel).Error("Channel outbound overflow full, dropping message")
+		return
+	}
+	runner.overflow = append(runner.overflow, outMsg)
+	runner.mu.Unlock()
 	select {
-	case runner.queue <- outMsg:
-	case <-runner.stopCh:
-	case <-d.done:
-	case <-timer.C:
-		log.WithField("channel", outMsg.Channel).Error("Channel outbound queue full, timed out dropping message")
+	case runner.notifyCh <- struct{}{}:
+	default:
 	}
 }
 
 func (d *Dispatcher) runChannelWorker(runner *channelRunner) {
+	popOverflow := func() (OutboundMsg, bool) {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		if len(runner.overflow) == 0 {
+			return OutboundMsg{}, false
+		}
+		m := runner.overflow[0]
+		runner.overflow[0] = OutboundMsg{}
+		runner.overflow = runner.overflow[1:]
+		return m, true
+	}
 	for {
+		// Drain primary channel first to preserve FIFO order ahead of overflow.
 		select {
 		case <-d.done:
 			return
@@ -151,6 +175,21 @@ func (d *Dispatcher) runChannelWorker(runner *channelRunner) {
 			return
 		case outMsg := <-runner.queue:
 			d.sendToChannel(runner.ch, outMsg)
+			continue
+		default:
+		}
+		if outMsg, ok := popOverflow(); ok {
+			d.sendToChannel(runner.ch, outMsg)
+			continue
+		}
+		select {
+		case <-d.done:
+			return
+		case <-runner.stopCh:
+			return
+		case outMsg := <-runner.queue:
+			d.sendToChannel(runner.ch, outMsg)
+		case <-runner.notifyCh:
 		}
 	}
 }

@@ -198,19 +198,44 @@ func mergeStatelessEvent(previous, current protocol.WSMessage) protocol.WSMessag
 	if current.Type != protocol.MsgTypeStreamContent || previous.Progress == nil || current.Progress == nil {
 		return current
 	}
+	// Do not carry over stream fields across a turn or iteration boundary.
+	if (current.Progress.TurnID > 0 && previous.Progress.TurnID > 0 && current.Progress.TurnID != previous.Progress.TurnID) ||
+		(current.Progress.Iteration > 0 && previous.Progress.Iteration > 0 && current.Progress.Iteration != previous.Progress.Iteration) {
+		return current
+	}
 
 	merged := *current.Progress
-	if len(previous.Progress.StreamContent) > len(merged.StreamContent) {
+	if merged.StreamContent == "" && previous.Progress.StreamContent != "" {
+		merged.StreamContent = previous.Progress.StreamContent
+	} else if len(previous.Progress.StreamContent) > len(merged.StreamContent) {
 		merged.StreamContent = previous.Progress.StreamContent
 	}
-	if len(previous.Progress.ReasoningStreamContent) > len(merged.ReasoningStreamContent) {
+	if merged.StreamDelta != "" && previous.Progress.StreamDelta != "" {
+		merged.StreamDelta = previous.Progress.StreamDelta + merged.StreamDelta
+	} else if merged.StreamDelta == "" && previous.Progress.StreamDelta != "" {
+		merged.StreamDelta = previous.Progress.StreamDelta
+	}
+	if merged.ReasoningStreamContent == "" && previous.Progress.ReasoningStreamContent != "" {
 		merged.ReasoningStreamContent = previous.Progress.ReasoningStreamContent
+	} else if len(previous.Progress.ReasoningStreamContent) > len(merged.ReasoningStreamContent) {
+		merged.ReasoningStreamContent = previous.Progress.ReasoningStreamContent
+	}
+	if merged.ReasoningStreamDelta != "" && previous.Progress.ReasoningStreamDelta != "" {
+		merged.ReasoningStreamDelta = previous.Progress.ReasoningStreamDelta + merged.ReasoningStreamDelta
+	} else if merged.ReasoningStreamDelta == "" && previous.Progress.ReasoningStreamDelta != "" {
+		merged.ReasoningStreamDelta = previous.Progress.ReasoningStreamDelta
+	}
+	if len(previous.Progress.GenUIContent) > len(merged.GenUIContent) {
+		merged.GenUIContent = previous.Progress.GenUIContent
 	}
 	if len(previous.Progress.StreamingTools) > len(merged.StreamingTools) {
 		merged.StreamingTools = previous.Progress.StreamingTools
 	}
 	if previous.Progress.StreamTokens > merged.StreamTokens {
 		merged.StreamTokens = previous.Progress.StreamTokens
+	}
+	if merged.StreamStats == nil && previous.Progress.StreamStats != nil {
+		merged.StreamStats = previous.Progress.StreamStats
 	}
 	current.Progress = &merged
 	return current

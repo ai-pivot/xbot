@@ -199,7 +199,9 @@ function stripChannel(chatID: string): string {
 function hasStreamPayload(p: Record<string, unknown>): boolean {
   return (
     p.stream_content !== undefined ||
+    p.stream_delta !== undefined ||
     p.reasoning_stream_content !== undefined ||
+    p.reasoning_stream_delta !== undefined ||
     p.genui_content !== undefined ||
     p.streaming_tools !== undefined
   )
@@ -217,7 +219,9 @@ function streamEventFrom(
     seq,
     iteration: typeof p.iteration === 'number' && p.iteration >= 1 ? iterNum(p.iteration) : null,
     content: optStr(p.stream_content),
+    contentDelta: optStr(p.stream_delta),
     reasoning: optStr(p.reasoning_stream_content),
+    reasoningDelta: optStr(p.reasoning_stream_delta),
     streamingTools: Array.isArray(p.streaming_tools)
       ? normalizeWebTools(p.streaming_tools)
       : undefined,
@@ -402,7 +406,9 @@ function normalizeStream(env: Record<string, unknown>): readonly DomainEvent[] |
       seq: typeof p.seq === 'number' ? eventSeq(p.seq) : null,
       iteration: typeof p.iteration === 'number' && p.iteration >= 1 ? iterNum(p.iteration) : null,
       content: optStr(p.stream_content),
+      contentDelta: optStr(p.stream_delta),
       reasoning: optStr(p.reasoning_stream_content),
+      reasoningDelta: optStr(p.reasoning_stream_delta),
       streamingTools: Array.isArray(p.streaming_tools)
         ? normalizeWebTools(p.streaming_tools)
         : undefined,

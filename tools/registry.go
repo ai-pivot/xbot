@@ -291,11 +291,16 @@ func (r *Registry) SetSessionMCPManagerProvider(provider SessionMCPManagerProvid
 func (r *Registry) AsDefinitionsForSession(sessionKey string, tenantID int64) []llm.ToolDefinition {
 	r.mu.RLock()
 
-	// 收集 tenant 专属工具（先获取，在合并时优先）
-	var tenantToolMap map[string]Tool
+	// 收集 tenant 专属工具（持锁拷贝快照，避免解锁后遍历 live map 触发 concurrent map iteration panic）
+	var tenantTools []Tool
 	if tenantID != 0 {
 		r.tenantToolsMu.RLock()
-		tenantToolMap = r.tenantTools[tenantID]
+		if m := r.tenantTools[tenantID]; len(m) > 0 {
+			tenantTools = make([]Tool, 0, len(m))
+			for _, tool := range m {
+				tenantTools = append(tenantTools, tool)
+			}
+		}
 		r.tenantToolsMu.RUnlock()
 	}
 
@@ -324,7 +329,7 @@ func (r *Registry) AsDefinitionsForSession(sessionKey string, tenantID int64) []
 	}
 
 	// 先遍历 tenant 工具（租户优先）
-	for _, tool := range tenantToolMap {
+	for _, tool := range tenantTools {
 		addTool(tool)
 	}
 
@@ -334,11 +339,17 @@ func (r *Registry) AsDefinitionsForSession(sessionKey string, tenantID int64) []
 	}
 	r.mu.RUnlock()
 
-	// 追加 channel 专属工具
+	// 追加 channel 专属工具（持锁拷贝快照）
+	var channelTools []Tool
 	r.channelToolsMu.RLock()
-	channelToolMap := r.channelTools[ChannelFromSessionKey(sessionKey)]
+	if m := r.channelTools[ChannelFromSessionKey(sessionKey)]; len(m) > 0 {
+		channelTools = make([]Tool, 0, len(m))
+		for _, tool := range m {
+			channelTools = append(channelTools, tool)
+		}
+	}
 	r.channelToolsMu.RUnlock()
-	for _, tool := range channelToolMap {
+	for _, tool := range channelTools {
 		if !seen[tool.Name()] {
 			seen[tool.Name()] = true
 			defs = append(defs, tool)

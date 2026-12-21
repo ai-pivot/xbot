@@ -377,7 +377,32 @@ func (t *GlobTool) doLocalGlob(ctx context.Context, toolCtx *ToolContext, baseDi
 		}
 	}
 
-	slices.Sort(matches)
+	// Sort by mtime descending (most recently modified first, matching Claude Code),
+	// breaking ties lexicographically for deterministic output.
+	type scoredMatch struct {
+		path    string
+		modTime int64
+	}
+	scored := make([]scoredMatch, len(matches))
+	for i, p := range matches {
+		var mt int64
+		if st, err := os.Stat(p); err == nil {
+			mt = st.ModTime().UnixNano()
+		}
+		scored[i] = scoredMatch{path: p, modTime: mt}
+	}
+	slices.SortFunc(scored, func(a, b scoredMatch) int {
+		if a.modTime != b.modTime {
+			if a.modTime > b.modTime {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	for i, sm := range scored {
+		matches[i] = sm.path
+	}
 	return matches, nil
 }
 
@@ -411,6 +436,7 @@ func globWithDoublestar(ctx context.Context, baseDir, pattern string, maxResults
 
 	// Normalize the pattern separators
 	pattern = filepath.FromSlash(pattern)
+	ignoreMatcher := loadGitIgnoreMatcher(baseDir)
 
 	err := filepath.WalkDir(baseDir, func(path string, d os.DirEntry, err error) error {
 		// Check context cancellation (Ctrl+C or timeout)
@@ -440,6 +466,14 @@ func globWithDoublestar(ctx context.Context, baseDir, pattern string, maxResults
 		// Skip node_modules
 		if d.IsDir() && d.Name() == "node_modules" {
 			return filepath.SkipDir
+		}
+
+		// Respect repository .gitignore (pure-Go matcher, zero external deps)
+		if ignoreMatcher.ShouldIgnore(path, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 
 		// Match the relative path against the pattern

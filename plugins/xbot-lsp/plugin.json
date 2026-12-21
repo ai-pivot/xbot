@@ -1,0 +1,16 @@
+{
+  "id": "xbot.lsp",
+  "name": "xbot LSP Diagnostics & Navigation",
+  "version": "0.1.0",
+  "description": "Optional pure-Go LSP plugin connecting to user-installed language servers (gopls, typescript-language-server, pyright-langserver, rust-analyzer, clangd) for jump-to-definition, hover, references, and PostToolUse diagnostics.",
+  "author": "xbot",
+  "runtime": "stdio",
+  "entry": "./bin/xbot-lsp-plugin",
+  "activationEvents": [
+    "onStart"
+  ],
+  "permissions": [
+    "tools",
+    "hooks"
+  ]
+}

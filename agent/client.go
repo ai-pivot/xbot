@@ -265,6 +265,11 @@ func (c *Client) ServerURL() string {
 // Parameters are flat fields to decouple callers from bus.InboundMessage.
 // Time and RequestID are generated internally.
 func (c *Client) SendInbound(ch, chatID, content, senderID, senderName, chatType string, metadata map[string]string) error {
+	return c.SendInboundWithMedia(ch, chatID, content, senderID, senderName, chatType, nil, metadata)
+}
+
+// SendInboundWithMedia sends a user message along with optional media/file references.
+func (c *Client) SendInboundWithMedia(ch, chatID, content, senderID, senderName, chatType string, media []string, metadata map[string]string) error {
 	// Remote mode — use WebSocket SendMessage.
 	if c.eventCh == nil {
 		type messageSender interface {
@@ -279,6 +284,7 @@ func (c *Client) SendInbound(ch, chatID, content, senderID, senderName, chatType
 					SenderID:   senderID,
 					SenderName: senderName,
 					ChatType:   chatType,
+					Media:      media,
 					Metadata:   metadata,
 				},
 			})
@@ -294,6 +300,7 @@ func (c *Client) SendInbound(ch, chatID, content, senderID, senderName, chatType
 		SenderName string            `json:"sender_name"`
 		ChatType   string            `json:"chat_type"`
 		RequestID  string            `json:"request_id"`
+		Media      []string          `json:"media,omitempty"`
 		Metadata   map[string]string `json:"metadata,omitempty"`
 	}{
 		Channel:    ch,
@@ -303,6 +310,7 @@ func (c *Client) SendInbound(ch, chatID, content, senderID, senderName, chatType
 		SenderName: senderName,
 		ChatType:   chatType,
 		RequestID:  strings.ReplaceAll(uuid.New().String(), "-", ""),
+		Media:      media,
 		Metadata:   metadata,
 	}, nil)
 }

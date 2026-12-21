@@ -502,7 +502,17 @@ func (c *goalCmd) Execute(ctx context.Context, a *Agent, msg bus.InboundMessage)
 	if a.goalManager == nil {
 		return &channel.OutboundMsg{Channel: msg.Channel, ChatID: msg.ChatID, Content: "⚠️ Goal 系统未初始化"}, nil
 	}
-	a.goalManager.Set(sessionKey, objective)
+	// Optional `--verify <cmd>` suffix: e.g. `/goal Fix auth --verify "go test ./..."`
+	verifyCmd := ""
+	if idx := strings.Index(objective, " --verify "); idx >= 0 {
+		verifyCmd = strings.TrimSpace(strings.Trim(objective[idx+len(" --verify "):], `"'`))
+		objective = strings.TrimSpace(objective[:idx])
+	}
+	if verifyCmd != "" {
+		a.goalManager.SetWithOptions(sessionKey, objective, verifyCmd, 0, 0)
+	} else {
+		a.goalManager.Set(sessionKey, objective)
+	}
 
 	// Return sentinel — processMessage detects goal_start metadata,
 	// strips the /goal prefix, and falls through to Run().
@@ -605,6 +615,73 @@ func registerBuiltinCommands(r *CommandRegistry) {
 	r.Register(&exportCmd{}, CommandInfo{Usage: "/export [native|openai|codex]", Description: "导出当前会话"})
 	r.Register(&diffCmd{}, CommandInfo{Usage: "/diff [list | <turn> | <from> <to>]", Description: "查看工作区 Checkpoint Diff"})
 	r.Register(&btwCmd{}, CommandInfo{Usage: "/btw <question>", Description: "开启全功能旁白分支会话并并发提问"})
+	r.Register(&planCmd{}, CommandInfo{Usage: "/plan [on|off|autonomous|status]", Description: "切换只读规划模式（Plan Mode）或查看当前执行模式"})
+}
+
+// --- /plan (Plan Mode toggle) ---
+
+type planCmd struct{}
+
+func (c *planCmd) Name() string      { return "/plan" }
+func (c *planCmd) Aliases() []string { return nil }
+func (c *planCmd) Match(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return lower == "/plan" || strings.HasPrefix(lower, "/plan ")
+}
+func (c *planCmd) Concurrent() bool { return true }
+
+func (c *planCmd) Execute(ctx context.Context, a *Agent, msg bus.InboundMessage) (*channel.OutboundMsg, error) {
+	if a.modeManager == nil {
+		a.modeManager = NewModeManager()
+	}
+	sessionKey := qualifyChatID(msg.Channel, msg.ChatID)
+	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(msg.Content), "/plan"))
+	lower := strings.ToLower(arg)
+
+	if lower == "status" {
+		cur := a.modeManager.Get(sessionKey)
+		return &channel.OutboundMsg{
+			Channel: msg.Channel,
+			ChatID:  msg.ChatID,
+			Content: fmt.Sprintf("当前执行模式：`%s`（使用 `/plan on` 开启只读规划，`/plan off` 恢复正常编辑）", cur),
+		}, nil
+	}
+
+	var target ExecutionMode
+	if lower == "" {
+		// Toggle between plan and normal when called with no argument.
+		if a.modeManager.Get(sessionKey) == ModePlan {
+			target = ModeNormal
+		} else {
+			target = ModePlan
+		}
+	} else {
+		parsed, ok := ParseExecutionMode(lower)
+		if !ok {
+			return &channel.OutboundMsg{
+				Channel: msg.Channel,
+				ChatID:  msg.ChatID,
+				Content: "用法：`/plan [on|off|autonomous|status]`",
+			}, nil
+		}
+		target = parsed
+	}
+
+	a.modeManager.Set(sessionKey, target)
+	var note string
+	switch target {
+	case ModePlan:
+		note = "🧭 已进入 **Plan Mode**（只读规划）：写文件与执行命令工具将被拦截（允许读取、搜索与写入计划文档 / Artifact）。输入 `/plan off` 恢复正常编辑。"
+	case ModeAutonomous:
+		note = "⚡ 已进入 **Autonomous Mode**。"
+	default:
+		note = "✅ 已退出 Plan Mode，恢复 **Normal Mode**（允许正常编辑与执行命令）。"
+	}
+	return &channel.OutboundMsg{
+		Channel: msg.Channel,
+		ChatID:  msg.ChatID,
+		Content: note,
+	}, nil
 }
 
 // --- /btw (Side Question built on pointer fork) ---

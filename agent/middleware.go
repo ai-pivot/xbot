@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"xbot/llm"
 	log "xbot/logger"
@@ -60,6 +61,11 @@ type MessageContext struct {
 	// ChatID 会话 ID
 	ChatID string
 
+	// MessageTime is the deterministic timestamp of the current user message
+	// (populated from bus.InboundMessage.Time when available, for stable KV
+	// envelope formatting).
+	MessageTime time.Time
+
 	// Extra 扩展字段，中间件可以通过此 map 传递自定义数据
 	Extra map[string]any
 
@@ -70,13 +76,14 @@ type MessageContext struct {
 // Well-known Extra keys used by built-in middlewares.
 // Use these constants instead of raw strings to avoid typos.
 const (
-	ExtraKeySkillsCatalog  = "skills_catalog"
-	ExtraKeyAgentsCatalog  = "agents_catalog"
-	ExtraKeyMemoryProvider = "memory_provider"
-	ExtraKeyTenantID       = "tenant_id"
-	ExtraKeyUserLanguage   = "user_language"
-	ExtraKeyPermUsers      = "perm_users"   // permission control user config
-	ExtraKeySessionName    = "session_name" // current session display name (for rename hint)
+	ExtraKeySkillsCatalog       = "skills_catalog"
+	ExtraKeyAgentsCatalog       = "agents_catalog"
+	ExtraKeyMemoryProvider      = "memory_provider"
+	ExtraKeyDisableMemoryPrompt = "disable_memory_prompt"
+	ExtraKeyTenantID            = "tenant_id"
+	ExtraKeyUserLanguage        = "user_language"
+	ExtraKeyPermUsers           = "perm_users"   // permission control user config
+	ExtraKeySessionName         = "session_name" // current session display name (for rename hint)
 )
 
 // GetExtra 从 Extra 中获取指定类型的值

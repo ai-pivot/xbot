@@ -2340,11 +2340,19 @@ func TestNormalizeSSEEventOnlyConvertsStreamOnlyProgress(t *testing.T) {
 		})
 	}
 
+	// Iteration alone on a stream-only frame is allowed to normalize to
+	// stream_content (live LLM chunks always stamp Iteration >= 1); all other
+	// structured fields must stay progress_structured.
+	if iterMsg := normalizeSSEEvent(protocol.WSMessage{
+		Type:     protocol.MsgTypeProgress,
+		Progress: &protocol.ProgressEvent{StreamContent: "partial", Iteration: 2, TurnID: 9},
+	}); iterMsg.Type != protocol.MsgTypeStreamContent {
+		t.Fatalf("iteration-bearing stream frame normalized type = %q, want %q", iterMsg.Type, protocol.MsgTypeStreamContent)
+	}
 	structured := []struct {
 		name   string
 		mutate func(*protocol.ProgressEvent)
 	}{
-		{name: "iteration", mutate: func(p *protocol.ProgressEvent) { p.Iteration = 1 }},
 		{name: "content", mutate: func(p *protocol.ProgressEvent) { p.Content = "complete" }},
 		{name: "reasoning", mutate: func(p *protocol.ProgressEvent) { p.Reasoning = "complete" }},
 		{name: "tool calls", mutate: func(p *protocol.ProgressEvent) { p.ToolCalls = []protocol.ToolCallSnapshot{{ID: "tool-1"}} }},

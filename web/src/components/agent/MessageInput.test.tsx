@@ -698,7 +698,7 @@ describe('MessageInput links & file paste', () => {
     expect(screen.queryByTestId('goal-mode-toggle')).toBeNull()
 
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
-    expect(fileInput.getAttribute('accept')).toBe('image/*,video/*,audio/*,application/pdf')
+    expect(fileInput.getAttribute('accept')).toBeNull()
 
     const video = new File(['vid'], 'clip.mp4', { type: 'video/mp4' })
     const audio = new File(['aud'], 'song.mp3', { type: 'audio/mpeg' })
@@ -722,14 +722,14 @@ describe('MessageInput links & file paste', () => {
     expect(sentContent).toContain('<media kind="pdf" name="spec.pdf" url="/api/files/download?key=uploads%2Fspec.pdf&inline=1" mime="application/pdf"')
   })
 
-  it('Ctrl/Cmd+K opens the link editor on the word at the cursor and applies the URL', async () => {
+  it('Ctrl/Cmd+Shift+K opens the link editor on the word at the cursor and applies the URL', async () => {
     const { editor } = await renderInput()
     act(() => {
       editor.commands.clearContent()
       editor.commands.setContent('hello world')
       editor.commands.setTextSelection(3) // inside "hello"
     })
-    fireEvent.keyDown(editor.view.dom as HTMLElement, { key: 'k', ctrlKey: true })
+    fireEvent.keyDown(editor.view.dom as HTMLElement, { key: 'k', ctrlKey: true, shiftKey: true })
 
     // The toolbar's URL input appears (BubbleMenu portals to body)
     const input = await screen.findByTestId('st-link-input', {}, { timeout: 3000 })

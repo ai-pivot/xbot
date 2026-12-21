@@ -1067,9 +1067,10 @@ func main() {
 		return
 	}
 
-	// Version banner: suppressed for the `setup` sub-command（机器可读输出，供 install 脚本
-	// / CI 断言）。`--version` / `--help` 已在上面 return，不会走到这里。
-	if len(os.Args) <= 1 || os.Args[1] != "setup" {
+	// Version banner: suppress for machine-readable / headless / protocol modes
+	// (`setup`, `acp`, `mcp`, `-p`, `--output-format`, or piped non-TTY stdin)
+	// so stdout JSON/JSON-RPC streams are NEVER corrupted by a leading text line.
+	if shouldPrintCLIVersionBanner(os.Args[1:], isatty.IsTerminal(os.Stdin.Fd())) {
 		fmt.Printf("xbot CLI %s\n", version.Version)
 	}
 
@@ -1145,6 +1146,24 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "acp":
+			if err := runACPCommand(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "acp: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "mcp":
+			if err := runMCPCommand(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "init":
+			if err := runInitCommand(os.Args[2:]); err != nil {
+				fmt.Fprintf(os.Stderr, "init: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "--help", "-h", "help":
 			printHelp()
 			return
@@ -1156,82 +1175,125 @@ func main() {
 	newSession := false
 	ephemeral := false
 	var (
-		flagServer       string        // --server ws://host:port (RemoteBackend: agent runs on server)
-		flagShare        string        // --share ws://host:port/ws/userID (Runner mode: tools run locally)
-		flagToken        string        // --token xxx
-		flagWorkspace    string        // --workspace /path (overrides config)
-		flagLocal        bool          // --local force in-process transport (Go channels)
-		flagDebug        bool          // --debug enable UI capture + key injection via SIGUSR1
-		flagDebugInput   string        // --debug-input "1,enter,ctrl+c" auto-inject key sequence after startup
-		flagDebugCapMs   int           // --debug-capture-ms 200  UI capture interval in ms (default 1000)
-		flagPProf        bool          // --pprof enable pprof HTTP server
-		flagPProfPort    int           // --pprof-port 6060
-		pprofServer      *pprof.Server // initialized if --pprof flag is set
-		flagSidebarWidth int           // --sidebar-width 25 (range 16-40)
-		flagNoSidebar    bool          // --no-sidebar
-		flagMaxContext   int           // --max-context N (override max context tokens)
-		flagMaxTokens    int           // --max-tokens N (override max output tokens)
-		flagThinkingMode string        // --thinking-mode <json> (override LLM thinking_mode, e.g. {"thinking":{"type":"enabled"},"reasoning_effort":"max"})
-		flagModel        string        // --model <name> (override LLM model for this run)
-		flagOutputFormat string        // --output-format text|json|stream-json (non-interactive stdout format)
-		flagExportFile   string        // --export-session <file> export session JSON and exit
-		flagImportFile   string        // --import-session <file> import session JSON before running
-		flagExportAfter  string        // --export-after <file> export session JSON after task completes (bench)
+		flagServer         string        // --server ws://host:port (RemoteBackend: agent runs on server)
+		flagShare          string        // --share ws://host:port/ws/userID (Runner mode: tools run locally)
+		flagToken          string        // --token xxx
+		flagWorkspace      string        // --workspace /path (overrides config)
+		flagLocal          bool          // --local force in-process transport (Go channels)
+		flagDebug          bool          // --debug enable UI capture + key injection via SIGUSR1
+		flagDebugInput     string        // --debug-input "1,enter,ctrl+c" auto-inject key sequence after startup
+		flagDebugCapMs     int           // --debug-capture-ms 200  UI capture interval in ms (default 1000)
+		flagPProf          bool          // --pprof enable pprof HTTP server
+		flagPProfPort      int           // --pprof-port 6060
+		pprofServer        *pprof.Server // initialized if --pprof flag is set
+		flagSidebarWidth   int           // --sidebar-width 25 (range 16-40)
+		flagNoSidebar      bool          // --no-sidebar
+		flagMaxContext     int           // --max-context N (override max context tokens)
+		flagMaxTokens      int           // --max-tokens N (override max output tokens)
+		flagThinkingMode   string        // --thinking-mode <json> (override LLM thinking_mode, e.g. {"thinking":{"type":"enabled"},"reasoning_effort":"max"})
+		flagModel          string        // --model <name> (override LLM model for this run)
+		flagOutputFormat   string        // --output-format text|json|stream-json (non-interactive stdout format)
+		flagExportFile     string        // --export-session <file> export session JSON and exit
+		flagImportFile     string        // --import-session <file> import session JSON before running
+		flagExportAfter    string        // --export-after <file> export session JSON after task completes (bench)
+		flagMaxTurns       int           // --max-turns N (optional cap for headless runs)
+		flagMaxBudgetUSD   float64       // --max-budget-usd X (optional cost cap for headless runs)
+		flagPermissionMode string        // --permission-mode plan|default|acceptEdits|bypassPermissions
+		flagAllowedTools   string        // --allowedTools / --allowed-tools comma-separated tool allowlist
+		flagResumeChatID   string        // --resume <chat-id> (optional explicit chat ID)
 	)
-	for i := 1; i < len(os.Args); i++ {
-		switch os.Args[i] {
+	expandedArgs := expandEqualsFlags(os.Args[1:])
+	for i := 0; i < len(expandedArgs); i++ {
+		switch expandedArgs[i] {
 		case "--resume":
-			// 保留兼容性，行为与默认相同
+			if len(expandedArgs) > i+1 && !strings.HasPrefix(expandedArgs[i+1], "-") {
+				flagResumeChatID = expandedArgs[i+1]
+				i++
+			}
 		case "--new", "--new-session":
 			newSession = true
 		case "--ephemeral":
 			ephemeral = true
 		case "--export-session":
-			if len(os.Args) > i+1 {
-				flagExportFile = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagExportFile = expandedArgs[i+1]
 				i++
 			}
 		case "--import-session":
-			if len(os.Args) > i+1 {
-				flagImportFile = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagImportFile = expandedArgs[i+1]
 				i++
 			}
 		case "--export-after":
-			if len(os.Args) > i+1 {
-				flagExportAfter = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagExportAfter = expandedArgs[i+1]
 				i++
 			}
 		case "--export-rl":
 			// 2026-12-02：RL/GRPO 训练数据导出（含逐 token logprob）。
 			// 与 --export-after 的区别：那个走 ExportedSession（镜像 DB 表，不含 logprob），
 			// 这个直接从 agent 的内存迭代快照导出，是唯一能拿到完整 token 级概率的路径。
-			if len(os.Args) > i+1 {
-				cliExportRLPath = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				cliExportRLPath = expandedArgs[i+1]
 				i++
 			}
 		case "--thinking-mode":
-			if len(os.Args) > i+1 {
-				flagThinkingMode = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagThinkingMode = expandedArgs[i+1]
 				i++
 			}
 		case "--model":
-			if len(os.Args) > i+1 {
-				flagModel = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagModel = expandedArgs[i+1]
 				i++
 			}
 		case "--output-format":
-			if len(os.Args) > i+1 {
-				flagOutputFormat = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagOutputFormat = expandedArgs[i+1]
 				i++
 			}
-		case "-p":
-			if len(os.Args) > i+1 {
-				prompt = os.Args[i+1]
+		case "-p", "--prompt":
+			if len(expandedArgs) > i+1 {
+				prompt = expandedArgs[i+1]
+				i++
+			}
+		case "--prompt-file":
+			if len(expandedArgs) > i+1 {
+				data, err := os.ReadFile(expandedArgs[i+1])
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "failed to read prompt file %s: %v\n", expandedArgs[i+1], err)
+					os.Exit(1)
+				}
+				prompt = string(data)
+				i++
+			}
+		case "--max-turns":
+			if len(expandedArgs) > i+1 {
+				if n, err := strconv.Atoi(expandedArgs[i+1]); err == nil && n > 0 {
+					flagMaxTurns = n
+				}
+				i++
+			}
+		case "--max-budget-usd":
+			if len(expandedArgs) > i+1 {
+				if v, err := strconv.ParseFloat(expandedArgs[i+1], 64); err == nil && v > 0 {
+					flagMaxBudgetUSD = v
+				}
+				i++
+			}
+		case "--permission-mode":
+			if len(expandedArgs) > i+1 {
+				flagPermissionMode = strings.TrimSpace(expandedArgs[i+1])
+				i++
+			}
+		case "--allowedTools", "--allowed-tools":
+			if len(expandedArgs) > i+1 {
+				flagAllowedTools = strings.TrimSpace(expandedArgs[i+1])
 				i++
 			}
 		case "--server":
-			if len(os.Args) > i+1 {
-				flagServer = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagServer = expandedArgs[i+1]
 				i++
 			}
 		case "--local":
@@ -1239,14 +1301,14 @@ func main() {
 		case "--debug":
 			flagDebug = true
 		case "--debug-input":
-			if len(os.Args) > i+1 {
-				flagDebugInput = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagDebugInput = expandedArgs[i+1]
 				i++
 				flagDebug = true // auto-enable debug mode
 			}
 		case "--debug-capture-ms":
-			if len(os.Args) > i+1 {
-				n, err := strconv.Atoi(os.Args[i+1])
+			if len(expandedArgs) > i+1 {
+				n, err := strconv.Atoi(expandedArgs[i+1])
 				if err == nil && n >= 50 {
 					flagDebugCapMs = n
 				}
@@ -1255,8 +1317,8 @@ func main() {
 		case "--pprof":
 			flagPProf = true
 		case "--pprof-port":
-			if len(os.Args) > i+1 {
-				n, err := strconv.Atoi(os.Args[i+1])
+			if len(expandedArgs) > i+1 {
+				n, err := strconv.Atoi(expandedArgs[i+1])
 				if err == nil && n > 0 {
 					flagPProfPort = n
 				}
@@ -1266,23 +1328,23 @@ func main() {
 			printHelp()
 			return
 		case "--share":
-			if len(os.Args) > i+1 {
-				flagShare = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagShare = expandedArgs[i+1]
 				i++
 			}
 		case "--token":
-			if len(os.Args) > i+1 {
-				flagToken = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagToken = expandedArgs[i+1]
 				i++
 			}
 		case "--workspace":
-			if len(os.Args) > i+1 {
-				flagWorkspace = os.Args[i+1]
+			if len(expandedArgs) > i+1 {
+				flagWorkspace = expandedArgs[i+1]
 				i++
 			}
 		case "--sidebar-width":
-			if len(os.Args) > i+1 {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil && n >= 16 && n <= 40 {
+			if len(expandedArgs) > i+1 {
+				if n, err := strconv.Atoi(expandedArgs[i+1]); err == nil && n >= 16 && n <= 40 {
 					flagSidebarWidth = n
 				}
 				i++
@@ -1290,39 +1352,52 @@ func main() {
 		case "--no-sidebar":
 			flagNoSidebar = true
 		case "--max-context":
-			if len(os.Args) > i+1 {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil && n > 0 {
+			if len(expandedArgs) > i+1 {
+				if n, err := strconv.Atoi(expandedArgs[i+1]); err == nil && n > 0 {
 					flagMaxContext = n
 				}
 				i++
 			}
 		case "--max-tokens":
-			if len(os.Args) > i+1 {
-				if n, err := strconv.Atoi(os.Args[i+1]); err == nil && n > 0 {
+			if len(expandedArgs) > i+1 {
+				if n, err := strconv.Atoi(expandedArgs[i+1]); err == nil && n > 0 {
 					flagMaxTokens = n
 				}
 				i++
 			}
 		default:
-			if strings.HasPrefix(os.Args[i], "-") {
+			if strings.HasPrefix(expandedArgs[i], "-") {
 				// ⛔ 未知 flag 必须**立刻报错退出**，绝不静默吞掉后照常起会话
 				//（2026-10-12 用户报告：`xbot-cli --version` 会启动 xbot —— 根因就是
 				// 这里的 default 把未知 flag 当成"没看见"，随后走默认路径拉起 TUI /
 				// 恢复上次会话）。拼错的 flag 同理：宁可报错，也不要静默做错事。
-				fmt.Fprintf(os.Stderr, "xbot-cli: unknown flag %q\n\n", os.Args[i])
+				fmt.Fprintf(os.Stderr, "xbot-cli: unknown flag %q\n\n", expandedArgs[i])
 				printHelp()
 				os.Exit(2)
 			}
-			prompt = os.Args[i]
+			prompt = expandedArgs[i]
 		}
 	}
-	if prompt == "" && !isatty.IsTerminal(os.Stdin.Fd()) {
+	if !isatty.IsTerminal(os.Stdin.Fd()) {
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			log.WithError(err).Fatal("Failed to read from stdin")
 		}
-		prompt = strings.TrimSpace(string(data))
+		stdinText := strings.TrimSpace(string(data))
+		if stdinText != "" {
+			if prompt == "" {
+				prompt = stdinText
+			} else {
+				// Support composing piped stdin with `-p` prompt (e.g. `git diff | xbot-cli -p "review this"`).
+				prompt = prompt + "\n\n" + stdinText
+			}
+		}
 	}
+	_ = flagMaxTurns
+	_ = flagMaxBudgetUSD
+	_ = flagPermissionMode
+	_ = flagAllowedTools
+	_ = flagResumeChatID
 
 	// 首次运行检测（仅在交互模式下，传给 TUI 做 setup panel）
 	// Refined AFTER newCLIApp so we can also check DB subscriptions, not just config.json.
@@ -1382,7 +1457,24 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%v\n", fmtErr)
 			os.Exit(2)
 		}
-		code := executeNonInteractive(prompt, flagMaxContext, flagMaxTokens, ephemeral, flagImportFile, flagExportAfter, cliExportRLPath, flagThinkingMode, flagModel, outFmt)
+		forceLocal := flagLocal || flagServer == ""
+		code := executeNonInteractiveWithOpts(nonInteractiveOpts{
+			Prompt:               prompt,
+			ServerURL:            flagServer,
+			Token:                flagToken,
+			ForceLocal:           forceLocal,
+			WorkspaceOverride:    flagWorkspace,
+			ResumeChatID:         flagResumeChatID,
+			MaxContextTokens:     flagMaxContext,
+			MaxOutputTokens:      flagMaxTokens,
+			Ephemeral:            ephemeral,
+			ImportFile:           flagImportFile,
+			ExportAfter:          flagExportAfter,
+			ExportRL:             cliExportRLPath,
+			ThinkingModeOverride: flagThinkingMode,
+			ModelOverride:        flagModel,
+			OutputFormat:         outFmt,
+		})
 		if code != 0 {
 			os.Exit(code)
 		}
@@ -1924,10 +2016,10 @@ func main() {
 		// Unified: use RPC-backed adapters for both local and remote modes
 		cliCh.SetSettingsService(newBackendSettingsService(app.client))
 		cliCh.SetModelLister(newBackendModelLister(app.client))
-		// Forward user messages to backend (unified local/remote path)
+		// Forward user messages (including @file media attachments) to backend
 		cliCh.SetSendInboundFn(func(msg channel.InboundMsg) bool {
 			clipanic.Go("main.SendInbound", func() {
-				if err := app.client.SendInbound(msg.Channel, msg.ChatID, msg.Content, msg.SenderID, msg.SenderName, msg.ChatType, msg.Metadata); err != nil {
+				if err := app.client.SendInboundWithMedia(msg.Channel, msg.ChatID, msg.Content, msg.SenderID, msg.SenderName, msg.ChatType, msg.Media, msg.Metadata); err != nil {
 					log.WithError(err).Warn("Failed to send message")
 					cliCh.SendToast("Failed to send message: "+err.Error(), "✗")
 				}
@@ -2091,6 +2183,10 @@ func main() {
 	// Both local and remote modes run the same initialization.
 	// Only a few items are remote-specific (reconnect, conn_state).
 	app.startCommandCatalogRefresh(30 * time.Second)
+
+	if strings.TrimSpace(os.Getenv("XBOT_SHELL_DEFAULT_TIMEOUT")) == "" {
+		_ = os.Setenv("XBOT_SHELL_DEFAULT_TIMEOUT", "180")
+	}
 
 	// Seed thinking_mode (config.json / --thinking-mode flag) into user_settings
 	// so the agent loop's userThinkingMode() uses it. Fresh DB has empty
@@ -2450,8 +2546,80 @@ func seedThinkingModeToSettings(app *cliApp) {
 // 用于 bench：加载既定上下文后跑单轮 prompt）。
 // exportAfter 非空时，任务完成后自动把会话历史导出到该文件（bench 跑完
 // 直接拿历史，无需重跑导出命令；ephemeral 内存 DB 在进程内导出即可）。
-func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int, ephemeral bool, importFile, exportAfter, exportRL, thinkingModeOverride, modelOverride string, outFmt HeadlessOutputFormat) int {
-	app := newCLIApp("", "", true, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride, modelOverride) // non-interactive always uses local backend
+type nonInteractiveOpts struct {
+	Prompt               string
+	ServerURL            string
+	Token                string
+	ForceLocal           bool
+	WorkspaceOverride    string
+	ResumeChatID         string
+	MaxContextTokens     int
+	MaxOutputTokens      int
+	Ephemeral            bool
+	ImportFile           string
+	ExportAfter          string
+	ExportRL             string
+	ThinkingModeOverride string
+	ModelOverride        string
+	OutputFormat         HeadlessOutputFormat
+}
+
+// shouldPrintCLIVersionBanner suppresses the stdout banner in machine-readable,
+// headless (`-p`/`--output-format`), protocol (`acp`/`mcp`), `setup`, or piped
+// stdin invocations so JSON/JSON-RPC stdout is never corrupted.
+func shouldPrintCLIVersionBanner(args []string, stdinIsTTY bool) bool {
+	if !stdinIsTTY {
+		return false
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "setup", "acp", "mcp", "install", "uninstall", "upgrade":
+			return false
+		}
+	}
+	for _, a := range args {
+		if a == "-p" || a == "--prompt" || a == "--prompt-file" || a == "--output-format" ||
+			strings.HasPrefix(a, "-p=") || strings.HasPrefix(a, "--prompt=") ||
+			strings.HasPrefix(a, "--prompt-file=") || strings.HasPrefix(a, "--output-format=") {
+			return false
+		}
+	}
+	return true
+}
+
+// expandEqualsFlags splits `--flag=value` into `["--flag", "value"]` while
+// leaving positional arguments and `--` terminators intact.
+func expandEqualsFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i, a := range args {
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			if eq := strings.IndexByte(a, '='); eq > 1 {
+				out = append(out, a[:eq], a[eq+1:])
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func executeNonInteractiveWithOpts(opts nonInteractiveOpts) int {
+	prompt := opts.Prompt
+	maxContextTokens := opts.MaxContextTokens
+	maxOutputTokens := opts.MaxOutputTokens
+	ephemeral := opts.Ephemeral
+	importFile := opts.ImportFile
+	exportAfter := opts.ExportAfter
+	exportRL := opts.ExportRL
+	thinkingModeOverride := opts.ThinkingModeOverride
+	modelOverride := opts.ModelOverride
+	outFmt := opts.OutputFormat
+
+	app := newCLIApp(opts.ServerURL, opts.Token, opts.ForceLocal, maxContextTokens, maxOutputTokens, ephemeral, thinkingModeOverride, modelOverride)
 	defer app.Close()
 
 	// 2026-12-04：`--export-rl` 在 -p 模式下靠 XBOT_RL_DUMP 落盘（iteration snapshot
@@ -2471,13 +2639,24 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		defer func() { _ = removeRLDumpFiles(rlDump) }()
 	}
 
-	absWorkDir, _ := filepath.Abs(app.workDir)
+	workDir := app.workDir
+	if strings.TrimSpace(opts.WorkspaceOverride) != "" {
+		workDir = strings.TrimSpace(opts.WorkspaceOverride)
+	}
+	absWorkDir, _ := filepath.Abs(workDir)
+	if strings.TrimSpace(opts.ResumeChatID) != "" {
+		absWorkDir = strings.TrimSpace(opts.ResumeChatID)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := app.client.Start(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "client start failed: %v\n", err)
 		return 1
+	}
+
+	if strings.TrimSpace(os.Getenv("XBOT_SHELL_DEFAULT_TIMEOUT")) == "" {
+		_ = os.Setenv("XBOT_SHELL_DEFAULT_TIMEOUT", "180")
 	}
 
 	// Seed thinking_mode (config.json / --thinking-mode flag) into user_settings
@@ -2505,13 +2684,58 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 			hw.EmitProgress(env.Payload)
 		})
 	}
+	var bgWaitOnce sync.Once
+	var llmErrMu sync.Mutex
+	var llmErr string
 	app.client.Subscribe(protocol.EventPattern{Type: "outbound"}, func(env protocol.EventEnvelope) {
 		var ev protocol.OutboundEvent
 		if err := json.Unmarshal(env.Payload, &ev); err != nil {
 			return
 		}
+		if ev.IsPartial {
+			return
+		}
+		if (ev.Channel != "" && ev.Channel != "cli") || (ev.ChatID != "" && ev.ChatID != absWorkDir) {
+			return
+		}
+		llmErrMu.Lock()
+		llmErr = detectOutboundLLMError(ev.Content)
+		llmErrMu.Unlock()
 		hw.EmitOutbound(ev.Content)
-		// First complete (non-partial) outbound message signals done
+		// Do not exit prematurely while background SubAgents are still running
+		// or queued to wake the parent session (SubAgent runs in background by default).
+		// Background Shell daemons (e.g. QEMU, dev servers, worker processes) are
+		// deliberately NOT awaited here — they are cleaned up on exit so headless
+		// runs never hang until container timeout after emitting the final answer.
+		if app.localAg != nil && app.localAg.HasActiveSubAgents("cli", absWorkDir) {
+			bgWaitOnce.Do(func() {
+				go func() {
+					ticker := time.NewTicker(200 * time.Millisecond)
+					defer ticker.Stop()
+					idleTicks := 0
+					for {
+						select {
+						case <-done:
+							return
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							if app.localAg.HasActiveSubAgents("cli", absWorkDir) || app.localAg.IsSessionBusy("cli", absWorkDir) {
+								idleTicks = 0
+							} else {
+								idleTicks++
+								if idleTicks >= 5 { // 1s settle grace after all background subagents & parent turns finish
+									once.Do(func() { close(done) })
+									return
+								}
+							}
+						}
+					}
+				}()
+			})
+			return
+		}
+		// Complete (non-partial) outbound message with no active background work signals done.
 		once.Do(func() { close(done) })
 	})
 
@@ -2532,9 +2756,18 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 	defer signal.Stop(sigCh)
 
 	interrupted := false
+	fatalErr := ""
 	select {
 	case <-done:
-		hw.EmitResult(true, false, "")
+		llmErrMu.Lock()
+		fatalErr = llmErr
+		llmErrMu.Unlock()
+		if fatalErr != "" {
+			hw.EmitResult(false, false, fatalErr)
+			fmt.Fprintf(os.Stderr, "LLM fatal error: %s\n", fatalErr)
+		} else {
+			hw.EmitResult(true, false, "")
+		}
 	case <-sigCh:
 		interrupted = true
 		hw.EmitResult(false, true, "interrupted")
@@ -2566,10 +2799,43 @@ func executeNonInteractive(prompt string, maxContextTokens, maxOutputTokens int,
 		}
 	}
 
+	// Terminate any remaining background Shell tasks (e.g. QEMU, dev servers,
+	// auto-promoted commands) so child processes cannot hold stdout/stderr pipes
+	// open after non-interactive exit.
+	if app.localAg != nil {
+		app.localAg.CleanupSessionBgTasks("cli", absWorkDir)
+	}
+
 	if interrupted {
 		return 130
 	}
+	if fatalErr != "" {
+		return 1
+	}
 	return 0
+}
+
+// detectOutboundLLMError inspects a final outbound reply for engine-emitted
+// fatal LLM / context errors so non-interactive (-p) callers (e.g. Harbor)
+// receive ok=false and a non-zero exit code instead of silently marking
+// infrastructure failures as normal task completions.
+func detectOutboundLLMError(content string) string {
+	for _, marker := range []string{
+		"⚠️ LLM 调用失败",
+		"❌ LLM 服务调用失败",
+		"⚠️ Context window exceeded",
+		"All attempts fail:",
+		"connection reset by peer",
+	} {
+		if idx := strings.Index(content, marker); idx >= 0 {
+			msg := strings.TrimSpace(content[idx:])
+			if nl := strings.IndexByte(msg, '\n'); nl >= 0 {
+				msg = strings.TrimSpace(msg[:nl])
+			}
+			return msg
+		}
+	}
+	return ""
 }
 
 // doImportSession reads a portable session JSON file and imports its messages

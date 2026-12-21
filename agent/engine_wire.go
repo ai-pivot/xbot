@@ -748,12 +748,9 @@ func (a *Agent) buildSubAgentRunConfig(
 	if !caps.SpawnAgent {
 		subTools.Unregister("SubAgent")
 	}
-	// AskUser 依赖 channel adapter 渲染交互 UI（TUI 面板/飞书卡片），
-	// 但 SubAgent 运行在 "agent" channel 上，不在 AskUser.SupportedChannels 中。
-	// 即使工具被执行，WaitingUser 信号也会被 RunSubAgent/SpawnInteractive 丢弃，
-	// 导致 SubAgent 静默挂起（空回复 + idle 状态，用户从未看到问题）。
-	// 无条件移除，避免静默失效。
-	subTools.Unregister("AskUser")
+	// v6 AskUser supports sub-agent provenance (OriginSession/OriginAgent):
+	// the card renders in the user's root session InlineAskDock and routes
+	// answers directly back to the originating sub-agent. Keep AskUser enabled.
 
 	// 如果指定了工具白名单，只保留白名单中的工具
 	filterSubAgentTools(subTools, allowedTools, caps, interactive)
@@ -768,7 +765,10 @@ func (a *Agent) buildSubAgentRunConfig(
 	if parentCtx.Sandbox != nil && parentCtx.Sandbox.Name() != "none" {
 		workDir = parentCtx.Sandbox.Workspace(parentCtx.OriginUserID)
 	}
-	now := time.Now().Format("2006-01-02 15:04:05 MST")
+	// Date-only in the static sub-agent system prompt so concurrent sub-agents
+	// of the same role share 100% of their system-prompt KV/radix prefix cache
+	// (second-precision timestamps busted prefix cache on every spawn).
+	now := time.Now().Format("2006-01-02 MST")
 
 	// CWD 继承父 Agent 的当前目录，无则默认 workDir
 	cwd := resolveSubAgentCWD(parentCtx, workDir)
@@ -917,9 +917,14 @@ func (a *Agent) buildSubAgentRunConfig(
 		// buildToolContext 使用精确的 main AgentID 判定主会话 → BgSessionKey 用
 		// 本 SubAgent 的 SessionKey（隔离，不污染主会话的后台任务归属）。
 		BgTaskManager: a.bgTaskMgr.Load(),
-		// 明确不接的（有意为之，勿"顺手补上"）：
-		//   - InjectInbound：只有主 Agent 注入入站消息（channel plugin / agent loop
-		//     入口）；SubAgent 没有这个能力，跨 agent 通信走 SendMessage/PeerMessageFn。
+		// Wire PeerMessageFn and a parent/peer-scoped InjectInbound so sub-agents
+		// calling SendMessage(to="parent") or SendMessage(to="peer:...") genuinely
+		// inject into and wake the target agent loop instead of falling back to a
+		// UI-only bubble.
+		PeerMessageFn: a.injectPeerMessage,
+		InjectInbound: func(channel, chatID, senderID, content string) {
+			a.injectBgUserMessage(channel, chatID, senderID, content)
+		},
 		//   - RefreshPluginWorkDir：按 (channel, chatID) 刷新插件 workdir —— SubAgent
 		//     的 CWD 与父会话不同，接上会把父会话的插件窗口刷成 SubAgent 的目录
 		//     （跨会话污染，AGENTS.md 的 workdir race 同类问题）。
@@ -1134,41 +1139,28 @@ func (a *Agent) buildSubAgentRunConfig(
 	cfg.RegisterAgentChannel = a.registerAgentChannel
 	cfg.UnregisterAgentChannel = a.unregisterAgentChannel
 
-	// Interactive 回调独立注入，不依赖 SpawnAgent
-	cfg.InteractiveCallbacks = &InteractiveCallbacks{
-		SpawnFn: a.SpawnInteractiveSession,
-		SendFn:  a.SendToInteractiveSession,
-		UnloadFn: func(ctx context.Context, roleName, instance string) error {
-			return a.UnloadInteractiveSession(ctx, roleName, parentCtx.Channel, parentCtx.ChatID, instance)
-		},
-		InterruptFn: func(ctx context.Context, roleName, instance string) error {
-			return a.InterruptInteractiveSession(ctx, roleName, parentCtx.Channel, parentCtx.ChatID, instance)
-		},
-		InspectFn: func(ctx context.Context, roleName, instance string, tail int) (string, error) {
-			return a.InspectInteractiveSession(ctx, roleName, parentCtx.Channel, parentCtx.ChatID, instance, tail)
-		},
-		ListActiveFn: func(ch, cid string) []SubAgentStatus {
-			return interactiveSessionsToStatuses(a.ListInteractiveSessions(ch, cid))
-		},
-	}
-
-	// 分层 spawn（2026-10-22 用户架构要求）：让子代理也能管自己的下属。
-	// 原来这里刻意不配 InteractiveCallbacks（注释：Nil for SubAgents, they don't
-	// manage children），导致调度方 spawn 子代理组时报
-	// "interactive SubAgent not supported in this context"。
-	// 关键：闭包必须用**子代理自己的** channel/chatID，这样孙代理的 parentKey
-	// 指向子代理而非主会话，完成通知才是"只回父级"。
+	// 分层 spawn + 子树隔离：子代理可以管理自己的下属，但禁止 unload/interrupt/inspect
+	// 自己的父代理或兄弟代理。
 	childChannel, childChatID := parentCtx.Channel, parentCtx.ChatID
 	cfg.InteractiveCallbacks = &InteractiveCallbacks{
 		SpawnFn: a.SpawnInteractiveSession,
 		SendFn:  a.SendToInteractiveSession,
 		UnloadFn: func(ctx context.Context, roleName, instance string) error {
+			if err := a.assertSubtreeOwnership(ctx, childChannel, childChatID, roleName, instance); err != nil {
+				return err
+			}
 			return a.UnloadInteractiveSession(ctx, roleName, childChannel, childChatID, instance)
 		},
 		InterruptFn: func(ctx context.Context, roleName, instance string) error {
+			if err := a.assertSubtreeOwnership(ctx, childChannel, childChatID, roleName, instance); err != nil {
+				return err
+			}
 			return a.InterruptInteractiveSession(ctx, roleName, childChannel, childChatID, instance)
 		},
 		InspectFn: func(ctx context.Context, roleName, instance string, tail int) (string, error) {
+			if err := a.assertSubtreeOwnership(ctx, childChannel, childChatID, roleName, instance); err != nil {
+				return "", err
+			}
 			return a.InspectInteractiveSession(ctx, roleName, childChannel, childChatID, instance, tail)
 		},
 		ListActiveFn: func(ch, cid string) []SubAgentStatus {

@@ -109,16 +109,30 @@ func (m *phase1Manager) ManualCompress(ctx context.Context, messages []llm.ChatM
 }
 
 func (m *phase1Manager) ContextInfo(messages []llm.ChatMessage, model string, toolTokens int) *ContextStats {
-	// Use message count as rough estimate — exact token counts come from API.
-	msgTokens := len(messages) * 200
-	totalTokens := msgTokens + toolTokens
+	var sysTok, userTok, asstTok, toolTok int
+	for _, msg := range messages {
+		t := estimateMessageTokens(msg)
+		switch msg.Role {
+		case "system":
+			sysTok += t
+		case "user":
+			userTok += t
+		case "assistant":
+			asstTok += t
+		case "tool":
+			toolTok += t
+		default:
+			userTok += t
+		}
+	}
+	totalTokens := sysTok + userTok + asstTok + toolTok + toolTokens
 	threshold := int(float64(m.config.MaxContextTokens) * m.config.CompressionThreshold)
 
 	return &ContextStats{
-		SystemTokens:      msgTokens / 4,
-		UserTokens:        msgTokens / 4,
-		AssistantTokens:   msgTokens / 4,
-		ToolMsgTokens:     msgTokens / 4,
+		SystemTokens:      sysTok,
+		UserTokens:        userTok,
+		AssistantTokens:   asstTok,
+		ToolMsgTokens:     toolTok,
 		ToolDefTokens:     toolTokens,
 		TotalTokens:       totalTokens,
 		MaxTokens:         m.config.MaxContextTokens,

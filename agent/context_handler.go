@@ -57,13 +57,15 @@ func (a *Agent) MeasureSystemAndToolDefs(ctx context.Context, channelName, chatI
 		mc.ResumeTurn = true
 		mc.CWD = cwd
 		mc.XbotHome = a.xbotHome
-		if a.skills != nil {
+		if a.skills != nil && (a.tools == nil || !a.tools.IsDisabled("Skill")) {
 			mc.SetExtra(ExtraKeySkillsCatalog, a.skills.GetSkillsCatalog(ctx, senderID, cwd))
 		}
-		if a.agents != nil {
+		if a.agents != nil && (a.tools == nil || !a.tools.IsDisabled("SubAgent")) {
 			mc.SetExtra(ExtraKeyAgentsCatalog, a.agents.GetAgentsCatalog(ctx, senderID, cwd))
 		}
-		if memProvider != nil {
+		if a.tools != nil && a.tools.IsDisabled("memory_search") && a.tools.IsDisabled("memory_add") {
+			mc.SetExtra(ExtraKeyDisableMemoryPrompt, true)
+		} else if memProvider != nil {
 			mc.SetExtra(ExtraKeyMemoryProvider, memProvider)
 		}
 		if tenantID > 0 {
@@ -346,11 +348,12 @@ func (a *Agent) handleUsage(ctx context.Context, msg bus.InboundMessage) (*chann
 	}
 	if len(todayEntries) > 0 {
 		sb.WriteString("\n## Today's Usage by Model\n\n")
-		sb.WriteString("| Model | Input | Output | Cached | Cache% | Calls |\n")
-		sb.WriteString("|-------|-------|--------|--------|--------|-------|\n")
+		sb.WriteString("| Model | Input | Output | Cached | Cache% | Est. Cost | Calls |\n")
+		sb.WriteString("|-------|-------|--------|--------|--------|-----------|-------|\n")
 		slices.SortFunc(todayEntries, func(a, b common.DailyTokenUsage) int {
 			return int((b.InputTokens + b.OutputTokens) - (a.InputTokens + a.OutputTokens))
 		})
+		var todayCost float64
 		for _, d := range todayEntries {
 			model := d.Model
 			if model == "" {
@@ -360,14 +363,24 @@ func (a *Agent) handleUsage(ctx context.Context, msg bus.InboundMessage) (*chann
 			if d.InputTokens > 0 {
 				cacheRate = fmt.Sprintf("%.0f%%", float64(d.CachedTokens)/float64(d.InputTokens)*100)
 			}
-			fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %d |\n",
+			cost := llm.EstimateCostUSD(d.Model, d.InputTokens, d.OutputTokens, d.CachedTokens)
+			todayCost += cost
+			costStr := "-"
+			if cost > 0 {
+				costStr = fmt.Sprintf("$%.4f", cost)
+			}
+			fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s | %s | %d |\n",
 				model,
 				formatTokenCount(d.InputTokens),
 				formatTokenCount(d.OutputTokens),
 				formatTokenCount(d.CachedTokens),
 				cacheRate,
+				costStr,
 				d.LLMCallCount,
 			)
+		}
+		if todayCost > 0 {
+			fmt.Fprintf(&sb, "\n**Today's estimated cost:** `$%.4f`\n", todayCost)
 		}
 	}
 

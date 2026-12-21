@@ -70,7 +70,7 @@ func (m *cliModel) killBgTask(taskID string) error {
 func (m *cliModel) updateBgTasksPanel(msg tea.KeyPressMsg) (bool, tea.Model, tea.Cmd) {
 	// Refresh task list
 	m.panelState.misc.bgTasks = m.listBgTasks()
-	totalItems := len(m.panelState.misc.bgTasks)
+	totalItems := len(m.panelState.misc.bgTasks) + len(m.panelState.misc.bgAgents)
 
 	// Log viewing sub-mode
 	if m.panelState.misc.bgViewing {
@@ -214,7 +214,7 @@ func (m *cliModel) viewBgTaskList() string {
 		contentW = 20
 	}
 
-	totalItems := len(m.panelState.misc.bgTasks)
+	totalItems := len(m.panelState.misc.bgTasks) + len(m.panelState.misc.bgAgents)
 
 	if totalItems == 0 {
 		sb.WriteString(s.PanelEmpty.Render(m.locale.BgTasksEmpty))
@@ -260,6 +260,40 @@ func (m *cliModel) viewBgTaskList() string {
 				task.ID,
 				formatElapsed(elapsed.Milliseconds()),
 				cmd,
+			)
+			sb.WriteString(truncateToWidth(line, contentW))
+			sb.WriteString("\n")
+			idx++
+		}
+		// Render sub-agents belonging to this session
+		for _, ag := range m.panelState.misc.bgAgents {
+			statusIcon := "●"
+			statusStyle := s.ProgressRunning
+			statusText := "running"
+			if !ag.Running {
+				statusIcon = "○"
+				statusStyle = s.ProgressDone
+				statusText = "idle"
+			}
+			prefix := "  "
+			if idx == m.panelState.misc.bgCursor {
+				prefix = cursorStyle.Render("▸")
+			}
+			label := ag.Role
+			if ag.Instance != "" {
+				label += "/" + ag.Instance
+			}
+			detail := statusText
+			if ag.Preview != "" {
+				detail += " · " + ag.Preview
+			} else if ag.Task != "" {
+				detail += " · " + ag.Task
+			}
+			line := fmt.Sprintf("%s %s  agent   %-24s %s",
+				prefix,
+				statusStyle.Render(statusIcon),
+				truncateToWidth(label, 24),
+				detail,
 			)
 			sb.WriteString(truncateToWidth(line, contentW))
 			sb.WriteString("\n")

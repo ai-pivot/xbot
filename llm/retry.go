@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -173,6 +175,28 @@ func IsRetryableError(err error) bool {
 	return true
 }
 
+var retryAfterSecRe = regexp.MustCompile(`(?i)retry-after[:=\s]+(\d+)`)
+
+// parseRetryAfter extracts a Retry-After delay (in seconds) from an upstream
+// error string when present, clamped to [1s, 60s].
+func parseRetryAfter(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	m := retryAfterSecRe.FindStringSubmatch(err.Error())
+	if len(m) < 2 {
+		return 0, false
+	}
+	secs, convErr := strconv.Atoi(m[1])
+	if convErr != nil || secs <= 0 {
+		return 0, false
+	}
+	if secs > 60 {
+		secs = 60
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
 // isRateLimitError 判断错误是否为 429 Rate Limit 错误
 func isRateLimitError(err error) bool {
 	if err == nil {
@@ -242,9 +266,12 @@ func (r *RetryLLM) retryOptions(ctx context.Context, label string) []retry.Optio
 				notify(n+1, r.config.Attempts, err)
 			}
 
-			// 429 额外指数退避：避免短时间内重复触发速率限制
+			// 429 额外指数退避：优先尊重服务端 Retry-After，否则按指数退避
 			if isRateLimitError(err) {
 				extraDelay := time.Duration(2<<min(n, 4)) * time.Second // 2s, 4s, 8s, 16s, 32s
+				if serverDelay, ok := parseRetryAfter(err); ok && serverDelay > extraDelay {
+					extraDelay = serverDelay
+				}
 				log.Ctx(ctx).WithField("delay", extraDelay).Warn("[LLM] Rate limited, backing off")
 				select {
 				case <-time.After(extraDelay):

@@ -83,7 +83,7 @@ func wrapWithPersistentShellEnv(shell, command, sessionKey string, saveEnv bool)
 		script.WriteString(command)
 		script.WriteString("\n}\n__xbot_rc=$?\n")
 		fmt.Fprintf(&script,
-			"(umask 077; export -p 2>/dev/null | grep -Ev '^(declare -x|typeset -x|export) (PWD|OLDPWD|SHLVL|_|UID|EUID|PPID|BASH.*|SHELLOPTS|FUNCNAME|PIPESTATUS|RANDOM|SECONDS|LINENO|GROUPS|OSTYPE|MACHTYPE|HOSTTYPE|OPTIND|IFS|__xbot_rc)=' > '%s.tmp.'$$ && mv -f '%s.tmp.'$$ '%s') 2>/dev/null || true\n",
+			"(umask 077; export -p 2>/dev/null | grep -Ev '^(declare -x|typeset -x|export) (PWD|OLDPWD|SHLVL|_|UID|EUID|PPID|BASH.*|SHELLOPTS|FUNCNAME|PIPESTATUS|RANDOM|SECONDS|LINENO|GROUPS|OSTYPE|MACHTYPE|HOSTTYPE|OPTIND|IFS|__xbot_rc|AWS_.*|OPENAI_.*|ANTHROPIC_.*|DEEPSEEK_.*|GEMINI_.*|[A-Za-z0-9_]*(API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)[A-Za-z0-9_]*)=' > '%s.tmp.'$$ && mv -f '%s.tmp.'$$ '%s') 2>/dev/null || true\n",
 			snapPath, snapPath, snapPath,
 		)
 		script.WriteString("exit $__xbot_rc\n")

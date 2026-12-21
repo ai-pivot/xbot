@@ -35,14 +35,17 @@ func parseOutputFormat(raw string) (HeadlessOutputFormat, error) {
 // headlessWriter formats non-interactive events as text, single JSON object, or
 // typed NDJSON (`stream-json`) for CI/SDK/automation consumers.
 type headlessWriter struct {
-	mu          sync.Mutex
-	w           io.Writer
-	format      HeadlessOutputFormat
-	startTime   time.Time
-	sessionID   string
-	model       string
-	prevContent string
-	finalText   string
+	mu                sync.Mutex
+	w                 io.Writer
+	format            HeadlessOutputFormat
+	startTime         time.Time
+	sessionID         string
+	model             string
+	prevContent       string
+	finalText         string
+	prevProgressIter  int
+	prevReasoning     string
+	prevStreamContent string
 }
 
 func newHeadlessWriter(w io.Writer, format HeadlessOutputFormat, sessionID, model string) *headlessWriter {
@@ -81,6 +84,48 @@ func (h *headlessWriter) EmitInit() {
 	})
 }
 
+// compactProgressPayload converts TUI-oriented cumulative progress snapshots
+// into O(N) append-only NDJSON frames so headless stream.ndjson does not blow up
+// O(N^2) to multi-GB files on long reasoning runs.
+func (h *headlessWriter) compactProgressPayload(payload json.RawMessage) any {
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return payload
+	}
+	if iterF, ok := m["iteration"].(float64); ok {
+		iter := int(iterF)
+		if iter != h.prevProgressIter {
+			h.prevProgressIter = iter
+			h.prevReasoning = ""
+			h.prevStreamContent = ""
+		}
+	}
+	if rs, ok := m["reasoning_stream_content"].(string); ok {
+		delete(m, "reasoning_stream_content")
+		if strings.HasPrefix(rs, h.prevReasoning) {
+			if delta := rs[len(h.prevReasoning):]; delta != "" {
+				m["reasoning_delta"] = delta
+			}
+		} else if rs != "" {
+			m["reasoning_delta"] = rs
+		}
+		h.prevReasoning = rs
+	}
+	if sc, ok := m["stream_content"].(string); ok {
+		delete(m, "stream_content")
+		if strings.HasPrefix(sc, h.prevStreamContent) {
+			if delta := sc[len(h.prevStreamContent):]; delta != "" {
+				m["content_delta"] = delta
+			}
+		} else if sc != "" {
+			m["content_delta"] = sc
+		}
+		h.prevStreamContent = sc
+	}
+	delete(m, "iteration_history")
+	return m
+}
+
 // EmitProgress forwards structured progress payloads in stream-json mode.
 func (h *headlessWriter) EmitProgress(payload json.RawMessage) {
 	h.mu.Lock()
@@ -90,7 +135,7 @@ func (h *headlessWriter) EmitProgress(payload json.RawMessage) {
 	}
 	h.writeNDJSON(map[string]any{
 		"type":      "progress",
-		"payload":   payload,
+		"payload":   h.compactProgressPayload(payload),
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 	})
 }

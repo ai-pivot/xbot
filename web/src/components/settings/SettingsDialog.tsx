@@ -7,9 +7,9 @@
  * lazily (only when selected) so a disconnected server doesn't fire RPCs on
  * every panel open. The Account panel shows current username + logout button.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Loader2, LogOut } from 'lucide-react'
+import { Loader2, LogOut, Search } from 'lucide-react'
 
 import {
   Dialog,
@@ -111,33 +111,72 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const [selected, setSelected] = useState<Category>('appearance')
+  const [filter, setFilter] = useState('')
   const active = isMobile && selected === 'shortcuts' ? 'interaction' : selected
 
   // 命令路由 / 引导卡直达：打开时切到指定分类。
   useEffect(() => {
     if (open && initialSection) setSelected(initialSection)
+    if (!open) setFilter('')
   }, [open, initialSection])
 
-  const categories: { key: Category; labelKey: string }[] = [
-    { key: 'appearance', labelKey: 'nav.appearance' },
-    { key: 'interaction', labelKey: 'nav.interaction' },
-    { key: 'shortcuts', labelKey: 'nav.shortcuts' },
-    { key: 'language', labelKey: 'nav.language' },
-    { key: 'agent', labelKey: 'nav.agent' },
-    { key: 'tools', labelKey: 'nav.tools' },
-    { key: 'search', labelKey: 'nav.search' },
-    { key: 'llm', labelKey: 'nav.llm' },
-    { key: 'channels', labelKey: 'nav.channels' },
-    { key: 'notifications', labelKey: 'nav.notifications' },
-    { key: 'storage', labelKey: 'nav.storage' },
-    { key: 'account', labelKey: 'nav.account' },
-    { key: 'webusers', labelKey: 'nav.webUsers' },
-    { key: 'developer', labelKey: 'nav.developer' },
-    { key: 'layout', labelKey: 'nav.layout' },
-    { key: 'plugins', labelKey: 'nav.plugins' },
-    { key: 'about', labelKey: 'nav.about' },
-  ]
-  const nav = categories.filter(({ key }) => !isMobile || key !== 'shortcuts')
+  const sections: { title: string; items: { key: Category; labelKey: string }[] }[] = useMemo(
+    () => [
+      {
+        title: 'Workspace',
+        items: [
+          { key: 'appearance', labelKey: 'nav.appearance' },
+          { key: 'layout', labelKey: 'nav.layout' },
+          { key: 'interaction', labelKey: 'nav.interaction' },
+          { key: 'shortcuts', labelKey: 'nav.shortcuts' },
+          { key: 'language', labelKey: 'nav.language' },
+        ],
+      },
+      {
+        title: 'AI & Capabilities',
+        items: [
+          { key: 'llm', labelKey: 'nav.llm' },
+          { key: 'agent', labelKey: 'nav.agent' },
+          { key: 'tools', labelKey: 'nav.tools' },
+          { key: 'search', labelKey: 'nav.search' },
+          { key: 'plugins', labelKey: 'nav.plugins' },
+        ],
+      },
+      {
+        title: 'Channels & Alerts',
+        items: [
+          { key: 'channels', labelKey: 'nav.channels' },
+          { key: 'notifications', labelKey: 'nav.notifications' },
+        ],
+      },
+      {
+        title: 'System',
+        items: [
+          { key: 'storage', labelKey: 'nav.storage' },
+          { key: 'account', labelKey: 'nav.account' },
+          { key: 'webusers', labelKey: 'nav.webUsers' },
+          { key: 'developer', labelKey: 'nav.developer' },
+          { key: 'about', labelKey: 'nav.about' },
+        ],
+      },
+    ],
+    [],
+  )
+
+  const filteredSections = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    return sections
+      .map((sec) => ({
+        title: sec.title,
+        items: sec.items.filter(({ key, labelKey }) => {
+          if (isMobile && key === 'shortcuts') return false
+          if (!q) return true
+          const label = t(`settings.${labelKey}`).toLowerCase()
+          return label.includes(q) || key.includes(q) || sec.title.toLowerCase().includes(q)
+        }),
+      }))
+      .filter((sec) => sec.items.length > 0)
+  }, [filter, isMobile, sections, t])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -163,22 +202,40 @@ export function SettingsDialog({ open, onOpenChange, initialSection }: SettingsD
           {/* Left nav — 手机（<sm）：顶部横向滚动 tab 条（w-40 侧栏会占掉 40% 屏宽，
               375px 视口下内容区仅剩 220px，LLM 控制台 header 等重内容溢出屏幕）；
               桌面（≥sm）：竖直侧栏不变 */}
-          <nav className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-border-subtle bg-bg-secondary/60 p-2 sm:min-h-0 sm:w-40 sm:flex-col sm:gap-0.5 sm:shrink sm:overflow-y-auto sm:border-r sm:border-b-0">
-            {nav.map(({ key, labelKey }) => (
-              <button
-                key={key}
-                type="button"
-                aria-current={active === key}
-                onClick={() => setSelected(key)}
-                className={cn(
-                  'shrink-0 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] transition-all sm:whitespace-normal',
-                  active === key
-                    ? 'bg-accent/14 font-medium text-accent shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_22%,transparent)]'
-                    : 'text-text-muted hover:bg-bg-tertiary/70 hover:text-text-primary',
-                )}
-              >
-                {t(`settings.${labelKey}`)}
-              </button>
+          <nav className="flex w-full shrink-0 flex-row gap-1 overflow-x-auto border-b border-border-subtle bg-bg-secondary/60 p-2 sm:min-h-0 sm:w-44 sm:flex-col sm:gap-1 sm:shrink sm:overflow-y-auto sm:border-r sm:border-b-0">
+            <div className="relative hidden pb-1 sm:block">
+              <Search className="pointer-events-none absolute left-2.5 top-2 size-3 text-text-muted" />
+              <input
+                type="search"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="筛选设置…"
+                aria-label="Filter settings"
+                className="h-7 w-full rounded-lg border border-border/80 bg-bg-primary/80 pl-7 pr-2 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+            {filteredSections.map((sec) => (
+              <div key={sec.title} className="flex shrink-0 flex-row gap-1 sm:flex-col sm:gap-0.5">
+                <div className="hidden px-2.5 pt-2 pb-0.5 text-[10px] font-semibold tracking-wider text-text-muted/80 uppercase sm:block">
+                  {sec.title}
+                </div>
+                {sec.items.map(({ key, labelKey }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-current={active === key}
+                    onClick={() => setSelected(key)}
+                    className={cn(
+                      'shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-left text-[13px] transition-all sm:whitespace-normal',
+                      active === key
+                        ? 'bg-accent/14 font-medium text-accent shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--accent)_22%,transparent)]'
+                        : 'text-text-muted hover:bg-bg-tertiary/70 hover:text-text-primary',
+                    )}
+                  >
+                    {t(`settings.${labelKey}`)}
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
 

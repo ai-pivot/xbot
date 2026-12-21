@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Bot,
   Check,
   Code2,
   Download,
@@ -359,7 +360,15 @@ export function ArtifactPanel({ params }: PanelProps) {
         batch_id: res.batch_id,
         submitted: res.submitted,
       })
-      toast.success(`已发送 ${res.submitted.length} 条批注给 Agent`)
+      if (res.dispatched === false) {
+        toast.warning(
+          res.dispatch_error
+            ? `已保存 ${res.submitted.length} 条批注，但投递给 Agent 失败：${res.dispatch_error}`
+            : `已保存 ${res.submitted.length} 条批注，但未能自动投递给 Agent`,
+        )
+      } else {
+        toast.success(`已发送 ${res.submitted.length} 条批注给 Agent`)
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发送批注失败')
     } finally {
@@ -381,7 +390,15 @@ export function ArtifactPanel({ params }: PanelProps) {
           submitted: res.submitted,
         })
       }
-      toast.success('已确认执行（Proceed）')
+      if (res.dispatched === false) {
+        toast.warning(
+          res.dispatch_error
+            ? `已确认状态，但唤醒 Agent 失败：${res.dispatch_error}`
+            : '已确认状态，但未能自动唤醒 Agent',
+        )
+      } else {
+        toast.success('已确认执行（Proceed）')
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Proceed 失败')
     } finally {
@@ -450,6 +467,16 @@ export function ArtifactPanel({ params }: PanelProps) {
           <span className="shrink-0 rounded-md bg-text-primary/[0.07] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-text-secondary">
             v{effectiveArtifact.version}
           </span>
+          {effectiveArtifact.origin_agent && (
+            <span
+              data-testid="artifact-origin-agent"
+              title={`由子代理 ${effectiveArtifact.origin_agent} 生成`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-600 dark:text-indigo-300"
+            >
+              <Bot className="size-2.5" />
+              <span>{effectiveArtifact.origin_agent}</span>
+            </span>
+          )}
           {!isCompactBar && (
             <span className="shrink-0 text-[11px] text-text-muted">
               {formatRelTime(effectiveArtifact.updated_at_ns)}

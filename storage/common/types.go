@@ -138,15 +138,16 @@ type IterationRecord struct {
 }
 
 type UsageModelRow struct {
-	SubscriptionID string  `json:"subscription_id"`
-	Model          string  `json:"model"`
-	Iterations     int64   `json:"iterations"`
-	Turns          int64   `json:"turns"`
-	InputTokens    int64   `json:"input_tokens"`
-	OutputTokens   int64   `json:"output_tokens"`
-	CachedTokens   int64   `json:"cached_tokens"`
-	AvgTTFTMs      float64 `json:"avg_ttft_ms"`
-	AvgTPOTMs      float64 `json:"avg_tpot_ms"`
+	SubscriptionID   string  `json:"subscription_id"`
+	Model            string  `json:"model"`
+	Iterations       int64   `json:"iterations"`
+	Turns            int64   `json:"turns"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CachedTokens     int64   `json:"cached_tokens"`
+	AvgTTFTMs        float64 `json:"avg_ttft_ms"`
+	AvgTPOTMs        float64 `json:"avg_tpot_ms"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
 }
 
 type UsageIterationRow struct {
@@ -181,9 +182,10 @@ type TenantUsageStats struct {
 	LastPromptTokens     int64 `json:"last_prompt_tokens"`
 	LastCompletionTokens int64 `json:"last_completion_tokens"`
 
-	CurrentModel      string `json:"current_model"`
-	SessionCreatedAt  string `json:"session_created_at"`
-	SessionLastActive string `json:"session_last_active"`
+	CurrentModel      string  `json:"current_model"`
+	SessionCreatedAt  string  `json:"session_created_at"`
+	SessionLastActive string  `json:"session_last_active"`
+	EstimatedCostUSD  float64 `json:"estimated_cost_usd,omitempty"`
 
 	ByModel          []UsageModelRow     `json:"by_model"`
 	RecentIterations []UsageIterationRow `json:"recent_iterations"`

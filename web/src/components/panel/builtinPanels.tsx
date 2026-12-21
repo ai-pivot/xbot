@@ -19,6 +19,7 @@ import { TasksPanel } from '@/components/sidebar/TasksPanel'
 import { TerminalList } from '@/components/sidebar/TerminalList'
 import { useTerminal } from '@/hooks/useTerminal'
 import { useSessionStore } from '@/hooks/useSessionStore'
+import { useGlobalPendingAsks } from '@/interactions/store'
 import { SessionList } from '@/components/session/SessionList'
 import { ChannelPicker } from '@/components/session/ChannelPicker'
 import { SessionSearch, SessionSearchToggle } from '@/components/session/SessionSearch'
@@ -45,9 +46,21 @@ import { downloadSession } from '@/components/agent/api'
 export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   const { t } = useI18n()
   const store = useSessionStore()
+  const globalPendingAsks = useGlobalPendingAsks(true)
+  const pendingAskIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const key of Object.keys(store.askUserPrompts ?? {})) {
+      ids.add(key)
+    }
+    for (const ask of globalPendingAsks) {
+      ids.add(`${ask.channel || 'web'}:${ask.chat_id}`)
+    }
+    return ids
+  }, [store.askUserPrompts, globalPendingAsks])
   const tabManager = ctx.tabManager
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
+  const [activeOnly, setActiveOnly] = useState(false)
   const [newOpen, setNewOpen] = useState(false)
   /** 搜索输入框 ref：开关按钮点击手势内同步 focus（手机软键盘要手势同任务）。 */
   const searchInputRef = useRef<HTMLInputElement | null>(null)
@@ -70,13 +83,26 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
   }, [searchOpen, closeSearch])
 
   const filteredSessions = useMemo(() => {
-    if (!store.activeChannel) return store.sessions
-    return store.sessions.filter((s) =>
-      s.channel === store.activeChannel ||
-      s.parentChannel === store.activeChannel ||
-      (s.children || []).some((c) => c.parentChannel === store.activeChannel),
-    )
-  }, [store.sessions, store.activeChannel])
+    let list = store.sessions
+    if (store.activeChannel) {
+      list = list.filter((s) =>
+        s.channel === store.activeChannel ||
+        s.parentChannel === store.activeChannel ||
+        (s.children || []).some((c) => c.parentChannel === store.activeChannel),
+      )
+    }
+    if (activeOnly) {
+      list = list.filter(
+        (s) =>
+          s.status === 'running' ||
+          s.running ||
+          pendingAskIds.has(`${s.channel || 'web'}:${s.chatID}`) ||
+          pendingAskIds.has(s.chatID) ||
+          store.unreadIds.includes(s.chatID),
+      )
+    }
+    return list
+  }, [store.sessions, store.activeChannel, store.unreadIds, activeOnly, pendingAskIds])
 
   const filteredGroups = useMemo(
     () => groupSessions(filteredSessions, 'time', store.starredIds),
@@ -193,6 +219,19 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
         <div className="flex h-8 items-center justify-between gap-2 border-b border-border/60 px-3 pb-1">
           <ChannelPicker className="max-w-[8.5rem]" />
           <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="sidebar-active-filter-btn"
+              onClick={() => setActiveOnly((v) => !v)}
+              title={activeOnly ? '显示全部会话' : '仅看运行中或待处理会话'}
+              className={
+                activeOnly
+                  ? 'mr-0.5 rounded-full border border-accent/40 bg-accent/14 px-2 py-0.5 text-[10.5px] font-medium text-accent transition-colors'
+                  : 'mr-0.5 rounded-full border border-transparent px-2 py-0.5 text-[10.5px] text-text-muted transition-colors hover:bg-bg-tertiary/70 hover:text-text-primary'
+              }
+            >
+              活跃
+            </button>
             <SessionMultiSelectButton selection={selection} />
             <SessionFilterMenu
               groupKeys={filteredGroups.map((g) => g.key)}
@@ -222,6 +261,7 @@ export function CoreSessionsPanel({ ctx }: { ctx: PanelRenderContext }) {
             onToggleGroup={store.toggleGroupCollapsed}
             starredIds={store.starredIds}
             unreadIds={store.unreadIds}
+            pendingAskIds={pendingAskIds}
             activeSession={store.activeSession}
             search={search}
             subAgents={store.subAgents}

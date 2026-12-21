@@ -40,6 +40,8 @@ func (f *fakeInteractiveAgentStore) MarkOrphanedIdleUnloaded([]string) (int64, e
 	f.orphanCalls++
 	return 0, nil
 }
+
+func (f *fakeInteractiveAgentStore) PruneUnloaded(time.Duration) (int64, error) { return 0, nil }
 func (f *fakeInteractiveAgentStore) ListActive(time.Time, bool) ([]sqlite.AgentActivity, error) {
 	return nil, nil
 }

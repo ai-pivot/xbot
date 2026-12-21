@@ -38,5 +38,6 @@ type MailboxStore interface {
 	EnqueueMailbox(item MailboxItem) (id int64, created bool, err error)
 	ClaimReadyMailbox(channel, chatID string, nowMS int64, limit int) ([]MailboxItem, error)
 	AckMailbox(ids []int64, nowMS int64) error
+	PruneAckedMailbox(olderThanMS int64) (int64, error)
 	ListPendingMailboxDestinations() ([]MailboxDestination, error)
 }

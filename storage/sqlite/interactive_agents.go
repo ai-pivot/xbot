@@ -309,53 +309,86 @@ func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (i
 	defer s.writeLock()()
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// interactive_agents 与 tenants 都在主库（PG 后端没有 interactive_agents，
-	// 见 serverapp/callbacks.go 的注释），所以这里可以直连 tenants 判定会话是否还在。
-	//
-	// ⛔ 2026-11-04 P0（重启后首辅的手下全部消失）：会话 key 必须与
-	// restoreMapKey / interactiveKey **逐字同构** —— 后者用的是
-	// `originChatID`（= parent_chat_id 里**第一个 '/' 之前**那一段），
-	// 而不是 parent_chat_id 全串。旧 SQL 直接用全串，于是所有**孙代理**
-	// （parent_chat_id 形如 "web-4/court.shoufu:main"）都被拼成
-	//   web:web-4/court.shoufu:main/court.gongbu:mixed-lora-upstream   ← 不存在
-	// 而真实租户是
-	//   web:web-4/court.gongbu:mixed-lora-upstream                     ← 存在
-	// ⇒ 判据永远 NOT EXISTS ⇒ 每次启动都把**活着的孙代理**标 unloaded
-	// ⇒ restoreInteractiveTree 跳过 unloaded ⇒ 重启后整棵树只剩第一层。
-	// 线上实证（2026-11-04 09:12:09）：mixed-lora-upstream / mixed-lora-ourown
-	// 两行被标 unloaded，而它们的会话库（622KB）与 tenants 行都完好无损。
-	const stmt = `UPDATE interactive_agents SET status = ?, updated_at = ?
-	               WHERE status = ?
-	                 AND NOT EXISTS (
-	                       SELECT 1 FROM tenants t
-	                        WHERE t.channel = 'agent'
-	                          AND (t.chat_id = interactive_agents.parent_channel || ':' || interactive_agents.parent_chat_id
-                                      || '/' || interactive_agents.role_name
-                                      || CASE WHEN interactive_agents.instance <> '' THEN ':' || interactive_agents.instance ELSE '' END
-                               OR t.chat_id = interactive_agents.parent_channel || ':' ||
-	                              CASE WHEN instr(interactive_agents.parent_chat_id, '/') > 0
-	                                   THEN substr(interactive_agents.parent_chat_id, 1,
-	                                               instr(interactive_agents.parent_chat_id, '/') - 1)
-	                                   ELSE interactive_agents.parent_chat_id END
-	                              || '/' || interactive_agents.role_name
-	                              || CASE WHEN interactive_agents.instance <> '' THEN ':' || interactive_agents.instance ELSE '' END))`
+	// Query orphaned idle candidate keys first, filter liveKeys in Go, then
+	// batch-update with IN (...) — avoids the >400 inverted chunked NOT IN bug
+	// AND handles CLI chat IDs that start with '/' (where instr(parent_chat_id, '/') == 1).
+	const selectOrphans = `
+		SELECT ia.agent_key, ia.parent_channel, ia.parent_chat_id, ia.role_name, ia.instance
+		  FROM interactive_agents ia
+		 WHERE ia.status = ?
+		   AND NOT EXISTS (
+		         SELECT 1 FROM tenants t
+		          WHERE t.channel = 'agent'
+		            AND (
+		                  t.chat_id = substr(ia.agent_key, length('agent:') + 1)
+		               OR t.chat_id = ia.parent_channel || ':' || ia.parent_chat_id
+		                            || '/' || ia.role_name
+		                            || CASE WHEN ia.instance <> '' THEN ':' || ia.instance ELSE '' END
+		                )
+		       )`
 
-	if len(liveKeys) == 0 {
-		res, err := conn.Exec(stmt, InteractiveAgentUnloaded, now, InteractiveAgentIdle)
-		if err != nil {
-			return 0, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
+	rows, err := conn.Query(selectOrphans, InteractiveAgentIdle)
+	if err != nil {
+		return 0, fmt.Errorf("select orphaned idle agents: %w", err)
+	}
+	type orphanCandidate struct {
+		agentKey      string
+		parentChannel string
+		parentChatID  string
+		roleName      string
+		instance      string
+	}
+	var candidates []orphanCandidate
+	for rows.Next() {
+		var c orphanCandidate
+		if err := rows.Scan(&c.agentKey, &c.parentChannel, &c.parentChatID, &c.roleName, &c.instance); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("scan orphaned idle agent: %w", err)
 		}
-		n, _ := res.RowsAffected()
-		return n, nil
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, fmt.Errorf("iterate orphaned idle agents: %w", err)
+	}
+	_ = rows.Close()
+
+	liveSet := make(map[string]struct{}, len(liveKeys))
+	for _, k := range liveKeys {
+		liveSet[k] = struct{}{}
+	}
+
+	var deadKeys []string
+	for _, c := range candidates {
+		if _, alive := liveSet[c.agentKey]; alive {
+			continue
+		}
+		// Legacy flat-key fallback for nested sub-agents created before hierarchical
+		// tenant keys: extract origin chat ID safely (preserving leading '/' CLI paths).
+		originChat := extractOriginChatIDForReconcile(c.parentChatID)
+		if originChat != c.parentChatID {
+			flatChatID := c.parentChannel + ":" + originChat + "/" + c.roleName
+			if c.instance != "" {
+				flatChatID += ":" + c.instance
+			}
+			var exists int
+			if qerr := conn.QueryRow(`SELECT 1 FROM tenants WHERE channel = 'agent' AND chat_id = ? LIMIT 1`, flatChatID).Scan(&exists); qerr == nil {
+				continue
+			}
+		}
+		deadKeys = append(deadKeys, c.agentKey)
+	}
+	if len(deadKeys) == 0 {
+		return 0, nil
 	}
 
 	var total int64
-	for start := 0; start < len(liveKeys); start += orphanIdleChunk {
+	for start := 0; start < len(deadKeys); start += orphanIdleChunk {
 		end := start + orphanIdleChunk
-		if end > len(liveKeys) {
-			end = len(liveKeys)
+		if end > len(deadKeys) {
+			end = len(deadKeys)
 		}
-		chunk := liveKeys[start:end]
+		chunk := deadKeys[start:end]
 
 		var ph strings.Builder
 		args := make([]any, 0, len(chunk)+3)
@@ -367,7 +400,10 @@ func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (i
 			ph.WriteByte('?')
 			args = append(args, k)
 		}
-		res, err := conn.Exec(stmt+` AND agent_key NOT IN (`+ph.String()+`)`, args...)
+		res, err := conn.Exec(
+			`UPDATE interactive_agents SET status = ?, updated_at = ? WHERE status = ? AND agent_key IN (`+ph.String()+`)`,
+			args...,
+		)
 		if err != nil {
 			return total, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
 		}
@@ -375,6 +411,43 @@ func (s *InteractiveAgentService) MarkOrphanedIdleUnloaded(liveKeys []string) (i
 		total += n
 	}
 	return total, nil
+}
+
+// extractOriginChatIDForReconcile strips trailing "/<role>:<instance>" segments
+// from parentChatID while preserving leading filesystem paths (e.g. "/home/user/repo").
+func extractOriginChatIDForReconcile(parentChatID string) string {
+	cur := parentChatID
+	for {
+		slash := strings.LastIndex(cur, "/")
+		if slash <= 0 || slash == len(cur)-1 {
+			return cur
+		}
+		tail := cur[slash+1:]
+		colon := strings.Index(tail, ":")
+		if colon <= 0 || colon >= len(tail)-1 {
+			return cur
+		}
+		cur = cur[:slash]
+	}
+}
+
+// PruneUnloaded permanently deletes unloaded tombstone rows older than olderThan.
+func (s *InteractiveAgentService) PruneUnloaded(olderThan time.Duration) (int64, error) {
+	conn := s.conn()
+	if s == nil || conn == nil || olderThan <= 0 {
+		return 0, nil
+	}
+	defer s.writeLock()()
+	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339)
+	res, err := conn.Exec(
+		`DELETE FROM interactive_agents WHERE status = ? AND updated_at < ?`,
+		InteractiveAgentUnloaded, cutoff,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune unloaded interactive agents: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func scanInteractiveAgent(sc interface{ Scan(...any) error }) (InteractiveAgentRecord, error) {

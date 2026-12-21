@@ -96,29 +96,44 @@ export function applyArtifactUpdatedEvent(
   art?: SessionArtifact | null,
   deletedID?: string,
 ): void {
-  const key = sessionScopeKey(art?.channel || channel, art?.chat_id || chatID)
-  const current = state.artifactsBySession[key] ?? []
+  const directKey = sessionScopeKey(art?.channel || channel, art?.chat_id || chatID)
   if (deletedID) {
-    const next = current.filter((a) => a.id !== deletedID)
+    // Purge from the direct session AND any parent root session that aggregated this artifact.
+    const nextMap: Record<string, SessionArtifact[]> = { ...state.artifactsBySession }
+    let changed = false
+    for (const [k, list] of Object.entries(nextMap)) {
+      if (k === directKey || list.some((a) => a.id === deletedID)) {
+        nextMap[k] = list.filter((a) => a.id !== deletedID)
+        changed = true
+      }
+    }
+    if (!changed) {
+      nextMap[directKey] = (state.artifactsBySession[directKey] ?? []).filter((a) => a.id !== deletedID)
+    }
     state = {
       ...state,
-      artifactsBySession: {
-        ...state.artifactsBySession,
-        [key]: next,
-      },
+      artifactsBySession: nextMap,
     }
     emit()
     return
   }
   if (!art?.id) return
-  const filtered = current.filter((a) => a.id !== art.id)
-  const next = [art, ...filtered].sort((a, b) => b.updated_at_ns - a.updated_at_ns)
+  const targetKeys = [directKey]
+  if (art.root_channel && art.root_chat_id) {
+    const rootKey = sessionScopeKey(art.root_channel, art.root_chat_id)
+    if (rootKey !== directKey) {
+      targetKeys.push(rootKey)
+    }
+  }
+  const nextMap: Record<string, SessionArtifact[]> = { ...state.artifactsBySession }
+  for (const key of targetKeys) {
+    const current = nextMap[key] ?? []
+    const filtered = current.filter((a) => a.id !== art.id)
+    nextMap[key] = [art, ...filtered].sort((a, b) => b.updated_at_ns - a.updated_at_ns)
+  }
   state = {
     ...state,
-    artifactsBySession: {
-      ...state.artifactsBySession,
-      [key]: next,
-    },
+    artifactsBySession: nextMap,
   }
   emit()
 }
@@ -299,6 +314,19 @@ export function resetInteractionsStore(): void {
     codeDiffCommentsBySession: {},
   }
   emit()
+}
+
+/**
+ * Re-hydrate global pending asks and the active session's artifacts & code-diff
+ * comments after an SSE reconnect, ring-buffer gap, or tab foreground event.
+ */
+export function resyncInteractionsForSession(channel?: string, chatID?: string): void {
+  void refreshPendingAsks()
+  if (chatID) {
+    const ch = channel || 'web'
+    void refreshSessionArtifacts(ch, chatID)
+    void refreshCodeDiffComments(ch, chatID)
+  }
 }
 
 // ---------------------------------------------------------------------------

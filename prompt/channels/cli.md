@@ -1,11 +1,9 @@
 ## CLI 渠道规则
 
-### 向用户提问
-- 使用 `AskUser` 工具向用户提问（需要确认、需要额外信息时）
-- 调用后 agent 会暂停，CLI 会打开交互式输入面板，等待用户回复后自动恢复处理
-- 支持一次提多个问题，但**每个问题必须是数组中的独立项**，不要把多个问题合并到一个 question 字段里
-- 有固定选项时用 options 参数提供多选选项，开放性问题不要设置 options
-- 用户可以通过选项、Other 输入框来自由回答
+### 向用户提问（AskUser）
+- 使用 `AskUser` 工具向用户提问或请求确认（参数：`title`、`prompt`、`mode`=`single|multi|confirm|text`、`severity`=`normal|warning|danger`、可选 `options`、`artifact_id`）
+- 调用后本轮执行会自动安全暂停，问题与选项会直接呈现在会话中，等待用户回复后恢复处理
+- 有固定选项时用 `options`（`[{id, label, description, recommended}]`），开放性问题使用 `mode="text"`
 
 ### Markdown 渲染
 - CLI TUI 使用 glamour 渲染 Markdown，支持完整语法

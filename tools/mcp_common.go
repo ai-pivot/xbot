@@ -20,18 +20,21 @@ import (
 
 	"xbot/llm"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // MCPServerConfig 单个 MCP Server 的配置
 type MCPServerConfig struct {
-	Command      string            `json:"command,omitempty"`      // 可执行文件路径（stdio 模式）
-	Args         []string          `json:"args,omitempty"`         // 命令行参数（stdio 模式）
-	Env          map[string]string `json:"env,omitempty"`          // 环境变量
-	URL          string            `json:"url,omitempty"`          // HTTP MCP URL（http 模式）
-	Headers      map[string]string `json:"headers,omitempty"`      // HTTP 请求头
-	Enabled      *bool             `json:"enabled,omitempty"`      // 是否启用（默认 true）
-	Instructions string            `json:"instructions,omitempty"` // MCP 服务器使用说明（fallback，当服务器不返回时使用）
+	Command        string            `json:"command,omitempty"`          // 可执行文件路径（stdio 模式）
+	Args           []string          `json:"args,omitempty"`             // 命令行参数（stdio 模式）
+	Env            map[string]string `json:"env,omitempty"`              // 环境变量
+	URL            string            `json:"url,omitempty"`              // HTTP MCP URL（http 模式）
+	Headers        map[string]string `json:"headers,omitempty"`          // HTTP 请求头
+	BearerToken    string            `json:"bearer_token,omitempty"`     // OAuth / API Bearer token（HTTP 模式）
+	BearerTokenEnv string            `json:"bearer_token_env,omitempty"` // 从环境变量读取 Bearer token
+	Enabled        *bool             `json:"enabled,omitempty"`          // 是否启用（默认 true）
+	Instructions   string            `json:"instructions,omitempty"`     // MCP 服务器使用说明（fallback，当服务器不返回时使用）
 }
 
 // MCPConfig MCP 配置文件结构
@@ -425,17 +428,44 @@ func drainStderr(serverName string, r io.Reader) {
 	}
 }
 
+// resolveMCPHTTPHeaders merges explicit Headers with any configured BearerToken / BearerTokenEnv.
+func resolveMCPHTTPHeaders(cfg MCPServerConfig) map[string]string {
+	out := make(map[string]string, len(cfg.Headers)+1)
+	for k, v := range cfg.Headers {
+		out[k] = v
+	}
+	token := strings.TrimSpace(cfg.BearerToken)
+	if token == "" && strings.TrimSpace(cfg.BearerTokenEnv) != "" {
+		token = strings.TrimSpace(os.Getenv(strings.TrimSpace(cfg.BearerTokenEnv)))
+	}
+	if token != "" {
+		hasAuth := false
+		for k := range out {
+			if strings.EqualFold(k, "Authorization") {
+				hasAuth = true
+				break
+			}
+		}
+		if !hasAuth {
+			out["Authorization"] = "Bearer " + token
+		}
+	}
+	return out
+}
+
 // ConnectHTTPServer 连接 HTTP 模式的 MCP Server（公共函数）
 func ConnectHTTPServer(ctx context.Context, cfg MCPServerConfig) (*mcp.ClientSession, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, MCPConnectTimeout)
 	defer cancel()
 
+	headers := resolveMCPHTTPHeaders(cfg)
+
 	// Try Streamable HTTP first (POST-based, the MCP spec default).
 	streamableTransport := &mcp.StreamableClientTransport{
 		Endpoint: cfg.URL,
 	}
-	if len(cfg.Headers) > 0 {
-		streamableTransport.HTTPClient = newHeaderInjectorClient(cfg.Headers)
+	if len(headers) > 0 {
+		streamableTransport.HTTPClient = newHeaderInjectorClient(headers)
 	}
 	session, err := sharedMCPClient.Connect(connectCtx, streamableTransport, nil)
 	if err == nil {
@@ -452,8 +482,8 @@ func ConnectHTTPServer(ctx context.Context, cfg MCPServerConfig) (*mcp.ClientSes
 	sseTransport := &mcp.SSEClientTransport{
 		Endpoint: sseEndpoint,
 	}
-	if len(cfg.Headers) > 0 {
-		sseTransport.HTTPClient = newHeaderInjectorClient(cfg.Headers)
+	if len(headers) > 0 {
+		sseTransport.HTTPClient = newHeaderInjectorClient(headers)
 	}
 	session, err = sharedMCPClient.Connect(connectCtx, sseTransport, nil)
 	if err != nil {
@@ -572,18 +602,29 @@ func convertMCPParams(tool *mcp.Tool) []llm.ToolParam {
 	return params
 }
 
-// formatMCPResult 将 MCP CallToolResult 的 Content 转为文本
-func formatMCPResult(result *mcp.CallToolResult) string {
+// formatMCPResultWithImages formats an MCP CallToolResult into text AND
+// persists any *mcp.ImageContent (e.g. Playwright MCP screenshots) into the
+// shared view_images store so they flow natively into ToolResult.Images for
+// multimodal LLM inspection without polluting history with raw base64.
+func formatMCPResultWithImages(result *mcp.CallToolResult, serverName string) (string, []ImageInjection) {
 	if result == nil || len(result.Content) == 0 {
-		return "(no output)"
+		return "(no output)", nil
 	}
 
 	var parts []string
-	for _, c := range result.Content {
+	var images []ImageInjection
+	for idx, c := range result.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
 			parts = append(parts, v.Text)
 		case *mcp.ImageContent:
+			if len(v.Data) > 0 {
+				if inj, ok := persistMCPImage(v.Data, v.MIMEType, serverName, idx); ok {
+					images = append(images, inj)
+					parts = append(parts, fmt.Sprintf("[image: %s injected into visual context (%s)]", v.MIMEType, inj.Ref))
+					continue
+				}
+			}
 			parts = append(parts, fmt.Sprintf("[image: %s]", v.MIMEType))
 		case *mcp.AudioContent:
 			parts = append(parts, fmt.Sprintf("[audio: %s]", v.MIMEType))
@@ -595,7 +636,76 @@ func formatMCPResult(result *mcp.CallToolResult) string {
 			parts = append(parts, string(data))
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), images
+}
+
+func persistMCPImage(raw []byte, mimeType, serverName string, idx int) (ImageInjection, bool) {
+	dir, err := viewImagesDir()
+	if err != nil {
+		return ImageInjection{}, false
+	}
+	ext := "png"
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/jpeg", "image/jpg":
+		ext = "jpg"
+	case "image/webp":
+		ext = "webp"
+	case "image/gif":
+		ext = "gif"
+	}
+	id := uuid.New().String()
+	stored := filepath.Join(dir, id+"."+ext)
+	if err := os.WriteFile(stored, raw, 0o644); err != nil {
+		return ImageInjection{}, false
+	}
+	label := fmt.Sprintf("mcp_%s_%d.%s", serverName, idx+1, ext)
+	if serverName == "" {
+		label = fmt.Sprintf("mcp_image_%d.%s", idx+1, ext)
+	}
+	return ImageInjection{
+		Ref:   "/api/files/viewimg/" + id + "." + ext,
+		Label: label,
+	}, true
+}
+
+// ListMCPResources returns all resources exposed by an MCP ClientSession.
+func ListMCPResources(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Resource, error) {
+	if session == nil {
+		return nil, fmt.Errorf("nil MCP session")
+	}
+	res, err := session.ListResources(ctx, &mcp.ListResourcesParams{})
+	if err != nil {
+		return nil, err
+	}
+	return res.Resources, nil
+}
+
+// ReadMCPResource reads a resource URI from an MCP ClientSession.
+func ReadMCPResource(ctx context.Context, session *mcp.ClientSession, uri string) (*mcp.ReadResourceResult, error) {
+	if session == nil {
+		return nil, fmt.Errorf("nil MCP session")
+	}
+	return session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+}
+
+// ListMCPPrompts lists prompt templates exposed by an MCP ClientSession.
+func ListMCPPrompts(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Prompt, error) {
+	if session == nil {
+		return nil, fmt.Errorf("nil MCP session")
+	}
+	res, err := session.ListPrompts(ctx, &mcp.ListPromptsParams{})
+	if err != nil {
+		return nil, err
+	}
+	return res.Prompts, nil
+}
+
+// GetMCPPrompt expands a named prompt from an MCP ClientSession.
+func GetMCPPrompt(ctx context.Context, session *mcp.ClientSession, name string, args map[string]string) (*mcp.GetPromptResult, error) {
+	if session == nil {
+		return nil, fmt.Errorf("nil MCP session")
+	}
+	return session.GetPrompt(ctx, &mcp.GetPromptParams{Name: name, Arguments: args})
 }
 
 // LoadMCPConfig 从文件加载 MCP 配置

@@ -26,11 +26,19 @@ const (
 
 // Goal represents a persistent objective for a session.
 type Goal struct {
-	Objective string     `json:"objective"`
-	Status    GoalStatus `json:"status"`
-	CreatedAt time.Time  `json:"created_at"`
-	Summary   string     `json:"summary,omitempty"`
+	Objective        string     `json:"objective"`
+	Status           GoalStatus `json:"status"`
+	CreatedAt        time.Time  `json:"created_at"`
+	Summary          string     `json:"summary,omitempty"`
+	VerifyCmd        string     `json:"verify_cmd,omitempty"`
+	MaxContinuations int        `json:"max_continuations,omitempty"` // default 50 when 0
+	Continuations    int        `json:"continuations,omitempty"`
+	MaxDurationSec   int        `json:"max_duration_sec,omitempty"` // 0 = unlimited
 }
+
+// defaultMaxGoalContinuations prevents runaway infinite continuation loops when
+// an agent cannot satisfy a goal or verify command.
+const defaultMaxGoalContinuations = 50
 
 // GoalManager manages per-session goals and provides the PreTurnEnd hook
 // handler that keeps the agent running while a goal is active.
@@ -217,6 +225,50 @@ func (gm *GoalManager) GoalInfo(sessionKey string) *protocol.GoalInfo {
 	}
 }
 
+// SetWithOptions creates or replaces a goal with optional verification command
+// and continuation/duration budget guards.
+func (gm *GoalManager) SetWithOptions(sessionKey, objective, verifyCmd string, maxContinuations, maxDurationSec int) {
+	gm.mu.Lock()
+	gm.goals[sessionKey] = &Goal{
+		Objective:        objective,
+		Status:           GoalActive,
+		CreatedAt:        time.Now(),
+		VerifyCmd:        verifyCmd,
+		MaxContinuations: maxContinuations,
+		MaxDurationSec:   maxDurationSec,
+	}
+	gm.mu.Unlock()
+	_ = gm.SaveToFile(sessionKey)
+}
+
+// IncrementContinuation atomically increments the continuation counter and
+// checks whether budget limits (MaxContinuations / MaxDurationSec) were exceeded.
+func (gm *GoalManager) IncrementContinuation(sessionKey string) (count int, limitExceeded string) {
+	gm.mu.Lock()
+	g, ok := gm.goals[sessionKey]
+	if !ok || g == nil || g.Status != GoalActive {
+		gm.mu.Unlock()
+		return 0, ""
+	}
+	maxCont := g.MaxContinuations
+	if maxCont <= 0 {
+		maxCont = defaultMaxGoalContinuations
+	}
+	if g.Continuations >= maxCont {
+		gm.mu.Unlock()
+		return g.Continuations, fmt.Sprintf("max continuations (%d) reached", maxCont)
+	}
+	if g.MaxDurationSec > 0 && !g.CreatedAt.IsZero() && time.Since(g.CreatedAt) > time.Duration(g.MaxDurationSec)*time.Second {
+		gm.mu.Unlock()
+		return g.Continuations, fmt.Sprintf("max duration (%ds) reached", g.MaxDurationSec)
+	}
+	g.Continuations++
+	count = g.Continuations
+	gm.mu.Unlock()
+	_ = gm.SaveToFile(sessionKey)
+	return count, ""
+}
+
 // Clear removes the goal for the given session.
 func (gm *GoalManager) Clear(sessionKey string) {
 	gm.mu.Lock()
@@ -279,13 +331,24 @@ func (gm *GoalManager) PreTurnEndHook() *hooks.CallbackHook {
 			if goal == nil || goal.Status != GoalActive {
 				return nil, nil
 			}
+			contCount, limitExceeded := gm.IncrementContinuation(sessionKey)
+			if limitExceeded != "" {
+				// Budget guard: stop auto-continuing and let the user decide.
+				return nil, nil
+			}
 			e.Continue = true
+			verifyNote := ""
+			if goal.VerifyCmd != "" {
+				verifyNote = fmt.Sprintf("\nNote: set_goal_complete will run verification command `%s` and require exit code 0.", goal.VerifyCmd)
+			}
 			e.Reason = fmt.Sprintf(
-				"🎯 You have an active goal: %s\n\n"+
+				"🎯 You have an active goal (continuation #%d): %s%s\n\n"+
 					"Continue working toward this goal. If the goal is complete, "+
 					"call the set_goal_complete tool with a summary of what was accomplished. "+
 					"Do NOT declare the goal complete without calling set_goal_complete.",
+				contCount,
 				goal.Objective,
+				verifyNote,
 			)
 			return nil, nil
 		},

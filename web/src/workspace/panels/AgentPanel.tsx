@@ -13,7 +13,7 @@
  *   - SubAgent tabs are fixed to their parent chat + role/instance params.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowUpRight, GitBranch, History, Loader2 } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Bot, GitBranch, History, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { useChatMessages, type Attachments } from '@/hooks/useChatMessages'
@@ -60,6 +60,7 @@ import { MessageList } from '@/components/agent/MessageList'
 import { WelcomePromptDeck } from '@/components/agent/WelcomePromptDeck'
 import { latestCompactBoundaryIndex } from '@/components/agent/MessageList'
 import { ModelSelector } from '@/components/agent/ModelSelector'
+import { PlanModePill } from '@/components/agent/PlanModePill'
 import {
   consumePendingFocusTurn,
   dispatchSessionHistoryInvalidated,
@@ -1395,6 +1396,59 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
       {/* 待答提问：**消息区顶部**的唯一入口（2026-10-22 用户实测：放输入框上方
           时中间全是空白、横幅在最底下，根本看不到）。收起态只有一条带摘要的横幅，
           点击才展开完整问题卡（绝不自动展开）。放在滚动容器外面 = 天然 sticky。 */}
+      {/* SubAgent Context Header: shows parent lineage + live status + 1-click jump back to parent session */}
+      {isSubAgent && isVisible && (
+        <div
+          data-testid="subagent-context-header"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-bg-secondary/85 px-3.5 py-2 text-[11.5px]"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-text-secondary">
+            <Bot className="size-3.5 shrink-0 text-indigo-500" />
+            <span className="shrink-0 rounded bg-indigo-500/14 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+              SubAgent
+            </span>
+            <span className="min-w-0 truncate font-medium text-text-primary">
+              {params.subAgentRole || params.title || 'SubAgent'}
+              {params.subAgentInstance ? `/${params.subAgentInstance}` : ''}
+            </span>
+            <span
+              className={
+                busy
+                  ? 'inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400'
+                  : 'inline-flex shrink-0 items-center gap-1 rounded-full bg-bg-tertiary px-2 py-0.5 text-[10px] text-text-muted'
+              }
+            >
+              <span className={busy ? 'size-1.5 animate-pulse rounded-full bg-emerald-500' : 'size-1.5 rounded-full bg-text-muted/50'} />
+              {busy ? '运行中' : '空闲'}
+            </span>
+          </div>
+          {params.parentChatID && ctx.tabManager && (
+            <button
+              type="button"
+              data-testid="subagent-back-to-parent-btn"
+              onClick={() => {
+                const parentChannel = params.parentChannel || 'web'
+                const parentChatID = params.parentChatID!
+                const parentSession = store.sessions.find(
+                  (s) => s.chatID === parentChatID && (s.channel || 'web') === parentChannel,
+                )
+                ctx.tabManager?.openTab({
+                  type: 'agent',
+                  title: parentSession?.label ?? parentChatID,
+                  icon: 'bot',
+                  closable: true,
+                  data: { filePath: parentChatID, channel: parentChannel },
+                })
+                store.activateSession(parentChatID, parentChannel)
+              }}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-border-strong/80 bg-bg-elevated px-2.5 py-1 text-[11px] font-medium text-text-primary transition-colors hover:bg-bg-tertiary"
+            >
+              <ArrowLeft className="size-3" />
+              <span>返回父会话</span>
+            </button>
+          )}
+        </div>
+      )}
       {/* Read-only timeline snapshot header bar (Option A: compare archived rewind branches side-by-side without polluting sidebar) */}
       {isSnapshot && isVisible && (
         <div
@@ -1485,13 +1539,13 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           onCancel={(msgID) => chat.cancelQueued(msgID)}
           onInterject={(msgID) => {
             const item = agentChat.queue.find((q) => q.msg_id === msgID)
-            // CR#2: use the FULL content — preview is server-truncated to ~80
-            // runes (queue tray rendering only); interjecting with it would
-            // deliver a truncated message to the agent AND the queued original
-            // is already cancelled (unrecoverable content loss for >80-rune
-            // messages). Content falls back to preview for entries admitted
-            // before this field existed (server upgrade window).
             if (item) chat.interjectQueued(msgID, item.content || item.preview)
+          }}
+          onEdit={(msgID) => {
+            const item = agentChat.queue.find((q) => q.msg_id === msgID)
+            if (!item) return
+            chat.cancelQueued(msgID)
+            setDraft(item.content || item.preview)
           }}
           onClear={() => {
             agentChat.queue.forEach((q) => chat.cancelQueued(q.msg_id))
@@ -1583,6 +1637,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
           trailingControls={
             chatID ? (
               <>
+                <PlanModePill channel={messageChannel} chatID={chatID} />
                 <ContextRing
                   available={liveContextAvailable}
                   promptTokens={livePromptTokens}

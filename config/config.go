@@ -1228,6 +1228,35 @@ func applyEnvOverrides(cfg *Config) {
 	setStringEnv("LLM_BASE_URL", &cfg.LLM.BaseURL)
 	setStringEnv("LLM_API_KEY", &cfg.LLM.APIKey)
 	setStringEnv("LLM_MODEL", &cfg.LLM.Model)
+	// Zero-config fallback: detect standard provider API keys when neither
+	// config.json nor LLM_API_KEY provides one.
+	if cfg.LLM.APIKey == "" {
+		switch {
+		case os.Getenv("ANTHROPIC_API_KEY") != "":
+			cfg.LLM.APIKey = os.Getenv("ANTHROPIC_API_KEY")
+			if cfg.LLM.Provider == "" {
+				cfg.LLM.Provider = "anthropic"
+			}
+		case os.Getenv("OPENAI_API_KEY") != "":
+			cfg.LLM.APIKey = os.Getenv("OPENAI_API_KEY")
+			if cfg.LLM.Provider == "" {
+				cfg.LLM.Provider = "openai"
+			}
+		case os.Getenv("DEEPSEEK_API_KEY") != "":
+			cfg.LLM.APIKey = os.Getenv("DEEPSEEK_API_KEY")
+			if cfg.LLM.Provider == "" {
+				cfg.LLM.Provider = "openai"
+			}
+			if cfg.LLM.BaseURL == "" {
+				cfg.LLM.BaseURL = "https://api.deepseek.com/v1"
+			}
+		case os.Getenv("GEMINI_API_KEY") != "":
+			cfg.LLM.APIKey = os.Getenv("GEMINI_API_KEY")
+			if cfg.LLM.Provider == "" {
+				cfg.LLM.Provider = "google"
+			}
+		}
+	}
 	setIntEnv("LLM_RETRY_ATTEMPTS", &cfg.Agent.LLMRetryAttempts)
 	setDurationEnv("LLM_RETRY_DELAY", &cfg.Agent.LLMRetryDelay)
 	setDurationEnv("LLM_RETRY_MAX_DELAY", &cfg.Agent.LLMRetryMaxDelay)

@@ -186,16 +186,56 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
   const ctxRef = useRef<DockviewContextValue>(ctxValue)
   ctxRef.current = ctxValue
 
-  // Force all panels + tab headers to re-render when the aggregated
-  // context value changes. Panels live in isolated React roots that don't
-  // re-render when outer-tree Context values change; this bridges them.
+  // Track which slice changed so volatile sessionStore ticks (e.g. 2s subagent
+  // polling in MissionStrip) do NOT force-re-render heavy non-agent panels like
+  // Monaco FilePanel, Xterm TerminalPanel, or ReviewPanel.
+  const prevNonSessionKeyRef = useRef<{
+    theme: typeof themeValue
+    i18n: typeof i18nValue
+    ws: typeof wsValue
+    cwd: typeof cwdValue
+    auth: typeof authValue
+    rightSidebar: typeof rightSidebarValue
+    tabManager: typeof tabManager
+    pluginRuntime: typeof pluginRuntimeValue
+    workspaceActions: typeof workspaceActionsValue
+  } | null>(null)
+
+  // Force panels + tab headers to re-render when context slices they depend on change.
   useEffect(() => {
     const api = apiRef.current
     if (!api) return
+    const prev = prevNonSessionKeyRef.current
+    const coreChanged =
+      !prev ||
+      prev.theme !== themeValue ||
+      prev.i18n !== i18nValue ||
+      prev.ws !== wsValue ||
+      prev.cwd !== cwdValue ||
+      prev.auth !== authValue ||
+      prev.rightSidebar !== rightSidebarValue ||
+      prev.tabManager !== tabManager ||
+      prev.pluginRuntime !== pluginRuntimeValue ||
+      prev.workspaceActions !== workspaceActionsValue
+    prevNonSessionKeyRef.current = {
+      theme: themeValue,
+      i18n: i18nValue,
+      ws: wsValue,
+      cwd: cwdValue,
+      auth: authValue,
+      rightSidebar: rightSidebarValue,
+      tabManager,
+      pluginRuntime: pluginRuntimeValue,
+      workspaceActions: workspaceActionsValue,
+    }
     for (const panel of api.panels) {
+      // When only sessionStore ticked, only refresh agent panels & active panel.
+      if (!coreChanged && panel.api.component !== 'agent' && !panel.api.isActive) {
+        continue
+      }
       panel.update({ params: panel.params as Record<string, unknown> })
     }
-  }, [ctxValue])
+  }, [ctxValue, themeValue, i18nValue, wsValue, cwdValue, authValue, rightSidebarValue, tabManager, pluginRuntimeValue, workspaceActionsValue])
 
   useEffect(() => {
     const host = hostRef.current

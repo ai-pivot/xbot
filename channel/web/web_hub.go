@@ -334,34 +334,43 @@ func normalizeSSEEvent(msg protocol.WSMessage) protocol.WSMessage {
 }
 
 // isStreamOnlyProgress reports whether a progress payload contains only
-// transient streaming deltas. ChatID and Seq identify the stream source and
-// are valid on both streaming and structured progress payloads.
+// transient streaming deltas. ChatID, TurnID, Iteration, Seq, and StreamStats
+// identify/decorate the stream source and are valid on both streaming and
+// structured progress payloads.
 func isStreamOnlyProgress(p *protocol.ProgressEvent) bool {
 	if p == nil {
 		return false
 	}
 	hasStreamDelta := p.StreamContent != "" ||
+		p.StreamDelta != "" ||
 		p.ReasoningStreamContent != "" ||
+		p.ReasoningStreamDelta != "" ||
+		p.GenUIContent != "" ||
 		len(p.StreamingTools) > 0 ||
 		p.StreamTokens != 0
 	if !hasStreamDelta {
 		return false
 	}
-	return p.Iteration == 0 &&
-		p.Content == "" &&
+	return p.Content == "" &&
 		p.Reasoning == "" &&
 		len(p.ToolCalls) == 0 &&
 		p.ElapsedWall == 0 &&
 		p.Phase == "" &&
 		len(p.ActiveTools) == 0 &&
 		len(p.CompletedTools) == 0 &&
+		len(p.Tools) == 0 &&
 		len(p.SubAgents) == 0 &&
 		len(p.Todos) == 0 &&
+		p.Goal == nil &&
 		p.TokenUsage == nil &&
 		len(p.Questions) == 0 &&
 		p.RequestID == "" &&
 		len(p.IterationHistory) == 0 &&
+		len(p.Compactions) == 0 &&
 		!p.HistoryCompacted &&
+		!p.ResyncRequired &&
+		p.TurnStart == nil &&
+		p.IterationRegionsBefore == 0 &&
 		p.CWD == ""
 }
 
@@ -422,7 +431,12 @@ func (c *Client) storeStateless(msg *protocol.WSMessage) {
 	if c.statelessMap == nil {
 		c.statelessMap = make(map[string]*protocol.WSMessage, 4)
 	}
-	c.statelessMap[key] = msg
+	if prev := c.statelessMap[key]; prev != nil && msg != nil {
+		merged := mergeStatelessEvent(*prev, *msg)
+		c.statelessMap[key] = &merged
+	} else {
+		c.statelessMap[key] = msg
+	}
 	c.statelessMu.Unlock()
 	// Non-blocking signal — writePump will drain all accumulated slots.
 	select {

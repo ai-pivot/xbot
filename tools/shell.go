@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,7 +96,7 @@ func (t *ShellTool) Execute(toolCtx *ToolContext, input string) (*ToolResult, er
 		return nil, fmt.Errorf("command contains control characters (null bytes or other non-printable characters)")
 	}
 
-	timeout := DefaultShellTimeout
+	timeout := resolveDefaultShellTimeout()
 	if params.Timeout > 0 {
 		timeout = time.Duration(params.Timeout) * time.Second
 		if timeout > MaxShellTimeout {
@@ -647,13 +649,31 @@ func remoteTaskOutcome(status string, exitCode int) (int, error) {
 	}
 }
 
-// cdPattern detects standalone cd commands (not inside subshells, comments, or strings).
-// Matches: "cd foo", "cd /path", "cd ..", "cd ~", as well as "cd foo && ls" etc.
-var cdPattern = regexp.MustCompile(`(?:^|&&|\|\||;)\s*cd\s+`)
+// cdTrailingPattern detects a standalone or trailing `cd <dir>` with no
+// subsequent command (e.g. "cd /tmp", "ls && cd subdir"). Self-contained
+// one-liners like "cd /app && python3 solve.py" intentionally scope cd to that
+// single invocation and should not spam repetitive reminders.
+var cdTrailingPattern = regexp.MustCompile(`(?:^|&&|\|\||;)\s*cd(?:\s+[^;&|\n]+)?\s*$`)
 
-// detectCdTip returns a tip string if the command contains a cd that won't persist.
+// resolveDefaultShellTimeout returns DefaultShellTimeout unless overridden by
+// XBOT_SHELL_DEFAULT_TIMEOUT (seconds, clamped to MaxShellTimeout).
+func resolveDefaultShellTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("XBOT_SHELL_DEFAULT_TIMEOUT")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+			d := time.Duration(secs) * time.Second
+			if d > MaxShellTimeout {
+				return MaxShellTimeout
+			}
+			return d
+		}
+	}
+	return DefaultShellTimeout
+}
+
+// detectCdTip returns a tip string if the command ends with a standalone cd that won't persist.
 func detectCdTip(command string) string {
-	if !cdPattern.MatchString(command) {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" || !cdTrailingPattern.MatchString(trimmed) {
 		return ""
 	}
 	return `NOTE: "cd" inside Shell only affects this single command — the working directory resets on the next tool call. Use the Cd tool to persistently change directory.`

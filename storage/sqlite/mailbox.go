@@ -186,6 +186,25 @@ func (s *MailboxService) AckMailbox(ids []int64, nowMS int64) error {
 	return nil
 }
 
+func (s *MailboxService) PruneAckedMailbox(olderThanMS int64) (int64, error) {
+	conn, err := s.conn()
+	if err != nil {
+		return 0, err
+	}
+	if olderThanMS <= 0 {
+		return 0, nil
+	}
+	res, err := conn.Exec(
+		`DELETE FROM agent_mailbox WHERE status = ? AND updated_at < ?`,
+		MailboxStatusAcked, olderThanMS,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune acked mailbox: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func (s *MailboxService) ListPendingMailboxDestinations() ([]MailboxDestination, error) {
 	conn, err := s.conn()
 	if err != nil {

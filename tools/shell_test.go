@@ -74,9 +74,8 @@ func TestDetectCdTip(t *testing.T) {
 		command string
 		hasTip  bool
 	}{
-		// Should detect
+		// Should detect (standalone or trailing cd with no command after it)
 		{"cd /tmp", true},
-		{"cd src && ls", true},
 		{"cd src/components", true},
 		{"cd ..", true},
 		{"cd ~", true},
@@ -84,7 +83,9 @@ func TestDetectCdTip(t *testing.T) {
 		{"echo hi; cd foo", true},
 		{"false || cd bar", true},
 
-		// Should NOT detect
+		// Should NOT detect (self-contained one-liner or non-cd)
+		{"cd src && ls", false},
+		{"cd /app/work && python3 run.py", false},
 		{"ls -la", false},
 		{"echo cd is cool", false},
 		{"mkdir -p foo", false},

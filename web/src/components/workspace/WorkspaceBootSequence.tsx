@@ -26,13 +26,10 @@ export interface WorkspaceBootSequenceProps {
 }
 
 function shouldAutoPlayBoot(forceShow: boolean): boolean {
-  if (forceShow) return true
-  if (import.meta.env.MODE === 'test') return false
-  try {
-    return sessionStorage.getItem(BOOT_SESSION_KEY) !== '1'
-  } catch {
-    return false
-  }
+  // Never block cold tab opens with an artificial 1.14s dark splash veil;
+  // keep the launch choreography available on demand via ⌘K ("重播启动动画")
+  // or explicit `forceShow` in tests/demos.
+  return forceShow
 }
 
 export function WorkspaceBootSequence({

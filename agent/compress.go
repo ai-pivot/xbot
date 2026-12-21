@@ -13,7 +13,6 @@ import (
 	log "xbot/logger"
 	"xbot/protocol"
 	"xbot/session"
-	"xbot/storage/common"
 	"xbot/tools"
 )
 
@@ -351,10 +350,31 @@ func (a *Agent) handleCompress(ctx context.Context, msg bus.InboundMessage, tena
 
 	// Always allow manual /compress regardless of threshold — user explicitly requested it.
 
-	cm := a.GetContextManager()
-
 	userCtx := UserContextFromContext(ctx)
-	result, err := cm.ManualCompress(ctx, messages, userCtx.LLMClient, userCtx.Model, realPromptTokens)
+	cmCfg := applyUserContextLimits(a.contextManagerConfig, userCtx.MaxContextTokens, userCtx.MaxOutputTokens)
+	cm := a.GetContextManager()
+	if cmCfg != nil && (userCtx.MaxContextTokens > 0 || userCtx.MaxOutputTokens > 0) {
+		cm = NewContextManager(cmCfg)
+	}
+
+	sessionKey := qualifyChatID(msg.Channel, msg.ChatID)
+	persistence := NewPersistenceBridge(tenantSession, len(messages))
+	compressRes, err := ApplyCompress(ctx, CompressPipelineParams{
+		CM:                cm,
+		Messages:          messages,
+		LLMClient:         userCtx.LLMClient,
+		Model:             userCtx.Model,
+		UseManual:         true,
+		RealPromptTokens:  realPromptTokens,
+		Persistence:       persistence,
+		OffloadStore:      a.offloadStore,
+		OffloadSessionKey: sessionKey,
+		OffloadOwnerKey:   sessionKey,
+		CacheTools:        a.tools,
+		CacheSessionKey:   sessionKey,
+		CacheTenantID:     tenantSession.TenantID(),
+		CacheChannel:      msg.Channel,
+	})
 	if err != nil {
 		return &channel.OutboundMsg{
 			Channel: msg.Channel,
@@ -362,6 +382,7 @@ func (a *Agent) handleCompress(ctx context.Context, msg bus.InboundMessage, tena
 			Content: fmt.Sprintf("上下文压缩失败: %v", err),
 		}, nil
 	}
+	result := compressRes.CompressOutput
 
 	// Record compress token usage to /usage stats.
 	if result.LLMCalls > 0 && a.multiSession != nil {
@@ -374,13 +395,8 @@ func (a *Agent) handleCompress(ctx context.Context, msg bus.InboundMessage, tena
 		}
 	}
 
-	if _, err := tenantSession.AppendContextSnapshot(common.HistoryRecordCompress, result.LLMView); err != nil {
-		return nil, fmt.Errorf("append compression history: %w", err)
-	}
-
 	// Use CompressedTokens for accuracy (same as auto-compress path).
-	newTokenCount := int64(result.CompressedTokens)
-	// Fallback to rough estimate if CompressedTokens is 0 (shouldn't happen).
+	newTokenCount := compressRes.NewTokenCount
 	if newTokenCount <= 0 {
 		newTokenCount = int64(len(result.LLMView) * 200)
 	}
@@ -461,46 +477,75 @@ func findTailCutPoint(messages []llm.ChatMessage) (tailStart int, originalUserMs
 }
 
 // capTailLength 根据 maxContextTokens 限制 tail 长度。
-// tail 最多保留 maxContextTokens 的 15%（按 ~200 tokens/message 估算），
-// 硬上限 300 条，软下限 50 条。返回调整后的 tailStart。
+// 同时受消息数（上限 300）与实际 rune/token 预算（maxContextTokens 的 15%）约束，
+// 避免 50 条超大 tool 输出把 100K+ token 带进压缩尾部。返回调整后的 tailStart。
 func capTailLength(messages []llm.ChatMessage, tailStart int, maxContextTokens int) int {
 	const maxTailContextFraction = 0.15
-	const tokensPerMessage = 200
-	dynamicTailLimit := int(float64(maxContextTokens) * maxTailContextFraction / tokensPerMessage)
-	maxTailMessages := dynamicTailLimit
-	if maxTailMessages > 300 {
-		maxTailMessages = 300
+	const maxTailMessagesHard = 300
+	const minTailMessagesCap = 50
+	const avgTokensPerMsg = 200
+
+	tokenBudget := int(float64(maxContextTokens) * maxTailContextFraction)
+	if tokenBudget < 4000 {
+		tokenBudget = 4000
 	}
-	if maxTailMessages < 50 {
-		maxTailMessages = 50
+	maxTailMessages := tokenBudget / avgTokensPerMsg
+	if maxTailMessages < minTailMessagesCap {
+		maxTailMessages = minTailMessagesCap
 	}
-	tailLen := len(messages) - tailStart
-	if tailLen > maxTailMessages {
-		newTailStart := len(messages) - maxTailMessages
+	if maxTailMessages > maxTailMessagesHard {
+		maxTailMessages = maxTailMessagesHard
+	}
+
+	// Walk backward from the latest message accumulating actual estimated tokens
+	// until either the token budget OR message-count cap is reached, always
+	// keeping at least the last 2 messages so the latest exchange survives.
+	newTailStart := len(messages)
+	usedTokens := 0
+	for i := len(messages) - 1; i >= tailStart; i-- {
+		kept := len(messages) - i
+		msgTok := estimateMessageTokens(messages[i])
+		if kept > 2 && (kept > maxTailMessages || usedTokens+msgTok > tokenBudget) {
+			break
+		}
+		usedTokens += msgTok
+		newTailStart = i
+	}
+	if newTailStart > tailStart {
 		// Pairing boundary alignment (PR #336 review defect 2): if the cap lands
-		// BETWEEN an assistant(tool_calls) and its tool results, the orphaned
-		// tool messages starting the tail get stripped by SanitizeMessages in the
-		// verbatim compression request → the prefix is no longer byte-identical
-		// (radix cache miss) and the paired context is silently lost. Roll back
-		// so the paired assistant(tool_calls) joins its tool results in the tail.
-		// Rollback budget (CR CjiW): tool-heavy conversations can have MANY
-		// consecutive tool messages (multi-round tool-call batches) — an unbounded
-		// rollback could pull entire assistant+tool groups past the cap and make
-		// the tail significantly exceed maxTailMessages. Bounded to 25% of the
-		// cap: pairing integrity wins for the boundary batch only, not for every
-		// batch above it (a boundary that overshoots by more means the pairing
-		// happened far above the cap — the cap wins and SanitizeMessages handles
-		// any orphaned tools as before this fix).
-		rollbackFloor := newTailStart - maxTailMessages/4
+		// BETWEEN an assistant(tool_calls) and its tool results, roll back to
+		// keep the paired assistant(tool_calls) with its tool results (bounded to
+		// 25% of kept tail length).
+		keptCount := len(messages) - newTailStart
+		rollbackCap := keptCount / 4
+		if rollbackCap < 8 {
+			rollbackCap = 8
+		}
+		rollbackFloor := newTailStart - rollbackCap
 		if rollbackFloor < tailStart {
 			rollbackFloor = tailStart
 		}
 		for newTailStart > rollbackFloor && messages[newTailStart].Role == "tool" {
 			newTailStart--
 		}
+		if newTailStart > rollbackFloor && messages[newTailStart].Role == "assistant" && len(messages[newTailStart].ToolCalls) > 0 {
+			return newTailStart
+		}
 		return newTailStart
 	}
 	return tailStart
+}
+
+func estimateMessageTokens(m llm.ChatMessage) int {
+	chars := len([]rune(m.Content)) + len([]rune(m.ReasoningContent))
+	for _, tc := range m.ToolCalls {
+		chars += len([]rune(tc.Name)) + len([]rune(tc.Arguments))
+	}
+	tok := chars * 2 / 3
+	if tok < 16 {
+		tok = 16
+	}
+	return tok
 }
 
 // mergeCompressedResult 将压缩结果与 system 消息和 tail 合并为 LLM view 和 session view。
@@ -559,6 +604,14 @@ func compressRunConfig(
 		Model:     model,
 		Messages:  compactionMsgs,
 		Tools:     tools.NewRegistry(), // empty — no tools for compression
+		// Defense-in-depth: verbatim compaction forwards live tool definitions
+		// solely for KV/radix prefix cache alignment (with tool_choice="none").
+		// If any upstream gateway or model ignores tool_choice="none" and emits
+		// a tool_call anyway, refuse execution unconditionally so no host tool
+		// can ever run without sandbox or hooks during compaction.
+		ToolExecutor: func(_ context.Context, tc llm.ToolCall) (*tools.ToolResult, error) {
+			return tools.NewErrorResult(fmt.Sprintf("tool execution (%s) is disabled during context compaction", tc.Name)), nil
+		},
 		// ⛔ 一次性上限（RunConfig.MaxIterations 是**内部 Run 专用**字段，主对话永不设）：
 		// 压缩是一次摘要调用、且工具注册表为空 —— 模型若幻觉出 tool_calls，引擎会把
 		// "unknown tool" 当工具结果回喂并继续下一轮，没有上限就永不返回（压缩把整个
@@ -886,6 +939,7 @@ Output the structured working state directly.`
 		CompressedTokens: newTokens,
 		InputTokens:      output.LastPromptTokens,
 		OutputTokens:     output.LastCompletionTokens,
+		CachedTokens:     output.LastCachedTokens,
 		LLMCalls:         1,
 	}, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
+	"xbot/internal/sessionaddr"
 	"xbot/llm"
 )
 
@@ -124,6 +126,7 @@ func (t *SubAgentTool) Parameters() []llm.ToolParam {
 		{Name: "tail", Type: "integer", Description: "For action=\"inspect\": number of recent iterations to show (default: 5)."},
 		{Name: "model_tier", Type: "string", Description: `Model tier for this call: "vanguard" (strongest), "swift" (fastest), or "balance" (default). Overrides the role's model setting. Use when you need a different model than the role's default for a specific task.`},
 		{Name: "fork", Type: "string", Description: `Optional: fork (inherit) the conversation context of an existing session into this NEW sub-agent at creation time. Only valid when creating a new session (ignored-with-error on action="send"). Values: "me" = the calling agent's current conversation context; "role:instance" or "role/instance" (e.g. "explore:mem-1") = an existing sub-agent of the current session; "agent:role/instance" (SendMessage address style, e.g. "agent:explore/mem-1"); or a full session key like "web:chat_abc" / "cli:/path". The forked history is copied verbatim before the task message, and the sub-agent's system prompt carries an inherited-context note.`},
+		{Name: "isolation", Type: "string", Description: `Optional workspace isolation for parallel write-capable sub-agents: "worktree" creates an isolated git worktree branch under .xbot-worktrees/<instance> (gracefully falls back to shared workspace if git is unavailable or not a git repo); "shared" (default) shares the parent workspace.`},
 	}
 }
 
@@ -140,6 +143,7 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 		Tail       int    `json:"tail"`
 		ModelTier  string `json:"model_tier"`
 		Fork       string `json:"fork"`
+		Isolation  string `json:"isolation"`
 	}](input)
 	if err != nil {
 		return nil, err
@@ -262,8 +266,8 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 			if err := im.UnloadInteractive(ctx, params.Role, params.Instance); err != nil {
 				return nil, err
 			}
-			// Unregister AgentChannel from Dispatcher
-			agentChName := "agent:" + params.Role + "/" + params.Instance
+			// Unregister scoped AgentChannel from Dispatcher
+			agentChName := scopedAgentChannelName(ctx, params.Role, params.Instance)
 			if ctx.UnregisterAgentChannel != nil {
 				ctx.UnregisterAgentChannel(agentChName)
 			}
@@ -311,13 +315,54 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 			// background). Empty = no fork. Resolved by the agent layer in
 			// SpawnInteractiveSession.
 			ctx.Metadata["fork"] = params.Fork
+
+			// Optional Git Worktree isolation: when isolation="worktree" in local
+			// mode inside a git repository, give this parallel sub-agent its own
+			// isolated worktree + branch so concurrent edits never clobber files.
+			// On non-git workspaces or minimal OS (e.g. RISC-V OS without git),
+			// CreateSubAgentWorktree returns (nil, nil) and falls back cleanly.
+			spawnCtx := ctx
+			var worktreeNote string
+			if strings.EqualFold(strings.TrimSpace(params.Isolation), "worktree") && !shouldUseSandbox(ctx) {
+				baseDir := ctx.CurrentDir
+				if baseDir == "" {
+					baseDir = ctx.WorkspaceRoot
+				}
+				if baseDir == "" {
+					baseDir = ctx.WorkingDir
+				}
+				wt, wtErr := CreateSubAgentWorktree(ctx.Ctx, baseDir, params.Instance)
+				if wtErr != nil {
+					worktreeNote = fmt.Sprintf("[worktree isolation skipped: %v; running in shared workspace]\n", wtErr)
+				} else if wt != nil {
+					copied := *ctx
+					copied.WorkingDir = wt.WorktreePath
+					copied.WorkspaceRoot = wt.WorktreePath
+					copied.CurrentDir = wt.WorktreePath
+					if ctx.Metadata != nil {
+						copied.Metadata = make(map[string]string, len(ctx.Metadata)+2)
+						for k, v := range ctx.Metadata {
+							copied.Metadata[k] = v
+						}
+					} else {
+						copied.Metadata = make(map[string]string, 2)
+					}
+					copied.Metadata["worktree_path"] = wt.WorktreePath
+					copied.Metadata["worktree_branch"] = wt.BranchName
+					spawnCtx = &copied
+					worktreeNote = fmt.Sprintf("[isolated git worktree: %s (branch %s)]\n", wt.WorktreePath, wt.BranchName)
+				}
+			}
+
 			// action="" + interactive=true → spawn/reuse
-			result, err := im.SpawnInteractive(ctx, params.Task, params.Role, appendRoleRules(ctx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
+			result, err := im.SpawnInteractive(spawnCtx, params.Task, params.Role, appendRoleRules(spawnCtx, role), role.AllowedTools, role.Capabilities, params.Instance, effectiveModel)
 			if err != nil {
 				return nil, fmt.Errorf("interactive spawn failed: %w", err)
 			}
-			// Register AgentChannel in Dispatcher so SendMessage(agent://) can route to it
-			agentChName := "agent:" + params.Role + "/" + params.Instance
+			roleNote = worktreeNote + roleNote
+			// Register session-scoped AgentChannel in Dispatcher so two sessions
+			// spawning the same (role, instance) never overwrite/hijack each other.
+			agentChName := scopedAgentChannelName(ctx, params.Role, params.Instance)
 			if ctx.RegisterAgentChannel != nil {
 				baseCtx := *ctx
 				if ctx.Metadata != nil {
@@ -347,4 +392,23 @@ func (t *SubAgentTool) Execute(ctx *ToolContext, input string) (*ToolResult, err
 			return NewResult(roleNote + result), nil
 		}
 	}
+}
+
+// scopedAgentChannelName scopes Dispatcher AgentChannel registration to the
+// owning root session so two independent sessions spawning the same
+// (role, instance) never overwrite or hijack each other's channel.
+func scopedAgentChannelName(ctx *ToolContext, role, instance string) string {
+	if ctx != nil {
+		root := strings.TrimSpace(ctx.RootSessionKey)
+		if root == "" && ctx.Channel != "" && ctx.ChatID != "" {
+			root = sessionaddr.Key(ctx.Channel, ctx.ChatID)
+		}
+		if root != "" {
+			if instance != "" {
+				return sessionaddr.Agent(root + "/" + role + ":" + instance)
+			}
+			return sessionaddr.Agent(root + "/" + role)
+		}
+	}
+	return sessionaddr.Agent(role + "/" + instance)
 }

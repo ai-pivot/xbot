@@ -82,62 +82,191 @@ type CheckpointStore interface {
 }
 
 type CheckpointState struct {
-	mu      sync.Mutex
-	store   CheckpointStore
-	turnIdx int
-	pending map[string]FileSnapshot
+	mu              sync.Mutex
+	store           CheckpointStore
+	turnIdx         int
+	pending         map[string]FileSnapshot
+	sessionStores   map[string]CheckpointStore
+	sessionTurnIdxs map[string]int
+	sessionPending  map[string]map[string]FileSnapshot
 }
 
 // NewCheckpointState creates a CheckpointState backed by the given store.
 func NewCheckpointState(store CheckpointStore) *CheckpointState {
 	return &CheckpointState{
-		store:   store,
-		pending: make(map[string]FileSnapshot),
+		store:           store,
+		pending:         make(map[string]FileSnapshot),
+		sessionStores:   make(map[string]CheckpointStore),
+		sessionTurnIdxs: make(map[string]int),
+		sessionPending:  make(map[string]map[string]FileSnapshot),
 	}
 }
 
-// SetTurnIdx sets the current turn index. Should be called before each agent turn.
+// SetTurnIdx sets the current turn index (default/CLI session). Should be called before each agent turn.
 func (cs *CheckpointState) SetTurnIdx(idx int) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.turnIdx = idx
 }
 
-// TurnIdx returns the current turn index.
+// TurnIdx returns the current turn index (default/CLI session).
 func (cs *CheckpointState) TurnIdx() int {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	return cs.turnIdx
 }
 
-// Store returns the underlying CheckpointStore.
+// SetTurnIdxForSession sets the current turn index for a specific session key.
+func (cs *CheckpointState) SetTurnIdxForSession(sessionKey string, idx int) {
+	if sessionKey == "" {
+		cs.SetTurnIdx(idx)
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.sessionTurnIdxs == nil {
+		cs.sessionTurnIdxs = make(map[string]int)
+	}
+	cs.sessionTurnIdxs[sessionKey] = idx
+}
+
+// TurnIdxForSession returns the turn index for a specific session key, falling
+// back to the default turnIdx if unset.
+func (cs *CheckpointState) TurnIdxForSession(sessionKey string) int {
+	if sessionKey == "" {
+		return cs.TurnIdx()
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if idx, ok := cs.sessionTurnIdxs[sessionKey]; ok {
+		return idx
+	}
+	return cs.turnIdx
+}
+
+// Store returns the default underlying CheckpointStore (thread-safe).
 func (cs *CheckpointState) Store() CheckpointStore {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
 	return cs.store
 }
 
-// SetStore replaces the underlying CheckpointStore. Used when switching sessions
-// to point the shared CheckpointState at a session-specific store.
-// The old store (if any) is NOT closed — the caller manages store lifecycle.
+// SetStore replaces the default underlying CheckpointStore (used by CLI single-session mode).
 func (cs *CheckpointState) SetStore(store CheckpointStore) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.store = store
 }
 
-// SetPending stores a file snapshot for the given path.
+// SetStoreForSession binds a session-specific CheckpointStore so concurrent
+// sessions never cross-contaminate each other's file rollback checkpoints.
+func (cs *CheckpointState) SetStoreForSession(sessionKey string, store CheckpointStore) {
+	if sessionKey == "" {
+		cs.SetStore(store)
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.sessionStores == nil {
+		cs.sessionStores = make(map[string]CheckpointStore)
+	}
+	if store == nil {
+		delete(cs.sessionStores, sessionKey)
+		return
+	}
+	cs.sessionStores[sessionKey] = store
+}
+
+// StoreForSession returns the CheckpointStore bound to sessionKey. When
+// sessionKey is empty (legacy/unit-test callers without channel/chat), it falls
+// back to the default store. When sessionKey is non-empty, it ONLY returns that
+// session's store (never leaking another session's store).
+func (cs *CheckpointState) StoreForSession(sessionKey string) CheckpointStore {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if sessionKey != "" {
+		if store, ok := cs.sessionStores[sessionKey]; ok {
+			return store
+		}
+		// Fallback to default store ONLY when no per-session stores are registered
+		// (preserves legacy unit tests that call NewCheckpointState(store) directly).
+		if len(cs.sessionStores) == 0 {
+			return cs.store
+		}
+		return nil
+	}
+	return cs.store
+}
+
+// RemoveSession cleans up per-session store/turn/pending references.
+func (cs *CheckpointState) RemoveSession(sessionKey string) {
+	if sessionKey == "" {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	delete(cs.sessionStores, sessionKey)
+	delete(cs.sessionTurnIdxs, sessionKey)
+	delete(cs.sessionPending, sessionKey)
+}
+
+// SetPending stores a file snapshot for the given path (default session).
 func (cs *CheckpointState) SetPending(filePath string, snap FileSnapshot) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if cs.pending == nil {
+		cs.pending = make(map[string]FileSnapshot)
+	}
 	cs.pending[filePath] = snap
 }
 
-// GetAndDeletePending retrieves and removes the snapshot for the given path.
+// GetAndDeletePending retrieves and removes the snapshot for the given path (default session).
 func (cs *CheckpointState) GetAndDeletePending(filePath string) (FileSnapshot, bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	snap, found := cs.pending[filePath]
 	if found {
 		delete(cs.pending, filePath)
+	}
+	return snap, found
+}
+
+// SetPendingForSession stores a file snapshot scoped to sessionKey + filePath.
+func (cs *CheckpointState) SetPendingForSession(sessionKey, filePath string, snap FileSnapshot) {
+	if sessionKey == "" {
+		cs.SetPending(filePath, snap)
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.sessionPending == nil {
+		cs.sessionPending = make(map[string]map[string]FileSnapshot)
+	}
+	m := cs.sessionPending[sessionKey]
+	if m == nil {
+		m = make(map[string]FileSnapshot)
+		cs.sessionPending[sessionKey] = m
+	}
+	m[filePath] = snap
+}
+
+// GetAndDeletePendingForSession retrieves and removes a session-scoped file snapshot.
+func (cs *CheckpointState) GetAndDeletePendingForSession(sessionKey, filePath string) (FileSnapshot, bool) {
+	if sessionKey == "" {
+		return cs.GetAndDeletePending(filePath)
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	m := cs.sessionPending[sessionKey]
+	if m == nil {
+		return FileSnapshot{}, false
+	}
+	snap, found := m[filePath]
+	if found {
+		delete(m, filePath)
+		if len(m) == 0 {
+			delete(cs.sessionPending, sessionKey)
+		}
 	}
 	return snap, found
 }

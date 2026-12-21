@@ -172,7 +172,7 @@ END;
 CREATE TABLE schema_version (
     version INTEGER PRIMARY KEY
 );
-INSERT INTO schema_version (version) VALUES (84);
+INSERT INTO schema_version (version) VALUES (85);
 
 -- Token usage statistics (v19 cumulative + v25 daily). Fresh databases skip
 -- historical migrations, so both tables must be part of this schema snapshot.
@@ -583,6 +583,9 @@ CREATE TABLE IF NOT EXISTS ask_cards (
     severity        TEXT NOT NULL DEFAULT 'normal',
     options_json    TEXT NOT NULL DEFAULT '[]',
     artifact_id     TEXT NOT NULL DEFAULT '',
+    origin_session  TEXT NOT NULL DEFAULT '',
+    origin_agent    TEXT NOT NULL DEFAULT '',
+    correlation_id  TEXT NOT NULL DEFAULT '',
     status          TEXT NOT NULL DEFAULT 'pending',
     answer_json     TEXT NOT NULL DEFAULT '',
     created_at_ns   INTEGER NOT NULL,
@@ -592,6 +595,9 @@ CREATE TABLE IF NOT EXISTS session_artifacts (
     id                TEXT PRIMARY KEY,
     channel           TEXT NOT NULL,
     chat_id           TEXT NOT NULL,
+    root_channel      TEXT NOT NULL DEFAULT '',
+    root_chat_id      TEXT NOT NULL DEFAULT '',
+    origin_agent      TEXT NOT NULL DEFAULT '',
     slug              TEXT NOT NULL,
     title             TEXT NOT NULL,
     summary           TEXT NOT NULL DEFAULT '',
@@ -638,6 +644,7 @@ const interactionsIndexesDDL = `
 CREATE INDEX IF NOT EXISTS idx_ask_cards_session_status ON ask_cards(channel, chat_id, status, created_at_ns DESC);
 CREATE INDEX IF NOT EXISTS idx_ask_cards_pending_global ON ask_cards(status, created_at_ns DESC) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_session_artifacts_session ON session_artifacts(channel, chat_id, updated_at_ns DESC);
+CREATE INDEX IF NOT EXISTS idx_session_artifacts_root ON session_artifacts(root_channel, root_chat_id, updated_at_ns DESC);
 CREATE INDEX IF NOT EXISTS idx_review_comments_target ON review_comments(target_type, target_id, status, created_at_ns ASC);
 CREATE INDEX IF NOT EXISTS idx_review_comments_session_draft ON review_comments(channel, chat_id, status) WHERE status = 'draft';`
 

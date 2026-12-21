@@ -44,11 +44,12 @@ export function ModelSelector({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [selecting, setSelecting] = useState(false)
-  const disabled = busy || saving || selecting || !chatID
+  const triggerDisabled = saving || selecting || !chatID
+  const selectDisabled = busy || saving || selecting || !chatID
 
   useEffect(() => {
-    if (disabled) setOpen(false)
-  }, [disabled])
+    if (triggerDisabled) setOpen(false)
+  }, [triggerDisabled])
 
   const groups = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -67,7 +68,7 @@ export function ModelSelector({
   const currentSubName = subscriptions.find((sub) => sub.id === currentSubID)?.name ?? ''
 
   const handleSelect = async (entry: ModelEntry) => {
-    if (disabled || entry.status === 'disabled') return
+    if (selectDisabled || entry.status === 'disabled') return
     setSelecting(true)
     try {
       await selectModel(ws, channel, entry.sub_id, entry.model, chatID)
@@ -86,9 +87,9 @@ export function ModelSelector({
       <PopoverTrigger asChild>
         <button
           type="button"
-          disabled={disabled}
+          disabled={triggerDisabled}
           aria-label={t('agent.modelSelector')}
-          title={busy ? t('agent.busy') : currentSubName || currentModel}
+          title={busy ? `${currentModel} (${t('agent.busy')})` : currentSubName || currentModel}
           className="flex h-8 min-w-0 max-w-48 items-center gap-1.5 rounded-lg border border-transparent px-2 text-xs text-text-secondary transition-all duration-150 hover:border-border-subtle hover:bg-bg-tertiary/75 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
         >
           <span className="min-w-0 truncate font-mono">{currentModel || '—'}</span>
@@ -109,7 +110,12 @@ export function ModelSelector({
         // 才该发生的事；桌面（hover 键盘）保持默认聚焦（键入即筛选的既有 UX）。
         onOpenAutoFocus={isTouch ? (event) => event.preventDefault() : undefined}
       >
-        <div className="border-b border-border p-2 shrink-0">
+        <div className="border-b border-border p-2 shrink-0 space-y-1.5">
+          {busy && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300">
+              {t('agent.busy')} — 可浏览模型列表，轮次结束后切换
+            </div>
+          )}
           <div className="relative">
             <Search className="absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -132,7 +138,7 @@ export function ModelSelector({
                   <button
                     key={`${entry.sub_id}-${entry.model}`}
                     type="button"
-                    disabled={disabled || entry.status === 'disabled'}
+                    disabled={selectDisabled || entry.status === 'disabled'}
                     onClick={() => void handleSelect(entry)}
                     className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-50 ${active ? 'font-medium text-accent' : 'text-text-secondary'}`}
                   >
@@ -154,7 +160,7 @@ export function ModelSelector({
         <div className="border-t border-border p-3 shrink-0">
           <ThinkingModeControl
             value={thinkingMode}
-            disabled={disabled}
+            disabled={selectDisabled}
             onValueCommit={async (mode) => {
               const ok = await onThinkingModeChange(mode)
               toast[ok ? 'success' : 'error'](ok ? t('settings.saved') : t('settings.saveFailed'))

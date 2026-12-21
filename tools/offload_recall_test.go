@@ -54,8 +54,8 @@ func TestOffloadRecallTool_Description(t *testing.T) {
 func TestOffloadRecallTool_Parameters(t *testing.T) {
 	tool := &OffloadRecallTool{}
 	params := tool.Parameters()
-	if len(params) != 3 {
-		t.Fatalf("expected 3 parameters, got %d", len(params))
+	if len(params) != 7 {
+		t.Fatalf("expected 7 parameters, got %d", len(params))
 	}
 	if params[0].Name != "id" {
 		t.Errorf("expected param name 'id', got %q", params[0].Name)

@@ -284,6 +284,12 @@ func (a *Agent) recoverPendingMailbox() error {
 		return nil
 	}
 	nowMS := time.Now().UnixMilli()
+	// Prune old acked mailbox rows (>7d) so agent_mailbox stays compact.
+	if pruned, perr := mb.PruneAckedMailbox(nowMS - int64(7*24*time.Hour/time.Millisecond)); perr != nil {
+		log.WithError(perr).Warn("recoverPendingMailbox: prune acked mailbox failed")
+	} else if pruned > 0 {
+		log.WithField("rows", pruned).Info("recoverPendingMailbox: pruned old acked mailbox rows")
+	}
 	var errs []error
 	for _, dest := range dests {
 		if dest.Channel == "" || dest.ChatID == "" {
@@ -308,7 +314,10 @@ func (a *Agent) recoverPendingMailbox() error {
 				EnqueuedAt:    time.UnixMilli(row.CreatedAt),
 				mailboxID:     row.ID,
 			}
-			if !a.DeliverStructuredMessage(item) {
+			// Deliver via DeliverStructuredMessagePersisting(item, nil) so row.Content
+			// is preserved inline (never dropped to empty string when the session was
+			// busy before crash and never persisted the row into session_messages).
+			if !a.DeliverStructuredMessagePersisting(item, nil) {
 				log.WithFields(log.Fields{
 					"mailbox_id": row.ID, "channel": row.Channel, "chat_id": row.ChatID,
 				}).Warn("recoverPendingMailbox: delivery returned false")
@@ -411,6 +420,7 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 	}
 
 	content := item.Content // 仅在落库失败/未提供 persist 时内联
+	persistedDurably := false
 	if persist != nil {
 		if err := persist(); err != nil {
 			log.WithError(err).WithFields(log.Fields{
@@ -418,6 +428,7 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 			}).Warn("structured notice persist failed; delivering content inline")
 		} else {
 			content = ""
+			persistedDurably = true
 		}
 	}
 	metadata := map[string]string{
@@ -431,8 +442,15 @@ func (a *Agent) DeliverStructuredMessagePersisting(item *StructuredQueueItem, pe
 	if content == "" && item.Content != "" {
 		metadata[structuredDisplayContentKey] = item.Content
 	}
+	// True at-least-once: if the row was NOT yet persisted to session_messages,
+	// defer mailbox ACK until processMessage durably commits the user message.
+	if !persistedDurably && item.mailboxID > 0 {
+		metadata["mailbox_id"] = strconv.FormatInt(item.mailboxID, 10)
+	}
 	a.injectInboundWithMetadata(item.Channel, item.ChatID, item.SenderID, content, metadata)
-	a.ackMailboxIDs(item.mailboxID)
+	if persistedDurably {
+		a.ackMailboxIDs(item.mailboxID)
+	}
 	return true
 }
 

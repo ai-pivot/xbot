@@ -32,11 +32,17 @@ func (m *SystemPromptMiddleware) Name() string  { return "system_prompt" }
 func (m *SystemPromptMiddleware) Priority() int { return 0 }
 
 func (m *SystemPromptMiddleware) Process(mc *MessageContext) error {
+	memProvider := m.memoryProvider
+	if v, ok := mc.GetExtra(ExtraKeyDisableMemoryPrompt); ok {
+		if disabled, ok := v.(bool); ok && disabled {
+			memProvider = "none"
+		}
+	}
 	content := m.loader.Render(PromptData{
 		Channel:        mc.Channel,
 		WorkDir:        mc.WorkDir,
 		CWD:            mc.CWD,
-		MemoryProvider: m.memoryProvider,
+		MemoryProvider: memProvider,
 	})
 	mc.SystemParts["00_base"] = content
 	return nil
@@ -308,19 +314,53 @@ func (m *ProjectContextMiddleware) load(dir string) (content string, filePath st
 		return cachedContent, cachedPath
 	}
 
-	// Cache miss or expired — scan files
-	for _, name := range agentContextFiles {
-		fullPath := filepath.Join(dir, name)
-		info, err := os.Stat(fullPath)
-		if err != nil || info.IsDir() {
-			continue
-		}
+	// Cache miss or expired — scan hierarchical ancestors up to git root so
+	// monorepo subdirectories inherit root AGENTS.md/CLAUDE.md plus local rules
+	// and always-apply `.xbot/rules/*.md` / `.claude/rules/*.md`.
+	dirsToScan := collectRuleAncestorDirs(dir)
+	var sections []string
+	var primaryPath string
+	var primaryModTime time.Time
 
-		// If cached entry matches file name and modTime, reuse content (avoid re-reading unchanged file)
-		if cachedOK && cachedPath == name && cachedModTime.Equal(info.ModTime()) {
-			// Refresh TTL only — on the CURRENT map entry (cached may have been
-			// replaced by a concurrent loader; refreshing a stale pointer would be
-			// a lost write the map never sees).
+	for _, d := range dirsToScan {
+		for _, name := range agentContextFiles {
+			fullPath := filepath.Join(d, name)
+			info, err := os.Stat(fullPath)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			data, err := os.ReadFile(fullPath)
+			if err != nil {
+				continue
+			}
+			text := strings.TrimSpace(string(data))
+			if text == "" {
+				continue
+			}
+			if primaryPath == "" {
+				primaryPath = name
+				primaryModTime = info.ModTime()
+			}
+			if len(dirsToScan) > 1 {
+				sections = append(sections, fmt.Sprintf("<!-- source: %s -->\n%s", fullPath, text))
+			} else {
+				sections = append(sections, text)
+			}
+			break // first-match-wins within each directory level
+		}
+		// Also load modular rule files under .xbot/rules/*.md and .claude/rules/*.md
+		if extra := loadModularRulesDir(d); extra != "" {
+			sections = append(sections, extra)
+		}
+	}
+
+	if len(sections) > 0 {
+		combined := strings.Join(sections, "\n\n---\n\n")
+		if primaryPath == "" {
+			primaryPath = ".xbot/rules"
+		}
+		// If single-dir cache matched modTime and exact content, reuse smoothly
+		if cachedOK && cachedPath == primaryPath && cachedContent == combined && cachedModTime.Equal(primaryModTime) {
 			m.cache.mu.Lock()
 			if cur, ok := m.cache.items[dir]; ok {
 				cur.expireAt = now.Add(projectContextCacheTTL)
@@ -328,28 +368,15 @@ func (m *ProjectContextMiddleware) load(dir string) (content string, filePath st
 			m.cache.mu.Unlock()
 			return cachedContent, cachedPath
 		}
-
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
-			continue
-		}
-
-		content = strings.TrimSpace(string(data))
-		if content == "" {
-			continue
-		}
-
-		// Update cache
 		m.cache.mu.Lock()
 		m.cache.items[dir] = &projectContextEntry{
-			content:  content,
-			filePath: name,
-			modTime:  info.ModTime(),
+			content:  combined,
+			filePath: primaryPath,
+			modTime:  primaryModTime,
 			expireAt: now.Add(projectContextCacheTTL),
 		}
 		m.cache.mu.Unlock()
-
-		return content, name
+		return combined, primaryPath
 	}
 
 	// No file found — cache empty result to avoid repeated scans
@@ -360,6 +387,65 @@ func (m *ProjectContextMiddleware) load(dir string) (content string, filePath st
 	m.cache.mu.Unlock()
 
 	return "", ""
+}
+
+// collectRuleAncestorDirs walks upward from dir until a .git marker is found
+// (capped at 6 levels), returning directories in outer-to-inner order so
+// subdirectory rules specialize root repo rules cleanly.
+func collectRuleAncestorDirs(dir string) []string {
+	cleaned := filepath.Clean(dir)
+	var rev []string
+	cur := cleaned
+	for depth := 0; depth < 6; depth++ {
+		rev = append(rev, cur)
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "" {
+			break
+		}
+		cur = parent
+	}
+	// If no .git found in ancestors, stick to dir only so we never unexpectedly
+	// walk into unrelated parent directories like /home or /.
+	if len(rev) > 1 {
+		if _, err := os.Stat(filepath.Join(rev[len(rev)-1], ".git")); err != nil {
+			return []string{cleaned}
+		}
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
+// loadModularRulesDir loads *.md rule files from .xbot/rules and .claude/rules
+// inside dir. Files with YAML frontmatter `globs:` / `paths:` are labeled with
+// their scope so the agent applies them specifically to matching paths.
+func loadModularRulesDir(dir string) string {
+	var parts []string
+	for _, sub := range []string{filepath.Join(dir, ".xbot", "rules"), filepath.Join(dir, ".claude", "rules")} {
+		entries, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(sub, e.Name()))
+			if err != nil {
+				continue
+			}
+			text := strings.TrimSpace(string(data))
+			if text == "" {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("<!-- rule: %s -->\n%s", filepath.Join(sub, e.Name()), text))
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // formatProjectContext builds a formatted string for injection into system prompts.
@@ -665,19 +751,23 @@ func (m *UserMessageMiddleware) Process(mc *MessageContext) error {
 		return nil
 	}
 
-	now := time.Now().Format("2006-01-02 15:04:05 MST")
+	ts := mc.MessageTime
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	now := ts.Format("2006-01-02 15:04:05 MST")
 
-	// Build user message with XML-wrapped metadata.
-	// Only time and sender info — no tool guides, no system guides.
-	// Tool usage instructions are in the system prompt (prompt/modes/*.md).
+	// Prefix-stable user message envelope: place the user's raw content FIRST
+	// and append <context> metadata after it so user text aligns with stored
+	// history prefixes and never shifts token 0 on replay.
 	var sb strings.Builder
-	sb.WriteString("<context>\n")
+	sb.WriteString(mc.UserContent)
+	sb.WriteString("\n\n<context>\n")
 	fmt.Fprintf(&sb, "<time>%s</time>\n", now)
 	if mc.SenderName != "" {
 		fmt.Fprintf(&sb, "<sender>%s</sender>\n", mc.SenderName)
 	}
-	sb.WriteString("</context>\n\n")
-	sb.WriteString(mc.UserContent)
+	sb.WriteString("</context>")
 
 	userMsg := sb.String()
 

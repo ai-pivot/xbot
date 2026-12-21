@@ -33,6 +33,7 @@ const BackgroundPanel = lazy(() =>
   import('@/workspace/panels/BackgroundPanel').then(m => ({ default: m.BackgroundPanel })))
 import type { SessionInfo as SessionInfoType } from '@/types/shared'
 import { SessionSidebar } from '@/components/session/SessionSidebar'
+import { SessionTimeMachine } from '@/components/session/SessionTimeMachine'
 import { InfoBar } from '@/plugins/InfoBar'
 import { PluginPanelContainer } from '@/plugins/manager/PluginPanelContainer'
 import { AmbienceBackground } from '@/ambience/AmbienceRoot'
@@ -430,6 +431,12 @@ export function MobileAppShell() {
             </Button>
             <div className="min-w-0 flex-1 truncate px-1 text-[15px] font-semibold tracking-tight">{headerTitle}</div>
             <GlobalAsksBadge
+              resolveSessionTitle={(ch, cid) => {
+                const match = sessionStore.sessions.find(
+                  (s) => s.chatID === cid && (s.channel || 'web') === (ch || 'web'),
+                )
+                return match?.label || undefined
+              }}
               onJumpToSession={(ch, cid) => {
                 setSubAgentView(null)
                 setDrawerOpen(false)
@@ -655,6 +662,7 @@ export function MobileAppShell() {
           <Suspense fallback={null}>
             <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
           </Suspense>
+          <SessionTimeMachine tabManager={tabManager} />
         </div>
       </RightSidebarControlContext.Provider>
     </DockviewContext.Provider>

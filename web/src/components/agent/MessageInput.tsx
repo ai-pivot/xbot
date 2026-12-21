@@ -375,9 +375,9 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
         if (event.isComposing) return false
         // 1. Completion first (ArrowUp/Down, Tab, Escape, Enter for file completion)
         if (completionHandlerRef.current(event)) return true
-        // 2. Link editor shortcut (Ctrl/Cmd+K) — before the send key so it
-        //    never collides with Enter / Ctrl+Enter modes
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        // 2. Link editor shortcut (Ctrl/Cmd+Shift+K) so ⌘K stays reserved for
+        //    the global Command Palette even when composer has focus.
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
           event.preventDefault()
           const ed = editorRef.current
           if (ed) {
@@ -1082,7 +1082,6 @@ export function MessageInput({ busy, cancelling = false, onSend, onCancel, onRew
               ref={fileRef}
               type="file"
               multiple
-              accept="image/*,video/*,audio/*,application/pdf"
               className="hidden"
               onChange={(e) => {
                 onPickFiles(e.target.files)

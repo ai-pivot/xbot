@@ -492,8 +492,8 @@ func makeNoisyPNG(w, h int, semiTransparent bool) []byte {
 }
 
 func TestProcessImage_OpaqueRetinaPNGCompressesToJPEG(t *testing.T) {
-	// 1400x1050 (under 1568px resize threshold) opaque NRGBA PNG with >1MB raw bytes:
-	// previously had hasAlphaChannel() == true and skipped JPEG re-encoding.
+	// 1400x1050 (under 2048px resize threshold) opaque PNG <= 4MB must stay lossless image/png
+	// to avoid JPEG ringing on crisp UI screenshots, diagrams, and sheet music.
 	rawOpaque := makeNoisyPNG(1400, 1050, false)
 	if len(rawOpaque) <= 512*1024 {
 		t.Fatalf("expected noisy opaque PNG > 512KB, got %d bytes", len(rawOpaque))
@@ -502,11 +502,11 @@ func TestProcessImage_OpaqueRetinaPNGCompressesToJPEG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("processImage opaque PNG: %v", err)
 	}
-	if !changed || mime != "image/jpeg" {
-		t.Fatalf("opaque >128KB PNG must re-encode to image/jpeg, got changed=%v mime=%s", changed, mime)
+	if changed || mime != "image/png" {
+		t.Fatalf("opaque <=4MB PNG must stay lossless image/png, got changed=%v mime=%s", changed, mime)
 	}
-	if len(proc)*4 >= len(rawOpaque) {
-		t.Fatalf("expected JPEG <25%% of raw PNG size: raw=%d proc=%d", len(rawOpaque), len(proc))
+	if len(proc) != len(rawOpaque) {
+		t.Fatalf("expected verbatim PNG bytes: raw=%d proc=%d", len(rawOpaque), len(proc))
 	}
 
 	// Genuine semi-transparent PNG preserves alpha channel as image/png.
@@ -685,5 +685,13 @@ func TestMediaResolver_CircuitBreakerOn404Relay(t *testing.T) {
 	}
 	if !strings.HasPrefix(res2.DataURL, "data:application/pdf;base64,") || hits.Load() != 1 {
 		t.Fatalf("expected tripped circuit breaker (0 extra HTTP probes), got hits=%d res=%+v", hits.Load(), res2)
+	}
+}
+
+func TestProcessImage_CorruptedPNGRejected(t *testing.T) {
+	badPNG := append([]byte("\x89PNG\r\n\x1a\n"), []byte{0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R', 0x00}...)
+	_, _, _, err := processImage(badPNG, "image/png")
+	if err == nil {
+		t.Fatal("processImage must reject corrupted PNG bytes instead of passing them through")
 	}
 }

@@ -285,6 +285,8 @@ export function CommandPalette({
         },
       })
       for (const cmd of commands.list()) {
+        // Already added above with richer search keywords & initialQuery wiring
+        if (cmd.id === 'session.timeMachine') continue
         const title = cmd.titleKey ? t(cmd.titleKey) : (cmd.title ?? cmd.id)
         list.push({
           id: `cmd:${cmd.id}`,

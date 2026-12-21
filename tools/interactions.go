@@ -18,6 +18,9 @@ type AskCreateFunc func(card protocol.AskCard) (*protocol.AskCard, error)
 type ArtifactWriteInput struct {
 	Channel         string
 	ChatID          string
+	RootChannel     string
+	RootChatID      string
+	OriginAgent     string
 	Slug            string
 	Title           string
 	Summary         string
@@ -143,25 +146,53 @@ func (t *AskUserTool) Execute(ctx *ToolContext, raw string) (*ToolResult, error)
 		return nil, fmt.Errorf("AskUser is not wired in this runtime")
 	}
 	ch := strings.TrimSpace(ctx.Channel)
+	chatID := strings.TrimSpace(ctx.ChatID)
+	originSession := strings.TrimSpace(ctx.CallerSessionKey)
+	originAgent := strings.Trim(strings.TrimSpace(ctx.AgentID), "/")
+	if originSession != "" && strings.TrimSpace(ctx.RootSessionKey) != "" {
+		if rCh, rChat, ok := strings.Cut(strings.TrimSpace(ctx.RootSessionKey), ":"); ok && rCh != "" && rChat != "" {
+			ch = rCh
+			chatID = rChat
+		}
+	}
 	if ch == "" {
 		ch = "web"
 	}
 	created, err := fn(protocol.AskCard{
-		Channel:    ch,
-		ChatID:     ctx.ChatID,
-		SenderID:   ctx.SenderID,
-		Title:      p.Title,
-		Prompt:     p.Prompt,
-		Mode:       strings.TrimSpace(p.Mode),
-		Severity:   strings.TrimSpace(p.Severity),
-		Options:    opts,
-		ArtifactID: strings.TrimSpace(p.ArtifactID),
+		Channel:       ch,
+		ChatID:        chatID,
+		SenderID:      ctx.SenderID,
+		Title:         p.Title,
+		Prompt:        p.Prompt,
+		Mode:          strings.TrimSpace(p.Mode),
+		Severity:      strings.TrimSpace(p.Severity),
+		Options:       opts,
+		ArtifactID:    strings.TrimSpace(p.ArtifactID),
+		OriginSession: originSession,
+		OriginAgent:   originAgent,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create AskCard: %w", err)
 	}
-	summary := fmt.Sprintf("AskCard created (id=%s, title=%q, status=%s). Stop and wait for the user's response.", created.ID, created.Title, created.Status)
-	return &ToolResult{Summary: summary}, nil
+	summary := fmt.Sprintf("AskCard created (id=%s, title=%q, status=%s). Execution paused until the user responds.", created.ID, created.Title, created.Status)
+	// For non-Web channels (Feishu/QQ/CLI) that do not render InlineAskDock,
+	// also emit a clean plain-text question block as the turn's final message.
+	detail := ""
+	if ch != "web" {
+		var fb strings.Builder
+		fmt.Fprintf(&fb, "**%s**\n\n%s", created.Title, created.Prompt)
+		if len(created.Options) > 0 {
+			fb.WriteString("\n")
+			for i, o := range created.Options {
+				fmt.Fprintf(&fb, "\n%d. **%s**", i+1, o.Label)
+				if o.Description != "" {
+					fmt.Fprintf(&fb, " — %s", o.Description)
+				}
+			}
+		}
+		detail = fb.String()
+	}
+	return &ToolResult{Summary: summary, Detail: detail, StopAfterTool: true}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -213,13 +244,22 @@ func (t *WriteArtifactTool) Execute(ctx *ToolContext, raw string) (*ToolResult, 
 	if p.Content == "" && p.SourcePath == "" {
 		return nil, fmt.Errorf("WriteArtifact requires either content or source_path")
 	}
-	if p.SourcePath != "" && !filepath.IsAbs(p.SourcePath) {
-		baseDir := strings.TrimSpace(ctx.WorkingDir)
-		if baseDir == "" {
-			baseDir = strings.TrimSpace(ctx.WorkspaceRoot)
+	if p.SourcePath != "" {
+		resolvedPath, err := resolveSafeArtifactSourcePath(ctx, p.SourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("WriteArtifact invalid source_path: %w", err)
 		}
-		if baseDir != "" {
-			p.SourcePath = filepath.Join(baseDir, p.SourcePath)
+		p.SourcePath = resolvedPath
+		// Remote / non-local sandbox runners do not share the server's host
+		// filesystem. Read the file through ctx.Sandbox so remote runners work
+		// seamlessly and never fall back to host os.Open.
+		if ctx.Sandbox != nil && ctx.Sandbox.Name() != "none" && ctx.Sandbox.Name() != "local" {
+			data, rerr := ctx.Sandbox.ReadFile(ctx.Ctx, p.SourcePath, ctx.OriginUserID)
+			if rerr != nil {
+				return nil, fmt.Errorf("WriteArtifact read remote source_path: %w", rerr)
+			}
+			p.Content = string(data)
+			p.SourcePath = ""
 		}
 	}
 
@@ -228,12 +268,38 @@ func (t *WriteArtifactTool) Execute(ctx *ToolContext, raw string) (*ToolResult, 
 		return nil, fmt.Errorf("WriteArtifact is not wired in this runtime")
 	}
 	ch := strings.TrimSpace(ctx.Channel)
+	chatID := strings.TrimSpace(ctx.ChatID)
+	rootCh := ch
+	rootChat := chatID
+	originAgent := ""
+	// Sub-agent ownership: store artifacts under the sub-agent's own session
+	// (channel="agent", chat_id=<CallerSessionKey>) while tagging root_channel /
+	// root_chat_id so the sub-agent tab sees its own artifacts (never "deleted"),
+	// slugs never overwrite parent artifacts, and the parent drawer can aggregate them.
+	if callerKey := strings.TrimSpace(ctx.CallerSessionKey); callerKey != "" {
+		if rCh, rChat, ok := strings.Cut(strings.TrimSpace(ctx.RootSessionKey), ":"); ok && rCh != "" && rChat != "" {
+			rootCh = rCh
+			rootChat = rChat
+		}
+		ch = "agent"
+		chatID = callerKey
+		originAgent = strings.Trim(strings.TrimSpace(ctx.AgentID), "/")
+	}
 	if ch == "" {
 		ch = "web"
 	}
+	if rootCh == "" {
+		rootCh = ch
+	}
+	if rootChat == "" {
+		rootChat = chatID
+	}
 	art, err := fn(ArtifactWriteInput{
 		Channel:         ch,
-		ChatID:          ctx.ChatID,
+		ChatID:          chatID,
+		RootChannel:     rootCh,
+		RootChatID:      rootChat,
+		OriginAgent:     originAgent,
 		Slug:            strings.TrimSpace(p.Slug),
 		Title:           strings.TrimSpace(p.Title),
 		Summary:         strings.TrimSpace(p.Summary),
@@ -249,4 +315,52 @@ func (t *WriteArtifactTool) Execute(ctx *ToolContext, raw string) (*ToolResult, 
 	summary := fmt.Sprintf("Artifact published (id=%s, slug=%s, file=%s, kind=%s, version=v%d, request_feedback=%v).",
 		art.ID, art.Slug, art.FileName, art.Kind, art.Version, art.RequestFeedback)
 	return &ToolResult{Summary: summary}, nil
+}
+
+// resolveSafeArtifactSourcePath resolves sourcePath against WorkingDir/WorkspaceRoot
+// and enforces workspace containment (including symlink resolution on local runs)
+// so WriteArtifact cannot exfiltrate arbitrary host files (e.g. /etc/passwd or ~/.xbot/xbot.db).
+func resolveSafeArtifactSourcePath(ctx *ToolContext, rawPath string) (string, error) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return "", fmt.Errorf("empty source_path")
+	}
+	root := strings.TrimSpace(ctx.WorkspaceRoot)
+	workDir := strings.TrimSpace(ctx.WorkingDir)
+	if root == "" {
+		root = workDir
+	}
+	if !filepath.IsAbs(p) {
+		base := workDir
+		if base == "" {
+			base = root
+		}
+		if base == "" {
+			return "", fmt.Errorf("relative source_path requires a workspace directory")
+		}
+		p = filepath.Join(base, p)
+	}
+	p = filepath.Clean(p)
+	if root == "" {
+		return p, nil
+	}
+	cleanRoot := filepath.Clean(root)
+	// For local execution, resolve symlinks on both root and target so a symlink
+	// inside the workspace pointing to /etc/passwd is rejected.
+	isLocal := ctx.Sandbox == nil || ctx.Sandbox.Name() == "none" || ctx.Sandbox.Name() == "local"
+	if isLocal {
+		if evalRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+			cleanRoot = evalRoot
+		}
+		evalPath, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "", fmt.Errorf("resolve source_path %q: %w", rawPath, err)
+		}
+		p = evalPath
+	}
+	rel, err := filepath.Rel(cleanRoot, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("source_path %q escapes workspace root %q", rawPath, cleanRoot)
+	}
+	return p, nil
 }

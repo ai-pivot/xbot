@@ -207,6 +207,16 @@ func (m *MultiTenantSession) PointerForkSession(
 	}
 	tools.CloneShellEnv(sessKey(srcChannel, srcChatID), sessKey(dstChannel, dstChatID))
 
+	// Clone session artifacts so historical TurnArtifactCards inside the forked
+	// timeline remain openable instead of appearing as "deleted".
+	if prov, ok := m.store.(interface {
+		Interactions() common.InteractionStore
+	}); ok {
+		if isvc := prov.Interactions(); isvc != nil {
+			_ = isvc.CopySessionArtifactsForFork(srcChannel, srcChatID, dstChannel, dstChatID)
+		}
+	}
+
 	dstSess.invalidateHistoryCache()
 	m.refreshTenantPreview(dstTenantID)
 	return dstLin, nil
@@ -961,6 +971,13 @@ func (m *MultiTenantSession) RenameLineageBranch(channel, chatID, senderID strin
 func (m *MultiTenantSession) DeleteOrTombstoneSession(channel, chatID string) error {
 	if m == nil || m.store == nil {
 		return nil
+	}
+	if prov, ok := m.store.(interface {
+		Interactions() common.InteractionStore
+	}); ok {
+		if isvc := prov.Interactions(); isvc != nil {
+			_ = isvc.DeleteSessionInteractions(channel, chatID)
+		}
 	}
 	lineageStore, ok := m.store.Tenant().(storage.TenantLineageStore)
 	if !ok {

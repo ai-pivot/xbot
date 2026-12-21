@@ -281,6 +281,7 @@ export interface UsageModelRow {
   cached_tokens: number
   avg_ttft_ms: number
   avg_tpot_ms: number
+  estimated_cost_usd?: number
 }
 
 export interface UsageIterationRow {
@@ -330,6 +331,7 @@ export interface TenantUsageStats {
   current_model: string
   session_created_at: string
   session_last_active: string
+  estimated_cost_usd?: number
   by_model: UsageModelRow[] | null
   recent_iterations: UsageIterationRow[] | null
 }

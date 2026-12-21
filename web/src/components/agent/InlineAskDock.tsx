@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -108,9 +109,24 @@ export function InlineAskDock({
     [activeCard],
   )
 
+  const canConfirm = useMemo(() => {
+    if (!activeCard) return false
+    const opts = activeCard.options ?? []
+    const hasText = freeText.trim().length > 0
+    if (activeCard.mode === 'text') return hasText
+    if (opts.length > 0 && (activeCard.mode === 'single' || activeCard.mode === 'multi')) {
+      return selectedIds.length > 0 || hasText
+    }
+    return true
+  }, [activeCard, selectedIds, freeText])
+
   const handleSubmit = useCallback(
     async (action: 'confirm' | 'dismiss') => {
       if (!activeCard || submitting) return
+      if (action === 'confirm' && !canConfirm) {
+        toast.info(activeCard.mode === 'text' ? '请输入回复内容后再确认' : '请先选择至少一个选项或填写自定义说明')
+        return
+      }
       setSubmitting(true)
       try {
         const res = await respondAsk(activeCard.id, {
@@ -121,6 +137,12 @@ export function InlineAskDock({
         applyAskUpdatedEvent(res.ask)
         if (action === 'dismiss') {
           toast.info('已忽略该确认项')
+        } else if (res.dispatched === false) {
+          toast.warning(
+            res.dispatch_error
+              ? `答案已保存，但投递给 Agent 失败：${res.dispatch_error}`
+              : '答案已保存，但未能自动投递给 Agent，请检查会话状态',
+          )
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : '提交失败')
@@ -128,7 +150,7 @@ export function InlineAskDock({
         setSubmitting(false)
       }
     },
-    [activeCard, submitting, selectedIds, freeText],
+    [activeCard, submitting, canConfirm, selectedIds, freeText],
   )
 
   useEffect(() => {
@@ -200,6 +222,15 @@ export function InlineAskDock({
         <div className="flex min-w-0 items-center gap-2 text-[12px]">
           <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
           <span className="shrink-0 text-text-muted">待决策:</span>
+          {activeCard.origin_agent && (
+            <span
+              data-testid="inline-ask-origin-agent"
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-indigo-500/12 px-1.5 py-px font-mono text-[10px] font-medium text-indigo-600 dark:text-indigo-300"
+            >
+              <Bot className="size-2.5" />
+              {activeCard.origin_agent}
+            </span>
+          )}
           <span className="truncate font-medium text-text-primary">{activeCard.title}</span>
           {sessionAsks.length > 1 && (
             <span className="rounded-full bg-text-primary/[0.07] px-1.5 py-px font-mono text-[10px] text-text-muted">
@@ -248,6 +279,16 @@ export function InlineAskDock({
           <h4 className="truncate text-[12.5px] font-semibold text-text-primary">
             {activeCard.title}
           </h4>
+          {activeCard.origin_agent && (
+            <span
+              data-testid="inline-ask-origin-agent"
+              title={`发起子代理: ${activeCard.origin_agent}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-px font-mono text-[10px] font-medium text-indigo-600 dark:text-indigo-300"
+            >
+              <Bot className="size-2.5" />
+              <span>{activeCard.origin_agent}</span>
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {activeCard.artifact_id && onOpenArtifact && (
@@ -319,10 +360,10 @@ export function InlineAskDock({
                       : 'border-border/70 bg-bg-primary/65 text-text-secondary hover:border-border-strong hover:text-text-primary',
                   )}
                 >
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
                     <span
                       className={cn(
-                        'flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-[10px]',
+                        'mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded border font-mono text-[10px]',
                         selected
                           ? 'border-app-accent/50 bg-app-accent/15 text-app-accent font-semibold'
                           : 'border-border/80 bg-bg-secondary text-text-muted',
@@ -330,12 +371,21 @@ export function InlineAskDock({
                     >
                       {idx + 1}
                     </span>
-                    <span className="truncate font-medium text-text-primary">{opt.label}</span>
-                    {opt.recommended && (
-                      <span className="shrink-0 rounded bg-emerald-500/12 px-1.5 py-px text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300">
-                        Recommended
-                      </span>
-                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-medium text-text-primary">{opt.label}</span>
+                        {opt.recommended && (
+                          <span className="shrink-0 rounded bg-emerald-500/12 px-1.5 py-px text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                            Recommended
+                          </span>
+                        )}
+                      </div>
+                      {opt.description && (
+                        <p className="mt-0.5 text-[11px] leading-snug text-text-muted">
+                          {opt.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
                   {selected && (
                     <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-app-accent text-white">
@@ -388,9 +438,10 @@ export function InlineAskDock({
           <button
             type="button"
             data-testid="inline-ask-confirm"
-            disabled={submitting}
+            disabled={submitting || !canConfirm}
+            title={!canConfirm ? '请先选择选项或输入自定义内容' : undefined}
             onClick={() => void handleSubmit('confirm')}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-app-accent px-3 py-0.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-app-accent px-3 py-0.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {submitting && <Loader2 className="size-3 animate-spin" />}
             <span>确认 ⌘↵</span>

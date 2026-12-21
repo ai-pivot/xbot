@@ -964,6 +964,20 @@ func (m *BackgroundTaskManager) List(sessionKey string) []*BackgroundTask {
 	return tasks
 }
 
+// ListRunningSubAgents returns all currently running background sub-agent tasks for a session.
+func (m *BackgroundTaskManager) ListRunningSubAgents(sessionKey string) []*SubAgentTask {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var tasks []*SubAgentTask
+	for _, t := range m.subAgents {
+		if t.sessionKey == sessionKey && t.Status == BgTaskRunning {
+			tasks = append(tasks, t)
+		}
+	}
+	return tasks
+}
+
 // ListRunning returns all currently running tasks for a session.
 func (m *BackgroundTaskManager) ListRunning(sessionKey string) []*BackgroundTask {
 	m.mu.RLock()
@@ -1046,21 +1060,30 @@ func (m *BackgroundTaskManager) OnComplete(sessionKey string, callback func(task
 	m.callbacks[sessionKey] = []func(task *BackgroundTask){callback}
 }
 
-// CleanupSession removes all tasks and callbacks for a session.
+// CleanupSession removes all tasks and callbacks for a session, killing any
+// running background shell process trees so child daemons do not outlive the session.
 func (m *BackgroundTaskManager) CleanupSession(sessionKey string) {
+	var waitDone []chan struct{}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if ids, ok := m.sessions[sessionKey]; ok {
 		for _, id := range ids {
 			if task, ok := m.tasks[id]; ok {
-				if task.cancel != nil {
-					task.mu.Lock()
-					running := task.Status == BgTaskRunning
-					task.mu.Unlock()
-					if running {
-						task.cancel()
+				task.mu.Lock()
+				running := task.Status == BgTaskRunning
+				if running {
+					if task.process != nil {
+						killProcessTree(task.process)
 					}
+					task.killed = true
+					task.Status = BgTaskKilled
+					if task.done != nil {
+						waitDone = append(waitDone, task.done)
+					}
+				}
+				cancel := task.cancel
+				task.mu.Unlock()
+				if running && cancel != nil {
+					cancel()
 				}
 				delete(m.tasks, id)
 			}
@@ -1068,6 +1091,21 @@ func (m *BackgroundTaskManager) CleanupSession(sessionKey string) {
 		delete(m.sessions, sessionKey)
 	}
 	delete(m.callbacks, sessionKey)
+	m.mu.Unlock()
+
+	// Give Start-based exec goroutines a brief window to deliver SIGKILL to
+	// their child process groups before the CLI process exits.
+	if len(waitDone) > 0 {
+		deadline := time.NewTimer(500 * time.Millisecond)
+		defer deadline.Stop()
+		for _, ch := range waitDone {
+			select {
+			case <-ch:
+			case <-deadline.C:
+				return
+			}
+		}
+	}
 }
 
 // SubAgentBgNotifyType distinguishes bg subagent notification types.

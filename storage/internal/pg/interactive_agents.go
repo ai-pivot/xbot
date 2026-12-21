@@ -239,30 +239,81 @@ const orphanIdleChunk = 400
 func (s *interactiveAgentStore) MarkOrphanedIdleUnloaded(liveKeys []string) (int64, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	const stmt = `UPDATE interactive_agents SET status = $1, updated_at = $2
-	               WHERE status = $3
-	                 AND NOT EXISTS (
-	                       SELECT 1 FROM tenants t
-	                        WHERE t.channel = 'agent'
-	                          AND t.chat_id = interactive_agents.parent_channel || ':' || interactive_agents.parent_chat_id
-	                                        || '/' || interactive_agents.role_name
-	                                        || CASE WHEN interactive_agents.instance <> '' THEN ':' || interactive_agents.instance ELSE '' END)`
+	const selectOrphans = `
+		SELECT ia.agent_key, ia.parent_channel, ia.parent_chat_id, ia.role_name, ia.instance
+		  FROM interactive_agents ia
+		 WHERE ia.status = $1
+		   AND NOT EXISTS (
+		         SELECT 1 FROM tenants t
+		          WHERE t.channel = 'agent'
+		            AND (
+		                  t.chat_id = substr(ia.agent_key, length('agent:') + 1)
+		               OR t.chat_id = ia.parent_channel || ':' || ia.parent_chat_id
+		                            || '/' || ia.role_name
+		                            || CASE WHEN ia.instance <> '' THEN ':' || ia.instance ELSE '' END
+		                )
+		       )`
 
-	if len(liveKeys) == 0 {
-		res, err := s.pool.Exec(context.Background(), stmt, sqlite.InteractiveAgentUnloaded, now, sqlite.InteractiveAgentIdle)
-		if err != nil {
-			return 0, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
+	rows, err := s.pool.Query(context.Background(), selectOrphans, sqlite.InteractiveAgentIdle)
+	if err != nil {
+		return 0, fmt.Errorf("select orphaned idle agents: %w", err)
+	}
+	type orphanCandidate struct {
+		agentKey      string
+		parentChannel string
+		parentChatID  string
+		roleName      string
+		instance      string
+	}
+	var candidates []orphanCandidate
+	for rows.Next() {
+		var c orphanCandidate
+		if err := rows.Scan(&c.agentKey, &c.parentChannel, &c.parentChatID, &c.roleName, &c.instance); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan orphaned idle agent: %w", err)
 		}
-		return res.RowsAffected(), nil
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate orphaned idle agents: %w", err)
+	}
+	rows.Close()
+
+	liveSet := make(map[string]struct{}, len(liveKeys))
+	for _, k := range liveKeys {
+		liveSet[k] = struct{}{}
+	}
+
+	var deadKeys []string
+	for _, c := range candidates {
+		if _, alive := liveSet[c.agentKey]; alive {
+			continue
+		}
+		originChat := extractPGOriginChatID(c.parentChatID)
+		if originChat != c.parentChatID {
+			flatChatID := c.parentChannel + ":" + originChat + "/" + c.roleName
+			if c.instance != "" {
+				flatChatID += ":" + c.instance
+			}
+			var exists int
+			if qerr := s.pool.QueryRow(context.Background(), `SELECT 1 FROM tenants WHERE channel = 'agent' AND chat_id = $1 LIMIT 1`, flatChatID).Scan(&exists); qerr == nil {
+				continue
+			}
+		}
+		deadKeys = append(deadKeys, c.agentKey)
+	}
+	if len(deadKeys) == 0 {
+		return 0, nil
 	}
 
 	var total int64
-	for start := 0; start < len(liveKeys); start += orphanIdleChunk {
+	for start := 0; start < len(deadKeys); start += orphanIdleChunk {
 		end := start + orphanIdleChunk
-		if end > len(liveKeys) {
-			end = len(liveKeys)
+		if end > len(deadKeys) {
+			end = len(deadKeys)
 		}
-		chunk := liveKeys[start:end]
+		chunk := deadKeys[start:end]
 
 		var ph strings.Builder
 		args := make([]any, 0, len(chunk)+3)
@@ -276,13 +327,45 @@ func (s *interactiveAgentStore) MarkOrphanedIdleUnloaded(liveKeys []string) (int
 			args = append(args, k)
 		}
 		res, err := s.pool.Exec(context.Background(),
-			stmt+` AND agent_key NOT IN (`+ph.String()+`)`, args...)
+			`UPDATE interactive_agents SET status = $1, updated_at = $2 WHERE status = $3 AND agent_key IN (`+ph.String()+`)`, args...)
 		if err != nil {
 			return total, fmt.Errorf("mark orphaned idle agents unloaded: %w", err)
 		}
 		total += res.RowsAffected()
 	}
 	return total, nil
+}
+
+func extractPGOriginChatID(parentChatID string) string {
+	cur := parentChatID
+	for {
+		slash := strings.LastIndex(cur, "/")
+		if slash <= 0 || slash == len(cur)-1 {
+			return cur
+		}
+		tail := cur[slash+1:]
+		colon := strings.Index(tail, ":")
+		if colon <= 0 || colon >= len(tail)-1 {
+			return cur
+		}
+		cur = cur[:slash]
+	}
+}
+
+func (s *interactiveAgentStore) PruneUnloaded(olderThan time.Duration) (int64, error) {
+	if olderThan <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339)
+	res, err := s.pool.Exec(
+		context.Background(),
+		`DELETE FROM interactive_agents WHERE status = $1 AND updated_at < $2`,
+		sqlite.InteractiveAgentUnloaded, cutoff,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune unloaded interactive agents: %w", err)
+	}
+	return res.RowsAffected(), nil
 }
 
 func (s *interactiveAgentStore) ListActive(cutoff time.Time, includeUnloaded bool) ([]sqlite.AgentActivity, error) {

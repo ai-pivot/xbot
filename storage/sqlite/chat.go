@@ -329,6 +329,12 @@ func (s *ChatService) DeleteChat(channel, senderID, chatID string) error {
 	if _, err := tx.Exec("DELETE FROM pending_resumes WHERE channel = ? AND chat_id = ?", channel, chatID); err != nil {
 		return fmt.Errorf("delete pending resumes: %w", err)
 	}
+	// Clean up v6 interaction rows (ask_cards, review_comments, artifacts) so
+	// deleted sessions leave zero ghost pending asks in GlobalAsksBadge.
+	_, _ = tx.Exec("DELETE FROM ask_cards WHERE channel = ? AND chat_id = ?", channel, chatID)
+	_, _ = tx.Exec("DELETE FROM review_comments WHERE channel = ? AND chat_id = ?", channel, chatID)
+	_, _ = tx.Exec("DELETE FROM artifact_revisions WHERE artifact_id IN (SELECT id FROM session_artifacts WHERE (channel = ? AND chat_id = ?) OR (root_channel = ? AND root_chat_id = ?))", channel, chatID, channel, chatID)
+	_, _ = tx.Exec("DELETE FROM session_artifacts WHERE (channel = ? AND chat_id = ?) OR (root_channel = ? AND root_chat_id = ?)", channel, chatID, channel, chatID)
 
 	// A session can acquire labels from more than one authenticated surface
 	// (for example cli_user plus an admin Web identity). Delete them together

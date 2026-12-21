@@ -972,7 +972,24 @@ function handleProgressMessage(
       }
       // GenUI streaming HTML (from display_html tool arguments)
       if (p.genui_content) store.setGenUIContent(p.genui_content)
+      // Live stream timing (TTFT / tokens_per_sec) carried on stateless stream_content frames
+      let streamStatsPatch: StreamStatsInfo | undefined
+      const rawStreamSS = p.stream_stats as Record<string, unknown> | undefined
+      if (rawStreamSS && typeof rawStreamSS === 'object') {
+        const ttftMs = typeof rawStreamSS.ttft_ms === 'number' ? rawStreamSS.ttft_ms : 0
+        const tokensPerSec = typeof rawStreamSS.tokens_per_sec === 'number' ? rawStreamSS.tokens_per_sec : 0
+        if (ttftMs > 0 || tokensPerSec > 0) {
+          streamStatsPatch = {
+            ttftMs,
+            tpotMs: typeof rawStreamSS.tpot_ms === 'number' ? rawStreamSS.tpot_ms : 0,
+            tokensPerSec,
+            totalMs: typeof rawStreamSS.total_ms === 'number' ? rawStreamSS.total_ms : 0,
+            chunks: typeof rawStreamSS.chunks === 'number' ? rawStreamSS.chunks : 0,
+          }
+        }
+      }
       // Streaming tools (generating status) — patch only, no snapshot replace
+      let streamingToolsPatch: WebToolProgress[] | undefined
       if (p.streaming_tools) {
         // Iteration regression guard (mirrors setStructuredTools): the backend
         // stamps the event's CURRENT iteration (getActiveIteration). A stale
@@ -984,10 +1001,14 @@ function handleProgressMessage(
         const streamIter = typeof p.iteration === 'number' ? p.iteration : 0
         const staleIteration = streamIter > 0 && store.lastIter > 0 && streamIter < store.lastIter
         if (!staleIteration) {
-          store.setStreamOnlyFields({
-            streamingTools: normalizeWebTools(p.streaming_tools as unknown[]),
-          })
+          streamingToolsPatch = normalizeWebTools(p.streaming_tools as unknown[])
         }
+      }
+      if (streamingToolsPatch || streamStatsPatch) {
+        store.setStreamOnlyFields({
+          ...(streamingToolsPatch ? { streamingTools: streamingToolsPatch } : {}),
+          ...(streamStatsPatch ? { streamStats: streamStatsPatch } : {}),
+        })
       }
       // MessageStore live 同步（方案 A Step 3）
       writeLiveToMessageStore(messageStore, store, p, historyReady)

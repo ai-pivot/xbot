@@ -487,7 +487,10 @@ func (s *runState) executeSubAgentOps(ctx context.Context, ops []toolCallEntry, 
 			defer clipanic.Recover("agent.executeToolCalls.subAgentOp", e.tc, false)
 			defer wg.Done()
 			var release func()
-			if s.cfg.SubAgentSem != nil {
+			// Only acquire the shared SubAgentSem at top-level (depth == 0).
+			// Nested synchronous SubAgents acquiring the same parent semaphore
+			// deadlock when all slots are occupied by waiting parent Runs.
+			if s.cfg.SubAgentSem != nil && CallChainFromContext(ctx).Depth() == 0 {
 				release = s.cfg.SubAgentSem(ctx)
 				defer release()
 			}

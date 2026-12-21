@@ -184,7 +184,10 @@ func (a *Agent) initPipelines(memoryProvider string) {
 		NewAgentsCatalogMiddleware(),
 		NewPermissionControlMiddleware(),
 		NewMemoryMiddleware(),
-		NewSenderInfoMiddleware(),
+		// SenderInfoMiddleware removed from static system prompt for KV-cache
+		// stability: per-sender identity is carried in UserMessageMiddleware's
+		// <context><sender>...</sender></context> block instead of mutating
+		// SystemParts["30_sender"] across speakers.
 		NewLanguageMiddleware(a.userSys.settingsSvc),
 		NewUserMessageMiddleware(memoryProvider),
 	)

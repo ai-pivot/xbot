@@ -23,13 +23,35 @@ const maxAsyncHookTimeout = 10 * time.Minute
 // Manager loads hook configurations, matches events to handlers, and executes
 // them to produce a single aggregated Decision.
 type Manager struct {
-	mu         sync.RWMutex
-	config     *HookConfig
-	layers     []*ConfigLayer
-	executors  map[string]Executor
-	builtins   []*CallbackHook
-	xbotHome   string
-	projectDir string
+	mu            sync.RWMutex
+	config        *HookConfig
+	layers        []*ConfigLayer
+	executors     map[string]Executor
+	builtins      []*CallbackHook
+	approvalState *ApprovalState
+	xbotHome      string
+	projectDir    string
+}
+
+// SetApprovalState wires the interactive approval handler used when any
+// PreToolUse hook returns Decision.Action == hooks.Ask.
+func (m *Manager) SetApprovalState(state *ApprovalState) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.approvalState = state
+	m.mu.Unlock()
+}
+
+// ApprovalState returns the configured ApprovalState (may be nil).
+func (m *Manager) ApprovalState() *ApprovalState {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.approvalState
 }
 
 // NewManager creates a Manager by loading hook configurations from the
@@ -152,11 +174,12 @@ func (m *Manager) Emit(ctx context.Context, event Event) (*Decision, error) {
 
 	// Collect all matching handlers.
 	m.mu.RLock()
-	handlers := make([]hookEntry, 0, len(m.builtins)+16)
+	builtins := make([]hookEntry, 0, len(m.builtins))
+	configHandlers := make([]hookEntry, 0, 16)
 
-	// 1. Builtins — always match.
+	// 1. Builtins — always match and are never truncated against user hooks.
 	for _, b := range m.builtins {
-		handlers = append(handlers, hookEntry{builtin: b})
+		builtins = append(builtins, hookEntry{builtin: b})
 	}
 
 	// 2. Config hooks — match by event name, matcher, and if-condition.
@@ -172,7 +195,7 @@ func (m *Manager) Emit(ctx context.Context, event Event) (*Decision, error) {
 			if !matcher.SetIf(def.If).MatchIf(event) {
 				continue
 			}
-			handlers = append(handlers, hookEntry{def: def})
+			configHandlers = append(configHandlers, hookEntry{def: def})
 		}
 	}
 
@@ -180,15 +203,21 @@ func (m *Manager) Emit(ctx context.Context, event Event) (*Decision, error) {
 	commandEnabled := m.config.EnableCommandHooks
 	m.mu.RUnlock()
 
+	// Cap configured external hooks separately (never let in-process builtins
+	// push user security guards off the cap).
+	const maxConfigHandlers = 20
+	if len(configHandlers) > maxConfigHandlers {
+		log.Warnf("hooks: event %s matched %d configured handlers, truncating to %d", eventName, len(configHandlers), maxConfigHandlers)
+		configHandlers = configHandlers[:maxConfigHandlers]
+	}
+
+	handlers := make([]hookEntry, 0, len(builtins)+len(configHandlers))
+	handlers = append(handlers, builtins...)
+	handlers = append(handlers, configHandlers...)
+
 	// No handlers → allow immediately.
 	if len(handlers) == 0 {
 		return &Decision{Action: Allow}, nil
-	}
-
-	// Cap at 10 handlers.
-	if len(handlers) > 10 {
-		log.Warnf("hooks: event %s matched %d handlers, truncating to 10", eventName, len(handlers))
-		handlers = handlers[:10]
 	}
 
 	// Apply total timeout.

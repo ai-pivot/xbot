@@ -506,6 +506,8 @@ type RunOutput struct {
 	LastPromptTokens int64
 	// LastCompletionTokens is the completion_tokens from the last LLM API call.
 	LastCompletionTokens int64
+	// LastCachedTokens is the cumulative cache-read input tokens observed during Run().
+	LastCachedTokens int64
 	// ReasoningContent is the final response's reasoning_content (thinking).
 	// Required for DeepSeek thinking mode — must be persisted so it can be
 	// passed back to the API in subsequent turns.
@@ -983,6 +985,7 @@ func executeWithHooks(
 	}
 
 	// Pre-tool hooks via Manager.Emit
+	var preHookContext string
 	if hookMgr != nil {
 		hookCtx := tools.WithWorkingDir(toolExecCtx, toolCtx.WorkingDir)
 		preEvent := &hooks.PreToolUseEvent{
@@ -994,8 +997,50 @@ func executeWithHooks(
 		if err != nil {
 			return nil, fmt.Errorf("pre-tool hook error for %q: %w", toolName, err)
 		}
-		if decision.Action == hooks.Deny {
+		switch decision.Action {
+		case hooks.Deny:
 			return nil, fmt.Errorf("pre-tool hook blocked %q: %s", toolName, decision.Reason)
+		case hooks.Ask:
+			// Fail-closed approval enforcement: a PreToolUse hook returning "ask"
+			// must NEVER silently execute without user approval.
+			state := hookMgr.ApprovalState()
+			var handler tools.ApprovalHandler
+			timeout := 5 * time.Minute
+			if state != nil {
+				handler = state.GetHandler()
+				if state.Timeout > 0 {
+					timeout = state.Timeout
+				}
+			}
+			if handler == nil {
+				reason := strings.TrimSpace(decision.Reason)
+				if reason == "" {
+					reason = "hook requested explicit approval"
+				}
+				return nil, fmt.Errorf("pre-tool hook requires approval for %q (%s), but no approval handler is available", toolName, reason)
+			}
+			approvalCtx, cancel := context.WithTimeout(hookCtx, timeout)
+			req := tools.ApprovalRequest{
+				ToolName: toolName,
+				ToolArgs: toolArgs,
+				Reason:   strings.TrimSpace(decision.Reason),
+			}
+			protocol.PopulateApprovalDetails(&req, toolName, toolArgs)
+			appRes, appErr := handler.RequestApproval(approvalCtx, req)
+			cancel()
+			if appErr != nil {
+				return nil, fmt.Errorf("approval request failed for %q: %w", toolName, appErr)
+			}
+			if !appRes.Approved {
+				denyMsg := fmt.Sprintf("user denied execution of %q", toolName)
+				if strings.TrimSpace(appRes.DenyReason) != "" {
+					denyMsg += ": " + strings.TrimSpace(appRes.DenyReason)
+				}
+				return nil, fmt.Errorf("%s", denyMsg)
+			}
+		}
+		if ctxText := strings.TrimSpace(decision.Context); ctxText != "" {
+			preHookContext = ctxText
 		}
 		// If decision has UpdatedInput, re-serialize toolArgs
 		if decision.UpdatedInput != nil {
@@ -1009,8 +1054,13 @@ func executeWithHooks(
 	result, err := tool.Execute(toolCtx, toolArgs)
 	elapsed := time.Since(start)
 
-	// Post-tool hooks via Manager.Emit (always, even on error)
+	// Post-tool hooks via Manager.Emit (always, even on error).
+	// Microkernel seam: capture Decision.Context returned by PostToolUse plugins
+	// (e.g., xbot-lsp diagnostics, linters) and append it to the tool result so
+	// language/lint feedback flows cleanly without bloating the core binary.
+	var postHookContext string
 	if hookMgr != nil {
+		hookCtx := tools.WithWorkingDir(toolExecCtx, toolCtx.WorkingDir)
 		var postEvent hooks.Event
 		if err != nil {
 			postEvent = &hooks.PostToolUseFailureEvent{
@@ -1022,9 +1072,12 @@ func executeWithHooks(
 		} else {
 			// Truncate tool output to prevent excessive memory usage in events.
 			// Plugins that need full output should use dedicated tool result channels.
-			toolOutput := result.Summary
-			if result.Detail != "" {
-				toolOutput = result.Detail
+			toolOutput := ""
+			if result != nil {
+				toolOutput = result.Summary
+				if result.Detail != "" {
+					toolOutput = result.Detail
+				}
 			}
 			const maxToolOutput = 8192
 			if len(toolOutput) > maxToolOutput {
@@ -1036,12 +1089,46 @@ func executeWithHooks(
 				ToolInput_:    toolInput,
 				ToolElapsedMs: elapsed.Milliseconds(),
 				ToolOutput_:   toolOutput,
+				ModifiedFiles: hooks.ExtractModifiedFiles(toolName, toolInput, toolCtx.WorkingDir),
 			}
 		}
-		emitHookNotification(toolExecCtx, hookMgr, postEvent)
+		if postDec, postErr := hookMgr.Emit(hookCtx, postEvent); postErr != nil {
+			log.Ctx(toolExecCtx).WithError(postErr).WithField("event", postEvent.EventName()).Warn("Hook emit failed")
+		} else if ctxText := strings.TrimSpace(postDec.Context); ctxText != "" {
+			postHookContext = ctxText
+		}
+	}
+
+	if err == nil && result != nil && (preHookContext != "" || postHookContext != "") {
+		appendHookContextToResult(result, preHookContext, postHookContext)
 	}
 
 	return result, err
+}
+
+const maxHookFeedbackBytes = 8192
+
+func appendHookContextToResult(result *tools.ToolResult, preCtx, postCtx string) {
+	var parts []string
+	if preCtx != "" {
+		parts = append(parts, preCtx)
+	}
+	if postCtx != "" {
+		parts = append(parts, postCtx)
+	}
+	if len(parts) == 0 {
+		return
+	}
+	combined := strings.Join(parts, "\n\n")
+	if len(combined) > maxHookFeedbackBytes {
+		combined = textutil.TruncateBytesWithSuffix(combined, maxHookFeedbackBytes, "\n... (hook feedback truncated)")
+	}
+	block := "\n\n<hook-feedback>\n" + combined + "\n</hook-feedback>"
+	if result.Detail != "" {
+		result.Detail += block
+	} else {
+		result.Summary += block
+	}
 }
 
 // defaultToolExecutor creates the default tool executor (looks up from Registry and executes).
@@ -1088,16 +1175,18 @@ func defaultToolExecutor(cfg *RunConfig) func(ctx context.Context, tc llm.ToolCa
 			}
 		}
 
-		// Re-resolve sandbox per tool call — picks up runner switches immediately
+		// Re-resolve sandbox per tool call without mutating shared cfg (avoids
+		// data race when multiple tools execute concurrently in the same iteration).
+		toolCfg := cfg
 		if router, ok := cfg.SandboxRouter.(*tools.SandboxRouter); ok {
-			cfg.Sandbox = router.SandboxForSession(sessionaddr.Key(cfg.Channel, cfg.ChatID))
+			toolCfg.Sandbox = router.SandboxForSession(sessionaddr.Key(cfg.Channel, cfg.ChatID))
 		}
 
 		toolExecCtx := withApprovalTarget(ctx, cfg.ChatID, cfg.OriginUserID)
 		if cfg.PermUsers != nil {
 			toolExecCtx = tools.WithPermUsers(toolExecCtx, cfg.PermUsers.DefaultUser, cfg.PermUsers.PrivilegedUser)
 		}
-		toolCtx := buildToolContext(toolExecCtx, cfg)
+		toolCtx := buildToolContext(toolExecCtx, toolCfg)
 		toolCtx.ToolCallID = tc.ID
 
 		return executeWithHooks(cfg.HookManager, toolExecCtx, toolCtx, tc.Name, tc.Arguments, tool, hooks.BasePayload{

@@ -1017,12 +1017,26 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
       //   判据：seq 严格前进 = 新帧；`seq === null`（旧后端/mock 未携带）无从判重放 ⇒ 按新帧
       //   处理（不能因为缺字段就永久停流）。⛔ 不看 iteration 是否前进：同迭代的新内容也是活动证据。
       const freshFrame = ev.seq === null || s.lastSeq === null || ev.seq > s.lastSeq
+      const nextContent = advanced
+        ? (ev.content ?? ev.contentDelta ?? '')
+        : ev.content !== undefined
+          ? ev.content
+          : ev.contentDelta !== undefined
+            ? prev.content + ev.contentDelta
+            : prev.content
+      const nextReasoning = advanced
+        ? (ev.reasoning ?? ev.reasoningDelta ?? '')
+        : ev.reasoning !== undefined
+          ? ev.reasoning
+          : ev.reasoningDelta !== undefined
+            ? prev.reasoning + ev.reasoningDelta
+            : prev.reasoning
       const data: LiveSnapshot = {
         ...prev,
         streaming: freshFrame ? true : prev.streaming,
         iter: advanced ? ev.iteration : prev.iter,
-        content: advanced ? (ev.content ?? '') : (ev.content !== undefined ? ev.content : prev.content),
-        reasoning: advanced ? (ev.reasoning ?? '') : (ev.reasoning !== undefined ? ev.reasoning : prev.reasoning),
+        content: nextContent,
+        reasoning: nextReasoning,
         // 工具去重（同名双渲染根治）：streamingTools 是流式检测中的工具
         // （generating，参数不全），activeTools 是结构化事件的执行中工具
         // （running，参数全）。同名共存 → 同一工具渲染两个（用户报告

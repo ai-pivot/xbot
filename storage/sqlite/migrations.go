@@ -614,6 +614,14 @@ func (db *DB) migrateSchema(from int) error {
 		}
 	}
 
+	// v85: ask_cards 补齐 origin_session/origin_agent/correlation_id，
+	// session_artifacts 补齐 root_channel/root_chat_id/origin_agent 支持子代理归属与聚合。
+	if from < 85 {
+		if err := migrateV84ToV85(db); err != nil {
+			return fmt.Errorf("migrate to v85: %w", err)
+		}
+	}
+
 	// 迁移链只负责「版本差异」带来的变更；新加入 schema 的表（不伴随版本号变化）
 	// 由 ensureAdditiveTables 补齐，这样老库和刚迁移完的库走的是同一条收尾路径。
 	return db.ensureAdditiveTables()
@@ -4305,5 +4313,47 @@ func migrateV74ToV75(db *DB) error {
 		return fmt.Errorf("update schema version: %w", err)
 	}
 	log.Info("Database migrated to v75 (added push_settings)")
+	return nil
+}
+
+func ensureV85InteractionColumns(conn *sql.DB) error {
+	cols := []struct {
+		table string
+		name  string
+		ddl   string
+	}{
+		{"ask_cards", "origin_session", "ALTER TABLE ask_cards ADD COLUMN origin_session TEXT NOT NULL DEFAULT ''"},
+		{"ask_cards", "origin_agent", "ALTER TABLE ask_cards ADD COLUMN origin_agent TEXT NOT NULL DEFAULT ''"},
+		{"ask_cards", "correlation_id", "ALTER TABLE ask_cards ADD COLUMN correlation_id TEXT NOT NULL DEFAULT ''"},
+		{"session_artifacts", "root_channel", "ALTER TABLE session_artifacts ADD COLUMN root_channel TEXT NOT NULL DEFAULT ''"},
+		{"session_artifacts", "root_chat_id", "ALTER TABLE session_artifacts ADD COLUMN root_chat_id TEXT NOT NULL DEFAULT ''"},
+		{"session_artifacts", "origin_agent", "ALTER TABLE session_artifacts ADD COLUMN origin_agent TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		exists, err := columnExists(conn, c.table, c.name)
+		if err != nil {
+			return fmt.Errorf("check %s.%s: %w", c.table, c.name, err)
+		}
+		if !exists {
+			if _, err := conn.Exec(c.ddl); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c.table, c.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func migrateV84ToV85(db *DB) error {
+	conn := db.Conn()
+	if err := ensureV85InteractionColumns(conn); err != nil {
+		return fmt.Errorf("migrate v84->v85 columns: %w", err)
+	}
+	if _, err := conn.Exec(`CREATE INDEX IF NOT EXISTS idx_session_artifacts_root ON session_artifacts(root_channel, root_chat_id, updated_at_ns DESC)`); err != nil {
+		log.WithError(err).Warn("v85 session_artifacts root index NOT created; will retry on next open")
+	}
+	if _, err := conn.Exec("UPDATE schema_version SET version = 85"); err != nil {
+		return fmt.Errorf("update schema version to 85: %w", err)
+	}
+	log.Info("Database migrated to v85 (sub-agent Ask/Artifact provenance columns)")
 	return nil
 }

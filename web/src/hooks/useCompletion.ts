@@ -16,6 +16,7 @@ import { fetchCommands } from '@/components/agent/api'
 import { frameScheduler } from '@/lib/frameScheduler'
 import type { WSConnection } from '@/types/ws'
 import { postAPI } from '@/lib/api'
+import { searchFiles } from '@/hooks/useFileSystem'
 
 export interface CompletionCandidate {
   /** Display label (e.g. "/cancel" or "README.md"). */
@@ -282,6 +283,7 @@ export function useCompletion({
     if (at) {
       const textAfterAt = at.prefix
       const lastSlash = textAfterAt.lastIndexOf('/')
+      const subPrefix = lastSlash >= 0 ? textAfterAt.slice(0, lastSlash + 1) : ''
       let dirPath = cwd ?? '/'
       let filterText = textAfterAt
       if (lastSlash >= 0) {
@@ -293,26 +295,62 @@ export function useCompletion({
       if (debounceRef.current) clearTimeout(debounceRef.current)
       const reqSeq = ++fileReqSeqRef.current
       debounceRef.current = setTimeout(() => {
-        fetchFsList(dirPath)
-          .then((entries) => {
-            if (reqSeq !== fileReqSeqRef.current) return
-            const filtered = entries
-              .filter((e) => e.name.toLowerCase().startsWith(filterText.toLowerCase()))
-              .slice(0, MAX_CANDIDATES)
-              .map((e) => ({
-                label: e.name + (e.isDir ? '/' : ''),
-                insertText: e.name + (e.isDir ? '/' : ''),
-                isDir: e.isDir,
-              }))
-            setCandidates(filtered)
+        // When user types a non-empty query without a trailing slash (e.g. `@Review`),
+        // prefer recursive fuzzy searchFiles across the repo so nested files are 1 keystroke away,
+        // falling back to directory listing for `@` or `@dir/` browsing.
+        const useFuzzySearch = Boolean(cwd && textAfterAt.length >= 2 && !textAfterAt.endsWith('/'))
+        const load = useFuzzySearch
+          ? searchFiles(textAfterAt, cwd!, MAX_CANDIDATES)
+              .then((hits) => {
+                if (hits.length === 0) return null
+                const basePrefix = cwd!.endsWith('/') ? cwd! : `${cwd!}/`
+                return hits.slice(0, MAX_CANDIDATES).map((h) => {
+                  const raw = h.path || h.name
+                  const rel = raw.startsWith(basePrefix) ? raw.slice(basePrefix.length) : raw
+                  const text = rel + (h.isDir ? '/' : '')
+                  return {
+                    label: text,
+                    insertText: text,
+                    isDir: h.isDir,
+                  }
+                })
+              })
+              .catch(() => null)
+          : Promise.resolve(null)
+
+        void load.then((fuzzyCandidates) => {
+          if (reqSeq !== fileReqSeqRef.current) return
+          if (fuzzyCandidates && fuzzyCandidates.length > 0) {
+            setCandidates(fuzzyCandidates)
             setTriggerType('file')
             setSelectedIndex(0)
-          })
-          .catch(() => {
-            if (reqSeq !== fileReqSeqRef.current) return
-            setCandidates([])
-            setTriggerType(null)
-          })
+            return
+          }
+          fetchFsList(dirPath)
+            .then((entries) => {
+              if (reqSeq !== fileReqSeqRef.current) return
+              const filtered = entries
+                .filter((e) => e.name.toLowerCase().startsWith(filterText.toLowerCase()))
+                .slice(0, MAX_CANDIDATES)
+                .map((e) => {
+                  const suffix = e.isDir ? '/' : ''
+                  // Preserve subPrefix (e.g. `src/`) so completing `@src/comp` yields `@src/components/`
+                  return {
+                    label: e.name + suffix,
+                    insertText: subPrefix + e.name + suffix,
+                    isDir: e.isDir,
+                  }
+                })
+              setCandidates(filtered)
+              setTriggerType('file')
+              setSelectedIndex(0)
+            })
+            .catch(() => {
+              if (reqSeq !== fileReqSeqRef.current) return
+              setCandidates([])
+              setTriggerType(null)
+            })
+        })
       }, 150)
       return
     }

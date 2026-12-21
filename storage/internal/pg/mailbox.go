@@ -143,6 +143,20 @@ func (s *mailboxStore) AckMailbox(ids []int64, nowMS int64) error {
 	return nil
 }
 
+func (s *mailboxStore) PruneAckedMailbox(olderThanMS int64) (int64, error) {
+	if olderThanMS <= 0 {
+		return 0, nil
+	}
+	res, err := s.pool.Exec(context.Background(),
+		`DELETE FROM agent_mailbox WHERE status = $1 AND updated_at < $2`,
+		MailboxStatusAcked, olderThanMS,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("prune acked mailbox: %w", err)
+	}
+	return res.RowsAffected(), nil
+}
+
 func (s *mailboxStore) ListPendingMailboxDestinations() ([]MailboxDestination, error) {
 	ctx := context.Background()
 	rows, err := s.pool.Query(ctx, `

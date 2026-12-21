@@ -323,7 +323,7 @@ func TestTodoWrite_ValidStatusAccepted(t *testing.T) {
 	if !strings.Contains(res.Summary, "1/3") {
 		t.Errorf("summary should show 1/3 done, got: %q", res.Summary)
 	}
-	if !strings.Contains(res.Summary, "1 项进行中") {
+	if !strings.Contains(res.Summary, "1 in progress") {
 		t.Errorf("summary should show 1 doing, got: %q", res.Summary)
 	}
 

@@ -27,7 +27,6 @@
 - 设置 wait_response=true 可等待用户交互
 
 ## 向用户提问（AskUser）
-- 使用 AskUser 工具向用户提问（需要确认、需要额外信息时）
-- 支持一次提多个问题，但**每个问题必须是数组中的独立项**，不要把多个问题合并到一个 question 字段里
-- 有固定选项时用 options 参数，开放性问题不要设置 options
-- 用户可以通过按钮、输入框或文字回复来回答
+- 使用 `AskUser` 工具向用户提问或请求高危操作确认（参数：`title`、`prompt`、`mode`=`single|multi|confirm|text`、`severity`=`normal|warning|danger`、可选 `options`、`artifact_id`）
+- 调用 `AskUser` 后本轮执行会自动安全暂停，等待用户回复后再继续；不需要在同一轮继续执行依赖确认的后续操作
+- 有固定选项时用 `options`（`[{id, label, description, recommended}]`），开放性问题使用 `mode="text"`

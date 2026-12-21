@@ -1402,6 +1402,7 @@ func (wc *WebChannel) newServeMux() http.Handler {
 	mux.HandleFunc("/api/messages", wc.authMiddleware(wc.handleStructuredMessages))
 	mux.HandleFunc("/api/feedback", wc.authMiddleware(wc.handleFeedback))
 	mux.HandleFunc("/api/turn-diff", wc.authMiddleware(wc.handleTurnDiff))
+	mux.HandleFunc("/api/turn-diff/revert", wc.authenticatedPOST(wc.handleTurnDiffRevert))
 	// Unified v6 interactions: AskCard + Multi-Type Artifact + ReviewComments
 	mux.HandleFunc("/api/asks", wc.authMiddleware(wc.handleAsks))
 	mux.HandleFunc("/api/asks/", wc.authMiddleware(wc.handleAskByID))
@@ -1473,6 +1474,8 @@ func (wc *WebChannel) newServeMux() http.Handler {
 
 	mux.HandleFunc("/api/fs/list", wc.authenticatedPOST(wc.handleFsListPOST))
 	mux.HandleFunc("/api/fs/read", wc.authenticatedPOST(wc.handleFsReadPOST))
+	mux.HandleFunc("/api/fs/write", wc.authenticatedPOST(wc.handleFsWritePOST))
+	mux.HandleFunc("/api/session/mode", wc.authMiddleware(wc.handleSessionMode))
 	mux.HandleFunc("/api/fs/raw", wc.authMiddleware(wc.handleFsRaw))
 	mux.HandleFunc("/api/fs/search", wc.authenticatedPOST(wc.handleFsSearchPOST))
 
