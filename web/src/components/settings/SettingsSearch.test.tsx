@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 
-// useWSConnection must return a stable object across renders (the load effect
-// depends on it). rpc dispatches get_settings / set_setting by method name.
 const rpcMock = vi.hoisted(() => vi.fn())
 const wsStub = vi.hoisted(() => ({
   connected: true,
@@ -17,85 +15,92 @@ import { renderWithProviders } from '@/test-utils'
 import i18n from '@/i18n'
 import { SettingsSearch } from './SettingsSearch'
 
-// 断言值与当前渲染语言使用同一 i18n 实例（vitest 无 navigator ⇒ 不由浏览器语言决定）。
 const t = (key: string) => i18n.t(key)
 
-describe('SettingsSearch — Tavily API key', () => {
+describe('SettingsSearch — WebSearch v2 (zero-key + pluggable providers)', () => {
   beforeEach(() => {
     rpcMock.mockReset()
   })
 
-  it('未配置时显示「未配置」且没有清除按钮', async () => {
+  it('零 Key 状态下默认处于 Auto 就绪状态，无需配置即可使用', async () => {
     rpcMock.mockImplementation((method: string) => {
       if (method === 'get_settings') return Promise.resolve({})
       return Promise.resolve({})
     })
     renderWithProviders(<SettingsSearch />)
-    const status = await screen.findByTestId('search-key-status')
-    await waitFor(() => expect(status).toHaveAttribute('data-configured', 'false'))
-    expect(status).toHaveTextContent(t('settings.search.statusMissing'))
-    expect(screen.queryByTestId('tavily-api-key-clear')).toBeNull()
+    const status = await screen.findByTestId('search-ready-status')
+    await waitFor(() => expect(status).toHaveAttribute('data-ready', 'true'))
+    expect(status).toHaveTextContent(t('settings.search.statusReady'))
+    expect(screen.getByTestId('search-provider-auto')).toHaveAttribute('aria-checked', 'true')
     expect(rpcMock).toHaveBeenCalledWith('get_settings', { namespace: 'cli', sender_id: '' })
   })
 
-  it('服务端返回掩码占位符时视为已配置（且不回填真实密钥）', async () => {
+  it('切换引擎写入 search_provider 并展开对应配置项', async () => {
     rpcMock.mockImplementation((method: string) => {
-      if (method === 'get_settings') return Promise.resolve({ tavily_api_key: '***' })
+      if (method === 'get_settings') return Promise.resolve({ searxng_url: 'http://127.0.0.1:8888' })
       return Promise.resolve({})
     })
     renderWithProviders(<SettingsSearch />)
-    const status = await screen.findByTestId('search-key-status')
-    await waitFor(() => expect(status).toHaveAttribute('data-configured', 'true'))
-    expect(status).toHaveTextContent(t('settings.search.statusConfigured'))
-    const input = screen.getByTestId('tavily-api-key-input') as HTMLInputElement
-    expect(input.value).toBe('')
-    expect(screen.getByTestId('tavily-api-key-clear')).toBeInTheDocument()
-  })
-
-  it('保存新密钥写 set_setting(namespace=cli)，并重新读取状态', async () => {
-    let stored = ''
-    rpcMock.mockImplementation((method: string, params: Record<string, string>) => {
-      if (method === 'get_settings') {
-        return Promise.resolve(stored ? { tavily_api_key: '***' } : {})
-      }
-      if (method === 'set_setting') {
-        expect(params).toMatchObject({ namespace: 'cli', sender_id: '', key: 'tavily_api_key' })
-        stored = params.value
-        return Promise.resolve({})
-      }
-      return Promise.resolve({})
-    })
-    renderWithProviders(<SettingsSearch />)
-    const input = (await screen.findByTestId('tavily-api-key-input')) as HTMLInputElement
-    fireEvent.change(input, { target: { value: 'tvly-test-key' } })
-    fireEvent.click(screen.getByTestId('tavily-api-key-save'))
+    const btn = await screen.findByTestId('search-provider-searxng')
+    fireEvent.click(btn)
 
     await waitFor(() => {
       expect(rpcMock).toHaveBeenCalledWith('set_setting', {
         namespace: 'cli',
         sender_id: '',
-        key: 'tavily_api_key',
-        value: 'tvly-test-key',
+        key: 'search_provider',
+        value: 'searxng',
       })
     })
-    await waitFor(() =>
-      expect(screen.getByTestId('search-key-status')).toHaveAttribute('data-configured', 'true'),
-    )
-    expect(screen.getByTestId('search-settings-flash')).toHaveTextContent(t('settings.search.saved'))
-    expect(input.value).toBe('')
+    const urlInput = (await screen.findByTestId('search-input-searxng_url')) as HTMLInputElement
+    expect(urlInput.value).toBe('http://127.0.0.1:8888')
   })
 
-  it('清除写空串（回退到 config.json），不会把掩码写回数据库', async () => {
+  it('保存敏感密钥走 set_setting(namespace=cli) 且掩码不回填明文', async () => {
+    let stored = ''
     rpcMock.mockImplementation((method: string, params: Record<string, string>) => {
-      if (method === 'get_settings') return Promise.resolve({ tavily_api_key: '***' })
-      if (method === 'set_setting') {
-        expect(params.value).toBe('')
-        return Promise.resolve({})
+      if (method === 'get_settings') {
+        return Promise.resolve({
+          search_provider: 'exa',
+          ...(stored ? { exa_api_key: '***' } : {}),
+        })
+      }
+      if (method === 'set_setting' && params.key === 'exa_api_key') {
+        stored = params.value
       }
       return Promise.resolve({})
     })
     renderWithProviders(<SettingsSearch />)
-    const clear = await screen.findByTestId('tavily-api-key-clear')
+    const input = (await screen.findByTestId('search-input-exa_api_key')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'exa-secret-123' } })
+    fireEvent.click(screen.getByTestId('search-save-exa_api_key'))
+
+    await waitFor(() => {
+      expect(rpcMock).toHaveBeenCalledWith('set_setting', {
+        namespace: 'cli',
+        sender_id: '',
+        key: 'exa_api_key',
+        value: 'exa-secret-123',
+      })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('search-status-exa_api_key')).toHaveAttribute('data-configured', 'true'),
+    )
+    expect(input.value).toBe('')
+  })
+
+  it('清除密钥写空串且不会回传掩码', async () => {
+    rpcMock.mockImplementation((method: string, params: Record<string, string>) => {
+      if (method === 'get_settings') {
+        return Promise.resolve({ search_provider: 'tavily', tavily_api_key: '***' })
+      }
+      if (method === 'set_setting' && params.key === 'tavily_api_key') {
+        expect(params.value).toBe('')
+      }
+      return Promise.resolve({})
+    })
+    renderWithProviders(<SettingsSearch />)
+    const clear = await screen.findByTestId('search-clear-tavily_api_key')
     fireEvent.click(clear)
     await waitFor(() => {
       expect(rpcMock).toHaveBeenCalledWith('set_setting', {
@@ -107,13 +112,34 @@ describe('SettingsSearch — Tavily API key', () => {
     })
   })
 
-  it('空输入时保存按钮不可用（不会用空串覆盖已配置密钥）', async () => {
+  it('点击测试搜索调用 test_web_search RPC 并展示引擎、耗时与结果', async () => {
     rpcMock.mockImplementation((method: string) => {
-      if (method === 'get_settings') return Promise.resolve({ tavily_api_key: '***' })
+      if (method === 'get_settings') return Promise.resolve({})
+      if (method === 'test_web_search') {
+        return Promise.resolve({
+          query: 'Go 1.24 release notes',
+          providers_used: ['exa_free'],
+          elapsed_ms: 412,
+          hits: [
+            {
+              title: 'Go 1.24 Release Notes',
+              url: 'https://go.dev/doc/go1.24',
+              snippet: 'Swiss tables',
+              source: 'exa_free',
+            },
+          ],
+        })
+      }
       return Promise.resolve({})
     })
     renderWithProviders(<SettingsSearch />)
-    const save = await screen.findByTestId('tavily-api-key-save')
-    await waitFor(() => expect(save).toBeDisabled())
+    const runBtn = await screen.findByTestId('search-test-run')
+    await waitFor(() => expect(runBtn).not.toBeDisabled())
+    fireEvent.click(runBtn)
+
+    const resultBox = await screen.findByTestId('search-test-result')
+    expect(resultBox).toHaveTextContent('exa_free')
+    expect(resultBox).toHaveTextContent('412 ms')
+    expect(resultBox).toHaveTextContent('Go 1.24 Release Notes')
   })
 })

@@ -53,7 +53,8 @@ const TavilyKeyChannel = "cli"
 // a silent no-op.
 func CanonicalChannelForSetting(key string) string {
 	switch key {
-	case "tavily_api_key":
+	case "search_provider", "searxng_url", "exa_api_key", "brave_api_key",
+		"serper_api_key", "bocha_api_key", "tavily_api_key":
 		return TavilyKeyChannel
 	}
 	return ""
@@ -175,7 +176,13 @@ var AllSettingDefs = []SettingDef{
 	{Key: "sandbox_mode", Scope: ScopeGlobal, Source: SourceConfigJSON, Runtime: true, Permission: PermPersistent, AIDescription: "Execution sandbox type", ValidValues: "none|docker|remote", DefaultValue: "none"},
 	{Key: "compression_threshold", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermPersistent, AIDescription: "Token count at which context compression triggers", ValidValues: "any positive integer", DefaultValue: "0"},
 	{Key: "memory_provider", Scope: ScopeGlobal, Source: SourceConfigJSON, Runtime: true, Permission: PermPersistent, AIDescription: "Memory backend for agent state persistence (none = no memory tools or prompts)", ValidValues: "xbot|flat|letta|none", DefaultValue: "xbot"},
-	{Key: "tavily_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "API key for Tavily web search (per-user, falls back to config.json)", ValidValues: "any valid Tavily API key"},
+	{Key: "search_provider", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermPersistent, AIDescription: "Preferred WebSearch backend ('auto' uses zero-key Exa Free / Bing / DDG + configured providers)", ValidValues: "auto|searxng|exa|brave|serper|bocha|tavily|bing|ddg", DefaultValue: "auto"},
+	{Key: "searxng_url", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, AIDescription: "Base URL for self-hosted SearXNG JSON search instance (e.g. http://127.0.0.1:8888)", ValidValues: "http(s) URL"},
+	{Key: "exa_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "Optional API key for Exa web search (lifts anonymous free-tier rate limit)", ValidValues: "Exa API key"},
+	{Key: "brave_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "Optional API key for Brave Search API", ValidValues: "Brave API key"},
+	{Key: "serper_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "Optional API key for Serper.dev (Google SERP JSON API)", ValidValues: "Serper API key"},
+	{Key: "bocha_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "Optional API key for Bocha AI Chinese web search", ValidValues: "Bocha API key"},
+	{Key: "tavily_api_key", Scope: ScopeUser, Source: SourceUserDB, Runtime: true, Permission: PermManual, Sensitive: true, AIDescription: "Optional legacy API key for Tavily web search (per-user, falls back to config.json)", ValidValues: "any valid Tavily API key"},
 	{Key: "default_user", Scope: ScopeGlobal, Source: SourceConfigJSON, Permission: PermPersistent, AIDescription: "Default username for new sessions", ValidValues: "any valid username"},
 	{Key: "privileged_user", Scope: ScopeGlobal, Source: SourceConfigJSON, Permission: PermManual, AIDescription: "Username with full admin access", ValidValues: "any valid username"},
 

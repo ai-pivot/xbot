@@ -301,6 +301,7 @@ type Config struct {
 	Push          PushConfig          `json:"push"`
 	EventWebhook  EventWebhookConfig  `json:"event_webhook"`
 	OSS           OSSConfig           `json:"oss"`
+	Search        SearchConfig        `json:"search,omitempty"`
 	TavilyAPIKey  string              `json:"tavily_api_key"`
 	// DisabledTools is the GLOBAL set of INACTIVE built-in tools (registered
 	// tools stay in the registry but are filtered out of the LLM tool
@@ -330,6 +331,17 @@ type Config struct {
 	// setup panel on every startup when credentials are stored in DB
 	// (user_llm_subscriptions) rather than config.json.
 	CLISetupCompleted bool `json:"cli_setup_completed,omitempty"`
+}
+
+// SearchConfig configures WebSearch v2 defaults (all fields optional; when empty,
+// auto mode uses zero-key engines: Exa Free MCP → Bing HTML → DDG Lite + verticals).
+type SearchConfig struct {
+	Provider     string `json:"provider,omitempty"` // auto | searxng | exa | brave | serper | bocha | tavily | bing | ddg
+	SearXNGURL   string `json:"searxng_url,omitempty"`
+	ExaAPIKey    string `json:"exa_api_key,omitempty"`
+	BraveAPIKey  string `json:"brave_api_key,omitempty"`
+	SerperAPIKey string `json:"serper_api_key,omitempty"`
+	BochaAPIKey  string `json:"bocha_api_key,omitempty"`
 }
 
 // ExperimentalConfig holds experimental features that may change or be removed.
@@ -1415,7 +1427,13 @@ func applyEnvOverrides(cfg *Config) {
 		setStringEnv("PUSH_APNS_ENV", &cfg.Push.APNs.Env)
 	}
 
-	// Misc
+	// Misc & Web Search v2
+	setStringEnv("XBOT_SEARCH_PROVIDER", &cfg.Search.Provider)
+	setStringEnv("SEARXNG_URL", &cfg.Search.SearXNGURL)
+	setStringEnv("EXA_API_KEY", &cfg.Search.ExaAPIKey)
+	setStringEnv("BRAVE_API_KEY", &cfg.Search.BraveAPIKey)
+	setStringEnv("SERPER_API_KEY", &cfg.Search.SerperAPIKey)
+	setStringEnv("BOCHA_API_KEY", &cfg.Search.BochaAPIKey)
 	setStringEnv("TAVILY_API_KEY", &cfg.TavilyAPIKey)
 }
 

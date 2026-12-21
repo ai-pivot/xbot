@@ -1252,6 +1252,29 @@ export async function setSetting(ws: WSConnection, namespace: string, key: strin
   await ws.rpc('set_setting', { namespace, sender_id: '', key, value })
 }
 
+export interface WebSearchTestHit {
+  title: string
+  url: string
+  snippet: string
+  published_at?: string
+  source: string
+}
+
+export interface WebSearchTestResponse {
+  query: string
+  hits: WebSearchTestHit[]
+  providers_used: string[]
+  fallback_errors?: string[]
+  elapsed_ms: number
+}
+
+export async function testWebSearch(
+  ws: WSConnection,
+  params: { query?: string; provider?: string; searxng_url?: string } = {},
+): Promise<WebSearchTestResponse> {
+  return ws.rpc<WebSearchTestResponse>('test_web_search', params)
+}
+
 // ── Masked API Key Utility ──
 
 /**

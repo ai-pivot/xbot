@@ -4,7 +4,23 @@ import (
 	"xbot/agent"
 	"xbot/channel"
 	"xbot/config"
+	"xbot/tools/search"
 )
+
+func searchConfigFromApp(cfg *config.Config) search.RuntimeConfig {
+	if cfg == nil {
+		return search.RuntimeConfig{Provider: "auto"}
+	}
+	return search.RuntimeConfig{
+		Provider:     cfg.Search.Provider,
+		SearXNGURL:   cfg.Search.SearXNGURL,
+		ExaAPIKey:    cfg.Search.ExaAPIKey,
+		BraveAPIKey:  cfg.Search.BraveAPIKey,
+		SerperAPIKey: cfg.Search.SerperAPIKey,
+		BochaAPIKey:  cfg.Search.BochaAPIKey,
+		TavilyAPIKey: cfg.TavilyAPIKey,
+	}
+}
 
 // setting_handlers.go — thin wrapper around agent.SettingHandlerRegistry.
 // Serverapp only adds server-specific config persistence (saveServerConfig).

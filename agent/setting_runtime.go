@@ -64,11 +64,17 @@ var SettingHandlerRegistry = map[string]SettingHandler{
 	"memory_provider": {
 		ApplyConfig: func(cfg *config.Config, value string) { cfg.Agent.MemoryProvider = value },
 	},
-	"tavily_api_key": {}, // No side effect needed: WebSearchTool resolves the
-	// key through ToolContext.ConfigGet on EVERY Execute, and ConfigGet routes
-	// this key to its canonical row (channel.TavilyKeyChannel) so a value saved
-	// from the Web settings tab takes effect immediately for CLI/Feishu/Web
-	// sessions alike — no restart, no per-agent setter.
+	// WebSearch v2 settings: no side effect needed — WebSearchTool resolves every
+	// key through ToolContext.ConfigGet on EVERY Execute, routed via
+	// CanonicalChannelForSetting so changes take effect immediately across Web /
+	// CLI / Feishu / Harmony without restart.
+	"search_provider": {},
+	"searxng_url":     {},
+	"exa_api_key":     {},
+	"brave_api_key":   {},
+	"serper_api_key":  {},
+	"bocha_api_key":   {},
+	"tavily_api_key":  {},
 
 	// allow_self_compact: registers/unregisters the compact_context tool LIVE
 	// (server_core.go registers it at boot from config.json — saveServerConfig

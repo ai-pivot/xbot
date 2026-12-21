@@ -73,70 +73,87 @@ func (t *FetchTool) Execute(ctx *ToolContext, input string) (*ToolResult, error)
 		return nil, fmt.Errorf("url is required")
 	}
 
-	// 验证 URL
-	if err := validateURL(params.URL); err != nil {
+	content, err := t.FetchMarkdown(ctx, params.URL, params.MaxTokens)
+	if err != nil {
 		return nil, err
+	}
+	return NewResult(content), nil
+}
+
+// FetchMarkdown fetches targetURL with SSRF/DNS-rebinding protection and returns
+// clean LLM-friendly Markdown/text truncated to maxTokens.
+func (t *FetchTool) FetchMarkdown(ctx *ToolContext, targetURL string, maxTokens int) (string, error) {
+	// 验证 URL
+	if err := validateURL(targetURL); err != nil {
+		return "", err
 	}
 
 	// 设置默认 max_tokens
-	if params.MaxTokens <= 0 {
-		params.MaxTokens = 4096
+	if maxTokens <= 0 {
+		maxTokens = 4096
 	}
-	if params.MaxTokens > 30000 {
-		params.MaxTokens = 30000
+	if maxTokens > 30000 {
+		maxTokens = 30000
 	}
 
 	// 发起 HTTP 请求
-	resp, err := t.fetchURL(ctx, params.URL)
+	resp, err := t.fetchURL(ctx, targetURL)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	// 检查 Content-Type
-	contentType := resp.Header.Get("Content-Type")
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 
 	// 读取响应（限制最大 10MB）
 	reader := io.LimitedReader{R: resp.Body, N: 10 * 1024 * 1024}
-	htmlContent, err := io.ReadAll(&reader)
+	rawBody, err := io.ReadAll(&reader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return "", fmt.Errorf("failed to read response: %w", err)
 	}
 
-	// text/plain（如 GitHub raw 文件）直接返回原文
-	if strings.Contains(contentType, "text/plain") {
-		content := string(htmlContent)
-		// 格式化为与 HTML 一致的输出（带 URL 和分隔线）
-		content = t.formatAsPlainText(content, params.URL)
-		content, _ = t.truncateByTokens(content, params.MaxTokens)
-		return NewResult(content), nil
+	// 纯文本及常见结构化文档（GitHub raw / JSON API / Markdown / RSS / Atom / YAML）直接返回正文
+	isPlainLike := strings.Contains(contentType, "text/plain") ||
+		strings.Contains(contentType, "text/markdown") ||
+		strings.Contains(contentType, "application/json") ||
+		strings.Contains(contentType, "+json") ||
+		strings.Contains(contentType, "text/xml") ||
+		strings.Contains(contentType, "application/xml") ||
+		strings.Contains(contentType, "+xml") && !strings.Contains(contentType, "xhtml") ||
+		strings.Contains(contentType, "text/csv") ||
+		strings.Contains(contentType, "yaml")
+	if isPlainLike {
+		content := t.formatAsPlainText(string(rawBody), targetURL)
+		content, _ = t.truncateByTokens(content, maxTokens)
+		return content, nil
 	}
 
-	// 支持 text/html 和 application/xhtml+xml
-	isHTML := strings.Contains(contentType, "text/html") ||
+	// 支持 text/html 和 application/xhtml+xml（或服务端省略 Content-Type 时的 HTML）
+	isHTML := contentType == "" ||
+		strings.Contains(contentType, "text/html") ||
 		strings.Contains(contentType, "application/xhtml+xml")
 	if !isHTML {
-		return nil, fmt.Errorf("unsupported content type: %s", contentType)
+		return "", fmt.Errorf("unsupported content type: %s", contentType)
 	}
 
 	// 使用 go-readability 提取正文
-	parsedURL, err := url.Parse(params.URL)
+	parsedURL, err := url.Parse(targetURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse URL: %w", err)
+		return "", fmt.Errorf("failed to parse URL: %w", err)
 	}
-	article, err := readability.FromReader(strings.NewReader(string(htmlContent)), parsedURL)
+	article, err := readability.FromReader(strings.NewReader(string(rawBody)), parsedURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse webpage: %w", err)
+		return "", fmt.Errorf("failed to parse webpage: %w", err)
 	}
 
 	// 构建 Markdown 内容
-	content := t.formatAsMarkdown(&article, params.URL)
+	content := t.formatAsMarkdown(&article, targetURL)
 
 	// Token 截断
-	content, _ = t.truncateByTokens(content, params.MaxTokens)
+	content, _ = t.truncateByTokens(content, maxTokens)
 
-	// 构建输出
-	return NewResult(content), nil
+	return content, nil
 }
 
 // fetchURL 获取 URL 内容

@@ -100,6 +100,10 @@ func isConfigKeyAllowed(ctx *ToolContext, key string) bool {
 var maskKeys = map[string]bool{
 	"llm_api_key":    true,
 	"runner_token":   true,
+	"exa_api_key":    true,
+	"brave_api_key":  true,
+	"serper_api_key": true,
+	"bocha_api_key":  true,
 	"tavily_api_key": true,
 }
 

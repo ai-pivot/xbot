@@ -908,7 +908,7 @@ func Run(args []string) error {
 	ag.RegisterCoreTool(tools.NewViewImageTool())
 	ag.RegisterTool(tools.NewViewImageTool())
 	// WebSearch 无条件注册（激活与否由 config.DisabledTools 决定）。
-	ag.RegisterCoreTool(tools.NewWebSearchTool(cfg.TavilyAPIKey))
+	ag.RegisterCoreTool(tools.NewWebSearchToolWithConfig(searchConfigFromApp(cfg)))
 
 	// 初始化事件触发系统（Event Trigger System）
 	// 后端无关：TriggerStore 来自 Storage（SQLite 的 event_triggers / PG 同一张表），

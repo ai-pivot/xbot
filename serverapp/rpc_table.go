@@ -645,11 +645,21 @@ func registerSettingsHandlers(t RPCTable, h *RPCContext) {
 		for _, k := range []string{"llm_provider", "llm_api_key", "llm_model", "llm_base_url"} {
 			delete(result, k)
 		}
-		// Never hand raw credentials to a client. Sensitive settings (tavily_api_key)
-		// come back as a placeholder meaning "configured"; write paths ignore it.
-		// tavily_api_key also has a config.json fallback (global default) — surface
-		// that as "configured" without exposing the file value either.
+		// Never hand raw credentials to a client. Sensitive settings (all search
+		// API keys) come back as a placeholder meaning "configured"; write paths
+		// ignore it. Also surface config.json fallbacks as "configured" without
+		// exposing file secrets.
 		maskSensitiveSettings(result, "tavily_api_key", h.Cfg.TavilyAPIKey)
+		maskSensitiveSettings(result, "exa_api_key", h.Cfg.Search.ExaAPIKey)
+		maskSensitiveSettings(result, "brave_api_key", h.Cfg.Search.BraveAPIKey)
+		maskSensitiveSettings(result, "serper_api_key", h.Cfg.Search.SerperAPIKey)
+		maskSensitiveSettings(result, "bocha_api_key", h.Cfg.Search.BochaAPIKey)
+		if _, ok := result["search_provider"]; !ok && h.Cfg.Search.Provider != "" {
+			result["search_provider"] = h.Cfg.Search.Provider
+		}
+		if _, ok := result["searxng_url"]; !ok && h.Cfg.Search.SearXNGURL != "" {
+			result["searxng_url"] = h.Cfg.Search.SearXNGURL
+		}
 		// Inject config defaults for keys not present in user_settings.
 		// This ensures remote CLI clients see the actual runtime values
 		// (e.g. max_context_tokens=200000) even when the user never
@@ -688,6 +698,43 @@ func registerSettingsHandlers(t RPCTable, h *RPCContext) {
 			result["allow_self_compact"] = fmt.Sprintf("%v", h.Cfg.Agent.AllowSelfCompact)
 		}
 		return result, nil
+	})
+	t["test_web_search"] = rpc1(func(ctx context.Context, p struct {
+		Query      string `json:"query"`
+		Provider   string `json:"provider"`
+		SearXNGURL string `json:"searxng_url"`
+	}) (any, error) {
+		cfg := searchConfigFromApp(h.Cfg)
+		if h.Ag.SettingsService() != nil {
+			if saved, err := h.Ag.SettingsService().GetSettings(channel.TavilyKeyChannel, cliSenderID); err == nil {
+				applyIf := func(k string, dst *string) {
+					if v := strings.TrimSpace(saved[k]); v != "" {
+						*dst = v
+					}
+				}
+				applyIf("search_provider", &cfg.Provider)
+				applyIf("searxng_url", &cfg.SearXNGURL)
+				applyIf("exa_api_key", &cfg.ExaAPIKey)
+				applyIf("brave_api_key", &cfg.BraveAPIKey)
+				applyIf("serper_api_key", &cfg.SerperAPIKey)
+				applyIf("bocha_api_key", &cfg.BochaAPIKey)
+				applyIf("tavily_api_key", &cfg.TavilyAPIKey)
+			}
+		}
+		if v := strings.TrimSpace(p.Provider); v != "" {
+			cfg.Provider = v
+		}
+		if v := strings.TrimSpace(p.SearXNGURL); v != "" {
+			cfg.SearXNGURL = v
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		tool := tools.NewWebSearchToolWithConfig(cfg)
+		resp, err := tool.TestSearch(probeCtx, cfg, p.Query)
+		if err != nil {
+			return nil, err
+		}
+		return resp, nil
 	})
 	t["set_setting"] = rpc1void(func(ctx context.Context, p struct {
 		Namespace string `json:"namespace"`

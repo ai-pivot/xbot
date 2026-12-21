@@ -180,7 +180,7 @@ func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClie
 	// （config.DisabledTools ← Settings → Tools 面板）。旧的
 	// disable_web_search 布尔旋钮已删除（同一能力的重复定义），
 	// 加载时会被折进 DisabledTools。
-	ag.RegisterCoreTool(tools.NewWebSearchTool(cfg.TavilyAPIKey))
+	ag.RegisterCoreTool(tools.NewWebSearchToolWithConfig(searchConfigFromApp(cfg)))
 	// Agent-initiated compaction (config agent.allow_self_compact, default
 	// off): registers compact_context so the LLM can trigger a context
 	// compression itself (Codex CLI parity — the model observes context pressure
