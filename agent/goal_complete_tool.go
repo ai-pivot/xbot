@@ -30,16 +30,7 @@ type setGoalCompleteTool struct {
 func (t *setGoalCompleteTool) Name() string { return "set_goal_complete" }
 
 func (t *setGoalCompleteTool) Description() string {
-	return `Mark the current goal as completed. Call this tool ONLY when current evidence proves
-every requirement of the active goal (verified against actual files, command output, tests,
-and runtime state). Never mock, stub, hard-code, skip checks, or narrow scope to finish.
-Provide a summary of what was accomplished and verified.
-
-The goal system uses this signal to stop auto-continuation. Without calling this tool,
-the agent loop will keep requesting continuation even after the work is done.
-
-Parameters (JSON):
-  - summary: string (required) — what was accomplished and verified`
+	return `Mark an active <goal> as completed. Call ONLY when a <goal> is active in this session and every deliverable is verified with real evidence; do NOT call in normal sessions without an active goal.`
 }
 
 func (t *setGoalCompleteTool) Parameters() []llm.ToolParam {
@@ -47,7 +38,7 @@ func (t *setGoalCompleteTool) Parameters() []llm.ToolParam {
 		{
 			Name:        "summary",
 			Type:        "string",
-			Description: "Summary of what was accomplished for the goal",
+			Description: "Summary of what was accomplished and verified for the active goal.",
 			Required:    true,
 		},
 	}
@@ -69,9 +60,14 @@ func (t *setGoalCompleteTool) Execute(ctx *tools.ToolContext, input string) (*to
 
 	sessionKey := sessionaddr.Key(ctx.Channel, ctx.ChatID)
 
+	g := t.manager.Get(sessionKey)
+	if g == nil {
+		return tools.NewResult("No active goal in this session. You can provide your final response directly."), nil
+	}
+
 	// If the goal carries a verification command, execute it and refuse completion
 	// on non-zero exit so the agent actually verifies its work before stopping.
-	if g := t.manager.Get(sessionKey); g != nil && strings.TrimSpace(g.VerifyCmd) != "" {
+	if strings.TrimSpace(g.VerifyCmd) != "" {
 		vctx, cancel := context.WithTimeout(ctx.Ctx, 60*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(vctx, "sh", "-c", g.VerifyCmd)

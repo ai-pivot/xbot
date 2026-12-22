@@ -31,22 +31,14 @@ func (t *ReadTool) Name() string {
 }
 
 func (t *ReadTool) Description() string {
-	return `Read a file and return its content.
-For text files, each output line is prefixed with its line number (1-based) for accurate code navigation and ApplyPatch edits.
-When vision is enabled, Read also natively loads image files (PNG/JPEG/GIF/WebP/BMP/TIFF) directly into context and renders PDF pages when a local rasterizer (pdftoppm/mutool/PyMuPDF) is available.
-Parameters (JSON):
-  - path: string, the file path to read (relative to working directory or absolute)
-  - max_lines: number, maximum lines (or PDF pages) to return (0 or omit = no limit for text, up to 5 pages for PDF)
-  - offset: number, start reading from this line (or PDF page) number (1-based, 0 or omit = start from beginning)
-Example: {"path": "hello.txt"}
-Example: {"path": "hello.txt", "offset": 100, "max_lines": 50}`
+	return `Read a file (1-based line numbers for text). When vision is enabled, also reads images (PNG/JPEG/GIF/WebP/BMP/TIFF) and PDF pages (up to 5 pages per call via offset/max_lines).`
 }
 
 func (t *ReadTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "path", Type: "string", Description: "The file path to read", Required: true},
-		{Name: "max_lines", Type: "integer", Description: "Maximum lines to return (0 or omit = no limit)"},
-		{Name: "offset", Type: "integer", Description: "Start reading from this line number (1-based, 0 or omit = start from beginning)"},
+		{Name: "path", Type: "string", Description: "File path (relative to cwd or absolute).", Required: true},
+		{Name: "max_lines", Type: "integer", Description: "Max lines (or PDF pages) to return (0 = unlimited for text)."},
+		{Name: "offset", Type: "integer", Description: "1-based start line (or PDF page)."},
 	}
 }
 

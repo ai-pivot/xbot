@@ -23,35 +23,24 @@ func (t *GrepTool) Name() string {
 }
 
 func (t *GrepTool) Description() string {
-	return `Search for a pattern in file contents recursively.
-Use **Go RE2 regular expression syntax**: \d+ (digits), \w+ (word chars), \s+ (whitespace), \b (word boundary), (?i) (case-insensitive), named groups (?P<name>...), etc.
-The tool automatically handles compatibility between Go RE2 and POSIX ERE syntax when running in different modes.
-Supports regular expressions. Returns matching lines with file paths and line numbers.
+	return `Search file contents recursively with Go RE2 regex. Returns matching paths, line numbers, and lines.
 
-**Search strategy (read before searching):**
-- When searching for unknown or case-mixed content (secrets, tokens, ids, API keys), use a **loose pattern with ignore_case=true**. Prefer character classes that cover both cases: [A-Za-z0-9] or \\w instead of [a-z]/[A-Z] alone. Example: a pattern like hf_[A-Za-z0-9]{20,} finds HuggingFace tokens whose value is mixed-case (hf_ followed by mixed-case alphanumerics) that hf_[a-z]{20,} silently misses.
-- A case-sensitive narrow regex is a **false-negative trap**: patterns like [a-z]{20,} do NOT match mixed-case content, and a "No matches" result from such a pattern does NOT mean the content is absent.
-- "No matches" is a signal, not a conclusion: before concluding something does not exist, re-search from a different angle — broader pattern, different prefix, ignore_case=true, other file types (e.g. *.json, *.yaml) — and confirm with at least one cross-check.
-Parameters (JSON):
-  - pattern: string, the regex pattern to search for (e.g., "func main", "TODO|FIXME", "error\.(New|Wrap)", "\d+")
-  - path: string, optional, the directory to search in (defaults to current working directory)
-  - include: string, optional, glob pattern to filter files (e.g., "*.go", "*.{ts,tsx}")
-  - ignore_case: boolean, optional, perform case-insensitive matching (defaults to false)
-  - context_lines: integer, optional, number of context lines to show before and after each match (defaults to 0)
-Example: {"pattern": "func main", "path": "/project", "include": "*.go"}`
+Search strategy:
+- For unknown or case-mixed targets (secrets, tokens, IDs), use a loose pattern with ignore_case=true and [A-Za-z0-9] (e.g. hf_[A-Za-z0-9]{20,}). Narrow case-sensitive classes like [a-z]{20,} are a false-negative trap.
+- Before concluding something is absent after "No matches", re-search from a different angle (broader pattern, ignore_case=true, other file types).`
 }
 
 func (t *GrepTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "pattern", Type: "string", Description: "The regex pattern to search for in file contents. For unknown/case-mixed content use a loose pattern covering both cases (e.g. hf_[A-Za-z0-9]{20,}, AKIA[A-Za-z0-9]{16}) — [a-z]-only classes miss mixed-case values", Required: true},
-		{Name: "path", Type: "string", Description: "The directory to search in (defaults to current working directory)", Required: false},
-		{Name: "include", Type: "string", Description: "Glob pattern to filter which files to search (e.g., \"*.go\", \"*.{ts,tsx}\")", Required: false},
-		{Name: "ignore_case", Type: "boolean", Description: "Perform case-insensitive matching (defaults to false). Set true when the target may contain mixed-case characters", Required: false},
-		{Name: "context_lines", Type: "integer", Description: "Number of context lines to show before and after each match (defaults to 0)", Required: false},
-		{Name: "output_mode", Type: "string", Description: `Output mode: "content" (default, matching lines), "files_with_matches" (file paths only — saves tokens), or "count" (match count per file)`, Required: false},
-		{Name: "multiline", Type: "boolean", Description: "Enable multiline matching where `.` matches newlines (defaults to false)", Required: false},
-		{Name: "head_limit", Type: "integer", Description: "Optional limit on returned matches/files (default 200)", Required: false},
-		{Name: "offset", Type: "integer", Description: "Optional number of matches/files to skip before applying head_limit", Required: false},
+		{Name: "pattern", Type: "string", Description: "Go RE2 regex pattern. Use loose mixed-case classes like hf_[A-Za-z0-9]{20,} for unknown tokens.", Required: true},
+		{Name: "path", Type: "string", Description: "Directory to search (default: cwd).", Required: false},
+		{Name: "include", Type: "string", Description: `File glob filter (e.g. "*.go", "*.{ts,tsx}").`, Required: false},
+		{Name: "ignore_case", Type: "boolean", Description: "Case-insensitive match (default false; enable for mixed-case targets).", Required: false},
+		{Name: "context_lines", Type: "integer", Description: "Context lines before/after each match (default 0).", Required: false},
+		{Name: "output_mode", Type: "string", Description: `"content" (default), "files_with_matches", or "count".`, Required: false},
+		{Name: "multiline", Type: "boolean", Description: "Allow '.' to match newlines (default false).", Required: false},
+		{Name: "head_limit", Type: "integer", Description: "Max matches/files to return (default 200).", Required: false},
+		{Name: "offset", Type: "integer", Description: "Matches/files to skip before head_limit.", Required: false},
 	}
 }
 

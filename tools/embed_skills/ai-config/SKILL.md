@@ -14,7 +14,6 @@ description: "Guide for AI to configure xbot settings, LLM subscriptions and mod
 | Change a setting | `config set(key, value)` | `config set("compression_threshold", "0.8")` |
 | Switch this session's model | `config action=model sub=switch` | `config action=model sub=switch sub_id=xxx model=yyy` |
 | List subscriptions | `config action=subscriptions` or `config action=subscription sub=list` | |
-| Create new session | `CreateChat(type=agent, role=explore, instance="name")` | |
 
 ## Model Management
 

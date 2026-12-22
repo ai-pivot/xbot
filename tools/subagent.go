@@ -39,94 +39,25 @@ func (t *SubAgentTool) Name() string {
 }
 
 func (t *SubAgentTool) Description() string {
-	return `Delegate work to a sub-agent with a predefined role.
-The sub-agent runs independently with its own tool set and context, specialized for that role.
+	return `Delegate work to an independent sub-agent with a role from <available_agents>.
 
-IMPORTANT:
-- instance is REQUIRED for every SubAgent call, including one-shot mode.
-- Always provide a stable, explicit instance string such as "review-1", "planner-main", or "fix-login-bug".
-- If you omit instance, the tool call will fail.
-
-## Model Tier
-
-SubAgents default to the "balance" model tier. Use model_tier to override:
-- "vanguard" — strongest model, for complex reasoning tasks
-- "swift" — fast/small model, for simple exploration or formatting tasks
-- "balance" (default) — balanced model for general tasks
-
-The agent role definition may also specify a model via frontmatter (model: vanguard/swift/balance).
-model_tier parameter takes priority over the role's model setting. If neither is set, defaults to "balance".
-
-## Background by default
-
-Sub-agents run in BACKGROUND by default: spawn returns immediately with a task ID,
-the sub-agent works asynchronously, and the result is delivered to your conversation
-automatically as a notification when it finishes — never sleep to poll it.
-For a quick state check use task_status(task_id=["sub-xxx"]) (task_id is
-ALWAYS an array of ID strings), or action="inspect" to see its latest activity.
-When your next step depends on sub-agent completion, call task_wait(task_id=["sub-a","sub-b"])
-directly instead of polling.
-Set background=false only when you must block synchronously and get the final reply directly.
-
-## One-shot mode (default)
-SubAgent(task="...", role="explore", instance="review-1") — runs once (background by default; set background=false to block for the result). **role is REQUIRED (必填) on every call.**
-
-## Interactive mode
-Persistent multi-turn session. Create once, send multiple messages, unload when done.
-
-| Call | Behavior |
-|------|----------|
-| SubAgent(task="...", role="explore", instance="review-1", interactive=true) | Create or reuse an interactive session (background by default) |
-| SubAgent(task="...", role="explore", instance="review-1", action="send") | Send a new user message to an existing interactive session |
-| SubAgent(task="...", role="explore", instance="review-1", action="unload") | ⚠️ **IRREVERSIBLE** — marks the instance as unloaded in the registry, and restart-recovery **skips** unloaded instances, so its history will never be restored. Use action="interrupt" if you only want to stop the current iteration. |
-| SubAgent(task="...", role="explore", instance="review-1", action="inspect") | Inspect recent progress/state of a sub-agent |
-| SubAgent(task="...", role="explore", instance="review-1", action="interrupt") | Interrupt the current iteration of an interactive sub-agent |
-
-**Every example above passes role explicitly — role is REQUIRED (必填) on every call; copy it verbatim from <available_agents>.**
-
-## Background rule
-Background sub-agents report progress automatically; when one finishes, the result is delivered to your
-conversation as a notification. Use action="inspect"
-to check progress, action="send" to send messages, action="interrupt" to stop,
-action="unload" to terminate. For multiple background sub-agents, pass all IDs in one array:
-task_status(task_id=["sub-a","sub-b"]) (non-blocking) or task_wait(task_id=["sub-a","sub-b"]) when waiting on their results.
-
-Parameters (JSON):
-  - task: string (required except some control actions), the task or message for the sub-agent
-  - role: string (REQUIRED on every call — 必填. Copy the role verbatim from <available_agents>; for send/inspect/interrupt/unload it selects the target together with instance — a misspelled role is matched best-effort within your own sub-agent tree)
-  - instance: string (REQUIRED on every call), unique instance ID used to identify the session/run
-  - interactive: boolean (optional), create or reuse an interactive session
-  - background: boolean (optional), defaults to true — spawn returns immediately and the result is injected when done (continue other work in parallel, or call task_wait if your next step depends on it). Set false to block for the final reply synchronously.
-  - action: string (optional), one of "send", "unload", "inspect", "interrupt"
-  - model_tier: string (optional), model tier for this call: "vanguard", "swift", or "balance" (default). Overrides the role's model setting.
-  - fork: string (optional), fork (inherit) the conversation context of an existing session into this NEW sub-agent.
-    Only valid when creating a new session (error on action="send"). Values:
-      * "me" — fork the calling agent's own current conversation context.
-      * "role:instance" or "role/instance" (e.g. "explore:mem-1") — fork an existing sub-agent of the current session.
-      * "agent:role/instance" (SendMessage address style, e.g. "agent:explore/mem-1") — same as above.
-      * full session key (e.g. "web:chat_abc", "cli:/path/to/repo", or a full interactive key like "cli:/path/role:inst") — fork any session.
-    The forked history is copied verbatim (post-compression state) and precedes the task message;
-    the sub-agent's system prompt explains the inherited context. Use it to continue work from
-    an existing conversation without re-explaining, or to branch a specialist from current state.
-
-Available roles are listed in the <available_agents> section of the system prompt — each entry carries its <role> value; copy it verbatim.
-**role is REQUIRED on EVERY call (必填) — there is NO inference**: omitting it fails immediately with the list of available roles (never guess). For action="send"/"inspect"/"interrupt"/"unload" the role selects the target together with instance (a misspelled role is matched best-effort within your OWN sub-agent tree; zero or ambiguous matches error out and list the candidates).
-
-For configuration changes (including switching the current session's model), load config.`
+Both role and instance are REQUIRED on every call (copy role verbatim from <available_agents>; instance is a stable unique ID like "review-1").
+Sub-agents run in background by default: spawn returns a task ID immediately and completion arrives automatically as a notification. Use task_status/task_wait for async tasks, or set background=false to block for the reply.
+Set interactive=true for persistent multi-turn sessions controlled via action: "send", "inspect", "interrupt" (stop current turn), or "unload" (irreversibly terminates and discards session recovery).`
 }
 
 func (t *SubAgentTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "task", Type: "string", Description: "Task or message for the sub-agent. Required for normal execution and action=\"send\"."},
-		{Name: "role", Type: "string", Description: `REQUIRED on every call (必填). The agent role to run — copy it verbatim from <available_agents> (e.g. "explore"). No inference: an omitted or unknown role errors out and lists the available roles. For action="send"/"inspect"/"interrupt"/"unload" it selects the target together with instance (a misspelled role is matched best-effort within your OWN sub-agent tree).`, Required: true},
-		{Name: "instance", Type: "string", Description: `REQUIRED on every call. Stable unique ID for this sub-agent run/session. Never omit it. Examples: "review-1", "planner-main", "bugfix-login".`, Required: true},
-		{Name: "interactive", Type: "boolean", Description: "Create or reuse an interactive session for multi-turn conversation"},
-		{Name: "background", Type: "boolean", Description: "Run the sub-agent in background mode (default: true — spawn returns immediately and the completion is injected as a notification; no need to wait). Set false to block synchronously for the final reply."},
-		{Name: "action", Type: "string", Description: `Optional control action: "send", "unload", "inspect", or "interrupt".`},
-		{Name: "tail", Type: "integer", Description: "For action=\"inspect\": number of recent iterations to show (default: 5)."},
-		{Name: "model_tier", Type: "string", Description: `Model tier for this call: "vanguard" (strongest), "swift" (fastest), or "balance" (default). Overrides the role's model setting. Use when you need a different model than the role's default for a specific task.`},
-		{Name: "fork", Type: "string", Description: `Optional: fork (inherit) the conversation context of an existing session into this NEW sub-agent at creation time. Only valid when creating a new session (ignored-with-error on action="send"). Values: "me" = the calling agent's current conversation context; "role:instance" or "role/instance" (e.g. "explore:mem-1") = an existing sub-agent of the current session; "agent:role/instance" (SendMessage address style, e.g. "agent:explore/mem-1"); or a full session key like "web:chat_abc" / "cli:/path". The forked history is copied verbatim before the task message, and the sub-agent's system prompt carries an inherited-context note.`},
-		{Name: "isolation", Type: "string", Description: `Optional workspace isolation for parallel write-capable sub-agents: "worktree" creates an isolated git worktree branch under .xbot-worktrees/<instance> (gracefully falls back to shared workspace if git is unavailable or not a git repo); "shared" (default) shares the parent workspace.`},
+		{Name: "task", Type: "string", Description: "Task or message (required for spawn and action=\"send\")."},
+		{Name: "role", Type: "string", Description: "REQUIRED. Exact role from <available_agents> (e.g. \"explore\").", Required: true},
+		{Name: "instance", Type: "string", Description: "REQUIRED. Stable unique ID for this sub-agent (e.g. \"review-1\").", Required: true},
+		{Name: "interactive", Type: "boolean", Description: "Create/reuse a persistent multi-turn session."},
+		{Name: "background", Type: "boolean", Description: "Run in background (default: true; set false to block for final reply)."},
+		{Name: "action", Type: "string", Description: `Control action: "send", "inspect", "interrupt", or "unload" (irreversible).`},
+		{Name: "tail", Type: "integer", Description: `For action="inspect": recent iterations to show (default: 5).`},
+		{Name: "model_tier", Type: "string", Description: `Override model tier: "vanguard" (strongest), "balance" (default), or "swift" (fastest).`},
+		{Name: "fork", Type: "string", Description: `Fork context into a NEW sub-agent (invalid with action): "me", "role:instance", "agent:role/instance", or a full session key.`},
+		{Name: "isolation", Type: "string", Description: `Workspace isolation: "shared" (default) or "worktree" (isolated git worktree).`},
 	}
 }
 

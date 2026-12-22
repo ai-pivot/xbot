@@ -82,27 +82,19 @@ func (t *TerminalTool) Name() string {
 }
 
 func (t *TerminalTool) Description() string {
-	return `Manage persistent interactive PTY terminal sessions (REPLs like python3/node, debuggers like gdb/dlv, ssh, psql/sqlite3, interactive wizards, or live dev servers).
-Unlike Shell (one-shot non-interactive commands), Terminal keeps the process and PTY state alive across multiple tool calls.
-
-Actions (required "action" parameter):
-  - "start": Launch a command in a new PTY. Required: command. Optional: cwd, cols (default 120), rows (default 36), yield_ms (default 500, range 50-10000). Returns session_id, alive status, and initial output.
-  - "write": Send input to an existing PTY session and return new output. Required: session_id. Optional: input (supports raw strings including \n, plus control key tokens like <ctrl+c>, <ctrl+d>, <ctrl+z>, <enter>, <esc>, <tab>), yield_ms (default 500).
-  - "read": Read incremental output produced since the last read/write. Required: session_id. Optional: yield_ms (default 200).
-  - "close": Terminate the PTY process group (SIGTERM -> SIGKILL) and release resources. Required: session_id.
-  - "list": List active and recently exited PTY sessions with session_id, command, alive status, and idle_seconds.`
+	return `Manage persistent interactive PTY sessions (REPLs, debuggers, ssh, interactive CLIs) that stay alive across tool calls. Actions: "start", "write", "read", "close", "list".`
 }
 
 func (t *TerminalTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "action", Type: "string", Description: `Action to perform: "start", "write", "read", "close", or "list"`, Required: true},
-		{Name: "command", Type: "string", Description: `Command to start in the PTY (required for action="start")`, Required: false},
-		{Name: "session_id", Type: "string", Description: `PTY session ID such as "pty_1" (required for "write", "read", "close")`, Required: false},
-		{Name: "input", Type: "string", Description: `Input to write for action="write". Supports raw strings (including \n) and escape tokens: <ctrl+c>, <ctrl+d>, <ctrl+z>, <enter>, <esc>, <tab>, <backspace>.`, Required: false},
-		{Name: "cwd", Type: "string", Description: `Working directory for action="start" (defaults to current working directory)`, Required: false},
-		{Name: "cols", Type: "integer", Description: `Terminal width in columns for action="start" (default: 120)`, Required: false},
-		{Name: "rows", Type: "integer", Description: `Terminal height in rows for action="start" (default: 36)`, Required: false},
-		{Name: "yield_ms", Type: "integer", Description: `Milliseconds to wait for output before returning (range 50-10000; default 500 for start/write, 200 for read)`, Required: false},
+		{Name: "action", Type: "string", Description: `"start", "write", "read", "close", or "list".`, Required: true},
+		{Name: "command", Type: "string", Description: `Command to launch (required for "start").`, Required: false},
+		{Name: "session_id", Type: "string", Description: `PTY session ID (required for "write", "read", "close").`, Required: false},
+		{Name: "input", Type: "string", Description: `Input for "write" (raw text/\n plus tokens like <ctrl+c>, <ctrl+d>, <enter>, <esc>, <tab>).`, Required: false},
+		{Name: "cwd", Type: "string", Description: `Working directory for "start" (default: cwd).`, Required: false},
+		{Name: "cols", Type: "integer", Description: `PTY width for "start" (default 120).`, Required: false},
+		{Name: "rows", Type: "integer", Description: `PTY height for "start" (default 36).`, Required: false},
+		{Name: "yield_ms", Type: "integer", Description: `Wait ms for output (50-10000; default 500 start/write, 200 read).`, Required: false},
 	}
 }
 

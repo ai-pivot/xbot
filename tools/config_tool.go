@@ -17,15 +17,7 @@ type ConfigTool struct{}
 func (t *ConfigTool) Name() string { return "config" }
 
 func (t *ConfigTool) Description() string {
-	return "Read, list, and modify any xbot configuration setting. " +
-		"This is the PRIMARY tool for all configuration management — subscriptions, models, settings, plugins, hooks, and runners. " +
-		"Use this whenever the user wants to see available configs, check a setting, or change a setting " +
-		"like context_mode, compression_threshold, llm_model, llm_provider, or any other config key. " +
-		"Switching the CURRENT session's model is a user action done here: action=model sub=switch sub_id=... model=... " +
-		"(no admin rights needed; only list/active/switch are open to non-admins). " +
-		"TUI theme/layout switching has NO tool — tell the user to use the UI. " +
-		"Actions: list, get, set, subscriptions, model, subscription, reload_plugins, reload_hooks, runner. " +
-		"To view token usage, tell the user to run /usage."
+	return "Read or modify xbot settings, models, subscriptions, plugins, hooks, and runners. Actions: list, get, set, subscriptions, model, subscription, reload_plugins, reload_hooks, runner."
 }
 
 // configParams holds all parameters for the config tool. Fields are shared
@@ -58,28 +50,28 @@ type configParams struct {
 
 func (t *ConfigTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "action", Type: "string", Description: "Action: list, get, set, subscriptions, model, subscription, reload_plugins, reload_hooks, runner", Required: true},
-		{Name: "key", Type: "string", Description: "Config key (for get/set). For runner action, use 'runner'.", Required: true},
-		{Name: "value", Type: "string", Description: "New value (for set) or boolean string (for subscription set_enabled)", Required: false},
-		{Name: "sub", Type: "string", Description: "Sub-action for model/subscription/runner. Model: list|switch|set_context|set_output|enable|disable|add|remove|refresh|active. Subscription: list|add|remove|update|set_default|set_enabled|rename. Runner: create|list|delete|switch|rename", Required: false},
-		{Name: "sub_id", Type: "string", Description: "Subscription ID (for model/subscription actions)", Required: false},
-		{Name: "model", Type: "string", Description: "Model name (for model actions)", Required: false},
-		{Name: "max_context", Type: "integer", Description: "Max context tokens (for model set_context/add)", Required: false},
-		{Name: "max_output", Type: "integer", Description: "Max output tokens (for model set_output/add, subscription add/update)", Required: false},
-		{Name: "name", Type: "string", Description: "Name (for subscription add/rename, runner create/delete/switch/rename)", Required: false},
-		{Name: "provider", Type: "string", Description: "LLM provider: openai|anthropic (for subscription add/update)", Required: false},
-		{Name: "base_url", Type: "string", Description: "API base URL (for subscription add/update)", Required: false},
-		{Name: "api_key", Type: "string", Description: "API key (for subscription add/update, masked)", Required: false},
-		{Name: "api_type", Type: "string", Description: "API type: chat_completions or responses (for model add)", Required: false},
-		{Name: "is_default", Type: "boolean", Description: "Set as default subscription (for subscription add)", Required: false},
-		{Name: "new_name", Type: "string", Description: "New name (for runner rename only)", Required: false},
-		{Name: "mode", Type: "string", Description: "Runner mode: native or docker (for runner create, default: native)", Required: false},
-		{Name: "docker_image", Type: "string", Description: "Docker image name (for runner create with mode=docker)", Required: false},
-		{Name: "workspace", Type: "string", Description: "Workspace directory on runner (for runner create)", Required: false},
-		{Name: "llm_provider", Type: "string", Description: "LLM provider for runner (for runner create, optional)", Required: false},
-		{Name: "llm_api_key", Type: "string", Description: "LLM API key for runner (for runner create, optional, masked)", Required: false},
-		{Name: "llm_model", Type: "string", Description: "LLM model for runner (for runner create, optional)", Required: false},
-		{Name: "llm_base_url", Type: "string", Description: "LLM base URL for runner (for runner create, optional)", Required: false},
+		{Name: "action", Type: "string", Description: "list|get|set|subscriptions|model|subscription|reload_plugins|reload_hooks|runner", Required: true},
+		{Name: "key", Type: "string", Description: "Config key (get/set) or 'runner'.", Required: true},
+		{Name: "value", Type: "string", Description: "New value (set / set_enabled).", Required: false},
+		{Name: "sub", Type: "string", Description: "Sub-action: model(list|switch|set_context|set_output|enable|disable|add|remove|refresh|active), subscription(list|add|remove|update|set_default|set_enabled|rename), runner(create|list|delete|switch|rename).", Required: false},
+		{Name: "sub_id", Type: "string", Description: "Subscription ID.", Required: false},
+		{Name: "model", Type: "string", Description: "Model name.", Required: false},
+		{Name: "max_context", Type: "integer", Description: "Max context tokens.", Required: false},
+		{Name: "max_output", Type: "integer", Description: "Max output tokens.", Required: false},
+		{Name: "name", Type: "string", Description: "Subscription or runner name.", Required: false},
+		{Name: "provider", Type: "string", Description: "Provider: openai|anthropic.", Required: false},
+		{Name: "base_url", Type: "string", Description: "API base URL.", Required: false},
+		{Name: "api_key", Type: "string", Description: "API key (masked on read).", Required: false},
+		{Name: "api_type", Type: "string", Description: "chat_completions|responses.", Required: false},
+		{Name: "is_default", Type: "boolean", Description: "Set as default subscription.", Required: false},
+		{Name: "new_name", Type: "string", Description: "New runner name.", Required: false},
+		{Name: "mode", Type: "string", Description: "Runner mode: native|docker.", Required: false},
+		{Name: "docker_image", Type: "string", Description: "Docker image (runner mode=docker).", Required: false},
+		{Name: "workspace", Type: "string", Description: "Runner workspace path.", Required: false},
+		{Name: "llm_provider", Type: "string", Description: "Runner LLM provider.", Required: false},
+		{Name: "llm_api_key", Type: "string", Description: "Runner LLM API key.", Required: false},
+		{Name: "llm_model", Type: "string", Description: "Runner LLM model.", Required: false},
+		{Name: "llm_base_url", Type: "string", Description: "Runner LLM base URL.", Required: false},
 	}
 }
 

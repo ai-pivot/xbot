@@ -204,22 +204,19 @@ type WriteArtifactTool struct{}
 func (t *WriteArtifactTool) Name() string { return "WriteArtifact" }
 
 func (t *WriteArtifactTool) Description() string {
-	return `Publish or update a persistent, multi-type Artifact for the current session (Markdown plans/reports, images PNG/JPG/WebP, interactive HTML/SVG previews, code/JSON/YAML, CSV tables, PDF, audio, or video).
-Artifacts appear in the session's Right Context Drawer and open in a rich Dockview split panel where the user can add inline text/line/image-pin comments or click Proceed.
-Re-using the same 'slug' atomically updates the artifact in place and bumps its version (v1 -> v2) with built-in diff history.
-Provide either 'content' (for text/markdown/html/svg/code/csv) OR 'source_path' (to publish an existing workspace file such as a generated image, chart, PDF, or dataset).`
+	return `Publish or update a versioned UI Artifact (Markdown, HTML/SVG, code, CSV, image, PDF, audio, video) in the session's drawer. Pass content or source_path; reuse slug to bump version.`
 }
 
 func (t *WriteArtifactTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "title", Type: "string", Description: "Human-readable artifact title", Required: true},
-		{Name: "file_name", Type: "string", Description: "File name with extension (e.g. 'architecture_plan.md', 'latency_chart.png', 'flamegraph.html', 'bench.csv')", Required: true},
-		{Name: "slug", Type: "string", Description: "Stable identifier within the session; re-writing the same slug upgrades version (v1 -> v2) with diff history"},
-		{Name: "summary", Type: "string", Description: "Brief 1-2 sentence description shown in drawer and cards"},
-		{Name: "content", Type: "string", Description: "Text content for Markdown, HTML, SVG, code, JSON, YAML, or CSV artifacts"},
-		{Name: "source_path", Type: "string", Description: "Path to an existing file in the workspace to publish as an artifact (for images, PDFs, audio, video, or large generated files)"},
-		{Name: "mime_type", Type: "string", Description: "Optional explicit MIME type (auto-detected from file_name and content if omitted)"},
-		{Name: "request_feedback", Type: "boolean", Description: "Set true when this artifact is a plan/proposal awaiting user Proceed confirmation or inline comments"},
+		{Name: "title", Type: "string", Description: "Artifact title.", Required: true},
+		{Name: "file_name", Type: "string", Description: "File name with extension (e.g. 'plan.md', 'chart.png').", Required: true},
+		{Name: "slug", Type: "string", Description: "Stable ID within session for in-place version updates."},
+		{Name: "summary", Type: "string", Description: "Brief 1-2 sentence summary."},
+		{Name: "content", Type: "string", Description: "Text content (Markdown/HTML/SVG/code/CSV)."},
+		{Name: "source_path", Type: "string", Description: "Existing workspace file path to publish."},
+		{Name: "mime_type", Type: "string", Description: "Optional explicit MIME type."},
+		{Name: "request_feedback", Type: "boolean", Description: "True if awaiting user Proceed confirmation or comments."},
 	}
 }
 

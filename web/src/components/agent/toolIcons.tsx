@@ -9,7 +9,7 @@
 import {
   SquareTerminal, FileText, FileOutput, Search, FolderSearch, FilePlus, FilePen, FileDiff,
   Globe, Download, Sparkles, Wrench, FolderOpen,
-  Clock, MessageSquare, Users, Settings, ListTodo, Edit, Zap,
+  Clock, MessageSquare, Settings, ListTodo, Edit, Zap,
   Layers, HelpCircle, Upload, type LucideIcon,
 } from 'lucide-react'
 
@@ -34,7 +34,6 @@ const TOOL_ICON_MAP: Record<string, LucideIcon> = {
 
   // Agent related
   SubAgent:     Sparkles,
-  CreateChat:   Sparkles,
   SendMessage:  MessageSquare,
   AskUser:      HelpCircle,
 
@@ -61,11 +60,6 @@ const TOOL_ICON_MAP: Record<string, LucideIcon> = {
   // 在一排工具 pill 里既不表意也不好看（用户 2026-09-19：「折叠版本的 icon 搞好看点」）。
   // `Upload`（托盘 + 上箭头）与 `Download`（Fetch/DownloadFile）成镜像对：进 / 出。
   share_file:   Upload,
-
-  // Group / peers
-  JoinGroup:        Users,
-  LeaveGroup:       Users,
-  ListGroupMembers: Users,
 
   // Chat history
   ChatHistory:  MessageSquare,

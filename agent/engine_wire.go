@@ -634,7 +634,7 @@ func (a *Agent) buildMainRunConfig(
 //     不该要求每个 agent 定义都在 tools 里声明它）
 //   - SubAgent（如果 caps.SpawnAgent=true）
 //   - offload_recall、recall_masked（SubAgent 需要访问父 Agent 的 offload/mask 数据）
-//   - SendMessage、CreateChat（interactive SubAgent 群聊/agent 间通信必需）
+//   - SendMessage（interactive SubAgent 间通信必需）
 func filterSubAgentTools(subTools *tools.Registry, allowedTools []string, caps tools.SubAgentCapabilities, interactive bool) {
 	if len(allowedTools) == 0 {
 		return
@@ -657,8 +657,8 @@ func filterSubAgentTools(subTools *tools.Registry, allowedTools []string, caps t
 		if toolName == "offload_recall" || toolName == "recall_masked" {
 			continue
 		}
-		// SendMessage / CreateChat：interactive SubAgent 始终可用（群聊通信）
-		if interactive && (toolName == "SendMessage" || toolName == "CreateChat") {
+		// SendMessage：interactive SubAgent 始终可用
+		if interactive && toolName == "SendMessage" {
 			continue
 		}
 		if !allowed[toolName] {

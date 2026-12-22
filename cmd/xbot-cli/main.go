@@ -787,9 +787,32 @@ func newCLIApp(serverURL, token string, forceLocal bool, maxContextTokens, maxOu
 	xbotHome := config.XbotHome()
 	dbPath := config.DBFilePath()
 
-	// Ephemeral mode: use in-memory SQLite so nothing is persisted to disk.
+	// Ephemeral mode: use in-memory SQLite so nothing is persisted to disk,
+	// and disable persistent/chat/GUI-only tools at startup (static toolset,
+	// zero KV prefix cache churn).
 	if ephemeral {
 		dbPath = ":memory:"
+		ephemeralDisabled := []string{
+			"ChatHistory",
+			"DownloadFile",
+			"Cron",
+			"ManageTools",
+			"WriteArtifact",
+			"config",
+			"memory_add",
+			"memory_confirm",
+			"memory_manage",
+			"memory_search",
+		}
+		seen := make(map[string]bool, len(cfg.DisabledTools))
+		for _, n := range cfg.DisabledTools {
+			seen[n] = true
+		}
+		for _, n := range ephemeralDisabled {
+			if !seen[n] {
+				cfg.DisabledTools = append(cfg.DisabledTools, n)
+			}
+		}
 	}
 
 	if err := setupLogger(cfg.Log, xbotHome); err != nil {

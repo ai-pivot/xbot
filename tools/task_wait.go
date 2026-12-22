@@ -25,28 +25,8 @@ type TaskWaitTool struct{}
 func (t *TaskWaitTool) Name() string   { return "task_wait" }
 func (t *TaskWaitTool) Required() bool { return false }
 func (t *TaskWaitTool) Description() string {
-	return `Wait for one or more asynchronous tasks to finish (or until the timeout expires).
-Supports all async task IDs uniformly in ONE call:
-  - Shell background tasks (raw hex, e.g. "3f8f492a")
-  - Background sub-agents (e.g. "sub-1eefac7a")
-  - Structured user questions / cards (e.g. "ask-..." or "card-..." returned by SendMessage)
-
-When to use task_wait vs continuing in parallel:
-  - If you have other independent work to do, start or finish that work first so tasks run concurrently (results also arrive automatically as notifications).
-  - When your next step depends on the result of background task(s), sub-agent(s), or a user's answer to an ask_user / report card, call task_wait directly to wait cleanly in a single call.
-  - Never poll in a loop with "sleep N" or repeated task_status calls.
-
-task_id is an ARRAY of task ID strings — pass all IDs you want to wait on in ONE call:
-  - Single task:  task_id: ["3f8f492a"] or ["ask-..."]
-  - Multiple:     task_id: ["3f8f492a", "sub-1eefac7a", "ask-..."]  (mode "any" returns on the first completion, "all" waits for every task)
-
-NOTE: pass IDs EXACTLY as shown in the tool result, without adding extra prefixes.
-If a task is already completed (or already answered), task_wait returns its result immediately without blocking.
-
-Parameters (JSON):
-  - task_id: array of strings — the task / sub-agent / structured question ID(s) to wait for
-  - mode: string (optional) — "all" (default, wait for all) or "any" (return on first completion; for multiple IDs)
-  - timeout: number (optional), max seconds to wait (default: 60 = 1 min, max: 300)`
+	return `Wait for async tasks (Shell background tasks, sub-agents, or ask-/card- interactions) to complete.
+Use when your next step depends on their results; continue independent work first when possible. Never poll in a loop with sleep or repeated task_status calls. Returns immediately if already completed.`
 }
 
 func (t *TaskWaitTool) Parameters() []llm.ToolParam {
@@ -57,9 +37,9 @@ func (t *TaskWaitTool) Parameters() []llm.ToolParam {
 		// now the single source of truth — ALWAYS an array. The Execute side
 		// (parseTaskIDs) still tolerates a bare string for backward
 		// compatibility with older tool-call history.
-		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: "Array of async task IDs to wait for. Supports Shell tasks (raw hex like \"3f8f492a\"), sub-agents (\"sub-...\"), and structured user questions/cards (\"ask-...\", \"card-...\"). Pass IDs EXACTLY as shown in the tool result.", Required: true},
-		{Name: "mode", Type: "string", Description: "Wait mode: 'all' (default — wait for every task to finish) or 'any' (return as soon as the first task finishes). For multiple IDs.", Required: false},
-		{Name: "timeout", Type: "number", Description: "Max seconds to wait (default: 60, max: 300)", Required: false},
+		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: `Array of exact async IDs (e.g. ["3f8f492a", "sub-1eefac7a", "ask-..."]).`, Required: true},
+		{Name: "mode", Type: "string", Description: `"all" (default) or "any" (return on first completion).`, Required: false},
+		{Name: "timeout", Type: "number", Description: "Max seconds to wait (default 60, max 300).", Required: false},
 	}
 }
 

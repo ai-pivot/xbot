@@ -50,13 +50,13 @@ Supports regex pattern search (pattern + context_lines), 1-based line-range slic
 
 func (t *OffloadRecallTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "id", Type: "string", Description: "Offload ID (obtained from 📂 markers, e.g. ol_1234abcd)", Required: true},
-		{Name: "pattern", Type: "string", Description: "Optional Go regex pattern to grep matching lines inside the offloaded content (fast single-call lookup for errors/symbols)", Required: false},
-		{Name: "context_lines", Type: "integer", Description: "Number of surrounding context lines when using pattern (default: 2)", Required: false},
-		{Name: "start_line", Type: "integer", Description: "Optional 1-based start line for line-range slicing", Required: false},
-		{Name: "end_line", Type: "integer", Description: "Optional 1-based end line for line-range slicing", Required: false},
-		{Name: "offset", Type: "integer", Description: "Rune offset to start reading from when not using pattern/line-range (default: 0)", Required: false},
-		{Name: "limit", Type: "integer", Description: "Max runes to return (default: 8000, max: 16000)", Required: false},
+		{Name: "id", Type: "string", Description: "Offload ID (e.g. ol_1234abcd).", Required: true},
+		{Name: "pattern", Type: "string", Description: "Optional Go regex to grep matching lines.", Required: false},
+		{Name: "context_lines", Type: "integer", Description: "Context lines around pattern matches (default 2).", Required: false},
+		{Name: "start_line", Type: "integer", Description: "Optional 1-based start line.", Required: false},
+		{Name: "end_line", Type: "integer", Description: "Optional 1-based end line.", Required: false},
+		{Name: "offset", Type: "integer", Description: "Rune offset when paginating (default 0).", Required: false},
+		{Name: "limit", Type: "integer", Description: "Max runes to return (default 8000, max 16000).", Required: false},
 	}
 }
 

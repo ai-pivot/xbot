@@ -58,10 +58,6 @@ const NAMED: Record<string, ToolCategory> = {
   // 代理/协作
   SubAgent: 'agent',
   SendMessage: 'agent',
-  CreateChat: 'agent',
-  JoinGroup: 'agent',
-  LeaveGroup: 'agent',
-  ListGroupMembers: 'agent',
   // 任务/调度
   task_status: 'task',
   task_read: 'task',

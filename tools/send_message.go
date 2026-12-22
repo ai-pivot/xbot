@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,93 +23,18 @@ type SendMessageTool struct{}
 func (t *SendMessageTool) Name() string { return "SendMessage" }
 
 func (t *SendMessageTool) Description() string {
-	return `Send a message to any addressable target (agent, group, peer group, session, or IM user).
+	return `Send a message to another agent, parent agent, session, IM user, or the user inbox board.
 
-## Addressing
-- Agent: "agent:<role>/<instance>" (e.g., "agent:reviewer/cr1")
-- User board: "user" (this session's owner) or "user:<owner_id>" — top-level agents only (see below)
-- Group: "group:<id>" (e.g., "group:g1") — SubAgent meeting mode
-- Peer Group: "peer:<group_id>" (e.g., "peer:dev-team") — async broadcast to independent agent sessions
-- Session: "session:<session_key>" (e.g., "session:cli:session-abc") — async message to a specific agent session
-- IM user (Feishu): "feishu:<open_id>" (e.g., "feishu:ou_xxx")
-- **Parent agent: "parent"** — the agent/session that spawned you (sub-agents only; see below)
-
-## Messaging your parent agent — to="parent"
-
-A sub-agent may (and often should) message the agent that spawned it: interim findings, a
-blocking question, or a decision you cannot make alone. Use the reserved alias
-**to="parent"** — the platform derives the real address from your own session key, so you
-never have to guess a role/instance:
-
-- parent is another agent → delivered as agent:<parent-role>/<parent-instance>
-- parent is the user session → delivered as session:<channel>:<chatID>
-
-Examples:
-- SendMessage(to="parent", message="Stage 1 done: build green, smoke 12/12. Continuing to stage 2.")
-  → parent agent receives it in its own loop (busy: injected into its current iteration; idle: starts a turn).
-- SendMessage(to="parent", message="Blocked: need approval to reboot b300-6. Options A/B/C — which?")
-  → escalate a decision instead of guessing.
-- SendMessage(to="parent", kind="ask_user", message="...")  → only if YOU are the top-level agent
-  (nested sub-agents must escalate to their parent and let it decide about interrupting the user).
-
-Notes:
-- Turn-completion reports are already sent to the parent automatically — use to="parent" for
-  information a human/agent must act on BEFORE your turn ends, not for "I finished" echoes.
-- to="parent" outside a sub-agent session errors instead of falling back to any other target.
-- Addresses are literal: "agent:<role>/<instance>" (no channel prefix), session:<channel>:<chatID>
-  (never "session:agent:...").
-
-## Agent target
-Blocks until reply (RPC), returns the agent's response.
-
-## Group target — Meeting Mode
-Group chats work like a moderated meeting:
-- Only the moderator's messages with @mentions trigger agents to speak.
-- Messages without @mentions are added to the discussion history but do NOT trigger anyone.
-- Each @mentioned agent receives the FULL discussion history + the current message.
-- The agent's response is added to the history for future reference.
-
-## Peer Group target — Async Broadcast
-Sends a message to all members of a peer group (except yourself).
-Messages are delivered asynchronously:
-- If the target is busy (processing a turn), the message is injected as a tool result in their current iteration.
-- If the target is idle, the message triggers a new conversation turn.
-You must join the group first using JoinGroup. Use ListGroupMembers to see who's in the group.
-
-Examples:
-- SendMessage(to="group:g1", message="Let's discuss the API design.")
-  → Adds moderator message to history. No agent triggered.
-- SendMessage(to="group:g1", message="@agent:reviewer/r1 What do you think?")
-  → Triggers agent:reviewer/r1 with full history + this question. Response added to history.
-- SendMessage(to="group:g1", message="@agent:reviewer/r1 @agent:qa/t1 Please both review.")
-  → Triggers both agents concurrently. Both see the same history. Both responses added.
-  - SendMessage(to="peer:dev-team", message="Found a critical bug in auth module, please check.")
-  → Async broadcast to all members in peer group "dev-team".
-
-## IM target
-Sends message immediately (fire-and-forget).
-
-## User board target — "user" / "user:<owner_id>"
-Delivers a CARD to the user's board instead of burying it in the chat stream — use it for
-briefings the user must not miss, and for anything that needs the user's decision.
-The card does NOT wake the session, does NOT appear in the chat history and does NOT enter
-the LLM context; it is listed by GET /api/inbox until the user acts on it
-(approve / reject / answer / dismiss). When the user acts, you receive one feedback message
-in this session (repeated clicks never re-deliver).
-
-- Allowed only for top-level agents (agent depth <= 1). Nested sub-agents must report to
-  their parent agent, which decides whether the user should be interrupted.
-- kind must be "report" (default when omitted) or "ask_user" (payload.questions required).
-  decision/answer are replies to an agent, not cards.
-- ask_user 的 payload 形状（照抄即可）：
-  {"questions":[{"id":"q1","question":"问题文本（用户看到的）","options":[{"id":"a","label":"选项文字"}],"multi_select":false,"allow_other":true}]}
-  选项必须写成 {id,label} 对象——只给字符串数组时 label 会丢，卡片会渲染成空复选框。
-- Example: SendMessage(to="user", kind="report", message="N1 后端闭环完成：...",
-  payload="{\"summary\":\"一句话结论\",\"needs_approval\":true}", idempotency_key="n1-1")`
+Targets:
+- "agent:<role>/<instance>" — RPC to an active sub-agent (blocks for reply).
+- to="parent" (sub-agents only) — routes to your spawning agent (agent:<parent-role>/<parent-instance>) or parent session (session:<channel>:<chatID>). Use for mid-turn findings or escalations; turn-completion reports are sent automatically.
+- "session:<channel>:<chatID>" — async delivery to a specific session.
+- "feishu:<open_id>" — fire-and-forget IM message.
+- "user" / "user:<owner_id>" (top-level agents only) — delivers a structured inbox card (kind="report" or "ask_user") outside the chat stream.`
 }
 
 type SendMessageParams struct {
-	To      string `json:"to" jsonschema:"required,description=Target address: agent:<role>/<instance>, parent (your spawning agent/session), user (top-level only), group:/peer:/session:/feishu:"`
+	To      string `json:"to" jsonschema:"required,description=Target address: agent:<role>/<instance>, parent, user (top-level only), session:<channel>:<chatID>, or feishu:<open_id>"`
 	Message string `json:"message" jsonschema:"required,description=Message content to send"`
 
 	// 结构化消息（可选）。kind 缺省即普通文本，行为与旧版完全一致。
@@ -126,21 +50,15 @@ type SendMessageParams struct {
 
 func (t *SendMessageTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "to", Type: "string", Description: "Target address: agent:<role>/<instance>, \"parent\" (your spawning agent), user (top-level only), group:/peer:/session:/feishu:", Required: true},
-		{Name: "message", Type: "string", Description: "Message content to send. For groups, use @agent:role/instance to trigger specific agents.", Required: true},
-		{Name: "kind", Type: "string", Description: "Optional structured kind: report | ask_user | answer | decision. Omit or 'text' for a plain message. Use kind=decision to approve/reject (批复) an existing report/ask_user — then payload must contain {\"verdict\":\"approve|reject|modify\"} and reply_to must be the target message_id. " +
-			"When kind=ask_user, the `message` field MUST carry the FULL context the user needs to decide — the user sees ONLY this message and the questions, nothing else (no chat history, no tool output). Write it as a self-contained briefing: (a) what triggered this question, (b) the concrete facts/numbers/paths involved, (c) what each option will cause, (d) what happens if the user picks nothing. Example: 'backend盘库发现 b300-9 根盘 97%（剩 6.6G），/tmp 下有 4 个 9 月实验副本共 77G 已导出 patch。A=立即删实验副本释放 77G；B=等今晚低峰再做。不做则明早可能写满触发告警。' A bare question without this context is a defect — the user will not be able to answer it."},
-		{Name: "payload", Type: "string", Description: "Optional JSON object string carrying the structured body. Schema per kind — " +
-			"report: {\"summary\":\"一句话结论\",\"needs_approval\":true}; " +
-			"decision: {\"verdict\":\"approve|reject|modify\",\"comment\":\"...\"}; " +
-			"answer: {\"answers\":{\"<question_id>\":\"答案\"}} or {\"cancelled\":true}; " +
-			"ask_user: {\"questions\":[{\"id\":\"q1\",\"question\":\"给用户看的问题文本\",\"options\":[{\"id\":\"a\",\"label\":\"用户看到的选项文字\",\"description\":\"可选补充说明\"}],\"multi_select\":false,\"allow_other\":true,\"required\":true}]}. " +
-			"ask_user 要点（2026-11-11 实测过空选项 bug）：① options 的每一项必须是 {id,label} 对象，`label` 才是渲染出来的文字；传纯字符串数组服务端会归一化，但显式写对象最稳。② multi_select=true 才渲染复选框，false/缺省是单选。③ allow_other=true 会额外给一个自由输入框。④ 每个 question 的 `id` 用于回传答案，同一 payload 内必须唯一；缺省时服务端会用问题文本前 24 字补。⑤ 只问真正需要用户拍板的事，options 建议 2–6 个。"},
-		{Name: "reply_to", Type: "string", Description: "Required for kind=decision: the message_id being approved/rejected."},
-		{Name: "idempotency_key", Type: "string", Description: "Optional. Same key twice = only one row (safe against double-clicks / retries)."},
-		{Name: "correlation_id", Type: "string", Description: "Optional correlation key used to pair requests with replies (e.g. ask_user / report / agent RPC)."},
-		{Name: "wait_reply", Type: "boolean", Description: "Optional. When true, blocks up to timeout_sec waiting for the target agent's reply or structured answer/decision matching correlation_id."},
-		{Name: "timeout_sec", Type: "integer", Description: "Optional timeout in seconds when wait_reply=true (default 30, max 300)."},
+		{Name: "to", Type: "string", Description: "Target: agent:<role>/<instance>, \"parent\", \"user\", session:<channel>:<chatID>, or feishu:<open_id>", Required: true},
+		{Name: "message", Type: "string", Description: "Message body. For kind=ask_user, include self-contained context and trade-offs since the user only sees this message and the questions.", Required: true},
+		{Name: "kind", Type: "string", Description: "Optional structured kind: report | ask_user | answer | decision (omit for plain text)."},
+		{Name: "payload", Type: "string", Description: "Optional JSON object for structured kinds. report: {summary,needs_approval}; decision: {verdict:'approve|reject|modify',comment}; answer: {answers:{qid:val}}; ask_user: {questions:[{id,question,options:[{id,label}],multi_select,allow_other}]}."},
+		{Name: "reply_to", Type: "string", Description: "Target message_id (required for kind=decision)."},
+		{Name: "idempotency_key", Type: "string", Description: "Optional deduplication key."},
+		{Name: "correlation_id", Type: "string", Description: "Optional key to pair requests with replies."},
+		{Name: "wait_reply", Type: "boolean", Description: "If true, block up to timeout_sec for the reply matching correlation_id."},
+		{Name: "timeout_sec", Type: "integer", Description: "Wait timeout in seconds when wait_reply=true (default 30, max 300)."},
 	}
 }
 
@@ -1216,36 +1134,6 @@ func parseMentions(message string) []string {
 	return result
 }
 
-// loadRoleFromCtx loads a SubAgentRole using the ToolContext's sandbox and directory info.
-func loadRoleFromCtx(ctx *ToolContext, roleName string) (*SubAgentRole, bool) {
-	EnsureSynced(ctx)
-	originUserID := ctx.OriginUserID
-	if originUserID == "" {
-		originUserID = ctx.SenderID
-	}
-
-	var roleSb Sandbox
-	var roleUserID string
-	var userAgentDirs []string
-	if shouldUseSandbox(ctx) {
-		roleSb = ctx.Sandbox
-		roleUserID = originUserID
-		if sbDir := sandboxBaseDir(ctx); sbDir != "" {
-			userAgentDirs = append(userAgentDirs, filepath.Join(sbDir, "agents"))
-		}
-	} else {
-		if originUserID != "" && ctx.WorkingDir != "" {
-			userAgentDirs = append(userAgentDirs, UserAgentsRoot(ctx.WorkingDir, originUserID))
-		}
-		if ctx.WorkspaceRoot != "" {
-			userAgentDirs = append(userAgentDirs, filepath.Join(ctx.WorkspaceRoot, ".agents"))
-		}
-	}
-
-	role, ok := GetSubAgentRoleSandbox(ctx.Ctx, roleName, roleSb, roleUserID, userAgentDirs...)
-	return role, ok
-}
-
 // parseAddress splits an address into (channelName, chatID).
 // "agent:reviewer" → ("agent:reviewer", "")
 // "feishu:ou_xxx" → ("feishu", "ou_xxx")
@@ -1345,4 +1233,17 @@ func checkInterAgentRateLimit(callerKey, target string) error {
 	}
 	interAgentRateWindow[key] = append(kept, now)
 	return nil
+}
+
+func qualifySessionKey(ctx *ToolContext) string {
+	if ctx.Channel != "" && ctx.ChatID != "" {
+		return sessionaddr.Key(ctx.Channel, ctx.ChatID)
+	}
+	if ctx.BgSessionKey != "" {
+		return ctx.BgSessionKey
+	}
+	if ctx.RootSessionKey != "" {
+		return ctx.RootSessionKey
+	}
+	return ""
 }

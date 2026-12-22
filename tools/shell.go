@@ -24,42 +24,19 @@ func (t *ShellTool) Name() string {
 }
 
 func (t *ShellTool) Description() string {
-	return `Execute a command and return its output.
-The command will be executed in the agent's working directory.
-IMPORTANT: Commands are executed non-interactively with a timeout. Do NOT run interactive commands (e.g. vim, top, htop) or commands that require manual input. For commands that might prompt for input, use non-interactive flags (e.g. "apt-get -y", "yes |", "ssh -o BatchMode=yes"). For sudo, use NOPASSWD or "echo password | sudo -S".
-
-PROCESS CLEANUP: Non-background commands are killed (including all child processes) when they return. Do NOT use nohup, disown, or trailing & — they create orphaned processes that waste resources and cause confusion. If a command needs to outlive the tool call, use "background": true instead.
-
-⛔ DO NOT SLEEP. Never run "sleep N" (in a command, a poll loop, or a foreground wait) just to wait for something to become ready — nothing useful happens while the agent is blocked, and the user sees nothing. Instead:
-  - start the long work with "background": true and continue with OTHER useful work (build, tests, reading code) — its completion is delivered to you automatically as a notification;
-  - or pass a realistic "timeout" and let the command finish (a timeout auto-promotes it to a background task; nothing is lost).
-Polling with sleep inside a loop is only acceptable when the loop itself is the background task (see the example below).
-
-BACKGROUND MODE: Set "background": true to run long-running commands (dev servers, build processes) without blocking. Returns a task ID immediately. The agent continues working while the command runs in the background. When the command finishes, its output is automatically injected into the conversation. Use task_status for a quick non-blocking check, or task_wait when your next step depends on the command's result.
-
-AUTO-BACKGROUND: If a command times out (default 2 min), it is automatically converted to a background task so no work is lost. The agent receives the task ID and can continue. Its completion arrives as a <task-notification> event.
-
-Example — poll a health endpoint until ready (the loop itself is the background task):
-  {"command": "for i in $(seq 1 60); do curl -sf http://localhost:8080/health && exit 0; sleep 2; done; exit 1", "background": true}
-Then keep doing other work — the result is delivered to you when it finishes.
-
-Parameters (JSON):
-  - command: string, the command to execute
-  - timeout: number (optional), timeout in seconds (default: 120 = 2 min, max: 600)
-  - background: boolean (optional), run in background mode
-
-Environment Variables:
-- Commands run in a login shell (detected from container's /etc/passwd), which automatically sources /etc/profile, ~/.bash_profile, ~/.bashrc, etc.`
+	return `Execute a non-interactive login-shell command in the working directory and return its output.
+- Do not run interactive TUIs (vim, top) or leave orphan processes via nohup/disown/&; non-background child processes are killed on return.
+- DO NOT SLEEP in foreground commands or poll loops. For long-running work, set background=true (returns a task ID immediately; completion is delivered to you automatically as a <task-notification>) or pass a realistic timeout (on timeout the command auto-promotes to a background task so nothing is lost).`
 }
 
 func (t *ShellTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "command", Type: "string", Description: "The command to execute", Required: true},
-		{Name: "timeout", Type: "number", Description: "Timeout in seconds (default: 120 = 2 min, max: 600). On timeout the command is auto-promoted to a background task (it keeps running; you get a <task-notification> when it finishes).", Required: false},
-		{Name: "background", Type: "boolean", Description: "Run command in background (for long-running tasks like dev servers). Returns task ID immediately.", Required: false},
-		{Name: "pty", Type: "boolean", Description: "Optional (Unix local mode): allocate a real pseudo-terminal (PTY) so programs checking isatty() flush output immediately instead of block-buffering.", Required: false},
-		{Name: "run_as", Type: "string", Description: "OS username to execute as. Requires permission control to be enabled. Only effective in none sandbox mode.", Required: false},
-		{Name: "reason", Type: "string", Description: "Optional human-readable reason shown in approval requests when approval is required.", Required: false},
+		{Name: "command", Type: "string", Description: "Shell command to execute.", Required: true},
+		{Name: "timeout", Type: "number", Description: "Timeout in seconds (default 120, max 600). Timed-out commands auto-promote to a background task.", Required: false},
+		{Name: "background", Type: "boolean", Description: "Run in background and return a task ID immediately.", Required: false},
+		{Name: "pty", Type: "boolean", Description: "Allocate a PTY so programs flush output immediately.", Required: false},
+		{Name: "run_as", Type: "string", Description: "OS username to execute as (when permission control is enabled).", Required: false},
+		{Name: "reason", Type: "string", Description: "Optional reason shown in approval prompts.", Required: false},
 	}
 }
 

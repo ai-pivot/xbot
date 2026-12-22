@@ -2887,11 +2887,17 @@ func (s *runState) buildSystemReminder() string {
 		goalInfo = s.cfg.GoalManager.GoalInfo(s.sessionKey)
 	}
 
-	// Get current CWD for system reminder (fall back to WorkspaceRoot / process cwd
-	// so Turn-1 reminders always carry a real working directory).
+	// Get current CWD for system reminder (same fallback chain as buildToolContext:
+	// Session.GetCurrentDir -> InitialCWD -> WorkingDir -> WorkspaceRoot -> os.Getwd).
 	var cwd string
 	if s.cfg.Session != nil {
 		cwd = s.cfg.Session.GetCurrentDir()
+	}
+	if cwd == "" {
+		cwd = s.cfg.InitialCWD
+	}
+	if cwd == "" {
+		cwd = s.cfg.WorkingDir
 	}
 	if cwd == "" {
 		cwd = s.cfg.WorkspaceRoot

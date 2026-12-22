@@ -20,24 +20,14 @@ type TaskStatusTool struct{}
 func (t *TaskStatusTool) Name() string   { return "task_status" }
 func (t *TaskStatusTool) Required() bool { return false }
 func (t *TaskStatusTool) Description() string {
-	return `Check the status of asynchronous task(s): Shell background tasks, background sub-agents, or structured user questions/cards (ask-..., card-...).
-
-task_id is an ARRAY of task ID strings — check multiple tasks in ONE call:
-  - Single task:  task_id: ["3f8f492a"] or ["ask-..."]
-  - Multiple:     task_id: ["3f8f492a", "sub-def456", "ask-..."]
-  - Each ID's status is reported independently; unknown IDs are listed as errors without aborting the rest.
-
-If a task is still running / waiting_user, continue independent work (results arrive automatically as notifications) or call task_wait if your next step depends on it. Do not poll task_status in a loop.
-
-Parameters (JSON):
-  - task_id: array of strings — the task ID(s) to check`
+	return `Check status of async tasks (Shell background tasks, background sub-agents, or ask-/card- interactions). Pass all IDs in one array; do not poll in a loop.`
 }
 
 func (t *TaskStatusTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
 		// Pure array type (NOT a string/array union) — see task_wait.go for rationale.
 		// Execute tolerates a bare string for backward compatibility.
-		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: "Array of background task IDs to check. Single task: [\"abc123\"]. Pass IDs EXACTLY as shown in the tool result (no 'bg:' prefix).", Required: true},
+		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: `Array of exact task IDs (e.g. ["3f8f492a", "sub-def456"]).`, Required: true},
 	}
 }
 
@@ -116,23 +106,14 @@ type TaskKillTool struct{}
 func (t *TaskKillTool) Name() string   { return "task_kill" }
 func (t *TaskKillTool) Required() bool { return false }
 func (t *TaskKillTool) Description() string {
-	return `Terminate running background task(s). All child processes of each task will be killed.
-
-task_id is an ARRAY of task ID strings — kill multiple tasks in ONE call:
-  - Single task:  task_id: ["bg-abc123"]
-  - Multiple:     task_id: ["bg-abc123", "sub-def456"]
-  - Each ID's result is reported independently (killed / cancelled / not found); failures do not abort the rest
-  - Use with care in batch mode — verify the IDs before killing
-
-Parameters (JSON):
-  - task_id: array of strings — the task ID(s) to kill`
+	return `Terminate running background task(s) or cancel background sub-agent(s) and their child processes.`
 }
 
 func (t *TaskKillTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
 		// Pure array type (NOT a string/array union) — see task_wait.go for rationale.
 		// Execute tolerates a bare string for backward compatibility.
-		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: "Array of background task IDs to kill. Single task: [\"abc123\"]. Pass IDs EXACTLY as shown in the tool result (no 'bg:' prefix).", Required: true},
+		{Name: "task_id", Type: "array", Items: &llm.ToolParamItems{Type: "string"}, Description: `Array of exact task IDs to kill (e.g. ["3f8f492a"]).`, Required: true},
 	}
 }
 
@@ -208,24 +189,13 @@ type TaskReadTool struct{}
 func (t *TaskReadTool) Name() string   { return "task_read" }
 func (t *TaskReadTool) Required() bool { return false }
 func (t *TaskReadTool) Description() string {
-	return `Read the full output of a background task, the recent progress of a background sub-agent, or the full state and user reply of a structured question/card.
-
-  - Shell/background task ID (raw hex, e.g. "3f8f492a") → full output buffer.
-  - Sub-agent ID (e.g. "sub-1eefac7a") → the same recent-progress dump as
-    SubAgent(action="inspect"): status, task, last reply, recent iterations.
-  - Structured interaction ID (e.g. "ask-..." or "card-...") → card status,
-    original prompt/questions, and the user's structured answer/decision once resolved.
-
-Parameters (JSON):
-  - task_id: string, the task / sub-agent / structured question ID to read
-  - tail: number (optional), last N output characters (Shell tasks) / number of
-    recent iterations to show (sub-agents, default 5)`
+	return `Read full output of a background Shell task, recent inspect progress of a background sub-agent (use tail for recent iterations/chars), or state/reply of an ask-/card- interaction.`
 }
 
 func (t *TaskReadTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "task_id", Type: "string", Description: "The background task, sub-agent, or structured interaction ID to read", Required: true},
-		{Name: "tail", Type: "number", Description: "Shell tasks: only return the last N characters of output (default: all). Sub-agents: how many recent iterations to show (default: 5).", Required: false},
+		{Name: "task_id", Type: "string", Description: "Exact task, sub-agent, or interaction ID.", Required: true},
+		{Name: "tail", Type: "number", Description: "Optional: last N chars (Shell) or recent iterations (sub-agent, default 5).", Required: false},
 	}
 }
 

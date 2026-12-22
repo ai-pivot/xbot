@@ -44,35 +44,18 @@ type ContextEditTool struct {
 func (t *ContextEditTool) Name() string { return "context_edit" }
 
 func (t *ContextEditTool) Description() string {
-	return `Precisely edit, truncate, or delete content in conversation history messages.
-This is a surgical context management tool — unlike compression (which summarizes and loses info),
-context_edit lets you precisely remove or modify specific content to reclaim context space.
-
-Actions:
-- "list": List conversation grouped by turns (user message + associated iterations/tools). No other params needed.
-- "delete_turn": Delete an entire conversation turn (user msg + all iterations + all tool results). Most efficient for reclaiming context.
-- "delete": Replace a single message's content with a placeholder (frees tokens from that message)
-- "truncate": Keep only the first N characters of a message's content
-- "replace": Find and replace specific text within a message (supports regex: prefix with "regex:")
-
-Safety rules:
-- Cannot edit system messages
-- Cannot delete the last (current) turn
-- Cannot edit the last 3 messages (protected to prevent losing current context)
-- Always provide a reason for the edit
-
-Use "list" first to see conversation turns and their sizes. Prefer "delete_turn" for bulk cleanup.`
+	return `Edit, truncate, or delete older messages in conversation history to reclaim context space (cannot edit system messages, the current turn, or the last 3 messages). Use action="list" first.`
 }
 
 func (t *ContextEditTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "action", Type: "string", Description: `Action: "list" (show turns), "delete_turn" (delete entire turn), "delete", "truncate", or "replace"`, Required: true},
-		{Name: "turn_idx", Type: "integer", Description: "Turn index for \"delete_turn\" action (from \"list\" output, 0-based)", Required: false},
-		{Name: "message_idx", Type: "integer", Description: "Message index for delete/truncate/replace actions (from \"list\" output, 0-based). Not needed for \"list\" or \"delete_turn\".", Required: false},
-		{Name: "max_chars", Type: "integer", Description: "For \"truncate\" action: number of characters to keep (default: 200)", Required: false},
-		{Name: "old_text", Type: "string", Description: "For \"replace\" action: text to find. Prefix with \"regex:\" for regex matching.", Required: false},
-		{Name: "new_text", Type: "string", Description: "For \"replace\" action: replacement text (empty = delete matched text)", Required: false},
-		{Name: "reason", Type: "string", Description: "Brief explanation of why this edit is needed", Required: false},
+		{Name: "action", Type: "string", Description: `"list", "delete_turn", "delete", "truncate", or "replace".`, Required: true},
+		{Name: "turn_idx", Type: "integer", Description: `0-based turn index for "delete_turn".`, Required: false},
+		{Name: "message_idx", Type: "integer", Description: `0-based message index for "delete"/"truncate"/"replace".`, Required: false},
+		{Name: "max_chars", Type: "integer", Description: `Chars to keep for "truncate" (default 200).`, Required: false},
+		{Name: "old_text", Type: "string", Description: `Text to find for "replace" (prefix "regex:" for regex).`, Required: false},
+		{Name: "new_text", Type: "string", Description: `Replacement text for "replace" (empty = delete).`, Required: false},
+		{Name: "reason", Type: "string", Description: "Brief reason for the edit.", Required: false},
 	}
 }
 

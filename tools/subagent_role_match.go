@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
@@ -90,36 +89,6 @@ func ListSubAgentRolesSandbox(ctx context.Context, sb Sandbox, userID string, us
 		}
 	}
 	return out
-}
-
-// roleLookupContext 收集角色解析所需的 sandbox / 用户 agent 目录上下文
-// （与 SubAgent / SendMessage 两处的路径规则一致：remote sandbox 用 runner
-// 工作区的 agents/，本地/docker 用 server 侧路径）。
-func roleLookupContext(ctx *ToolContext) (Sandbox, string, []string) {
-	if ctx == nil {
-		return nil, "", nil
-	}
-	EnsureSynced(ctx)
-	originUserID := ctx.OriginUserID
-	if originUserID == "" {
-		originUserID = ctx.SenderID
-	}
-	if shouldUseSandbox(ctx) {
-		roleUserID := originUserID
-		var dirs []string
-		if sbDir := sandboxBaseDir(ctx); sbDir != "" {
-			dirs = append(dirs, filepath.Join(sbDir, "agents"))
-		}
-		return ctx.Sandbox, roleUserID, dirs
-	}
-	var dirs []string
-	if originUserID != "" && ctx.WorkingDir != "" {
-		dirs = append(dirs, UserAgentsRoot(ctx.WorkingDir, originUserID))
-	}
-	if ctx.WorkspaceRoot != "" {
-		dirs = append(dirs, filepath.Join(ctx.WorkspaceRoot, ".agents"))
-	}
-	return nil, originUserID, dirs
 }
 
 // ResolveSubAgentRoleSandbox 解析 SubAgent role —— **只做规范化精确匹配**。

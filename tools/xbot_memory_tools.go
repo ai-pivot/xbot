@@ -17,7 +17,7 @@ type MemorySearchTool struct{}
 
 func (t *MemorySearchTool) Name() string { return "memory_search" }
 func (t *MemorySearchTool) Description() string {
-	return "Search your persistent memories across all sessions. Uses BM25 keyword search to find relevant facts, preferences, events, decisions, and skills. Use this to recall information from past conversations."
+	return "BM25 search across persistent memories from past sessions."
 }
 func (t *MemorySearchTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
@@ -84,7 +84,7 @@ type MemoryAddTool struct{}
 
 func (t *MemoryAddTool) Name() string { return "memory_add" }
 func (t *MemoryAddTool) Description() string {
-	return "Stage a memory for future conversations (two-phase write). First call: scope='global' (default) creates a PROPOSAL — nothing is persisted until you confirm with memory_confirm(proposal_id); scope='session' writes directly (session-local only). Duplicates, injection patterns, protocol control tags, oversized or garbage content are rejected. Use this for important facts, user preferences, key decisions, or anything worth remembering."
+	return "Save a persistent memory. scope='global' (default) stages a proposal requiring memory_confirm(proposal_id); scope='session' writes directly for this session."
 }
 func (t *MemoryAddTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{

@@ -283,13 +283,7 @@ type TodoWriteTool struct {
 func (t *TodoWriteTool) Name() string { return "TodoWrite" }
 
 func (t *TodoWriteTool) Description() string {
-	return `管理当前任务的 TODO 列表。传入完整的 todo 数组覆盖更新。
-参数（JSON）:
-  - todos: array of {id(number), text(string, required: 非空任务描述), status(string, required: "pending"|"doing"|"done")}
-
-⚠️ 当前正在执行的 TODO 项必须标记 status: "doing"（UI 显示旋转图标+高亮）。
-已完成的过时 TODO（不再相关的条目）直接删除，不要保留在列表里。
-示例: {"todos": [{"text": "read file", "status": "done"}, {"text": "edit file", "status": "doing"}, {"text": "write file", "status": "pending"}]}`
+	return `Replace the current task TODO list. Mark the active step as "doing" and drop obsolete completed items.`
 }
 
 func (t *TodoWriteTool) Parameters() []llm.ToolParam {
@@ -297,12 +291,12 @@ func (t *TodoWriteTool) Parameters() []llm.ToolParam {
 		{
 			Name:        "todos",
 			Type:        "array",
-			Description: "Complete TODO list (overwrites). Each item: {text(string, required — non-empty task description), status(string: 'pending'|'doing'|'done')}. The array order IS the display order — write the steps in the order they should be executed. Do NOT include an id. 当前正在执行的项必须标记 status='doing'；已完成的过时项直接删除",
+			Description: `Ordered TODO list (overwrites). Each item: {text, status: "pending"|"doing"|"done"}.`,
 			Required:    true,
 			Items: &llm.ToolParamItems{
 				Type: "object",
 				Properties: map[string]any{
-					"text":   map[string]any{"type": "string", "description": "non-empty task description"},
+					"text":   map[string]any{"type": "string", "description": "Non-empty task description"},
 					"status": map[string]any{"type": "string", "enum": []string{"pending", "doing", "done"}},
 				},
 				Required: []string{"text", "status"},
@@ -381,7 +375,7 @@ type TodoListTool struct {
 func (t *TodoListTool) Name() string { return "TodoList" }
 
 func (t *TodoListTool) Description() string {
-	return "查看当前任务的所有 TODO 项及其完成状态。无需参数。"
+	return "List current TODO items and their status."
 }
 
 func (t *TodoListTool) Parameters() []llm.ToolParam {

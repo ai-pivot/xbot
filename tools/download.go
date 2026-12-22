@@ -37,30 +37,16 @@ func (t *DownloadFileTool) Name() string {
 }
 
 func (t *DownloadFileTool) Description() string {
-	return `Download files/images sent by users in chat.
-	Supports three sources:
-  1. Local files: pass "url" as an absolute path (locally stored uploads are referenced by path in message content — use it as-is)
-  2. Web/OSS files: use "url" with an http(s) signed URL
-  3. Feishu files: use "message_id" and "file_key" parameters
-Activate when: user sends a file in chat and you need to save it locally for processing, or user asks to download/save a file from the conversation.
-Parameters (JSON):
-  - url: string, the file reference from message content — an absolute local path OR an http(s) URL (for Feishu files use message_id/file_key instead)
-  - output_path: string, where to save the file (relative to working directory or absolute)
-  - message_id: string, the Feishu message ID (for Feishu files only)
-  - file_key: string, the file_key or image_key (for Feishu files only)
-  - type: string, optional, "file" (default) or "image" (for Feishu files only)
-  Example (local): {"url": "/home/u/.xbot/uploads/uploads/4/photo.jpg", "output_path": "downloads/photo.jpg"}
-Example (web): {"url": "https://cdn.example.com/uploads/web-1/xxx.jpg?token=xxx", "output_path": "downloads/photo.jpg"}
-Example (feishu): {"message_id": "om_xxx", "file_key": "file_v3_xxx", "output_path": "downloads/report.pdf"}`
+	return `Save a chat attachment to disk from a local upload path, http(s) URL, or Feishu message_id/file_key.`
 }
 
 func (t *DownloadFileTool) Parameters() []llm.ToolParam {
 	return []llm.ToolParam{
-		{Name: "url", Type: "string", Description: "File reference from message content: an absolute local path or an http(s) URL", Required: false},
-		{Name: "output_path", Type: "string", Description: "Where to save the file (relative to working directory or absolute)", Required: true},
-		{Name: "message_id", Type: "string", Description: "The Feishu message ID (for Feishu files only)", Required: false},
-		{Name: "file_key", Type: "string", Description: "The file_key or image_key (for Feishu files only)", Required: false},
-		{Name: "type", Type: "string", Description: "Resource type: \"file\" (default) or \"image\" (Feishu only)", Required: false},
+		{Name: "url", Type: "string", Description: "Local upload path or http(s) URL.", Required: false},
+		{Name: "output_path", Type: "string", Description: "Destination file path.", Required: true},
+		{Name: "message_id", Type: "string", Description: "Feishu message ID.", Required: false},
+		{Name: "file_key", Type: "string", Description: "Feishu file_key or image_key.", Required: false},
+		{Name: "type", Type: "string", Description: `Feishu resource type: "file" (default) or "image".`, Required: false},
 	}
 }
 
