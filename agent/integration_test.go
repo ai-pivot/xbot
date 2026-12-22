@@ -37,7 +37,6 @@ func (m *mockMemory) Close() error { return nil }
 type integrationTestEnv struct {
 	t            *testing.T
 	mockLLM      *mockLLM
-	maskStore    *ObservationMaskStore
 	offloadStore *OffloadStore
 	tmpDir       string
 	registry     *tools.Registry
@@ -49,9 +48,8 @@ func newIntegrationTestEnv(t *testing.T) *integrationTestEnv {
 	t.Helper()
 	tmpDir := t.TempDir()
 	return &integrationTestEnv{
-		t:         t,
-		tmpDir:    tmpDir,
-		maskStore: NewObservationMaskStore(100),
+		t:      t,
+		tmpDir: tmpDir,
 		offloadStore: NewOffloadStore(OffloadConfig{
 			StoreDir:        tmpDir,
 			MaxResultTokens: 500,
@@ -81,7 +79,6 @@ func (env *integrationTestEnv) buildRunConfig(messages []llm.ChatMessage) RunCon
 		WorkingDir:           env.tmpDir,
 		WorkspaceRoot:        env.tmpDir,
 		Sandbox:              &mockSandbox{name: "docker", workspace: env.tmpDir},
-		MaskStore:            env.maskStore,
 		OffloadStore:         env.offloadStore,
 		ContextManagerConfig: env.cmConfig,
 		Memory:               &mockMemory{},
@@ -103,35 +100,6 @@ func generateLargeText(tokenCount int) string {
 		sb.WriteString(sentence)
 	}
 	return sb.String()
-}
-
-// buildToolCallResult creates assistant(tool_calls) + tool message pair.
-func buildToolCallResult(toolName, args, result string) []llm.ChatMessage {
-	return []llm.ChatMessage{
-		{
-			Role: "assistant",
-			ToolCalls: []llm.ToolCall{
-				{ID: "tc_test", Name: toolName, Arguments: args},
-			},
-		},
-		llm.NewToolMessage(toolName, "tc_test", args, result),
-	}
-}
-
-// countMasked counts messages containing masked markers in the given messages.
-func countMasked(messages []llm.ChatMessage) int {
-	count := 0
-	for _, m := range messages {
-		if strings.Contains(m.Content, "📂 [masked:") || strings.Contains(m.Content, "📂 [batch-masked:") {
-			count++
-		}
-	}
-	return count
-}
-
-// hasMasked checks if any message contains a masked marker.
-func hasMasked(messages []llm.ChatMessage) bool {
-	return countMasked(messages) > 0
 }
 
 // ============================================================================
@@ -188,137 +156,6 @@ func (mc *mockCompressor) ContextInfo(msgs []llm.ChatMessage, model string, tool
 }
 
 func (mc *mockCompressor) SessionHook() SessionCompressHook { return nil }
-
-// ============================================================================
-// Masking Integration Tests
-// ============================================================================
-
-func TestIntegration_Masking_TriggeredAtThreshold(t *testing.T) {
-	t.Skip("observation masking retired 2026-11-20: MaskStore is always nil (see engine_wire.go), so the 60% masking threshold can never fire")
-	env := newIntegrationTestEnv(t)
-	// 160 groups × ~601 tokens each ≈ 96000 total.
-	// maxTokens=150000 → ratio≈0.64 → keepGroups=100, mask 60 groups (≥30 threshold ✓).
-	// 60%=90000 < 96000 (masking ✓), compaction threshold=(150000-32768)*0.9=105509 > 96000 (no compaction ✓).
-	env.cmConfig.MaxContextTokens = 150000
-
-	messages := []llm.ChatMessage{
-		llm.NewSystemMessage("You are a test agent."),
-		llm.NewUserMessage("Read these files for me."),
-	}
-	for i := 0; i < 160; i++ {
-		largeText := generateLargeText(800)
-		messages = append(messages, buildToolCallResult("Shell", fmt.Sprintf(`{"command":"cat file%d.go"}`, i), largeText)...)
-	}
-	messages = append(messages, llm.NewUserMessage("Now summarize all files."))
-
-	// MockLLM: returns a text reply (no more tool calls)
-	env.mockLLM = &mockLLM{
-		responses: []llm.LLMResponse{
-			{Content: "Here is the summary of all files."},
-		},
-	}
-
-	cfg := env.buildRunConfig(messages)
-	// masking is inside maybeCompress which requires ContextManager != nil
-	cfg.ContextManager = &mockCompressor{}
-	// Masking is disabled by default; explicitly enable for this test
-	cfg.MaskStore = env.maskStore
-	// Simulate API token data from a previous Run (production code always has
-	// LastPromptTokens set via DB restoration — tests must do the same).
-	cfg.LastPromptTokens = 96000
-	out := Run(context.Background(), cfg)
-
-	if out.Error != nil {
-		t.Fatalf("Run() failed: %v", out.Error)
-	}
-
-	// MaskStore should have entries (masking was triggered)
-	if env.maskStore.Size() == 0 {
-		t.Error("expected MaskStore to have entries after masking triggered")
-	}
-
-	// Final messages should contain masked markers for old tool results
-	// Run() uses a local copy; check out.Messages (populated when Memory != nil).
-	msgsToCheck := out.Messages
-	if len(msgsToCheck) == 0 {
-		msgsToCheck = cfg.Messages // fallback
-	}
-	maskedCount := countMasked(msgsToCheck)
-	if maskedCount == 0 {
-		t.Error("expected some tool results to be masked, but none were")
-	}
-}
-
-func TestIntegration_Masking_NotTriggeredBelowThreshold(t *testing.T) {
-	env := newIntegrationTestEnv(t)
-	// Set very high threshold so masking won't trigger
-	env.cmConfig.MaxContextTokens = 100000
-
-	messages := []llm.ChatMessage{
-		llm.NewSystemMessage("You are a test agent."),
-		llm.NewUserMessage("Hello"),
-	}
-
-	env.mockLLM = &mockLLM{
-		responses: []llm.LLMResponse{
-			{Content: "Hello! How can I help?"},
-		},
-	}
-
-	cfg := env.buildRunConfig(messages)
-	out := Run(context.Background(), cfg)
-
-	if out.Error != nil {
-		t.Fatalf("Run() failed: %v", out.Error)
-	}
-
-	// Masking should not trigger
-	if env.maskStore.Size() != 0 {
-		t.Errorf("expected no masking, but MaskStore has %d entries", env.maskStore.Size())
-	}
-}
-
-func TestIntegration_Masking_CapacityEviction(t *testing.T) {
-	env := newIntegrationTestEnv(t)
-	env.cmConfig.MaxContextTokens = 100000
-
-	// Small mask store: only 3 entries max
-	env.maskStore = NewObservationMaskStore(3)
-
-	// Build 5 tool call rounds using Shell (no file paths for active file protection)
-	messages := []llm.ChatMessage{
-		llm.NewSystemMessage("You are a test agent."),
-		llm.NewUserMessage("Run commands."),
-	}
-	for i := 0; i < 5; i++ {
-		largeText := generateLargeText(500)
-		messages = append(messages, buildToolCallResult("Shell", fmt.Sprintf(`{"command":"echo %d"}`, i), largeText)...)
-	}
-
-	// First: run MaskOldToolResults directly to test capacity eviction
-	// keepGroups=2 means mask the first 3 groups
-	masked, count, _ := MaskOldToolResults(messages, env.maskStore, 2, 0)
-	if count == 0 {
-		t.Fatal("expected some tool results to be masked")
-	}
-
-	// Store should not exceed capacity
-	if env.maskStore.Size() > 3 {
-		t.Errorf("MaskStore.Size() = %d, want <= 3", env.maskStore.Size())
-	}
-
-	// Earliest entries should be evicted
-	// We masked 3 groups, each with 1 tool result = 3 entries
-	// Store capacity is 3, so all 3 should fit
-	if env.maskStore.Size() != 3 {
-		t.Errorf("MaskStore.Size() = %d, want 3", env.maskStore.Size())
-	}
-
-	// Verify masked messages contain placeholders
-	if !hasMasked(masked) {
-		t.Error("masked messages should contain masked placeholders")
-	}
-}
 
 // ============================================================================
 // Offload Integration Tests
@@ -863,77 +700,6 @@ func TestIntegration_Compress_NotTriggeredBelowThreshold(t *testing.T) {
 	if compressCalled > 0 {
 		t.Errorf("expected Compress to NOT be called, but was called %d times", compressCalled)
 	}
-}
-
-// ============================================================================
-// MaxContext Custom Threshold Tests
-// ============================================================================
-
-func TestIntegration_MaxContext_CustomThreshold(t *testing.T) {
-	t.Skip("observation masking retired 2026-11-20: MaskStore is always nil (see engine_wire.go); the sub-tests below assert masked-content placeholders that can no longer appear")
-	// Test A: MaxContextTokens set so tokens are between masking (60%) and
-	// compaction (75%) thresholds, with enough tool groups to exceed keepGroups.
-	// 120 groups × ~50 tokens each ≈ 6000 total. maxTokens=9000:
-	// promptBudget=9000-1=8999 (maxOutput=1 from env), compaction threshold
-	// =8999*0.9=8099 > 6000 → no compaction ✓.
-	// 60%=5400 < 6000 → masking ✓. ratio=0.67 → keepGroups=100, 120>100 → mask 20 ✓.
-	t.Run("low_threshold_triggers_masking", func(t *testing.T) {
-		env := newIntegrationTestEnv(t)
-		env.cmConfig.MaxContextTokens = 9000
-
-		messages := []llm.ChatMessage{
-			llm.NewSystemMessage("You are a test agent."),
-		}
-		// 140 groups: ratio=6000/9000=0.67 → keepGroups=100, maskable=40 (≥30 threshold)
-		for i := 0; i < 140; i++ {
-			messages = append(messages, buildToolCallResult("Shell", fmt.Sprintf(`{"command":"echo %d"}`, i), generateLargeText(500))...)
-		}
-		messages = append(messages, llm.NewUserMessage("summarize"))
-
-		env.mockLLM = &mockLLM{
-			responses: []llm.LLMResponse{
-				{Content: "Summary here."},
-			},
-		}
-
-		cfg := env.buildRunConfig(messages)
-		cfg.ContextManager = &mockCompressor{}
-		cfg.MaskStore = env.maskStore
-		cfg.LastPromptTokens = 6000
-
-		Run(context.Background(), cfg)
-
-		if env.maskStore.Size() == 0 {
-			t.Error("expected masking to trigger with low MaxContextTokens")
-		}
-	})
-
-	// Test B: High MaxContextTokens → masking should NOT trigger
-	t.Run("high_threshold_no_masking", func(t *testing.T) {
-		env := newIntegrationTestEnv(t)
-		env.cmConfig.MaxContextTokens = 200000 // very high
-
-		messages := []llm.ChatMessage{
-			llm.NewSystemMessage("You are a test agent."),
-		}
-		for i := 0; i < 4; i++ {
-			messages = append(messages, buildToolCallResult("Read", fmt.Sprintf(`{"path":"f%d.go"}`, i), generateLargeText(500))...)
-		}
-		messages = append(messages, llm.NewUserMessage("summarize"))
-
-		env.mockLLM = &mockLLM{
-			responses: []llm.LLMResponse{
-				{Content: "Summary here."},
-			},
-		}
-
-		cfg := env.buildRunConfig(messages)
-		Run(context.Background(), cfg)
-
-		if env.maskStore.Size() != 0 {
-			t.Errorf("expected no masking with high MaxContextTokens, but got %d entries", env.maskStore.Size())
-		}
-	})
 }
 
 // ============================================================================

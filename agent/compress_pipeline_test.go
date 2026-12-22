@@ -75,7 +75,6 @@ func TestApplyCompress_CompressSuccess(t *testing.T) {
 		TokenTracker: tracker,
 		Persistence:  nil, // no session to persist
 		OffloadStore: nil,
-		MaskStore:    nil,
 		AccumulateUsage: func(r *CompressResult) {
 			usageAccumulated = true
 			if r.InputTokens != 100 {
@@ -214,7 +213,6 @@ func TestApplyCompress_NilStores(t *testing.T) {
 		TokenTracker: NewTokenTracker(0, 0),
 		Persistence:  nil,
 		OffloadStore: nil,
-		MaskStore:    nil,
 	}
 
 	got, err := ApplyCompress(context.Background(), params)
@@ -246,7 +244,6 @@ func TestApplyCompress_NilTrackerAndPersistence(t *testing.T) {
 		TokenTracker: nil,
 		Persistence:  nil,
 		OffloadStore: nil,
-		MaskStore:    nil,
 	}
 
 	got, err := ApplyCompress(context.Background(), params)

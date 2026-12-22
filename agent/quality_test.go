@@ -210,31 +210,7 @@ func TestExtractDialogueFromTail_OffloadIDStripped(t *testing.T) {
 	t.Error("summary text should be preserved after stripping offload ID")
 }
 
-func TestExtractDialogueFromTail_MaskedMarkerStripped(t *testing.T) {
-	maskedContent := "📂 [masked:mk_deadbeef] Shell(cat /etc/hosts) — 500 chars — 结果已遮蔽，使用 recall_masked 可查看完整内容"
-	tail := []llm.ChatMessage{
-		llm.NewUserMessage("do work"),
-		makeAssistantWithToolCalls("checking", llm.ToolCall{ID: "1", Name: "Shell", Arguments: `{}`}),
-		llm.NewToolMessage("Shell", "1", `{}`, maskedContent),
-		llm.NewAssistantMessage("done"),
-	}
-
-	result := extractDialogueFromTail(tail)
-
-	for _, msg := range result {
-		if strings.Contains(msg.Content, "mk_deadbeef") {
-			t.Error("mask ID should be stripped from session view")
-		}
-	}
-	// Should contain some info about the tool call (new format: **Shell**: `cat /etc/hosts`)
-	if !slices.ContainsFunc(result, func(msg llm.ChatMessage) bool {
-		return strings.Contains(msg.Content, "**Shell**") && strings.Contains(msg.Content, "cat /etc/hosts")
-	}) {
-		t.Error("tool call info should be preserved in stripped mask summary")
-	}
-}
-
-func TestStripOffloadMaskPrefix(t *testing.T) {
+func TestStripOffloadPrefix(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
@@ -244,11 +220,6 @@ func TestStripOffloadMaskPrefix(t *testing.T) {
 			name:  "offload marker",
 			input: "📂 [offload:ol_abc12345] Read(/path)\nsummary",
 			want:  "Read(/path)\nsummary",
-		},
-		{
-			name:  "masked marker",
-			input: "📂 [masked:mk_deadbeef] Shell(ls) — 500 chars",
-			want:  "Shell(ls) — 500 chars",
 		},
 		{
 			name:  "no closing bracket with space",
@@ -263,9 +234,9 @@ func TestStripOffloadMaskPrefix(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := stripOffloadMaskPrefix(tt.input)
+			got := stripOffloadPrefix(tt.input)
 			if got != tt.want {
-				t.Errorf("stripOffloadMaskPrefix(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("stripOffloadPrefix(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

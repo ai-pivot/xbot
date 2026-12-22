@@ -52,7 +52,7 @@ func (c *capturingLLM) ListModels() []string { return nil }
 //  3. The LAST message is the compaction instruction (user role, "Output ONLY").
 //  4. The result structure is unchanged: [system, [Compacted context], tail].
 func TestCompactMessages_VerbatimHistoryCacheHit(t *testing.T) {
-	client := &capturingLLM{response: "### Task Summary\nCompacted test summary."}
+	client := &capturingLLM{response: validTestHandoff("Compacted test summary.")}
 
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("You are xbot, an agent working in a repo. TOOLS: Shell, Read, FileReplace."),
@@ -142,8 +142,8 @@ func TestCompactMessages_VerbatimHistoryCacheHit(t *testing.T) {
 	if !strings.Contains(lastMsg.Content, "Output ONLY") {
 		t.Errorf("instruction must demand summary-only output, got: %q", truncateRunes(lastMsg.Content, 120))
 	}
-	if !strings.Contains(lastMsg.Content, "Recent Work") {
-		t.Errorf("instruction must carry the structured-sections requirements (Recent Work etc.), got: %q", truncateRunes(lastMsg.Content, 120))
+	if !strings.Contains(lastMsg.Content, "## Progress & Status") {
+		t.Errorf("instruction must carry the unified 5-section handoff contract, got: %q", truncateRunes(lastMsg.Content, 120))
 	}
 
 	// 4. Result structure unchanged: [system, [Compacted context], ..., tail].
@@ -180,7 +180,7 @@ func TestCompactMessages_VerbatimHistoryCacheHit(t *testing.T) {
 // flatten path (formatCompactLine) is the fallback: [expert system, flattened
 // history]. The request then contains the flatten artifact but still succeeds.
 func TestCompactMessages_FlattenFallbackWhenOverBudget(t *testing.T) {
-	client := &capturingLLM{response: "### Task Summary\nFallback path summary."}
+	client := &capturingLLM{response: validTestHandoff("Fallback path summary.")}
 
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("system prompt that is kept"),
@@ -222,7 +222,7 @@ func TestCompactMessages_RealUsageDrivesBudget(t *testing.T) {
 	// but ~33k REAL tokens (CJK ≈ 1 token/char). Budget 60k with REAL usage 55k:
 	// 55k + 4k reserve + ~3.3k target = 62.3k > 60k → flatten (the old estimate
 	// 22k + 4k + 3.3k = 29.3k < 60k would have WRONGLY passed → LLM reject).
-	client := &capturingLLM{response: "### Task Summary\nOK."}
+	client := &capturingLLM{response: validTestHandoff("OK.")}
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("system prompt kept"),
 		{Role: "user", Content: strings.Repeat("这是一段很长的中文历史内容。", 2500)}, // ~32.5k chars CJK
@@ -249,7 +249,7 @@ func TestCompactMessages_RealUsageDrivesBudget(t *testing.T) {
 // e.g. the input-too-long ERROR path where the API response carries no usage)
 // MUST take the flatten fallback: never gamble on a missing measurement.
 func TestCompactMessages_UnknownUsageFallsBack(t *testing.T) {
-	client := &capturingLLM{response: "### Task Summary\nOK."}
+	client := &capturingLLM{response: validTestHandoff("OK.")}
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("system prompt kept"),
 		llm.NewUserMessage("small history"),
@@ -273,7 +273,7 @@ func TestCompactMessages_UnknownUsageFallsBack(t *testing.T) {
 // comfortably takes the verbatim cache-hit path even when a chars-based
 // estimate of the SAME content would look smaller (the check trusts usage only).
 func TestCompactMessages_FitsByRealUsage(t *testing.T) {
-	client := &capturingLLM{response: "### Task Summary\nOK."}
+	client := &capturingLLM{response: validTestHandoff("OK.")}
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("You are xbot. TOOLS: Shell, Read."),
 		llm.NewUserMessage("task request"),

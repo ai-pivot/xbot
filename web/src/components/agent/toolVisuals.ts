@@ -72,7 +72,6 @@ const NAMED: Record<string, ToolCategory> = {
   compact_context: 'memory',
   context_edit: 'memory',
   offload_recall: 'memory',
-  recall_masked: 'memory',
   rethink: 'memory',
   // UI/卡片
   display_html: 'ui',

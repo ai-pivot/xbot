@@ -275,9 +275,6 @@ type RunConfig struct {
 	// OffloadStore Layer 1 offload store（nil = 不启用）
 	OffloadStore *OffloadStore
 
-	// MaskStore Observation Masking 存储（nil = 不启用）
-	MaskStore *ObservationMaskStore
-
 	// ContextEditor Context Editing 编辑器（nil = 不启用）
 	ContextEditor *ContextEditor
 
@@ -508,6 +505,8 @@ type RunOutput struct {
 	LastCompletionTokens int64
 	// LastCachedTokens is the cumulative cache-read input tokens observed during Run().
 	LastCachedTokens int64
+	// LastFinishReason is the finish_reason reported by the final LLM call.
+	LastFinishReason llm.FinishReason
 	// ReasoningContent is the final response's reasoning_content (thinking).
 	// Required for DeepSeek thinking mode — must be persisted so it can be
 	// passed back to the API in subsequent turns.

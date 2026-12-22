@@ -184,7 +184,7 @@ func (s *OffloadStore) MaybeOffload(ctx context.Context, sessionKey, ownerKey, t
 	// replaces the content with a summary marker, making the LLM unable to see the
 	// actual text — the agent would see an empty/truncated tool result and ignore it.
 	switch toolName {
-	case "offload_recall", "recall_masked", "Skill", "user_interrupt", "async_message":
+	case "offload_recall", "Skill", "user_interrupt", "async_message":
 		return OffloadedResult{}, false
 	}
 

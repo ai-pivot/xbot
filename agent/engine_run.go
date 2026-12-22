@@ -610,6 +610,7 @@ func (s *runState) buildOutput(ob *channel.OutboundMsg) *RunOutput {
 	out.LastPromptTokens = s.tokenTracker.PromptTokens()
 	out.LastCompletionTokens = s.tokenTracker.CompletionTokens()
 	out.LastCachedTokens = int64(s.localCachedTokens)
+	out.LastFinishReason = llm.FinishReason(s.iterFinishReason)
 	s.tokenTracker.SaveState(s.cfg.SaveTokenState)
 	return out
 }
@@ -1126,7 +1127,7 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 		OffloadStore:      s.cfg.OffloadStore,
 		OffloadSessionKey: s.offloadSessionKey,
 		OffloadOwnerKey:   s.sessionKey,
-		MaskStore:         s.cfg.MaskStore,
+		HostState:         s.collectCompactionHostState(),
 		AccumulateUsage:   s.accumulateCompressUsage,
 		SyncMessages:      s.syncMessages,
 		CacheTools:        s.cfg.Tools,
@@ -1861,7 +1862,7 @@ func stripRenameHint(content string) string {
 	return strings.TrimSpace(content[:idx])
 }
 
-// maybeCompress checks if context compression or observation masking is needed.
+// maybeCompress checks if context compression is needed.
 func (s *runState) maybeCompress(ctx context.Context) error {
 	s.compressAttempts++
 	cm := s.cfg.ContextManager
@@ -2028,8 +2029,6 @@ func (s *runState) maybeCompress(ctx context.Context) error {
 		return nil
 	}
 
-	// Observation masking (lightweight, no LLM call).
-	s.maybeMaskObservations(ctx, totalTokens, maxTokens)
 	return nil
 }
 
@@ -2212,7 +2211,7 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 		OffloadStore:      s.cfg.OffloadStore,
 		OffloadSessionKey: s.offloadSessionKey,
 		OffloadOwnerKey:   s.sessionKey,
-		MaskStore:         s.cfg.MaskStore,
+		HostState:         s.collectCompactionHostState(),
 		AccumulateUsage:   s.accumulateCompressUsage,
 		SyncMessages:      s.syncMessages,
 		Memory:            s.cfg.Memory,
@@ -2671,15 +2670,6 @@ func (s *runState) processToolResults(ctx context.Context, response *llm.LLMResp
 				GlobalMetrics.RecordOffloadRecall(args.ID)
 			} else {
 				GlobalMetrics.OffloadedRecalls.Add(1)
-			}
-		case "recall_masked":
-			var args struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal([]byte(tc.Arguments), &args) == nil && args.ID != "" {
-				GlobalMetrics.RecordMaskedRecall(args.ID)
-			} else {
-				GlobalMetrics.MaskedRecalls.Add(1)
 			}
 		case "context_edit":
 			GlobalMetrics.ContextEditEvents.Add(1)

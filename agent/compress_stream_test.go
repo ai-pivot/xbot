@@ -53,7 +53,7 @@ func (m *streamModeLLM) ListModels() []string { return []string{"test-model"} }
 // (e.g. the mockLLM in most agent tests) fall back to Generate — existing
 // tests keep working.
 func TestCompactMessages_UsesStreamingForCompressionLLM(t *testing.T) {
-	mock := &streamModeLLM{content: "compacted working state summary"}
+	mock := &streamModeLLM{content: validTestHandoff("compacted working state summary")}
 
 	msgs := []llm.ChatMessage{
 		llm.NewSystemMessage("sys"),

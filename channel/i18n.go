@@ -607,14 +607,6 @@ func LocaleZH() *UILocale {
 				},
 			},
 			{
-				Key: "enable_masking", Label: "工具结果遮蔽", Description: "上下文较大时自动遮蔽旧工具结果以释放空间（默认开启）",
-				Type: SettingTypeSelect, Category: "Agent 行为", DefaultValue: "true",
-				Options: []SettingOption{
-					{Label: "开启", Value: "true"},
-					{Label: "关闭", Value: "false"},
-				},
-			},
-			{
 				Key: "compression_threshold", Label: "压缩阈值", Description: "上下文压缩触发阈值，占最大上下文的比例（默认 0.9）",
 				Type: SettingTypeNumber, Category: "Agent 行为", DefaultValue: "0.9",
 			},
@@ -1044,14 +1036,6 @@ func localeEN() *UILocale {
 				},
 			},
 			{
-				Key: "enable_masking", Label: "Tool Result Masking", Description: "Automatically mask old tool results to free context space (on by default)",
-				Type: SettingTypeSelect, Category: "Agent behavior", DefaultValue: "true",
-				Options: []SettingOption{
-					{Label: "On", Value: "true"},
-					{Label: "Off", Value: "false"},
-				},
-			},
-			{
 				Key: "compression_threshold", Label: "Compression Threshold", Description: "Context compression trigger ratio (default 0.9)",
 				Type: SettingTypeNumber, Category: "Agent behavior", DefaultValue: "0.9",
 			},
@@ -1473,14 +1457,6 @@ func localeJA() *UILocale {
 			// ── Agent 動作（ユーザーレベル）──
 			{
 				Key: "enable_stream", Label: "ストリーム出力", Description: "ストリーミング API で LLM を呼び出し（デフォルト: オン）",
-				Type: SettingTypeSelect, Category: "Agent 動作", DefaultValue: "true",
-				Options: []SettingOption{
-					{Label: "オン", Value: "true"},
-					{Label: "オフ", Value: "false"},
-				},
-			},
-			{
-				Key: "enable_masking", Label: "ツール結果マスキング", Description: "コンテキストが大きい場合に古いツール結果を自動マスキング（デフォルト: オン）",
 				Type: SettingTypeSelect, Category: "Agent 動作", DefaultValue: "true",
 				Options: []SettingOption{
 					{Label: "オン", Value: "true"},

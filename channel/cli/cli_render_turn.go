@@ -38,7 +38,6 @@ var toolGeneratingHints = map[string]string{
 	"Edit":           "editing…",
 	"Write":          "writing…",
 	"offload_recall": "recalling…",
-	"recall_masked":  "recalling…",
 	"memory_write":   "remembering…",
 	"memory_list":    "listing…",
 	"task_read":      "reading…",

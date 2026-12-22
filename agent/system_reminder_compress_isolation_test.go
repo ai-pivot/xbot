@@ -75,7 +75,7 @@ func TestSystemReminderSkippedForInternalOneShotRun(t *testing.T) {
 // compactMessages 发出的请求 messages 里不得出现 system_reminder。
 // 复用 compress_cache_test.go 的 capturingLLM（它已经捕获了每条请求的 messages）。
 func TestCompactRequestHasNoSystemReminder(t *testing.T) {
-	client := &capturingLLM{response: "### Task Summary\nCompacted."}
+	client := &capturingLLM{response: validTestHandoff("Compacted.")}
 	messages := []llm.ChatMessage{
 		llm.NewSystemMessage("You are xbot, an agent working in a repo."),
 		llm.NewUserMessage("please fix the login bug"),

@@ -22,7 +22,6 @@ func (a *Agent) CleanupSessionRuntime(sessionKey string) {
 		a.checkpointState.RemoveSession(sessionKey)
 	}
 	a.lastStreamStats.Delete(sessionKey)
-	a.maskStores.Delete(sessionKey)
 	a.lastProgressSnapshot.Delete(sessionKey)
 	a.iterationHistories.Delete(sessionKey)
 	a.activeTurnCompactions.Delete(sessionKey)

@@ -79,7 +79,6 @@ func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClie
 	}
 
 	offloadDir := filepath.Join(xbotHome, "offload_store")
-	maskDir := filepath.Join(xbotHome, "mask")
 
 	// PG 后端：agent 的 DBPath 传 DSN（供 NewMultiTenantPG 识别），
 	// 但 dbPath 变量保持 SQLite 路径（setupOAuth / tokenDB 用）。
@@ -125,7 +124,6 @@ func initServerWithLifecycle(runCtx context.Context, cfg *config.Config, llmClie
 		SandboxIdleTimeout:     time.Duration(cfg.Sandbox.IdleTimeout),
 		PersonaIsolation:       personaIsolation,
 		OffloadDir:             offloadDir,
-		MaskDir:                maskDir,
 		PluginEnabled:          cfg.Plugins.IsEnabled(),
 		PluginDirs:             cfg.Plugins.Dirs,
 		PluginDisabledPlugins:  cfg.Plugins.DisabledPlugins,

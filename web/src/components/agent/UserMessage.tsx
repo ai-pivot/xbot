@@ -17,6 +17,8 @@ import { Archive, Check, ChevronRight, Clock, Copy, Loader2, Pencil, X } from 'l
 
 import { CopyTarget } from './MessageActions'
 import type { ChatMessage } from '@/types/shared'
+import { HandoffDocumentView, HandoffReaderModal } from './HandoffDocumentView'
+import { parseHandoffDocument } from './handoffParser'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { parseResponseAnnotations, ResponseAnnotations } from './ResponseAnnotations'
 import { Button } from '@/components/ui/button'
@@ -113,18 +115,16 @@ export const UserMessage = memo(function UserMessage({
     )
   }
 
+  const [handoffModalOpen, setHandoffModalOpen] = useState(false)
+
   // Compact-marker messages ("[Compacted context]\n<summary>") are rendered as
   // a collapsed placeholder so the potentially-huge summary never dominates the
   // visible history or visually overlaps the messages that follow it. The full
-  // summary stays available via the native <details> toggle.
-  const compactBody = useMemo(() => {
+  // handoff document stays available via the toggle and full-screen reader.
+  const compactDoc = useMemo(() => {
     const trimmed = content.trimStart()
     if (!trimmed.startsWith('[Compacted context]')) return null
-    const firstLineEnd = content.indexOf('\n')
-    return {
-      title: firstLineEnd === -1 ? trimmed : trimmed.slice(0, firstLineEnd).trim(),
-      body: firstLineEnd === -1 ? '' : content.slice(firstLineEnd + 1).trimStart(),
-    }
+    return parseHandoffDocument(content)
   }, [content])
 
   // Capture display height before entering edit mode to prevent height jitter.
@@ -237,23 +237,40 @@ export const UserMessage = memo(function UserMessage({
     )
   }
 
-  if (compactBody) {
+  if (compactDoc) {
     return (
-      <div className="flex justify-end px-1">
-        <details className="group w-full max-w-[85%] rounded-2xl rounded-br-sm border border-dashed border-border bg-bg-secondary px-3.5 py-2">
+      <div className="flex justify-center px-1 py-1">
+        <details className="group w-full max-w-[92%] rounded-xl border border-dashed border-border bg-bg-secondary/90 px-3 py-2">
           <summary className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-text-muted">
-            <ChevronRight className="size-3 transition-transform group-open:rotate-90" />
-            <Archive className="size-3.5 shrink-0" />
-            <span className="font-medium">{t('agent.compacted')}</span>
+            <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" />
+            <Archive className="size-3.5 shrink-0 text-accent/80" />
+            <span className="font-medium text-text-secondary">{t('agent.compacted')}</span>
+            {compactDoc.isHandoff && (
+              <span className="rounded-full border border-accent/30 bg-accent/10 px-1.5 py-px font-mono text-[9px] font-semibold uppercase tracking-wider text-accent">
+                Handoff
+              </span>
+            )}
             <span className="text-text-muted/60">·</span>
-            <span className="truncate">{compactBody.title}</span>
+            <span className="truncate font-mono text-[11px]">{compactDoc.title}</span>
           </summary>
-          {compactBody.body && (
-            <div className="mt-2 min-w-0 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-text-muted">
-              {compactBody.body}
+          {compactDoc.rawBody && (
+            <div className="mt-2.5">
+              <HandoffDocumentView
+                doc={compactDoc}
+                anchorLabel="SESSION CHECKPOINT"
+                onOpenModal={() => setHandoffModalOpen(true)}
+              />
             </div>
           )}
         </details>
+        {compactDoc.rawBody && (
+          <HandoffReaderModal
+            open={handoffModalOpen}
+            doc={compactDoc}
+            anchorLabel="SESSION CHECKPOINT"
+            onClose={() => setHandoffModalOpen(false)}
+          />
+        )}
       </div>
     )
   }

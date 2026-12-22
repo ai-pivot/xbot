@@ -81,17 +81,15 @@ func TestSnapshot(t *testing.T) {
 
 func TestSnapshot_RecallRate(t *testing.T) {
 	m := &AgentMetrics{StartTime: testTime()}
-	m.MaskedItems.Add(100)
 	m.OffloadedItems.Add(50)
 	m.OffloadedRecalls.Add(15)
-	m.MaskedRecalls.Add(10)
 
 	s := m.Snapshot()
 
-	// totalEvictions = 150, totalRecalls = 25
-	// recallRate = 25/150 = 0.1667
-	if s.RecallRate < 0.16 || s.RecallRate > 0.17 {
-		t.Errorf("expected RecallRate ~0.167, got %.4f", s.RecallRate)
+	// totalEvictions = 50, totalRecalls = 15
+	// recallRate = 15/50 = 0.30
+	if s.RecallRate < 0.29 || s.RecallRate > 0.31 {
+		t.Errorf("expected RecallRate ~0.30, got %.4f", s.RecallRate)
 	}
 }
 
@@ -123,12 +121,9 @@ func TestFormatMarkdown(t *testing.T) {
 		TotalLLMCalls:      198,
 		TotalInputTokens:   2_100_000,
 		TotalOutputTokens:  180_000,
-		MaskingEvents:      12,
-		MaskedItems:        47,
 		OffloadEvents:      8,
 		OffloadedItems:     23,
 		OffloadedRecalls:   15,
-		MaskedRecalls:      10,
 		CompressEvents:     6,
 		CompressTokensIn:   2_100_000,
 		CompressTokensOut:  1_400_000,
@@ -140,11 +135,10 @@ func TestFormatMarkdown(t *testing.T) {
 		// 计算指标（模拟 Snapshot() 的计算结果）
 		AvgTokensPerIter:          float64(2_100_000) / float64(186),
 		CompressRatio:             0.667,
-		RecallRate:                25.0 / 70.0,
+		RecallRate:                15.0 / 23.0,
 		AvgTokensSavedPerCompress: float64(2_100_000-1_400_000) / 6,
 		TokenSavingRate:           float64(2_100_000-1_400_000) / float64(2_100_000),
 		OffloadRecallRate:         15.0 / 23.0,
-		MaskedRecallRate:          10.0 / 47.0,
 		SummaryRefineRate:         2.0 / 6.0,
 		ContextEditRate:           3.0 / 42.0,
 		ToolSuccessRate:           float64(312-8) / float64(312),
@@ -302,8 +296,6 @@ func TestSnapshot_NewComputedMetrics(t *testing.T) {
 	m.CompressEvents.Add(3)
 	m.CompressTokensIn.Add(10000)
 	m.CompressTokensOut.Add(6000)
-	m.MaskedItems.Add(47)
-	m.MaskedRecalls.Add(10)
 	m.OffloadedItems.Add(23)
 	m.OffloadedRecalls.Add(15)
 	m.ContextEditEvents.Add(3)
@@ -326,11 +318,6 @@ func TestSnapshot_NewComputedMetrics(t *testing.T) {
 	// OffloadRecallRate = 15 / 23 = 0.6522
 	if s.OffloadRecallRate < 0.65 || s.OffloadRecallRate > 0.66 {
 		t.Errorf("expected OffloadRecallRate ~0.652, got %.4f", s.OffloadRecallRate)
-	}
-
-	// MaskedRecallRate = 10 / 47 = 0.2128
-	if s.MaskedRecallRate < 0.21 || s.MaskedRecallRate > 0.22 {
-		t.Errorf("expected MaskedRecallRate ~0.213, got %.4f", s.MaskedRecallRate)
 	}
 
 	// SummaryRefineRate = 2 / 3 = 0.6667
@@ -391,7 +378,6 @@ func TestSnapshot_DivisionByZero(t *testing.T) {
 		{"AvgTokensSavedPerCompress", s.AvgTokensSavedPerCompress},
 		{"TokenSavingRate", s.TokenSavingRate},
 		{"OffloadRecallRate", s.OffloadRecallRate},
-		{"MaskedRecallRate", s.MaskedRecallRate},
 		{"SummaryRefineRate", s.SummaryRefineRate},
 		{"ContextEditRate", s.ContextEditRate},
 		{"ToolSuccessRate", s.ToolSuccessRate},
@@ -435,8 +421,8 @@ func TestSnapshot_PartialZeroDenominators(t *testing.T) {
 		t.Errorf("expected CombinedSavingRate 0.8, got %.4f", s.CombinedSavingRate)
 	}
 
-	// 无 mask/offload → OffloadRecallRate = 0, MaskedRecallRate = 0
-	if s.OffloadRecallRate != 0 || s.MaskedRecallRate != 0 {
-		t.Error("expected recall rates = 0 when no items evicted")
+	// 无 offload → OffloadRecallRate = 0
+	if s.OffloadRecallRate != 0 {
+		t.Error("expected OffloadRecallRate = 0 when no items evicted")
 	}
 }

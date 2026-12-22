@@ -184,7 +184,7 @@ func (m *captureToolsLLM) Generate(ctx context.Context, model string, messages [
 	m.seenTools = append([]llm.ToolDefinition(nil), defs...)
 	m.seenChoiceNone = llm.IsToolChoiceNone(ctx)
 	return &llm.LLMResponse{
-		Content:      "## Summary\nKept everything intact.",
+		Content:      validTestHandoff("Kept everything intact."),
 		FinishReason: llm.FinishReasonStop,
 	}, nil
 }

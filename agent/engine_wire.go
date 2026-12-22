@@ -565,19 +565,6 @@ func (a *Agent) buildMainRunConfig(
 	// OffloadStore — Layer 1 offload
 	cfg.OffloadStore = a.offloadStore
 
-	// MaskStore — Observation Masking 已于 2026-11-20 永久下线。
-	//
-	// 下线原因（实证，非推测）：mask 会把旧 tool result 的 Content 换成
-	// `📂 [masked:mk_xxx]`，并把"纯工具组"的 assistant.Content 折叠成
-	// `📂 [batch: N tool calls folded] Shell({...}), Read({...})`，然后通过
-	// Session.AppendMasks 作为不可变的历史记录**写进数据库**（replay 时再应用）。
-	// 后果有两条：
-	//   1. 训练数据导出会把折叠摘要和 placeholder 当成模型自己的正文，
-	//      导出 22 条 `📂 [batch: ...]` + 46 处文本形式的工具调用，
-	//      直接教坏模型"把工具调用写成文字而不真的调用"；
-	//   2. 历史被不可逆改写，真实工具输出只留在 mask store 里，context 重建不可能。
-	// 上下文压力现在只走 OffloadStore + compaction 两条路。
-	cfg.MaskStore = nil
 	streamDisabled := userCtx.GetSetting("enable_stream") == "false"
 
 	// Stream — default ON for all channels; wire callbacks per channel type.
@@ -633,7 +620,7 @@ func (a *Agent) buildMainRunConfig(
 //   - TodoWrite（todo 列表是所有 agent 的通用工作记忆：任何 role 都应能记录/更新待办，
 //     不该要求每个 agent 定义都在 tools 里声明它）
 //   - SubAgent（如果 caps.SpawnAgent=true）
-//   - offload_recall、recall_masked（SubAgent 需要访问父 Agent 的 offload/mask 数据）
+//   - offload_recall（SubAgent 需要访问父 Agent 的 offload 数据）
 //   - SendMessage（interactive SubAgent 间通信必需）
 func filterSubAgentTools(subTools *tools.Registry, allowedTools []string, caps tools.SubAgentCapabilities, interactive bool) {
 	if len(allowedTools) == 0 {
@@ -653,8 +640,8 @@ func filterSubAgentTools(subTools *tools.Registry, allowedTools []string, caps t
 		if toolName == "SubAgent" && caps.SpawnAgent {
 			continue
 		}
-		// offload_recall / recall_masked：SubAgent 始终可用
-		if toolName == "offload_recall" || toolName == "recall_masked" {
+		// offload_recall：SubAgent 始终可用
+		if toolName == "offload_recall" {
 			continue
 		}
 		// SendMessage：interactive SubAgent 始终可用
@@ -1005,7 +992,7 @@ func (a *Agent) buildSubAgentRunConfig(
 	}
 
 	// 独立 sessionKey：使用 subAgentID 确保与父 Agent 隔离，
-	// 避免工具激活、OffloadStore、MaskStore 等按 sessionKey 索引的数据污染。
+	// 避免工具激活、OffloadStore 等按 sessionKey 索引的数据污染。
 	cfg.SessionKey = subAgentID
 
 	// RootSessionKey：记录顶层 Agent（主 Agent）的 session key，
@@ -1015,10 +1002,6 @@ func (a *Agent) buildSubAgentRunConfig(
 		rootKey = sessionaddr.Key(parentCtx.Channel, parentCtx.ChatID)
 	}
 	cfg.RootSessionKey = rootKey
-
-	// === Context Mask 统一机制：注入 6 个缺失字段 ===
-	// SubAgent 与主 Agent 共享同一 Run() 循环，context mask（offload/mask/context-edit）
-	// 依赖这些字段才能正确触发。之前缺失导致 SubAgent 上下文压缩/遮罩永不生效。
 
 	// 1. ContextManager：创建独立实例（不共享父 Agent 的触发器，避免计数交叉）
 	//    从 caps.Memory 条件中移出，所有 SubAgent 都需要压缩能力。
@@ -1032,20 +1015,8 @@ func (a *Agent) buildSubAgentRunConfig(
 	// 2. OffloadStore：共享父 Agent 实例（按 sessionKey 隔离，完全安全）
 	cfg.OffloadStore = a.offloadStore
 
-	// 3. MaskStore：per-tenant 实例（SubAgent 的独立 tenantID，与 DB tenant 对齐）。
-	// deriveSubAgentTenantID 与 buildSubAgentMemory 用同一纯函数（幂等）——SubAgent
-	// 的 mask 隔离在自己的 tenant 目录，父/子及并发 SubAgent 互不可见。
+	// 3. 最小 ToolContextExtras 保证 SubAgent 拥有独立 derivedTenantID
 	derivedTenantID := deriveSubAgentTenantID(parentExtras.TenantID, parentAgentID, roleName)
-	cfg.MaskStore = a.maskStoreFor(derivedTenantID)
-
-	// 读写路由同源：recall_masked 工具经 ctx.TenantID → tenantMaskRouter 反查 store，
-	// 而 ctx.TenantID 的唯一注入点是 cfg.ToolContextExtras.TenantID（buildToolContext
-	// 只在 extras != nil 时覆盖）。caps.Memory=false（大多数 SubAgent 角色）或
-	// buildSubAgentMemory 失败时 extras 为 nil → tc.TenantID=0 → recall_masked 路由到
-	// maskStoreFor(0)（空 store）而非上面写入的 derived store，被遮蔽内容静默
-	// not found。此处无条件注入最小 extras 保证读写同 key；caps.Memory=true 时
-	// buildSubAgentMemory 返回的 extras.TenantID 与 derivedTenantID 同值（同一纯
-	// 函数同参数），下方的完整覆盖赋值与本注入等价。
 	if cfg.ToolContextExtras == nil {
 		cfg.ToolContextExtras = &ToolContextExtras{TenantID: derivedTenantID}
 	}

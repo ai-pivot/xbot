@@ -71,8 +71,6 @@ type CompressPipelineParams struct {
 	// store directory is shared between a main agent and its SubAgents, so the
 	// post-compression cleanup must only remove entries this run produced.
 	OffloadOwnerKey string
-	// MaskStore is cleaned after compression (nil = skip).
-	MaskStore *ObservationMaskStore
 	// AccumulateUsage is called with the compress result to add to local metrics.
 	AccumulateUsage func(*CompressResult)
 	// SyncMessages syncs the ContextEditor reference when messages change.
@@ -95,6 +93,10 @@ type CompressPipelineParams struct {
 	CacheTenantID   int64
 	CachePermUsers  *PermUsersConfig
 	CacheChannel    string
+
+	// HostState carries live authoritative runtime state (Goal, Todos,
+	// RunningBgTasks, RunningSubAgents, CWD, HandoffDir) into Compaction v3.
+	HostState *CompactionHostState
 }
 
 // CompressPipelineResult holds the outputs of a compression pipeline execution.
@@ -114,7 +116,7 @@ type CompressPipelineResult struct {
 //  3. Updates messages via SyncMessages
 //  4. Estimates new token count and resets TokenTracker
 //  5. Persists via Persistence.RewriteAfterCompress
-//  6. Cleans OffloadStore and MaskStore entries
+//  6. Cleans unreferenced OffloadStore entries
 //
 // Returns the pipeline result or the compression error.
 // Persistence is fail-closed: the caller must not install the compressed
@@ -132,6 +134,9 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 			PermUsers:  params.CachePermUsers,
 			Channel:    params.CacheChannel,
 		})
+	}
+	if params.HostState != nil {
+		compressCtx = withCompactionHostState(compressCtx, params.HostState)
 	}
 
 	if params.UseManual {
@@ -195,19 +200,16 @@ func ApplyCompress(ctx context.Context, params CompressPipelineParams) (*Compres
 		}
 	}
 
-	// Smart cleanup: only clean mask/offload entries that are NOT referenced
-	// by any message in the compressed LLMView. This is a key improvement over
-	// the old time-based cleanup — it ensures that mask/offload references in
-	// tail messages and the compaction summary remain loadable after compression.
+	// Smart cleanup: only clean offload entries that are NOT referenced
+	// by any message in the compressed LLMView. This ensures that offload
+	// references in tail messages and the compaction handoff remain loadable
+	// after compression.
 	if params.TokenTracker != nil {
 		params.TokenTracker.ResetAfterCompress()
 	}
-	referencedIDs := extractMaskOffloadIDs(newMessages)
+	referencedIDs := extractOffloadIDs(newMessages)
 	if params.OffloadStore != nil {
 		params.OffloadStore.CleanUnreferencedEntries(params.OffloadSessionKey, params.OffloadOwnerKey, referencedIDs)
-	}
-	if params.MaskStore != nil {
-		params.MaskStore.CleanUnreferencedEntries(referencedIDs)
 	}
 
 	return &CompressPipelineResult{

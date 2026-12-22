@@ -21,13 +21,10 @@ type AgentMetrics struct {
 	TotalInputTokens   atomic.Int64 // 总输入 token 数
 	TotalOutputTokens  atomic.Int64 // 总输出 token 数
 
-	// === 上下文管理指标（核心 — 衡量四层防御效果） ===
-	MaskingEvents     atomic.Int64 // Observation Masking 触发次数
-	MaskedItems       atomic.Int64 // 被遮蔽的 tool result 数量
+	// === 上下文管理指标 ===
 	OffloadEvents     atomic.Int64 // Offload 触发次数
 	OffloadedItems    atomic.Int64 // 被落盘的 tool result 数量
 	OffloadedRecalls  atomic.Int64 // offload_recall 唯一 ID 回调次数（去重）
-	MaskedRecalls     atomic.Int64 // recall_masked 唯一 ID 回调次数（去重）
 	CompressEvents    atomic.Int64 // 上下文压缩触发次数
 	CompressTokensIn  atomic.Int64 // 压缩前 token 总量
 	CompressTokensOut atomic.Int64 // 压缩后 token 总量
@@ -46,7 +43,6 @@ type AgentMetrics struct {
 
 	// === 去重追踪（回调率基于唯一 item 计算） ===
 	recalledOffloadIDs sync.Map // string -> struct{}，已回调的唯一 offload ID
-	recalledMaskedIDs  sync.Map // string -> struct{}，已回调的唯一 mask ID
 }
 
 // RecordOffloadRecall 记录一次 offload_recall 调用（去重：同一 ID 只计一次）。
@@ -59,24 +55,10 @@ func (m *AgentMetrics) RecordOffloadRecall(id string) bool {
 	return true
 }
 
-// RecordMaskedRecall 记录一次 recall_masked 调用（去重：同一 ID 只计一次）。
-// 返回 true 表示首次回调。
-func (m *AgentMetrics) RecordMaskedRecall(id string) bool {
-	if _, loaded := m.recalledMaskedIDs.LoadOrStore(id, struct{}{}); loaded {
-		return false
-	}
-	m.MaskedRecalls.Add(1)
-	return true
-}
-
 // ClearRecallTracking 清理回调追踪数据（对话结束时调用）。
 func (m *AgentMetrics) ClearRecallTracking() {
 	m.recalledOffloadIDs.Range(func(key, _ any) bool {
 		m.recalledOffloadIDs.Delete(key)
-		return true
-	})
-	m.recalledMaskedIDs.Range(func(key, _ any) bool {
-		m.recalledMaskedIDs.Delete(key)
 		return true
 	})
 }
@@ -92,12 +74,9 @@ type MetricsSnapshot struct {
 	TotalOutputTokens  int64
 
 	// 上下文管理
-	MaskingEvents     int64
-	MaskedItems       int64
 	OffloadEvents     int64
 	OffloadedItems    int64
 	OffloadedRecalls  int64
-	MaskedRecalls     int64
 	CompressEvents    int64
 	CompressTokensIn  int64
 	CompressTokensOut int64
@@ -117,7 +96,7 @@ type MetricsSnapshot struct {
 	// 计算指标
 	AvgTokensPerIter float64 // 平均每次迭代输入 token 数
 	CompressRatio    float64 // 总体压缩比 (out/in)
-	RecallRate       float64 // 回调率 (recalls / offloads+maskings)
+	RecallRate       float64 // 回调率 (recalls / offloads)
 
 	// 压缩效率
 	AvgTokensSavedPerCompress float64 // 每次压缩平均节省 token
@@ -125,7 +104,6 @@ type MetricsSnapshot struct {
 
 	// 记忆质量
 	OffloadRecallRate float64 // offload 回调率
-	MaskedRecallRate  float64 // masked 回调率
 	SummaryRefineRate float64 // 摘要精化率 = SummaryRefines / CompressEvents
 	ContextEditRate   float64 // 上下文编辑率 = ContextEditEvents / TotalConversations
 
@@ -169,10 +147,9 @@ func (m *AgentMetrics) Snapshot() MetricsSnapshot {
 		return MetricsSnapshot{}
 	}
 
-	totalMasked := m.MaskedItems.Load()
 	totalOffloaded := m.OffloadedItems.Load()
-	totalRecalls := m.OffloadedRecalls.Load() + m.MaskedRecalls.Load()
-	totalEvictions := totalMasked + totalOffloaded
+	totalRecalls := m.OffloadedRecalls.Load()
+	totalEvictions := totalOffloaded
 
 	s := MetricsSnapshot{
 		UptimeSeconds:      int64(time.Since(m.StartTime).Seconds()),
@@ -183,12 +160,9 @@ func (m *AgentMetrics) Snapshot() MetricsSnapshot {
 		TotalInputTokens:   m.TotalInputTokens.Load(),
 		TotalOutputTokens:  m.TotalOutputTokens.Load(),
 
-		MaskingEvents:     m.MaskingEvents.Load(),
-		MaskedItems:       totalMasked,
 		OffloadEvents:     m.OffloadEvents.Load(),
 		OffloadedItems:    totalOffloaded,
 		OffloadedRecalls:  m.OffloadedRecalls.Load(),
-		MaskedRecalls:     m.MaskedRecalls.Load(),
 		CompressEvents:    m.CompressEvents.Load(),
 		CompressTokensIn:  m.CompressTokensIn.Load(),
 		CompressTokensOut: m.CompressTokensOut.Load(),
@@ -231,9 +205,6 @@ func (m *AgentMetrics) Snapshot() MetricsSnapshot {
 	if s.OffloadedItems > 0 {
 		s.OffloadRecallRate = float64(s.OffloadedRecalls) / float64(s.OffloadedItems)
 	}
-	if s.MaskedItems > 0 {
-		s.MaskedRecallRate = float64(s.MaskedRecalls) / float64(s.MaskedItems)
-	}
 	if s.CompressEvents > 0 {
 		s.SummaryRefineRate = float64(s.SummaryRefines) / float64(s.CompressEvents)
 	}
@@ -274,9 +245,9 @@ func (s MetricsSnapshot) FormatMarkdown() string {
 	var sb strings.Builder
 
 	hasOverview := s.TotalConversations > 0 || s.TotalIterations > 0 || s.TotalToolCalls > 0
-	hasMemory := s.MaskedItems > 0 || s.OffloadedItems > 0 || s.ContextEditEvents > 0 || s.CompressEvents > 0
+	hasMemory := s.OffloadedItems > 0 || s.ContextEditEvents > 0 || s.CompressEvents > 0
 	hasCompress := s.CompressEvents > 0
-	hasDefense := s.MaskedItems > 0 || s.OffloadedItems > 0 || s.CompressTokensIn > 0
+	hasDefense := s.OffloadedItems > 0 || s.CompressTokensIn > 0
 
 	// ── 运行概览 ──
 	sb.WriteString("⏱️ **运行概览**\n──────────────\n")
@@ -338,16 +309,12 @@ func (s MetricsSnapshot) FormatMarkdown() string {
 	// ── 记忆质量 ──
 	sb.WriteString("\n🧠 **记忆质量**\n──────────────\n")
 	if hasMemory {
-		if s.MaskedItems > 0 {
-			fmt.Fprintf(&sb, "🎭 Masking 回调率：%.1f%%（%d / %d）\n",
-				s.MaskedRecallRate*100, s.MaskedRecalls, s.MaskedItems)
-		}
 		if s.OffloadedItems > 0 {
 			fmt.Fprintf(&sb, "💾 Offload 回调率：%.1f%%（%d / %d）\n",
 				s.OffloadRecallRate*100, s.OffloadedRecalls, s.OffloadedItems)
 		}
-		totalEvictions := s.MaskedItems + s.OffloadedItems
-		totalRecalls := s.OffloadedRecalls + s.MaskedRecalls
+		totalEvictions := s.OffloadedItems
+		totalRecalls := s.OffloadedRecalls
 		if totalEvictions > 0 {
 			fmt.Fprintf(&sb, "📉 总回调率：%.1f%%（%d / %d）\n",
 				s.RecallRate*100, totalRecalls, totalEvictions)
@@ -392,7 +359,6 @@ func (s MetricsSnapshot) FormatMarkdown() string {
 	// ── 四层防御效能 ──
 	sb.WriteString("\n🛡️ **四层防御效能**\n──────────────\n")
 	if hasDefense {
-		fmt.Fprintf(&sb, "🎭 Masking：遮蔽 %d 条（免费压缩）\n", s.MaskedItems)
 		fmt.Fprintf(&sb, "💾 Offload：落盘 %d 条（磁盘保存）\n", s.OffloadedItems)
 		if s.CompressTokensIn > 0 {
 			saved := s.CompressTokensIn - s.CompressTokensOut

@@ -999,17 +999,6 @@ func (s *runState) writeIterationHistory(iteration int, snap IterationSnapshot) 
 	}
 }
 
-// maybeMaskObservations 已于 2026-11-20 永久下线（保留函数只为维持调用点）。
-//
-// 它会把旧 tool result 的 Content 换成 `📂 [masked:mk_xxx]`、把纯工具组的
-// assistant.Content 折叠成 `📂 [batch: N tool calls folded] Shell({...})`，
-// 并通过 Session.AppendMasks 写进数据库（replay 时再应用）——即不可逆改写历史。
-// 训练数据导出因此混入折叠摘要与文本形式工具调用，教出"想调工具但不调用"的行为。
-// 上下文压力只走 OffloadStore + compaction 两条路。
-func (s *runState) maybeMaskObservations(ctx context.Context, totalTokens int64, maxTokens int) {
-	// 已于 2026-11-20 永久下线，见函数上方注释。
-}
-
 // setWaitingUser sets the waiting user state from a tool result.
 func (s *runState) setWaitingUser(summary string, metadata map[string]string) {
 	s.waitingUser = true

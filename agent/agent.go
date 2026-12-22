@@ -656,16 +656,6 @@ type Agent struct {
 	// OffloadStore manages large tool result offload to disk
 	offloadStore *OffloadStore
 
-	// maskStores caches per-tenant observation masking stores keyed by tenantID
-	// (map[int64]*ObservationMaskStore, lazily created by maskStoreFor). The old
-	// shared-singleton + SetTenantID-per-message design raced across tenants:
-	// tenant A's Mask could persist into tenant B's directory (cross-tenant data
-	// leak) and Recall's disk fallback read B's storeDir. Per-tenant instances
-	// bind {baseDir}/{tenantID} once and never switch.
-	maskStores sync.Map
-	// maskBaseDir is the disk base directory for per-tenant mask stores.
-	maskBaseDir string
-
 	// lifecycleStopCh, lifecycleMu, and lifecycleWG own the Agent's long-lived goroutines.
 	lifecycleStopCh chan struct{}
 	lifecycleMu     sync.Mutex
@@ -2055,9 +2045,6 @@ type Config struct {
 	// OffloadDir: offload 文件存储目录（默认 ~/.xbot/offload_store）
 	OffloadDir string
 
-	// MaskDir: mask 文件存储基目录（默认 ~/.xbot/mask/{tenantID}）
-	MaskDir string
-
 	// Plugin system configuration
 	PluginEnabled         bool     // Enable plugin system
 	PluginDirs            []string // Additional plugin directories
@@ -2296,19 +2283,7 @@ func initServices(a *Agent, cfg Config, multiSession *session.MultiTenantSession
 		a.offloadStore.SetSandbox(a.sandbox)
 	}
 
-	// 初始化 ObservationMaskStore（Phase 3: Observation Masking）
-	// 默认关闭：通过 settings 的 enable_masking 开启。
-	// Per-tenant 惰性实例（maskStoreFor）：多租户 server 下共享单例 +
-	// SetTenantID 切换是跨租户数据竞态（A 的 Mask 落进 B 的目录），改为
-	// map[tenantID]*ObservationMaskStore 隔离。engine 层通过 RunConfig.MaskStore 控制。
-	// 磁盘落在全局 ~/.xbot/mask/{tenantID}/，避免污染当前工作目录。
-	maskDir := cfg.MaskDir
-	if maskDir == "" {
-		maskDir = filepath.Join(a.xbotHome, "mask")
-	}
-	a.maskBaseDir = maskDir
-
-	// Start periodic cleanup for offload and mask data.
+	// Start periodic cleanup for offload data.
 	// Runs immediately at startup, then every 6 hours.
 	if a.tryAddLifecycle() {
 		go func() {
@@ -2322,11 +2297,6 @@ func initServices(a *Agent, cfg Config, multiSession *session.MultiTenantSession
 		recallTool := &tools.OffloadRecallTool{Store: a.offloadStore}
 		registry.RegisterCore(recallTool)
 	}
-
-	// 注册 recall_masked 工具（需要 MaskStore 依赖注入）。
-	// recall_masked 工具已随 observation masking 一起下线（2026-11-20）：
-	// 不再有内容会被遮蔽，保留该工具只会诱导模型调用一个永远返回空结果的工具。
-	// （tools.RecallMaskedTool 类型暂时保留，仅为避免大面积删除引发编译面变化。）
 
 	// 初始化 ContextEditor（Context Editing 工具 — 精确编辑上下文）
 	editStore := NewContextEditStore(100)
@@ -4214,9 +4184,6 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 	}
 
 	// Set tenant-scoped stores for this request.
-	// MaskStore 不再在此切换租户：per-tenant 实例由 maskStoreFor(tenantID) 惰性
-	// 创建（engine 装配 RunConfig.MaskStore 时解析），运行中租户目录不可变，
-	// 消除共享单例 SetTenantID 的跨租户竞态（A 的 Mask 落进 B 的目录）。
 	tenantID := tenantSession.TenantID()
 	if a.pluginMgr != nil {
 		a.pluginMgr.RefreshTenantID(tenantID)
@@ -5937,51 +5904,10 @@ func (a *Agent) periodicCleanup() {
 	}
 }
 
-// doCleanup runs stale cleanup for offload and mask stores.
+// doCleanup runs stale cleanup for offload store.
 func (a *Agent) doCleanup() {
 	if a.offloadStore != nil {
 		a.offloadStore.CleanStale()
-	}
-	a.cleanAllMaskStores(7)
-}
-
-// maskStoreFor returns the per-tenant ObservationMaskStore, creating it on
-// first use (LoadOrStore makes concurrent first access idempotent). The
-// instance binds {maskBaseDir}/{tenantID} once and never switches tenants —
-// this is what makes concurrent tenants safe (the old shared-singleton
-// SetTenantID switching leaked tenant A's masks into tenant B's directory).
-func (a *Agent) maskStoreFor(tenantID int64) *ObservationMaskStore {
-	if v, ok := a.maskStores.Load(tenantID); ok {
-		return v.(*ObservationMaskStore)
-	}
-	v, _ := a.maskStores.LoadOrStore(tenantID, newObservationMaskStoreForTenant(a.maskBaseDir, tenantID))
-	return v.(*ObservationMaskStore)
-}
-
-// cleanAllMaskStores runs stale cleanup for every tenant mask store: already
-// created in-memory instances plus every tenant directory on disk (lazily
-// instantiated so their files are cleaned too).
-func (a *Agent) cleanAllMaskStores(maxAgeDays int) {
-	a.maskStores.Range(func(_, v any) bool {
-		v.(*ObservationMaskStore).CleanStale(maxAgeDays)
-		return true
-	})
-	if a.maskBaseDir == "" {
-		return
-	}
-	entries, err := os.ReadDir(a.maskBaseDir)
-	if err != nil {
-		return // not created yet — nothing on disk
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		tid, err := strconv.ParseInt(e.Name(), 10, 64)
-		if err != nil {
-			continue // non-tenant directory
-		}
-		a.maskStoreFor(tid).CleanStale(maxAgeDays)
 	}
 }
 

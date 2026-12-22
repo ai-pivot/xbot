@@ -153,11 +153,11 @@ func TestCompactMessages_PreservesOriginalUserMsg(t *testing.T) {
 		})
 	}
 
-	// Use a mock LLM that returns a valid summary
+	// Use a mock LLM that returns a valid v3 # Session Handoff summary
 	mockClient := &mockLLM{
 		responses: []llm.LLMResponse{
 			{
-				Content: "Compacted summary of previous work",
+				Content: validTestHandoff("Compacted summary of previous work"),
 				Usage: llm.TokenUsage{
 					PromptTokens:     1000,
 					CompletionTokens: 500,
@@ -254,7 +254,7 @@ func TestCompactMessages_UserMaxOutputTokensPriority(t *testing.T) {
 	}
 
 	// Case 1: user-configured 8000 → cap 8000 (targetRunes = 8000*1.5 = 12000).
-	mock8k := &mockLLM{responses: []llm.LLMResponse{{Content: "Compacted summary"}}}
+	mock8k := &mockLLM{responses: []llm.LLMResponse{{Content: validTestHandoff("Compacted summary")}}}
 	if _, err := compactMessages(context.Background(), messages, mock8k, "test-model", 1000000, 1000, 8000); err != nil {
 		t.Fatalf("compactMessages (user 8000) failed: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestCompactMessages_UserMaxOutputTokensPriority(t *testing.T) {
 	}
 
 	// Case 2: not configured (0) → built-in 16000 (targetRunes = 24000).
-	mock0 := &mockLLM{responses: []llm.LLMResponse{{Content: "Compacted summary"}}}
+	mock0 := &mockLLM{responses: []llm.LLMResponse{{Content: validTestHandoff("Compacted summary")}}}
 	if _, err := compactMessages(context.Background(), messages, mock0, "test-model", 1000000, 1000, 0); err != nil {
 		t.Fatalf("compactMessages (default) failed: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestCompactMessages_UserMaxOutputTokensPriority(t *testing.T) {
 
 	// Case 3: user-configured 65000 (LARGER than the built-in) → user wins
 	// ("总是优先用用户配置"): cap 65000 → 30% formula (≈20k) governs below it.
-	mock65k := &mockLLM{responses: []llm.LLMResponse{{Content: "Compacted summary"}}}
+	mock65k := &mockLLM{responses: []llm.LLMResponse{{Content: validTestHandoff("Compacted summary")}}}
 	if _, err := compactMessages(context.Background(), messages, mock65k, "test-model", 1000000, 1000, 65000); err != nil {
 		t.Fatalf("compactMessages (user 65000) failed: %v", err)
 	}
