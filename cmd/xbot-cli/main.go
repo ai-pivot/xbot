@@ -1201,6 +1201,7 @@ func main() {
 		flagPermissionMode string        // --permission-mode plan|default|acceptEdits|bypassPermissions
 		flagAllowedTools   string        // --allowedTools / --allowed-tools comma-separated tool allowlist
 		flagResumeChatID   string        // --resume <chat-id> (optional explicit chat ID)
+		flagGoal           bool          // --goal wrap non-interactive prompt as an active goal (auto-continue until set_goal_complete)
 	)
 	expandedArgs := expandEqualsFlags(os.Args[1:])
 	for i := 0; i < len(expandedArgs); i++ {
@@ -1298,6 +1299,8 @@ func main() {
 			}
 		case "--local":
 			flagLocal = true
+		case "--goal":
+			flagGoal = true
 		case "--debug":
 			flagDebug = true
 		case "--debug-input":
@@ -1474,6 +1477,7 @@ func main() {
 			ThinkingModeOverride: flagThinkingMode,
 			ModelOverride:        flagModel,
 			OutputFormat:         outFmt,
+			Goal:                 flagGoal,
 		})
 		if code != 0 {
 			os.Exit(code)
@@ -2562,6 +2566,7 @@ type nonInteractiveOpts struct {
 	ThinkingModeOverride string
 	ModelOverride        string
 	OutputFormat         HeadlessOutputFormat
+	Goal                 bool
 }
 
 // shouldPrintCLIVersionBanner suppresses the stdout banner in machine-readable,
@@ -2738,6 +2743,12 @@ func executeNonInteractiveWithOpts(opts nonInteractiveOpts) int {
 		// Complete (non-partial) outbound message with no active background work signals done.
 		once.Do(func() { close(done) })
 	})
+
+	// Activate goal mode directly when --goal is set (avoids slash-command
+	// parsing edge cases when the task prompt itself contains `--verify`).
+	if opts.Goal && app.localAg != nil {
+		app.localAg.SetActiveGoal("cli", absWorkDir, prompt)
+	}
 
 	// Send message through unified RPC path (same as interactive mode)
 	if err := app.client.SendInbound("cli", absWorkDir, prompt, "cli_user", "CLI User", "p2p", nil); err != nil {

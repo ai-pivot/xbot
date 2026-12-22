@@ -70,6 +70,8 @@ export function historyToReplaced(
         iterationsTruncated: m.iterationsTruncated ?? 0,
         timestamp: m.timestamp,
         dbID: m.dbID,
+        isNotification: m.isNotification === true || m.notification !== undefined,
+        notification: m.notification,
         standalone: true,
         anchorTurnID: anchor,
       })
@@ -105,6 +107,8 @@ export function historyToReplaced(
         iterationsTruncated: m.iterationsTruncated ?? 0,
         timestamp: m.timestamp,
         dbID: m.dbID,
+        isNotification: m.isNotification === true || m.notification !== undefined,
+        notification: m.notification,
       })
       continue
     }
@@ -126,7 +130,8 @@ export function historyToReplaced(
           id: slot.user.id,
           content: nonEmptyStr(slot.user.content) ?? ('' as never),
           timestamp: slot.user.timestamp,
-          isNotification: slot.user.isNotification === true,
+          isNotification: slot.user.isNotification === true || slot.user.notification !== undefined,
+          notification: slot.user.notification,
           queued: false,
           sending: false,
           requestID: slot.user.requestID ?? null,
@@ -290,6 +295,7 @@ function rowToChatMessage(r: Row): ChatMessage {
         turnID: r.turnID,
         persisted: r.turnID !== Number.MAX_SAFE_INTEGER,
         isNotification: r.isNotification,
+        notification: r.notification,
         queued: r.queued,
         sending: r.sending,
         dbID: r.dbID,

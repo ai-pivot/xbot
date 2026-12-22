@@ -14,6 +14,7 @@ import type {
   ChatLineageResponse,
   ContextUsage,
   ModelEntry,
+  NotificationEnvelope,
   PerModelConfig,
   ProgressEvent,
   SessionSelector,
@@ -88,6 +89,9 @@ export interface HistMsg {
   record_type?: string
   compacted_by?: number
   display_only?: boolean
+  iteration?: number
+  is_notification?: boolean
+  notification?: NotificationEnvelope
   compression?: {
     start_history_id?: number
     end_history_id?: number

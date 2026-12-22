@@ -414,7 +414,56 @@ export interface ProgressEvent {
   iteration_regions_before?: number
   /** Turn start info (only on phase=turn_started events). */
   turn_start?: TurnStartInfo
+  /** Mid-turn notification event (only on phase=notification_injected events). */
+  notification_injected?: NotificationInjectedInfo
+  /** Mid-turn notifications attached to an iteration_history entry. */
+  notifications?: NotificationEnvelope[]
   [key: string]: unknown
+}
+
+/** Structured notification kind (mirrors Go protocol.NotificationKind). */
+export type NotificationKind =
+  | 'bg_task'
+  | 'subagent'
+  | 'cron'
+  | 'interrupt'
+  | 'async'
+  | 'delivered'
+  | 'structured'
+  | 'pre_turn_end'
+  | 'loop'
+  | 'cancel'
+  | 'restart'
+
+/** One structured event inside a NotificationEnvelope (mirrors protocol.NotificationItem). */
+export interface NotificationItem {
+  kind: NotificationKind
+  id?: string
+  title?: string
+  task?: string
+  role?: string
+  instance?: string
+  status?: string
+  exit_code?: number
+  elapsed_ms?: number
+  source?: string
+  message?: string
+  output?: string
+  error?: string
+}
+
+/** Canonical structured payload stored in record_data and delivered via SSE/REST. */
+export interface NotificationEnvelope {
+  schema: string
+  items: NotificationItem[]
+}
+
+/** Mid-turn notification event payload on ProgressEvent (phase == "notification_injected"). */
+export interface NotificationInjectedInfo {
+  iteration: number
+  history_id?: number
+  content?: string
+  notification: NotificationEnvelope
 }
 
 /** Turn start info (mirrors Go protocol.TurnStartInfo). */
@@ -423,6 +472,7 @@ export interface TurnStartInfo {
   content?: string
   request_id?: string
   sender_name?: string
+  notification?: NotificationEnvelope
 }
 
 /** Session event (mirrors Go protocol/events.go SessionEvent). */
@@ -554,6 +604,8 @@ export interface WebIteration {
   /** 该迭代 spawn 的 SubAgent 树（迭代边界冻结）。后台 SubAgent 的进度
    * 归属到原迭代渲染，不漂移到最新迭代。 */
   subAgents?: WebSubAgentProgress[]
+  /** Mid-turn system/async notifications injected at this iteration boundary. */
+  notifications?: NotificationEnvelope[]
   /**
    * 该迭代的**工具详情**（summary/args/detail/tool_hints）未随历史载荷下发
    * （后端 `tools_folded`；缺省 false = 完整）。
@@ -745,8 +797,10 @@ export interface ChatMessage {
    *  message is queued and will be handled after the current turn completes.
    *  Cleared when turn_started arrives for this message. */
   queued?: boolean
-  /** True when injected by bg notification (not typed by user). Renders 🔔 badge. */
+  /** True when injected by bg notification (not typed by user). Renders SystemEventCard. */
   isNotification?: boolean
+  /** Structured notification envelope for SystemEventCard rendering. */
+  notification?: NotificationEnvelope
   /** SSE sequence for live committed rows, used to reconcile them with history. */
   eventSeq?: number
   /**

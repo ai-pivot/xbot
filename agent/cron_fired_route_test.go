@@ -289,7 +289,7 @@ func collectInbound(t *testing.T, a *Agent, quiet, max time.Duration) []bus.Inbo
 // 裸 message 无法区分"注入两次"和"同一批里出现两次"，也无法排除别处顺带引用同一
 // 字符串（例如某条通知的正文里恰好复述了它）。
 func cronInjectionText(message string) string {
-	return "⏰ [定时任务触发] " + message
+	return "⏰ A scheduled cron job has fired.\n\nMessage: " + message
 }
 
 // countOccurrences 统计 needle 在**所有注入内容的拼接**里出现的次数。

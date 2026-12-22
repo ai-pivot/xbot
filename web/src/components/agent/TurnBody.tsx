@@ -58,6 +58,7 @@ import { IterationGroup } from './IterationHistory'
 import { CompactionDivider } from './CompactionDivider'
 import { LiveIteration } from './LiveIteration'
 import { SubAgentProgressTree } from './SubAgentProgressTree'
+import { SystemEventCard } from './SystemEventCard'
 import { continuousIterations } from './progressStore'
 import {
   ITERATION_HEIGHT_SETTLE_MS,
@@ -219,6 +220,13 @@ const IterationBlock = memo(function IterationBlock({
           />
           {iter.subAgents && iter.subAgents.length > 0 && (
             <SubAgentProgressTree nodes={iter.subAgents} />
+          )}
+          {iter.notifications && iter.notifications.length > 0 && (
+            <div className="my-2 flex flex-col gap-2" data-testid="iter-notifications">
+              {iter.notifications.map((env, i) => (
+                <SystemEventCard key={`notif-${iter.iteration}-${i}`} envelope={env} />
+              ))}
+            </div>
           )}
           {/* 该迭代之后的压缩点（迭代之间、与迭代同级渲染 —— Cursor 式）。 */}
           {compactions?.map((c, i) => (

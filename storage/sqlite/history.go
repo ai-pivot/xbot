@@ -923,7 +923,8 @@ func getHistoryFromWith(queryer historyQueryer, tenantID, fromHistoryID, toHisto
 			record.Message = llm.ChatMessage{ID: record.HistoryID, Role: role, Content: content,
 				DisplayOnly: displayOnly != 0, Internal: internalOnly != 0,
 				CommandRow: record.Type == HistoryRecordCommand, Timestamp: record.CreatedAt,
-				Iteration: iterCol, Kind: kind, CorrelationID: correlationID, ReplyTo: replyTo,
+				Iteration: iterCol, RecordData: rawData,
+				Kind: kind, CorrelationID: correlationID, ReplyTo: replyTo,
 				StructuredJSON: structuredJSON, Direction: direction,
 				Answered: answered != 0, Cancelled: cancelled != 0}
 			if turnID.Valid {

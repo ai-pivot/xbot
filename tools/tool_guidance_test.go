@@ -148,10 +148,10 @@ func TestTaskWaitDescription_BalancedGuidance(t *testing.T) {
 }
 
 // TestShellGuidance_NoSleepAndOneMinutePromote — shell must tell the model NOT to
-// sleep, and its default (auto-promote-to-background) timeout is 1 minute.
+// sleep, and its default (auto-promote-to-background) timeout is 2 minutes (120s).
 func TestShellGuidance_NoSleepAndOneMinutePromote(t *testing.T) {
-	if DefaultShellTimeout != 60*time.Second {
-		t.Errorf("shell default timeout (auto-promote) must be 60s, got %v", DefaultShellTimeout)
+	if DefaultShellTimeout != 120*time.Second {
+		t.Errorf("shell default timeout (auto-promote) must be 120s, got %v", DefaultShellTimeout)
 	}
 	desc := (&ShellTool{}).Description()
 	for _, want := range []string{"DO NOT SLEEP", "background", "delivered to you"} {
@@ -163,8 +163,8 @@ func TestShellGuidance_NoSleepAndOneMinutePromote(t *testing.T) {
 		t.Error("shell description must not push the model towards task_wait")
 	}
 	for _, p := range (&ShellTool{}).Parameters() {
-		if p.Name == "timeout" && !strings.Contains(p.Description, "60") {
-			t.Errorf("shell timeout param must advertise the 1 min default, got %q", p.Description)
+		if p.Name == "timeout" && !strings.Contains(p.Description, "120") {
+			t.Errorf("shell timeout param must advertise the 2 min default, got %q", p.Description)
 		}
 	}
 }

@@ -10,7 +10,7 @@
  * 不再有 find(isPartial) 启发式 —— Bug 7 根治点）。
  */
 
-import type { ChangedFileStat, TodoItem, TurnArtifactRef, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, NotificationEnvelope, TodoItem, TurnArtifactRef, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 import type { ChatState, LegacyRow, LiveSnapshot, Turn, TurnID } from './types'
 
 // [TURNDROP] 诊断去重（derive 每帧调用 —— 同一 turnID 的 hollow-frozen 跳过
@@ -25,6 +25,7 @@ export interface UserRowView {
   readonly content: string
   readonly timestamp: string
   readonly isNotification: boolean
+  readonly notification?: NotificationEnvelope
   readonly queued: boolean
   readonly sending: boolean
   readonly dbID: number | undefined
@@ -162,7 +163,8 @@ function cachedLegacyRow(l: LegacyRow): Row {
           id: l.id,
           content: l.content,
           timestamp: l.timestamp,
-          isNotification: false,
+          isNotification: l.isNotification === true || l.notification !== undefined,
+          notification: l.notification,
           queued: false,
           sending: false,
           dbID: l.dbID,
@@ -368,6 +370,7 @@ function userRowOf(t: Turn): UserRowView {
     content: u.content,
     timestamp: u.timestamp,
     isNotification: u.isNotification,
+    notification: u.notification,
     queued: u.queued,
     sending: u.sending,
     dbID: u.dbID,
@@ -382,6 +385,7 @@ function userRowView(u: ChatState['pendingUsers'][number]): UserRowView {
     content: u.content,
     timestamp: u.timestamp,
     isNotification: u.isNotification,
+    notification: u.notification,
     queued: u.queued,
     sending: u.sending,
     dbID: u.dbID,

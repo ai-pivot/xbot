@@ -315,6 +315,33 @@ func (a *Agent) resumeRunAfterCommand(channel, chatID, senderID string) bool {
 	return true
 }
 
+// SetActiveGoal sets an active goal for the given session without slash-command
+// parsing (so objectives containing `--verify` or markdown are preserved verbatim).
+func (a *Agent) SetActiveGoal(channel, chatID, objective string) {
+	if a.goalManager == nil || objective == "" {
+		return
+	}
+	a.goalManager.Set(qualifyChatID(channel, chatID), objective)
+	a.emitGoalProgress(channel, chatID)
+}
+
+// formatGoalElapsed formats elapsed wall time cleanly as e.g. "12m", "1h 05m", or "45s".
+func formatGoalElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	totalSec := int(d.Seconds())
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	return fmt.Sprintf("%dm", mins)
+}
+
 // PreTurnEndHook returns a CallbackHook that injects a goal-continuation
 // prompt when the session has an active goal. When the goal is completed
 // or cleared, the hook does nothing, allowing the turn to end naturally.
@@ -337,18 +364,27 @@ func (gm *GoalManager) PreTurnEndHook() *hooks.CallbackHook {
 				return nil, nil
 			}
 			e.Continue = true
+			elapsed := formatGoalElapsed(time.Since(goal.CreatedAt))
 			verifyNote := ""
 			if goal.VerifyCmd != "" {
-				verifyNote = fmt.Sprintf("\nNote: set_goal_complete will run verification command `%s` and require exit code 0.", goal.VerifyCmd)
+				verifyNote = fmt.Sprintf("\nNote: set_goal_complete will run verification command `%s` and require exit code 0.\n", goal.VerifyCmd)
 			}
 			e.Reason = fmt.Sprintf(
-				"🎯 You have an active goal (continuation #%d): %s%s\n\n"+
-					"Continue working toward this goal. If the goal is complete, "+
-					"call the set_goal_complete tool with a summary of what was accomplished. "+
-					"Do NOT declare the goal complete without calling set_goal_complete.",
+				"Stop hook blocked termination: You are still working toward the user's goal. Do not stop until the task is fully complete.\n\n"+
+					"Time spent so far: %s Continuation: #%d\n\n"+
+					"Before concluding, verify your work:\n\n"+
+					"Re-read the original request and identify every concrete deliverable.\n"+
+					"Build a checklist that maps every explicit requirement and deliverable to concrete evidence.\n"+
+					"For each deliverable, confirm it is done by checking actual output: file contents, test results, build logs, etc.\n"+
+					"Wanting to be done or having spent effort is not the same as being done. Only real evidence counts.\n"+
+					"If anything is unfinished or unverified, keep going. If anything is uncertain, then spend more time to validate.\n%s\n"+
+					"Once every deliverable is genuinely complete, call the set_goal_complete tool with a summary of what was accomplished to signal you are finished. Do NOT declare the goal complete without calling set_goal_complete.\n\n"+
+					"If there is still work to do, take the next step now.\n\n"+
+					"Original request: %s",
+				elapsed,
 				contCount,
-				goal.Objective,
 				verifyNote,
+				goal.Objective,
 			)
 			return nil, nil
 		},

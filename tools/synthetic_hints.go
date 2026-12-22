@@ -2,7 +2,8 @@ package tools
 
 import (
 	"encoding/json"
-	"strings"
+
+	"xbot/llm"
 )
 
 // SyntheticToolHints is the UI-only payload attached to injected (synthetic)
@@ -58,27 +59,13 @@ const maxSyntheticPreviewBytes = 4000
 //   - history reconstruction uses it to decide whether a tool's result text is
 //     user-facing content worth carrying into the snapshot (synthetic tools are
 //     the ONLY tools whose "result" is a user-facing notification/message).
-var SyntheticToolPrefixes = []string{
-	"background_task_result", // bg task completion notification
-	"bg_subagent_",           // subagent notification (bg_subagent_completed etc.)
-	"cron_fired",             // cron trigger notification
-	"delivered_message",      // queued user message delivery confirmation
-	"pre_turn_end",           // PreTurnEnd hook injection
-	"user_cancelled",         // cancel marker
-	"loop_detected",          // loop breaker fake tool result
-	"ask_user",               // AskUser fake tool result
-	"user_interrupt",         // ⚡ interject injected into the active turn
-	"async_message",          // peer/webhook/UI-action async message injection
-}
+//
+// SyntheticToolPrefixes mirrors llm.SyntheticToolPrefixes (single source of truth).
+var SyntheticToolPrefixes = llm.SyntheticToolPrefixes
 
 // IsSyntheticToolName reports whether name is an injected notification tool.
 func IsSyntheticToolName(name string) bool {
-	for _, p := range SyntheticToolPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
+	return llm.IsSyntheticToolName(name)
 }
 
 // EncodeSyntheticToolHints marshals hints for the UI channel. Returns "" on

@@ -279,8 +279,8 @@ func TestSyntheticToolPairAppendIsAtomic(t *testing.T) {
 func TestSyntheticNotificationAppendFailureRemainsRetryable(t *testing.T) {
 	mt, sess := newAgentHistorySession(t)
 	if _, err := sessionDBConn(t, mt, sess).Exec(`
-		CREATE TRIGGER fail_notification_pair BEFORE INSERT ON session_messages
-		WHEN NEW.role = 'tool' AND NEW.tool_name = 'cron_fired' AND NEW.content LIKE '%retry me%'
+		CREATE TRIGGER fail_notification_batch BEFORE INSERT ON session_messages
+		WHEN NEW.role = 'user' AND NEW.content LIKE '%retry me%'
 		BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
 	`); err != nil {
 		t.Fatal(err)
@@ -303,24 +303,26 @@ func TestSyntheticNotificationAppendFailureRemainsRetryable(t *testing.T) {
 		},
 		persistence: NewPersistenceBridge(sess, 0),
 	}
-	if consumed := state.drainAndInjectBgNotifications(context.Background(), 1); consumed != 1 {
-		t.Fatalf("consumed=%d after second append failed, want 1", consumed)
+	// Batched notifications persist atomically as one user-role notification row;
+	// if persistence fails, 0 items are acknowledged and all remain retryable.
+	if consumed := state.drainAndInjectBgNotifications(context.Background(), 1); consumed != 0 {
+		t.Fatalf("consumed=%d after atomic batch append failed, want 0", consumed)
 	}
 	if state.persistenceErr == nil {
-		t.Fatal("expected notification pair persistence failure")
+		t.Fatal("expected notification batch persistence failure")
 	}
-	if got := len(ss.snapshotDrainedThisRun()); got != 1 {
-		t.Fatalf("unacknowledged notifications=%d, want 1", got)
+	if got := len(ss.snapshotDrainedThisRun()); got != 2 {
+		t.Fatalf("unacknowledged notifications=%d, want 2", got)
 	}
-	if records, err := sess.GetFullHistory(); err != nil || len(records) != 2 || !strings.Contains(records[1].Message.Content, "commit once") {
-		t.Fatalf("records before retry=%+v err=%v", records, err)
+	if records, err := sess.GetFullHistory(); err != nil || len(records) != 0 {
+		t.Fatalf("records before retry=%+v err=%v, want empty", records, err)
 	}
 
 	a.requeueDrainedBgNotifications(sessionKey)
-	if got := len(a.pendingBgNotifications(sessionKey)); got != 1 {
-		t.Fatalf("requeued notifications=%d, want 1", got)
+	if got := len(a.pendingBgNotifications(sessionKey)); got != 2 {
+		t.Fatalf("requeued notifications=%d, want 2", got)
 	}
-	if _, err := sessionDBConn(t, mt, sess).Exec(`DROP TRIGGER fail_notification_pair`); err != nil {
+	if _, err := sessionDBConn(t, mt, sess).Exec(`DROP TRIGGER fail_notification_batch`); err != nil {
 		t.Fatal(err)
 	}
 	retry := &runState{
@@ -331,8 +333,8 @@ func TestSyntheticNotificationAppendFailureRemainsRetryable(t *testing.T) {
 		},
 		persistence: NewPersistenceBridge(sess, 0),
 	}
-	if consumed := retry.drainAndInjectBgNotifications(context.Background(), 2); consumed != 1 {
-		t.Fatalf("retry consumed=%d, want 1", consumed)
+	if consumed := retry.drainAndInjectBgNotifications(context.Background(), 2); consumed != 2 {
+		t.Fatalf("retry consumed=%d, want 2", consumed)
 	}
 	if retry.persistenceErr != nil {
 		t.Fatal(retry.persistenceErr)
@@ -347,10 +349,11 @@ func TestSyntheticNotificationAppendFailureRemainsRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 4 ||
-		records[1].Message.ToolName != "cron_fired" || !strings.Contains(records[1].Message.Content, "commit once") ||
-		records[3].Message.ToolName != "cron_fired" || !strings.Contains(records[3].Message.Content, "retry me") {
-		t.Fatalf("retried pair records=%+v", records)
+	if len(records) != 1 ||
+		records[0].Message.Role != "user" ||
+		!strings.Contains(records[0].Message.Content, "commit once") ||
+		!strings.Contains(records[0].Message.Content, "retry me") {
+		t.Fatalf("retried notification records=%+v", records)
 	}
 }
 

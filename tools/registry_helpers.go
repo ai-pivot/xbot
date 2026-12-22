@@ -247,11 +247,6 @@ func DefaultRegistry(memoryProvider string) *Registry {
 	r.RegisterCore(&GlobTool{})
 	r.RegisterCore(&GrepTool{})
 	r.RegisterCore(&ReadTool{})
-	// view_image — 视觉入口：把图片拉进上下文（只在视觉开关打开时暴露，
-	// 否则模型会调用一个拿不到像素的工具）。见 VisionEnabled 的注释。
-	if VisionEnabled() {
-		r.RegisterCore(NewViewImageTool())
-	}
 	r.RegisterCore(&ApplyPatchTool{})
 	r.RegisterCore(&SubAgentTool{})
 	// CreateChatTool — creates agent private chats and moderated group chats.

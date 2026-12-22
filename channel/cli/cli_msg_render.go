@@ -69,6 +69,10 @@ func (m *cliModel) renderMessage(msg *cliMessage) string {
 			sb.WriteString(systemMsgStyle.Render(msg.content))
 		}
 	case "user":
+		if msg.notification != nil && len(msg.notification.Items) > 0 {
+			sb.WriteString(renderCLINotificationEnvelopes([]protocol.NotificationEnvelope{*msg.notification}, s))
+			break
+		}
 		// 用户消息上方：右侧柔和光点分隔，与 assistant 的左侧竖线形成对称
 		dotSep := s.UserDotSep.Width(chatUsableWidth).Align(lipgloss.Right).Render("···")
 		sb.WriteString(dotSep)

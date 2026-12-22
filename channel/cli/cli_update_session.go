@@ -209,17 +209,19 @@ func toCLIMessage(hm protocol.HistoryMessage) cliMessage {
 		historyID = hm.ID
 	}
 	cm := cliMessage{
-		historyID:   historyID,
-		recordType:  hm.RecordType,
-		compactedBy: hm.CompactedBy,
-		displayOnly: hm.DisplayOnly,
-		hidden:      hm.RecordType != "" && hm.RecordType != "message" && hm.RecordType != "compress",
-		role:        hm.Role,
-		content:     hm.Content,
-		reasoning:   hm.ReasoningContent,
-		timestamp:   hm.Timestamp,
-		isPartial:   false,
-		dirty:       true,
+		historyID:      historyID,
+		recordType:     hm.RecordType,
+		compactedBy:    hm.CompactedBy,
+		displayOnly:    hm.DisplayOnly,
+		hidden:         hm.RecordType != "" && hm.RecordType != "message" && hm.RecordType != "compress",
+		role:           hm.Role,
+		content:        hm.Content,
+		reasoning:      hm.ReasoningContent,
+		timestamp:      hm.Timestamp,
+		isPartial:      false,
+		isNotification: hm.IsNotification || hm.Notification != nil,
+		notification:   hm.Notification,
+		dirty:          true,
 	}
 	for _, call := range hm.ToolCalls {
 		label := call.Name

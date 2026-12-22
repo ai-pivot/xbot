@@ -11,6 +11,7 @@
 import { memo } from 'react'
 
 import { AssistantMessage } from './AssistantMessage'
+import { SystemEventCard } from './SystemEventCard'
 import { UserMessage } from './UserMessage'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
 import type { LineageNode, RewindSibling, TurnBranchPoint } from '@/types/shared'
@@ -70,6 +71,14 @@ export const MessageItem = memo(function MessageItem({
   onOpenFork,
 }: MessageItemProps) {
   if (message.role === 'user') {
+    if (message.notification || message.isNotification) {
+      return (
+        <SystemEventCard
+          envelope={message.notification}
+          fallbackContent={message.content}
+        />
+      )
+    }
     return (
       <UserMessage
         content={message.content}
@@ -80,7 +89,7 @@ export const MessageItem = memo(function MessageItem({
         editDisabled={editDisabled}
         sending={message.sending}
         queued={message.queued}
-        isNotification={message.isNotification}
+        isNotification={false}
       />
     )
   }

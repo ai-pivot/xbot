@@ -326,11 +326,12 @@ const (
 
 // cliIterationSnapshot captures a completed iteration for the progress panel.
 type cliIterationSnapshot struct {
-	Iteration   int
-	Content     string
-	Reasoning   string // model's reasoning/thinking chain (reasoning_content)
-	Tools       []protocol.ToolProgress
-	ElapsedWall int64 // wall-clock duration of the iteration (ms)
+	Iteration     int
+	Content       string
+	Reasoning     string // model's reasoning/thinking chain (reasoning_content)
+	Tools         []protocol.ToolProgress
+	Notifications []protocol.NotificationEnvelope
+	ElapsedWall   int64 // wall-clock duration of the iteration (ms)
 	// Per-iteration LLM metrics (v57+; mirror protocol.HistoryIteration so the
 	// struct conversion in messageFromHistory stays valid).
 	Tokens       int64 `json:"tokens,omitempty"`

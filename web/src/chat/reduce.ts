@@ -14,7 +14,7 @@
  *   I6 无 null   — normalize 已保证（reducer 零格式防御）
  */
 
-import type { GoalInfo, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { GoalInfo, NotificationEnvelope, TodoItem, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 import {
   EMPTY_LIVE,
   commitViaFold,
@@ -141,6 +141,15 @@ function mergeIterations(
     // 四象限：incoming 轻 ⇒ prev 胜（prev 轻=引用稳定；prev 完整=★不倒退）；
     // incoming 完整 ⇒ incoming 胜（浮层/区域段 hydrate 与既有权威方向一致）。
     if (prev !== undefined && isFolded(it)) continue
+    if (
+      prev !== undefined &&
+      prev.notifications !== undefined &&
+      prev.notifications.length > 0 &&
+      (it.notifications === undefined || it.notifications.length === 0)
+    ) {
+      byNum.set(it.iteration, { ...it, notifications: prev.notifications })
+      continue
+    }
     byNum.set(it.iteration, it)
   }
   const merged = [...byNum.values()].sort((a, b) => a.iteration - b.iteration)
@@ -307,6 +316,7 @@ function sameIterationShapes(a: readonly WebIteration[], b: readonly WebIteratio
     if ((x.content ?? '').length !== (y.content ?? '').length) return false
     if ((x.reasoning ?? '').length !== (y.reasoning ?? '').length) return false
     if ((x.tools !== undefined ? x.tools.length : 0) !== (y.tools !== undefined ? y.tools.length : 0)) return false
+    if ((x.notifications?.length ?? 0) !== (y.notifications?.length ?? 0)) return false
     if ((x.toolsFolded === true) !== (y.toolsFolded === true)) return false
   }
   return true
@@ -695,17 +705,23 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
       // F#10：nonEmptyStr smart constructor 收窄为 NonEmptyS（原 `as never`
       // 绕过 branded 类型 —— no-as 规则）。
       const notifContent = ev.trigger === 'notification' ? nonEmptyStr(ev.content) : null
-      if (user === null && notifContent !== null) {
-        user = {
-          id: `notif-${ev.turnID}`,
-          content: notifContent,
-          timestamp: '',
-          isNotification: true,
-          queued: false,
-          sending: false,
-          requestID: null,
-          turnHint: undefined,
-          dbID: undefined,
+      if (user === null && (notifContent !== null || ev.notification !== undefined)) {
+        const fallbackText =
+          notifContent ??
+          nonEmptyStr(ev.notification?.items[0]?.title || ev.notification?.items[0]?.message || '系统通知')
+        if (fallbackText !== null) {
+          user = {
+            id: `notif-${ev.turnID}`,
+            content: fallbackText,
+            timestamp: '',
+            isNotification: true,
+            notification: ev.notification,
+            queued: false,
+            sending: false,
+            requestID: null,
+            turnHint: undefined,
+            dbID: undefined,
+          }
         }
       }
       // ⚠️ 已存在同 ID turn：live（lazy 采纳过）保留数据；frozen 空壳
@@ -1996,6 +2012,39 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
       )
     }
 
+    // ── notification_injected：turn 内迭代边界注入的系统事件（live/frozen/committed）──
+    case 'notification_injected': {
+      const target = ev.turnID !== null ? ev.turnID : s.activeTurn
+      if (target === null) return s
+      if (!s.turns.has(target)) {
+        if (s.activeTurn !== null) return s
+        s = lazyAdoptLive(s, target)
+      }
+      const t = s.turns.get(target)
+      if (!t) return s
+      const iterNumTarget = ev.iteration > 0 ? ev.iteration : 1
+      if (t.phase.kind === 'committed') {
+        const nextIts = appendIterationNotification(t.phase.payload.iterations, iterNumTarget, ev.notification)
+        if (nextIts === t.phase.payload.iterations) return s
+        const nonEmpty = nonEmptyArr(nextIts)
+        if (nonEmpty === null) return s
+        const payload =
+          t.phase.payload.via === 'text'
+            ? { ...t.phase.payload, iterations: nextIts }
+            : { ...t.phase.payload, iterations: nonEmpty }
+        const turns = new Map(s.turns)
+        turns.set(target, { ...t, phase: { kind: 'committed', payload } })
+        return { ...s, turns }
+      }
+      const nextIts = appendIterationNotification(t.phase.data.iterations, iterNumTarget, ev.notification)
+      if (nextIts === t.phase.data.iterations) return s
+      return withTurn(s, target, (tt) =>
+        tt.phase.kind === 'committed'
+          ? tt
+          : { ...tt, phase: { kind: tt.phase.kind, data: { ...tt.phase.data, iterations: nextIts } } },
+      )
+    }
+
     // ── queue_state：全量替换排队消息快照（Staging Tray 数据源） ──
     case 'queue_state': {
       return { ...s, queue: ev.queue }
@@ -2003,12 +2052,44 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
   }
 }
 
+function notificationSig(env: NotificationEnvelope): string {
+  return env.items.map((it) => `${it.kind}:${it.id ?? ''}:${it.title ?? ''}:${it.message ?? ''}`).join('|')
+}
+
+function appendIterationNotification(
+  iterations: readonly WebIteration[],
+  iterationNum: number,
+  env: NotificationEnvelope,
+): readonly WebIteration[] {
+  const sig = notificationSig(env)
+  const idx = iterations.findIndex((it) => it.iteration === iterationNum)
+  if (idx >= 0) {
+    const existing = iterations[idx]
+    const prevList = existing.notifications ?? []
+    if (prevList.some((n) => notificationSig(n) === sig)) return iterations
+    const next = [...iterations]
+    next[idx] = { ...existing, notifications: [...prevList, env] }
+    return next
+  }
+  const created: WebIteration = {
+    iteration: iterationNum,
+    content: '',
+    reasoning: '',
+    tools: [],
+    toolCount: 0,
+    notifications: [env],
+  }
+  return [...iterations, created].sort((a, b) => a.iteration - b.iteration)
+}
+
 /** 已有 live turn 时的 notification turn_started：只加 user 行，不抢 activeTurn。 */
 function attachNotificationWhileLive(
   s: ChatState,
   ev: Extract<DomainEvent, { type: 'turn_started' }>,
 ): ChatState {
-  const content = nonEmptyStr(ev.content)
+  const content =
+    nonEmptyStr(ev.content) ??
+    nonEmptyStr(ev.notification?.items[0]?.title || ev.notification?.items[0]?.message)
   if (content === null) {
     return s
   }
@@ -2017,6 +2098,7 @@ function attachNotificationWhileLive(
     content,
     timestamp: '',
     isNotification: true,
+    notification: ev.notification,
     queued: false,
     sending: false,
     requestID: null,

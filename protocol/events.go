@@ -196,8 +196,10 @@ type ProgressEvent struct {
 	// frontend uses TurnID to associate a user message with its assistant
 	// response, eliminating arrival-order races (especially between
 	// bg-notification-injected user messages and user-typed messages).
-	TurnID    uint64         `json:"turn_id,omitempty"`
-	TurnStart *TurnStartInfo `json:"turn_start,omitempty"` // only on turn_started events
+	TurnID               uint64                    `json:"turn_id,omitempty"`
+	TurnStart            *TurnStartInfo            `json:"turn_start,omitempty"`            // only on turn_started events
+	NotificationInjected *NotificationInjectedInfo `json:"notification_injected,omitempty"` // only on notification_injected events
+	Notifications        []NotificationEnvelope    `json:"notifications,omitempty"`         // inline mid-turn notifications anchored to this iteration
 
 	// IterationRegionsBefore = 该快照（turn）**更早未下发**的展示区域数（0 = 已完整下发）。
 	// 区域 = 前端渲染块（与 mergeToolRuns 同构，唯一规范见 channel/region_view.go）——
@@ -247,10 +249,11 @@ type StreamStats struct {
 // the notification user message is now delivered atomically with the TurnID
 // through the unified progress stream.
 type TurnStartInfo struct {
-	Trigger    string `json:"trigger"`              // "user" | "notification" | "resume"
-	Content    string `json:"content,omitempty"`    // user message text (for notification display)
-	RequestID  string `json:"request_id,omitempty"` // for user-typed: match optimistic message
-	SenderName string `json:"sender_name,omitempty"`
+	Trigger      string                `json:"trigger"`              // "user" | "notification" | "resume"
+	Content      string                `json:"content,omitempty"`    // user message text (for notification display)
+	RequestID    string                `json:"request_id,omitempty"` // for user-typed: match optimistic message
+	SenderName   string                `json:"sender_name,omitempty"`
+	Notification *NotificationEnvelope `json:"notification,omitempty"` // structured notification payload when trigger=="notification"
 }
 
 func (ProgressEvent) EventType() string { return "progress" }
@@ -258,11 +261,12 @@ func (ProgressEvent) EventVersion() int { return 1 }
 
 // HistoryIteration represents a completed iteration in history.
 type HistoryIteration struct {
-	Iteration   int            `json:"iteration"`
-	Content     string         `json:"content,omitempty"`
-	Reasoning   string         `json:"reasoning,omitempty"`
-	Tools       []ToolProgress `json:"tools,omitempty"`
-	ElapsedWall int64          `json:"elapsed_wall"`
+	Iteration     int                    `json:"iteration"`
+	Content       string                 `json:"content,omitempty"`
+	Reasoning     string                 `json:"reasoning,omitempty"`
+	Tools         []ToolProgress         `json:"tools,omitempty"`
+	Notifications []NotificationEnvelope `json:"notifications,omitempty"`
+	ElapsedWall   int64                  `json:"elapsed_wall"`
 	// Per-iteration LLM metrics (from iteration_history table — v57+).
 	Tokens       int64 `json:"tokens,omitempty"`         // completion tokens this iteration
 	TTFTMs       int64 `json:"ttft_ms,omitempty"`        // time to first token
@@ -339,12 +343,15 @@ type HistoryMessage struct {
 	ChangedFiles []ChangedFileStat `json:"changed_files,omitempty"`
 	// Artifacts = 折叠历史视图的轻量 Artifact 交付物汇总（仅元信息，零正文），
 	// 让切会话/刷新后每轮底部的 Artifact 卡片始终可见并可一键打开分屏。
-	Artifacts       []TurnArtifactRef   `json:"artifacts,omitempty"`
-	RecordType      string              `json:"record_type,omitempty"`
-	TargetHistoryID int64               `json:"target_history_id,omitempty"`
-	CompactedBy     int64               `json:"compacted_by,omitempty"`
-	Compression     *HistoryCompression `json:"compression,omitempty"`
-	DisplayOnly     bool                `json:"display_only,omitempty"`
+	Artifacts       []TurnArtifactRef     `json:"artifacts,omitempty"`
+	RecordType      string                `json:"record_type,omitempty"`
+	TargetHistoryID int64                 `json:"target_history_id,omitempty"`
+	CompactedBy     int64                 `json:"compacted_by,omitempty"`
+	Compression     *HistoryCompression   `json:"compression,omitempty"`
+	DisplayOnly     bool                  `json:"display_only,omitempty"`
+	Iteration       int                   `json:"iteration,omitempty"`
+	IsNotification  bool                  `json:"is_notification,omitempty"`
+	Notification    *NotificationEnvelope `json:"notification,omitempty"`
 	// Standalone = 无 turn 的独立行（命令行 `!cmd` 的输入/输出）：前端跳过 bindTurnIDs
 	// 绑定，改按 AnchorTurnID 插回"它发生的那一刻"（与实时渲染同一条 standalone 路径）。
 	// 落库形态见 storage.HistoryRecordCommand（display_only=1 + record_type='command'，

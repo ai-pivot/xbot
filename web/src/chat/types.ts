@@ -13,7 +13,7 @@
  * 断言（构造函数内部）——渲染层/reducer 一律禁止（ESLint no-as 规则管 辖）。
  */
 
-import type { ChangedFileStat, GoalInfo, QueueItemPayload, TodoItem, TurnArtifactRef, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
+import type { ChangedFileStat, GoalInfo, NotificationEnvelope, QueueItemPayload, TodoItem, TurnArtifactRef, WebCompaction, WebIteration, WebSubAgentProgress, WebToolProgress } from '@/types/shared'
 
 // ─── Brand：ID 防混淆 ─────────────────────────────────────────
 
@@ -175,6 +175,7 @@ export interface UserRow {
   readonly content: NonEmptyS
   readonly timestamp: string
   readonly isNotification: boolean
+  readonly notification?: NotificationEnvelope
   readonly queued: boolean
   readonly sending: boolean
   readonly requestID: string | null
@@ -209,6 +210,8 @@ export interface LegacyRow {
   readonly iterations: readonly WebIteration[]
   readonly timestamp: string
   readonly dbID: number | undefined
+  readonly isNotification?: boolean
+  readonly notification?: NotificationEnvelope
   /**
    * 显式「无 turn」标记 —— 仅 standalone 段（命令 `!cmd`/slash 的实时回复）设置。
    *
@@ -373,6 +376,16 @@ export type DomainEvent =
        * 消息可能丢失，turn_started 是通知内容的唯一载体 —— 必须用它构造
        * user 行，否则只显示"思考中"看不到通知（用户报告）。 */
       readonly content: string | null
+      /** Structured notification payload when trigger === 'notification'. */
+      readonly notification?: NotificationEnvelope
+    }
+  | {
+      /** Mid-turn system notification injected at an iteration boundary (phase == 'notification_injected'). */
+      readonly type: 'notification_injected'
+      readonly turnID: TurnID | null
+      readonly seq: EventSeq | null
+      readonly iteration: number
+      readonly notification: NotificationEnvelope
     }
   | {
       readonly type: 'iteration'

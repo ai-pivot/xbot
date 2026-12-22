@@ -901,12 +901,6 @@ func Run(args []string) error {
 	// 注册 DownloadFile 工具（支持 Web/OSS 和飞书两种来源）
 	ag.RegisterCoreTool(tools.NewDownloadFileTool(cfg.Feishu.AppID, cfg.Feishu.AppSecret))
 	ag.RegisterTool(tools.NewDownloadFileTool(cfg.Feishu.AppID, cfg.Feishu.AppSecret))
-	// 注册 view_image 工具（多模态视觉：模型主动把自己环境里的图片注入上下文。
-	// 工具结果经 engine 注入 follow-up user 消息（markdown 引用）——OpenAI tool
-	// role 只能是纯文本，user role 是唯一的多模态载体。图片存 ~/.xbot/view_images/，
-	// 引用 /api/files/viewimg/<id>（浏览器可渲染 + llm resolver 可解析，双端同源）。
-	ag.RegisterCoreTool(tools.NewViewImageTool())
-	ag.RegisterTool(tools.NewViewImageTool())
 	// WebSearch 无条件注册（激活与否由 config.DisabledTools 决定）。
 	ag.RegisterCoreTool(tools.NewWebSearchToolWithConfig(searchConfigFromApp(cfg)))
 

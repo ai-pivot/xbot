@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -766,6 +767,28 @@ func (m *UserMessageMiddleware) Process(mc *MessageContext) error {
 	fmt.Fprintf(&sb, "<time>%s</time>\n", now)
 	if mc.SenderName != "" {
 		fmt.Fprintf(&sb, "<sender>%s</sender>\n", mc.SenderName)
+	}
+	cwd := mc.CWD
+	if cwd == "" {
+		cwd = mc.WorkDir
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if cwd != "" {
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwd = abs
+		}
+		fmt.Fprintf(&sb, "<cwd>%s</cwd>\n", cwd)
+		isGit := false
+		if _, err := os.Stat(filepath.Join(cwd, ".git")); err == nil {
+			isGit = true
+		}
+		fmt.Fprintf(&sb, "<is_git_repo>%t</is_git_repo>\n", isGit)
+	}
+	fmt.Fprintf(&sb, "<platform>%s/%s</platform>\n", runtime.GOOS, runtime.GOARCH)
+	if sh := os.Getenv("SHELL"); sh != "" {
+		fmt.Fprintf(&sb, "<shell>%s</shell>\n", filepath.Base(sh))
 	}
 	sb.WriteString("</context>")
 

@@ -339,6 +339,9 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 	// pendingCompactions = 本轮历史转换中「turn 内发生的压缩」，循环结束后挂到
 	// 对应 turn 的 assistant 行上（该行可能在标记之后才 append —— 挂载用后处理）。
 	var pendingCompactions []pendingCompaction
+	// pendingTurnNotifs = turn 内注入的系统通知（bg_task / subagent / cron / interrupt /
+	// pre_turn_end / cancel / restart），挂到对应 turn 的对应迭代，不另起顶层 user 行。
+	var pendingTurnNotifs []pendingTurnNotification
 
 	finishCurIter := func() {
 		if len(curIterTools) > 0 || curIterThinking != "" || curIterReasoning != "" {
@@ -727,6 +730,31 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 				})
 			}
 		case "user":
+			if env, ok := protocol.ParseNotificationEnvelope(m.RecordData); ok {
+				if m.TurnID > 0 && m.Iteration > 0 {
+					pendingTurnNotifs = append(pendingTurnNotifs, pendingTurnNotification{
+						turnID:    m.TurnID,
+						iteration: m.Iteration,
+						envelope:  *env,
+						msgID:     m.ID,
+						content:   m.Content,
+						timestamp: m.Timestamp,
+					})
+					continue
+				}
+				flushPending()
+				history = append(history, HistoryMessage{
+					ID:             m.ID,
+					HistoryID:      m.ID,
+					Role:           "user",
+					Content:        m.Content,
+					Timestamp:      m.Timestamp,
+					TurnID:         m.TurnID,
+					IsNotification: true,
+					Notification:   env,
+				})
+				continue
+			}
 			flushPending()
 			content := m.Content
 			history = append(history, HistoryMessage{
@@ -740,6 +768,7 @@ func ConvertMessagesToHistoryWithIterationsView(msgs []llm.ChatMessage, turnIter
 	}
 	flushPending()
 	history = attachCompactions(history, pendingCompactions)
+	history = attachTurnNotifications(history, pendingTurnNotifs)
 	if foldView {
 		// ⛔ 消息不连续零容忍（用户 2026-10-11；AGENTS.md 最高优先级）：**未完整下发**
 		// 的 turn（RegionsBefore > 0，只带了尾部区域窗口）**绝不在消息流里携带它的
@@ -870,6 +899,84 @@ func attachCompactions(history []HistoryMessage, pending []pendingCompaction) []
 		history = append(history, HistoryMessage{
 			ID: c.markerID, HistoryID: c.markerID, Role: "user", Content: c.content,
 			Standalone: true, AnchorTurnID: c.turnID, Timestamp: c.timestamp,
+		})
+	}
+	return history
+}
+
+// pendingTurnNotification is a mid-turn system/async notification waiting to
+// attach to its turn's matching HistoryIteration.
+type pendingTurnNotification struct {
+	turnID    uint64
+	iteration int
+	envelope  protocol.NotificationEnvelope
+	msgID     int64
+	content   string
+	timestamp time.Time
+}
+
+func attachTurnNotifications(history []HistoryMessage, pending []pendingTurnNotification) []HistoryMessage {
+	if len(pending) == 0 {
+		return history
+	}
+	rowIdx := make(map[uint64]int, len(history))
+	for i := range history {
+		if history[i].Role == "assistant" && history[i].TurnID > 0 {
+			if _, ok := rowIdx[history[i].TurnID]; !ok {
+				rowIdx[history[i].TurnID] = i
+			}
+		}
+	}
+	for _, n := range pending {
+		if idx, ok := rowIdx[n.turnID]; ok {
+			row := &history[idx]
+			if len(row.Iterations) == 0 {
+				iterNum := n.iteration
+				if iterNum <= 0 {
+					iterNum = 1
+				}
+				row.Iterations = []HistoryIteration{{
+					Iteration:     iterNum,
+					Notifications: []protocol.NotificationEnvelope{n.envelope},
+				}}
+				continue
+			}
+			attached := false
+			for j := range row.Iterations {
+				if row.Iterations[j].Iteration == n.iteration {
+					row.Iterations[j].Notifications = append(row.Iterations[j].Notifications, n.envelope)
+					attached = true
+					break
+				}
+			}
+			if attached {
+				continue
+			}
+			if row.RegionsBefore > 0 && n.iteration < row.Iterations[0].Iteration {
+				continue
+			}
+			target := len(row.Iterations) - 1
+			for j := len(row.Iterations) - 1; j >= 0; j-- {
+				if row.Iterations[j].Iteration <= n.iteration {
+					target = j
+					break
+				}
+				target = 0
+			}
+			row.Iterations[target].Notifications = append(row.Iterations[target].Notifications, n.envelope)
+			continue
+		}
+		envCopy := n.envelope
+		history = append(history, HistoryMessage{
+			ID:             n.msgID,
+			HistoryID:      n.msgID,
+			Role:           "user",
+			Content:        n.content,
+			Standalone:     true,
+			AnchorTurnID:   n.turnID,
+			Timestamp:      n.timestamp,
+			IsNotification: true,
+			Notification:   &envCopy,
 		})
 	}
 	return history
@@ -1163,6 +1270,7 @@ func ConvertMessagesToHistory(msgs []llm.ChatMessage) []HistoryMessage {
 	var curIterIdx int
 	var curIterThinking string
 	var curIterReasoning string
+	var pendingTurnNotifs []pendingTurnNotification
 
 	finishCurIter := func() {
 		if len(curIterTools) > 0 || curIterThinking != "" || curIterReasoning != "" {
@@ -1440,6 +1548,19 @@ func ConvertMessagesToHistory(msgs []llm.ChatMessage) []HistoryMessage {
 				}
 			}
 		default:
+			if m.Role == "user" {
+				if env, ok := protocol.ParseNotificationEnvelope(m.RecordData); ok && m.TurnID > 0 && m.Iteration > 0 {
+					pendingTurnNotifs = append(pendingTurnNotifs, pendingTurnNotification{
+						turnID:    m.TurnID,
+						iteration: m.Iteration,
+						envelope:  *env,
+						msgID:     m.ID,
+						content:   m.Content,
+						timestamp: m.Timestamp,
+					})
+					continue
+				}
+			}
 			flushPending()
 			// Reset lastAssistantTS after flushing: the next tool_summary
 			// belongs to a new turn (this default case is typically "user"),
@@ -1448,17 +1569,25 @@ func ConvertMessagesToHistory(msgs []llm.ChatMessage) []HistoryMessage {
 			lastAssistantTS = time.Time{}
 			lastAssistantID = 0
 			if m.Content != "" {
-				history = append(history, HistoryMessage{
+				hm := HistoryMessage{
 					ID:        m.ID,
 					Role:      m.Role,
 					Content:   m.Content,
 					Timestamp: m.Timestamp,
 					TurnID:    m.TurnID,
-				})
+				}
+				if m.Role == "user" {
+					if env, ok := protocol.ParseNotificationEnvelope(m.RecordData); ok {
+						hm.IsNotification = true
+						hm.Notification = env
+					}
+				}
+				history = append(history, hm)
 			}
 		}
 	}
 	flushPending()
+	history = attachTurnNotifications(history, pendingTurnNotifs)
 	return history
 }
 
@@ -1522,7 +1651,7 @@ func ConvertHistoryRecords(records []common.HistoryRecord) []HistoryMessage {
 			if len(iters) > 0 && message.Detail == "" && len(message.ToolCalls) > 0 {
 				emitContent = ""
 			}
-			history = append(history, HistoryMessage{
+			hm := HistoryMessage{
 				ID:               record.HistoryID,
 				HistoryID:        record.HistoryID,
 				Role:             message.Role,
@@ -1534,11 +1663,19 @@ func ConvertHistoryRecords(records []common.HistoryRecord) []HistoryMessage {
 				ToolCalls:        toolCalls,
 				Timestamp:        timestamp,
 				TurnID:           message.TurnID,
+				Iteration:        message.Iteration,
 				Iterations:       iters,
 				RecordType:       string(common.HistoryRecordMessage),
 				CompactedBy:      record.CompactedBy,
 				DisplayOnly:      message.DisplayOnly,
-			})
+			}
+			if message.Role == "user" {
+				if env, ok := protocol.ParseNotificationEnvelope(message.RecordData); ok {
+					hm.IsNotification = true
+					hm.Notification = env
+				}
+			}
+			history = append(history, hm)
 			continue
 		}
 		if record.Type != common.HistoryRecordCompress {

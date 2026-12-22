@@ -80,7 +80,6 @@ const NAMED: Record<string, ToolCategory> = {
   rethink: 'memory',
   // UI/卡片
   display_html: 'ui',
-  view_image: 'ui',
   AskUser: 'ui',
   // 系统
   config: 'sys',

@@ -104,7 +104,7 @@ func TestSkillStore_ProjectLocalSkills(t *testing.T) {
 		t.Fatalf("expected project skill description in catalog, got: %s", catalog)
 	}
 	// Verify project Skills directory hint is present
-	if !strings.Contains(catalog, "项目 Skills 目录") {
+	if !strings.Contains(catalog, "Project Skills Dir") {
 		t.Fatalf("expected project Skills directory hint, got: %s", catalog)
 	}
 }
@@ -219,17 +219,15 @@ func TestSkillStore_IsKnownSkillPathFor_SenderScoped(t *testing.T) {
 	}
 }
 
-// TestSkillStore_ProactiveActivationGuidance — the skills prompt must push the
-// agent to activate skills PROACTIVELY (user feedback: "agent 使用 skill 不够主动：
-// 任何时候可以用 skill 的情况都要尽可能激活").
+// TestSkillStore_ProactiveActivationGuidance verifies clear skill invocation guidance
+// without over-triggering on unrelated tasks.
 func TestSkillStore_ProactiveActivationGuidance(t *testing.T) {
 	store := NewSkillStore(t.TempDir(), nil, nil)
 	catalog := store.GetSkillsCatalog(context.Background(), "user-1")
 	for _, want := range []string{
-		"Be PROACTIVE about skills",
-		"BEFORE acting",
-		"Do not wait for the user to ask",
-		"Erring towards activating too many skills",
+		"Invoke a skill via the `Skill` tool",
+		"clearly matches your current task",
+		"/<skill-name>",
 	} {
 		if !strings.Contains(catalog, want) {
 			t.Errorf("skills catalog must contain %q", want)

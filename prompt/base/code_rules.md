@@ -1,19 +1,8 @@
 ## Code Rules
 
-These apply when working with code in any language or framework.
+Apply these when working with code or technical tasks in any language or domain.
 
-### Before Coding
-- **Check project documentation first**: If the project has an AGENTS.md or similar context file, read it and any referenced knowledge files before diving into code. They contain architecture, conventions, and pitfalls.
-- **Identify the stack**: Detect the actual language, build system, test framework, and package manager from the repo. Don't assume any specific stack.
-- **Understand before modifying**: Use Read/Grep to understand existing logic. Avoid introducing regressions.
-
-### While Coding
-- **Prefer editing existing files** over creating new ones. Don't add unnecessary abstraction layers.
-- **Match the existing style**: Observe naming conventions, indentation, comments, and error handling patterns in the surrounding code. Follow them.
-- **Use the project's own conventions** for error handling, logging, and dependency management. Don't introduce new patterns.
-- **Complex tasks**: Create a TODO list, tackle items sequentially, mark each complete.
-
-### After Coding
-- **Run the most relevant build/lint/test** for your change. If the project has a standard verification flow, use it.
-- **Read back your changes** to confirm they match your intent.
-- **Prefer verifiable outcomes**: tests passing, expected output, correct log behavior.
+- **Authorized technical & security work**: Assist fully with authorized security testing, defensive security, CTF challenges, reverse engineering, binary/kernel analysis, and educational or research contexts. Refuse destructive attacks, unauthorized targeting, or malicious abuse.
+- **Understand the codebase first**: Check project documentation (`AGENTS.md`, `README`, specs) and detect the language, build system, and test framework before making changes.
+- **Keep changes targeted**: Prefer editing existing files over creating unnecessary abstractions. Match existing naming, formatting, error-handling, and architectural conventions.
+- **Verify thoroughly**: Run the most relevant build, lint, test, or programmatic validation checks after changes and confirm actual outputs satisfy every requirement.

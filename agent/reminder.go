@@ -106,23 +106,14 @@ func BuildSystemReminder(
 		fmt.Fprintf(&sb, "<cwd>%s</cwd>", html.EscapeString(cwd))
 	}
 
-	// 结构化 todos（具体项 + status——LLM 一眼看清进度）
-	switch {
-	case !todosKnown:
-		// 不可知：整段不输出（连「尚无计划」都不许出现 —— 那是编造状态，
-		// 见函数头 todosKnown 的说明）。只有「无 todo 且确实知道无 todo」才给引导语。
-	case len(todoItems) > 0:
+	// Structured todos — only emit when active items exist (avoid nagging on empty list).
+	if todosKnown && len(todoItems) > 0 {
 		sb.WriteString("<todos>")
 		for i, t := range todoItems {
 			// id is positional — the list order IS the plan order, there is no stored key.
 			fmt.Fprintf(&sb, `<todo status=%q id="%d">%s</todo>`, t.Status, i+1, html.EscapeString(t.Text))
 		}
 		sb.WriteString("</todos>")
-	default:
-		// 可知的空 todo：不能整段静默消失。旧实现在没有计划时什么都不写，模型看不到
-		// 「该建计划」的信号 —— 首轮 reminder 因此退化成一条纯状态播报。
-		// 显式 status="empty" 保留了「当前无计划」这个事实，同时给出下一步动作。
-		sb.WriteString(`<todos status="empty">尚无计划：多步任务应先用 TodoWrite 建立待办清单，再逐项推进；单项琐碎任务可跳过</todos>`)
 	}
 
 	// Active SubAgents（当前执行中 vs 空闲）
@@ -142,12 +133,10 @@ func BuildSystemReminder(
 		sb.WriteString("</subagents>")
 	}
 
-	// 行为准则（4 条——v5.2 加"主动维护 TODO 进度"）
+	// Concise English factual reminders aligned with the main system prompt.
 	sb.WriteString("<guidelines>")
-	sb.WriteString("<guideline>修改后运行测试验证</guideline>")
-	sb.WriteString("<guideline>错误时先分析根因再修改</guideline>")
-	sb.WriteString("<guideline>主动维护知识文档和代码质量</guideline>")
-	sb.WriteString("<guideline>每完成一个 TODO 立即用 TodoWrite 标记 done；已完成的过时 TODO（不再相关的条目）直接删除，不要保留在列表里</guideline>")
+	sb.WriteString("<guideline>Verify every requirement and constraint with real checks before concluding</guideline>")
+	sb.WriteString("<guideline>Diagnose root causes before editing when errors occur</guideline>")
 	sb.WriteString("</guidelines>")
 
 	sb.WriteString("</system-reminder>")

@@ -10,10 +10,8 @@ import (
 	"xbot/prompt"
 )
 
-// todoInstructionNeedle 是新加到 prompt/base/behavior.md 里的那条指令的识别串。
-// 用 "Track multi-step work with TodoWrite" 作为锚点（该短语在仓库其它位置不存在，
-// 见测试内的唯一性断言）。
-const todoInstructionNeedle = "Track multi-step work with TodoWrite"
+// todoInstructionNeedle 是 prompt/base/behavior.md 里 TodoWrite 指导的识别串。
+const todoInstructionNeedle = "Track complex multi-step work with TodoWrite"
 
 // TestSystemPromptTodoInstructionRendered 用**真实渲染链路**产出
 // system-prompt-todo-instruction.txt 的全部内容：

@@ -8,6 +8,7 @@ import (
 
 	"xbot/bus"
 	"xbot/llm"
+	"xbot/protocol"
 	"xbot/tools"
 )
 
@@ -257,28 +258,23 @@ func TestDrainAndInjectBgNotifications_UserInterrupt(t *testing.T) {
 	if state.persistenceErr != nil {
 		t.Fatal(state.persistenceErr)
 	}
-	// The interject must be a user_interrupt synthetic tool pair — NOT a user
-	// message row and NOT silently dropped (the pre-fix bug for async messages).
-	var found bool
-	for _, m := range state.messages {
-		if m.Role == "assistant" && len(m.ToolCalls) == 1 && m.ToolCalls[0].Name == "user_interrupt" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no user_interrupt synthetic tool pair injected, messages=%+v", state.messages)
-	}
-	var toolMsg *llm.ChatMessage
+	// Unified notification architecture: the interject is injected as a clean
+	// user-role <user-interject> message with a structured NotificationEnvelope
+	// in RecordData (no fake synthetic tool pair, and NOT silently dropped).
+	var interjectMsg *llm.ChatMessage
 	for i := range state.messages {
-		if state.messages[i].Role == "tool" && state.messages[i].ToolName == "user_interrupt" {
-			toolMsg = &state.messages[i]
+		if state.messages[i].Role == "user" && strings.Contains(state.messages[i].Content, "<user-interject") {
+			interjectMsg = &state.messages[i]
 		}
 	}
-	if toolMsg == nil {
-		t.Fatalf("no user_interrupt tool result injected, messages=%+v", state.messages)
+	if interjectMsg == nil {
+		t.Fatalf("no <user-interject> user message injected, messages=%+v", state.messages)
 	}
-	if !strings.Contains(toolMsg.Content, "插话内容") || !strings.Contains(toolMsg.Content, "用户插话") {
-		t.Fatalf("tool result content=%q, want interject content with 用户插话 header", toolMsg.Content)
+	if !strings.Contains(interjectMsg.Content, "插话内容") {
+		t.Fatalf("interject content=%q, want 插话内容", interjectMsg.Content)
+	}
+	if env, ok := protocol.ParseNotificationEnvelope(interjectMsg.RecordData); !ok || len(env.Items) != 1 || env.Items[0].Kind != protocol.NotifyUserInterrupt {
+		t.Fatalf("interject RecordData=%q, want NotificationEnvelope with kind=interrupt", interjectMsg.RecordData)
 	}
 	// Acknowledged — nothing left pending.
 	if pending := a.pendingBgNotifications(chatKey); len(pending) != 0 {
@@ -318,12 +314,14 @@ func TestDrainAndInjectBgNotifications_AsyncMessageNotDropped(t *testing.T) {
 	}
 	var found bool
 	for _, m := range state.messages {
-		if m.Role == "tool" && m.ToolName == "async_message" && strings.Contains(m.Content, "peer message body") {
-			found = true
+		if m.Role == "user" && strings.Contains(m.Content, `<task-notification type="async"`) && strings.Contains(m.Content, "peer message body") {
+			if env, ok := protocol.ParseNotificationEnvelope(m.RecordData); ok && len(env.Items) == 1 && env.Items[0].Kind == protocol.NotifyAsyncMessage {
+				found = true
+			}
 		}
 	}
 	if !found {
-		t.Fatalf("async_message tool result missing (message was dropped!), messages=%+v", state.messages)
+		t.Fatalf("async notification user message missing (message was dropped!), messages=%+v", state.messages)
 	}
 }
 

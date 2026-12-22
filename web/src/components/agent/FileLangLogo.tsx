@@ -50,7 +50,7 @@ const FILE_EXT_META: Record<string, FileLangMeta> = {
 
 const FILE_PATH_TOOLS = new Set([
   'Read', 'FileReplace', 'FileCreate', 'ApplyPatch', 'Edit', 'Write',
-  'ViewImage', 'FileRead', 'Grep', 'Glob',
+  'FileRead', 'Grep', 'Glob',
 ])
 
 export function getFileLangMeta(filePath: string): FileLangMeta | null {

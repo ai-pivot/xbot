@@ -60,6 +60,10 @@ type StructuredProgress struct {
 
 	// Goal carries the active goal state (injected by refreshStructuredTodos).
 	Goal *protocol.GoalInfo
+
+	// NotificationInjected carries a mid-turn system notification injected at
+	// an iteration boundary (Phase == PhaseNotificationInjected).
+	NotificationInjected *protocol.NotificationInjectedInfo
 }
 
 func (p *StructuredProgress) Clone() *StructuredProgress {
@@ -74,6 +78,11 @@ func (p *StructuredProgress) Clone() *StructuredProgress {
 	if p.TokenUsage != nil {
 		tu := *p.TokenUsage
 		cp.TokenUsage = &tu
+	}
+	if p.NotificationInjected != nil {
+		ni := *p.NotificationInjected
+		ni.Notification.Items = append([]protocol.NotificationItem(nil), p.NotificationInjected.Notification.Items...)
+		cp.NotificationInjected = &ni
 	}
 	return &cp
 }
@@ -94,12 +103,13 @@ func cloneSubAgentNodes(nodes []SubAgentNode) []SubAgentNode {
 type ProgressPhase string
 
 const (
-	PhaseThinking    ProgressPhase = "thinking"
-	PhaseToolExec    ProgressPhase = "tool_exec"
-	PhaseCompressing ProgressPhase = "compressing"
-	PhaseNewing      ProgressPhase = "newing"
-	PhaseRetrying    ProgressPhase = "retrying"
-	PhaseDone        ProgressPhase = "done"
+	PhaseThinking             ProgressPhase = "thinking"
+	PhaseToolExec             ProgressPhase = "tool_exec"
+	PhaseCompressing          ProgressPhase = "compressing"
+	PhaseNewing               ProgressPhase = "newing"
+	PhaseRetrying             ProgressPhase = "retrying"
+	PhaseDone                 ProgressPhase = "done"
+	PhaseNotificationInjected ProgressPhase = "notification_injected"
 )
 
 // ToolProgress 单个工具的执行进度。

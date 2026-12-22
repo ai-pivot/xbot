@@ -107,7 +107,7 @@ func (s *sessionStore) messageArgs(tenantID int64, msg llm.ChatMessage) []any {
 		sanitizeText(msg.ToolArguments), string(toolCalls), sanitizeText(msg.Detail), sanitizeText(msg.ReasoningContent),
 		string(reasoningItems), msg.DisplayOnly, msg.Internal,
 		0, msg.TurnID, msg.Iteration,
-		"message", 0, "", // record_type, target_history_id, record_data (set by caller)
+		"message", 0, sanitizeText(msg.RecordData), // record_type, target_history_id, record_data
 	}
 }
 
@@ -1169,6 +1169,7 @@ func (s *sessionStore) GetFullHistory(tenantID int64) ([]sqlite.HistoryRecord, e
 				DisplayOnly: displayOnly, Internal: internalOnly,
 				CommandRow: rec.Type == sqlite.HistoryRecordCommand,
 				Timestamp:  createdAt, TurnID: turnID, Iteration: iteration,
+				RecordData: rawData,
 				ToolCallID: toolCallID, ToolName: toolName, ToolArguments: toolArguments,
 				Detail: detail, ReasoningContent: reasoning,
 			}
@@ -1316,6 +1317,7 @@ func (s *sessionStore) historyRecords(ctx context.Context, tenantID, fromHistory
 				Timestamp:        createdAt,
 				Iteration:        int(iteration),
 				TurnID:           uint64(turnID),
+				RecordData:       rawData,
 				ToolCallID:       toolCallID,
 				ToolName:         toolName,
 				ToolArguments:    toolArguments,

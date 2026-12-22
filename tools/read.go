@@ -263,6 +263,12 @@ func (t *ReadTool) executeLocal(ctx *ToolContext, filePath string, maxLines, off
 	readCtx, cancel := context.WithTimeout(parentCtx, ReadLocalTimeout)
 	defer cancel()
 
+	// Resolve same-origin web upload references (/api/files/download?key=uploads/...)
+	// directly to their spilled local disk copy so Read works uniformly on uploads.
+	if local, ok := LocalUploadRefPath(filePath); ok {
+		filePath = local
+	}
+
 	// ResolveReadPath 内部已支持 CurrentDir 优先解析。
 	// 若 CurrentDir 下文件不存在，fallthrough 到 WorkspaceRoot 解析——
 	// 这使得 agent cd 到子目录后仍能读取 workspace root 下的文件。
@@ -494,7 +500,7 @@ func isPDFHeader(data []byte) bool {
 }
 
 // readImageLocal loads a local image file directly into context via
-// persistImageBytes (matching view_image's 20MB cap and decode validation).
+// persistImageBytes (20MB cap and full decode validation).
 func readImageLocal(resolvedPath string, fileSize int64) (*ToolResult, error) {
 	if fileSize > viewImageMaxBytes {
 		return &ToolResult{
@@ -549,7 +555,7 @@ func readPDFLocal(ctx context.Context, resolvedPath string, fileSize int64, offs
 	if rasterErr != nil || len(renderedPaths) == 0 {
 		return NewResult(fmt.Sprintf(
 			"PDF file: %s (%s). No local PDF rasterizer (pdftoppm / mutool / PyMuPDF) succeeded (%v). "+
-				"Render pages to PNG via Shell (e.g. `pip install pymupdf` or `pdftoppm -png -r 150`) and inspect them with Read or view_image.",
+				"Render pages to PNG via Shell (e.g. `pip install pymupdf` or `pdftoppm -png -r 150`) and inspect them with Read.",
 			resolvedPath, sizeStr, rasterErr)), nil
 	}
 
@@ -636,7 +642,7 @@ func imageReadHint(path, ext string, size int64) *ToolResult {
 	}
 	if VisionEnabled() {
 		return NewResult(fmt.Sprintf(
-			"%s is an image file (%s, %s). Call view_image({\"path\": %q}) to inspect it visually.",
+			"%s is an image file (%s, %s). Call Read({\"path\": %q}) to inspect it visually.",
 			path, ext, sizeStr, path))
 	}
 	return NewResult(fmt.Sprintf(

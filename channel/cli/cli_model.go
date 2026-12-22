@@ -338,9 +338,9 @@ type cliMessage struct {
 	// --- turn identification for deterministic rendering ---
 	turnID uint64 // agentTurnID when this message was created (0 = not agent-generated)
 	// isNotification marks user messages injected by bg notifications (not
-	// typed by the user). Rendered with a 🔔 badge + muted style so the user
-	// can distinguish system-injected messages from their own input.
+	// typed by the user). Rendered as a clean event line instead of a user bubble.
 	isNotification bool
+	notification   *protocol.NotificationEnvelope
 	// --- thinking/reasoning content (displayed in a collapsible box) ---
 	reasoning string // raw reasoning text (stored when message is finalized)
 	// --- §1 增量渲染 ---

@@ -24,6 +24,7 @@
  */
 
 import {
+  normalizeNotificationEnvelope,
   normalizeWebCompactions,
   normalizeWebIteration,
   parseWebIterations,
@@ -265,7 +266,35 @@ function normalizeProgress(env: Record<string, unknown>): readonly DomainEvent[]
     const rawTrigger = optStr(ts?.trigger)
     const trigger: 'user' | 'resume' | 'notification' =
       rawTrigger === 'resume' ? 'resume' : rawTrigger === 'notification' ? 'notification' : 'user'
-    return [{ type: 'turn_started', turnID: turnID(turn), requestID: optStr(ts?.request_id) ?? null, trigger, content: optStr(ts?.content) ?? null }]
+    const notification = normalizeNotificationEnvelope(ts?.notification)
+    return [{
+      type: 'turn_started',
+      turnID: turnID(turn),
+      requestID: optStr(ts?.request_id) ?? null,
+      trigger,
+      content: optStr(ts?.content) ?? null,
+      notification,
+    }]
+  }
+
+  // ── notification_injected (mid-turn inline system event) ──
+  if (phase === 'notification_injected') {
+    const ni = asRecord(p.notification_injected)
+    const notification = normalizeNotificationEnvelope(ni?.notification)
+    if (!notification) return null
+    const iteration =
+      typeof ni?.iteration === 'number' && Number.isInteger(ni.iteration) && ni.iteration > 0
+        ? ni.iteration
+        : typeof p.iteration === 'number' && Number.isInteger(p.iteration) && p.iteration > 0
+          ? p.iteration
+          : 1
+    return [{
+      type: 'notification_injected',
+      turnID: turn !== null ? turnID(turn) : null,
+      seq,
+      iteration,
+      notification,
+    }]
   }
 
   // ── 纯流式帧（打字机/genui 流）──

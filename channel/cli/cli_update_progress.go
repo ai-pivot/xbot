@@ -47,6 +47,11 @@ func (m *cliModel) handleProgressMsg(msg cliProgressMsg) {
 		return
 	}
 
+	if msg.payload.Phase == "notification_injected" && msg.payload.NotificationInjected != nil {
+		m.handleNotificationInjected(msg.payload)
+		return
+	}
+
 	// New turn's first progress clears the cancel flag. MUST run BEFORE the
 	// cancel guard below — otherwise the guard's `return` makes this unreachable
 	// dead code (user report: Ctrl+C 后新 turn 的所有 progress 被阻塞 → 打字机
@@ -262,7 +267,7 @@ func (m *cliModel) handleTurnStarted(ev *protocol.ProgressEvent) {
 
 	if needNewTurn {
 		// Display the notification/resume user message before starting the turn.
-		if ts != nil && ts.Content != "" &&
+		if ts != nil && (ts.Content != "" || ts.Notification != nil) &&
 			(ts.Trigger == "notification" || ts.Trigger == "resume") {
 			m.messages = append(m.messages, cliMessage{
 				role:           "user",
@@ -271,6 +276,7 @@ func (m *cliModel) handleTurnStarted(ev *protocol.ProgressEvent) {
 				dirty:          true,
 				turnID:         turnID,
 				isNotification: ts.Trigger == "notification",
+				notification:   ts.Notification,
 			})
 			m.updateViewportContent()
 			m.viewport.GotoBottom()
@@ -320,4 +326,36 @@ func triggerString(ts *protocol.TurnStartInfo) string {
 		return "unknown"
 	}
 	return ts.Trigger
+}
+
+func (m *cliModel) handleNotificationInjected(ev *protocol.ProgressEvent) {
+	if ev == nil || ev.NotificationInjected == nil || len(ev.NotificationInjected.Notification.Items) == 0 {
+		return
+	}
+	iterNum := ev.NotificationInjected.Iteration
+	if iterNum <= 0 {
+		iterNum = ev.Iteration
+	}
+	if iterNum <= 0 {
+		iterNum = 1
+	}
+	env := ev.NotificationInjected.Notification
+	attached := false
+	for i := range m.progressState.iterations {
+		if m.progressState.iterations[i].Iteration == iterNum {
+			m.progressState.iterations[i].Notifications = append(m.progressState.iterations[i].Notifications, env)
+			attached = true
+			break
+		}
+	}
+	if !attached {
+		m.progressState.iterations = append(m.progressState.iterations, cliIterationSnapshot{
+			Iteration:     iterNum,
+			Notifications: []protocol.NotificationEnvelope{env},
+		})
+	}
+	if m.streamingMsgIdx >= 0 && m.streamingMsgIdx < len(m.messages) {
+		m.messages[m.streamingMsgIdx].dirty = true
+	}
+	m.updateViewportContent()
 }

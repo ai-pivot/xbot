@@ -30,14 +30,16 @@ type setGoalCompleteTool struct {
 func (t *setGoalCompleteTool) Name() string { return "set_goal_complete" }
 
 func (t *setGoalCompleteTool) Description() string {
-	return `Mark the current goal as completed. Call this tool when you have finished all work
-for the active goal. Provide a summary of what was accomplished.
+	return `Mark the current goal as completed. Call this tool ONLY when current evidence proves
+every requirement of the active goal (verified against actual files, command output, tests,
+and runtime state). Never mock, stub, hard-code, skip checks, or narrow scope to finish.
+Provide a summary of what was accomplished and verified.
 
 The goal system uses this signal to stop auto-continuation. Without calling this tool,
 the agent loop will keep requesting continuation even after the work is done.
 
 Parameters (JSON):
-  - summary: string (required) — what was accomplished`
+  - summary: string (required) — what was accomplished and verified`
 }
 
 func (t *setGoalCompleteTool) Parameters() []llm.ToolParam {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -903,18 +904,29 @@ func (s *runState) setTokenUsageAfterCompress(tokenCount int64) {
 // s.systemReminder 上，而 LLM 请求在第 i 轮构建、第 i 轮工具执行之后才发生 ——
 // 结构性 off-by-one：构建永远跟在「本该用它」的那一轮后面，首轮必然拿到空串
 // （与「首轮必建」的设计承诺直接冲突）。改为请求前构建后该字段失去意义，已删除。
+// rewriteSyntheticPairsForLLM delegates to llm.RewriteSyntheticPairsForLLM
+// (single source of truth shared with protocol.ExportSession).
+func rewriteSyntheticPairsForLLM(msgs []llm.ChatMessage) []llm.ChatMessage {
+	return llm.RewriteSyntheticPairsForLLM(msgs)
+}
+
+func isTrailingSyntheticNotification(msgs []llm.ChatMessage) bool {
+	return llm.IsTrailingSyntheticNotification(msgs)
+}
+
 func (s *runState) llmMessages(iteration int) []llm.ChatMessage {
-	if s.cfg.DisableSystemReminder {
-		return s.messages
+	base := rewriteSyntheticPairsForLLM(s.messages)
+	if s.cfg.DisableSystemReminder || isTrailingSyntheticNotification(s.messages) {
+		return base
 	}
 	if !shouldInsertSystemReminder(iteration, s.iterStart) {
-		return s.messages
+		return base
 	}
 	reminder := s.buildSystemReminder()
 	if reminder == "" {
-		return s.messages
+		return base
 	}
-	return appendReminderToTail(s.messages, reminder, s.cfg.TurnID)
+	return appendReminderToTail(base, reminder, s.cfg.TurnID)
 }
 
 // appendReminderToTail 把 reminder 落到消息尾部并返回**新切片**。
@@ -2875,10 +2887,17 @@ func (s *runState) buildSystemReminder() string {
 		goalInfo = s.cfg.GoalManager.GoalInfo(s.sessionKey)
 	}
 
-	// Get current CWD for system reminder
+	// Get current CWD for system reminder (fall back to WorkspaceRoot / process cwd
+	// so Turn-1 reminders always carry a real working directory).
 	var cwd string
 	if s.cfg.Session != nil {
 		cwd = s.cfg.Session.GetCurrentDir()
+	}
+	if cwd == "" {
+		cwd = s.cfg.WorkspaceRoot
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
 	}
 
 	// Derive sessionName from chatID (format: workDir or workDir:name).
@@ -2982,61 +3001,41 @@ func (s *runState) waitingUserMetadata() map[string]string {
 }
 
 // drainAndInjectBgNotifications drains pending background notifications and
-// injects them as synthetic tool-call/result pairs into the conversation.
-// Cancel-aware: skips draining if ctx is cancelled (the cancel signal may have
-// arrived during the LLM call; leaving notifications in bgRunPending lets
-// handleCancelledRun record them before the cancel ack reaches the UI).
-// Returns the count of successfully consumed notifications.
+// injects them as ONE unified user-role <task-notification> message (with
+// structured NotificationEnvelope in RecordData) at the iteration boundary.
+// Cancel-aware: skips draining if ctx is cancelled (leaving notifications in
+// bgRunPending so handleCancelledRun records them cleanly).
 func (s *runState) drainAndInjectBgNotifications(ctx context.Context, iteration int) int {
 	if s.cfg.DrainBgNotifications == nil || ctx.Err() != nil || s.persistenceErr != nil {
 		return 0
 	}
 	pending := s.cfg.DrainBgNotifications()
-	consumed := 0
-	for i, notif := range pending {
-		var err error
-		switch n := notif.(type) {
-		case *tools.BackgroundTask:
-			err = s.injectBgTaskNotification(ctx, iteration, n)
-		case *tools.InterruptedTaskNotice:
-			err = s.injectInterruptedTaskNotification(ctx, iteration, n)
-		case *tools.SubAgentBgNotify:
-			err = s.injectSubAgentBgNotification(ctx, iteration, n)
-		case *tools.CronFired:
-			err = s.injectCronFiredNotification(ctx, iteration, n)
-		case *tools.QueuedUserMessage:
-			err = s.injectQueuedUserMessage(ctx, iteration, n)
-		case *tools.StructuredNotice:
-			err = s.injectStructuredNotice(ctx, iteration, n)
-		case *tools.AsyncMessageNotification:
-			// Async messages (peer/webhook/UI-action) were previously silently
-			// consumed here (no case → err=nil → acknowledged + dropped) —
-			// injectAsyncMessage's documented "busy: injected as synthetic
-			// tool pair" contract was never wired in the Run drain. The user
-			// interject (⚡ Web mode) routes through the same pipeline.
-			if n.Source == tools.AsyncSourceUserInterrupt {
-				err = s.injectUserInterruptNotification(ctx, iteration, n)
-			} else {
-				err = s.injectAsyncMessageNotification(ctx, iteration, n)
-			}
-		}
-		if err != nil {
-			// Interactive message drains are destructive and do not use the main
-			// Agent's acknowledgement ledger. Unblock the remaining senders with
-			// the same persistence error; background notifications stay unacked.
-			for _, remaining := range pending[i+1:] {
-				if queued, ok := remaining.(*tools.QueuedUserMessage); ok && queued.ReplyFn != nil {
-					queued.ReplyFn(err)
-				}
-			}
-			break
-		}
-		consumed++
-		if s.cfg.AcknowledgeBgNotifications != nil {
-			s.cfg.AcknowledgeBgNotifications(1)
+	if len(pending) == 0 {
+		return 0
+	}
+
+	batch, ok := BuildNotificationBatch(
+		ctx, s.cfg.OffloadStore,
+		s.offloadSessionKey, s.sessionKey, s.cfg.WorkspaceRoot, s.cfg.OriginUserID,
+		pending,
+	)
+	var injectErr error
+	if ok {
+		injectErr = s.injectNotificationMessage(ctx, iteration, batch.Content, batch.Envelope, false)
+	}
+
+	for _, notif := range pending {
+		if queued, isQ := notif.(*tools.QueuedUserMessage); isQ && queued.ReplyFn != nil {
+			queued.ReplyFn(injectErr)
 		}
 	}
-	return consumed
+	if injectErr != nil {
+		return 0
+	}
+	if s.cfg.AcknowledgeBgNotifications != nil {
+		s.cfg.AcknowledgeBgNotifications(len(pending))
+	}
+	return len(pending)
 }
 
 // maybeContinueTurn is called when the LLM returns a text-only response
@@ -3069,13 +3068,8 @@ func (s *runState) maybeContinueTurn(ctx context.Context, response *llm.LLMRespo
 		emitHookNotification(ctx, s.cfg.HookManager, event)
 		if event.Continue && event.Reason != "" {
 			s.recordAssistantMsg(ctx, response)
-			_ = s.injectSyntheticToolPair(ctx, iteration,
-				"pre_turn_end", fmt.Sprintf("pre_turn_end_%d", iteration),
-				event.Reason, "pre_turn_end",
-				"PreTurnEnd hook requested another turn",
-				tools.EncodeSyntheticToolHints(tools.MessageHints("pre_turn_end", event.Reason)),
-				0,
-			)
+			content, env := BuildPreTurnEndNotification(iteration, event.Reason)
+			_ = s.injectNotificationMessage(ctx, iteration, content, env, false)
 			return true
 		}
 	}
@@ -3083,11 +3077,86 @@ func (s *runState) maybeContinueTurn(ctx context.Context, response *llm.LLMRespo
 	return false
 }
 
-// newSyntheticToolPair constructs a synthetic assistant(tool_calls) + tool-result
-// message pair. The assistant message deliberately carries NO content — the tool
-// name + tool result already express the full meaning, so a narrated assistant
-// message ("A background task has completed. Let me check the result.") is pure
-// token waste.
+// injectNotificationMessage persists ONE unified user-role system notification
+// message (with structured protocol.NotificationEnvelope in RecordData) into
+// session_messages, appends it to the active LLM context, and broadcasts a
+// dedicated PhaseNotificationInjected event so frontends render SystemEventCard
+// inline at the exact iteration boundary without faking an assistant tool call.
+func (s *runState) injectNotificationMessage(
+	ctx context.Context,
+	iteration int,
+	content string,
+	env *protocol.NotificationEnvelope,
+	displayOnly bool,
+) error {
+	if s.persistenceErr != nil {
+		return s.persistenceErr
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+
+	userMsg := llm.NewUserMessage(textutil.SanitizeText(content))
+	userMsg.TurnID = s.cfg.TurnID
+	userMsg.Iteration = iteration
+	userMsg.DisplayOnly = displayOnly
+	userMsg.RecordData = protocol.EncodeNotificationEnvelope(env)
+
+	if s.persistence != nil {
+		if err := s.persistence.IncrementalPersist(s.messages); err != nil {
+			s.persistenceErr = fmt.Errorf("persist pending messages before notification: %w", err)
+			return s.persistenceErr
+		}
+	}
+	if s.cfg.Session != nil {
+		historyIDs, err := s.cfg.Session.AppendMessages([]llm.ChatMessage{userMsg})
+		if err != nil {
+			s.persistenceErr = fmt.Errorf("persist notification message: %w", err)
+			return s.persistenceErr
+		}
+		if len(historyIDs) > 0 {
+			userMsg.ID = historyIDs[0]
+		}
+	}
+	if !displayOnly {
+		s.messages = s.syncMessages(append(s.messages, userMsg))
+		if s.cfg.Session != nil && s.persistence != nil {
+			s.persistence.MarkAllPersisted(len(s.messages))
+		}
+	}
+
+	if s.structuredProgress != nil && s.cfg.ProgressEventHandler != nil && env != nil {
+		s.progressMu.Lock()
+		turnID := s.structuredProgress.TurnID
+		cwd := s.structuredProgress.CWD
+		s.progressMu.Unlock()
+		var seq uint64
+		if s.cfg.ProgressSeq != nil {
+			seq = s.cfg.ProgressSeq.Add(1)
+		}
+		ev := &ProgressEvent{
+			Timestamp: time.Now(),
+			Structured: &StructuredProgress{
+				Seq:       seq,
+				Phase:     PhaseNotificationInjected,
+				Iteration: iteration,
+				TurnID:    turnID,
+				CWD:       cwd,
+				NotificationInjected: &protocol.NotificationInjectedInfo{
+					Iteration:    iteration,
+					HistoryID:    userMsg.ID,
+					Content:      userMsg.Content,
+					Notification: cloneNotificationEnvelope(*env),
+				},
+			},
+		}
+		s.cfg.ProgressEventHandler(ev)
+	}
+	return nil
+}
+
+// newSyntheticToolPair constructs a legacy synthetic assistant+tool pair
+// (retained for unit tests verifying read-only compatibility with old DB rows).
 //
 // This is the SINGLE construction point for all fake/synthetic tool pairs
 // (background task, subagent, cron, delivered message, pre_turn_end,
@@ -3257,101 +3326,6 @@ func (s *runState) persistSyntheticToolToHistory(ctx context.Context, iteration 
 	}
 }
 
-// injectBgTaskNotification injects a bg task completion as a synthetic tool call/result pair.
-func (s *runState) injectBgTaskNotification(ctx context.Context, iteration int, bgTask *tools.BackgroundTask) error {
-	content := tools.FormatBgTaskCompletion(bgTask, "")
-	var elapsed time.Duration
-	if bgTask.FinishedAt != nil {
-		elapsed = bgTask.FinishedAt.Sub(bgTask.StartedAt)
-	}
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		"background_task_result", "bg_"+bgTask.ID,
-		content, fmt.Sprintf("bg:%s", bgTask.ID),
-		fmt.Sprintf("背景任务 %s · %s", bgTask.ID, bgTask.Status),
-		tools.EncodeSyntheticToolHints(tools.BgTaskHints(bgTask)),
-		elapsed,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithField("task_id", bgTask.ID).Info("Injected bg task completion into Run loop")
-	}
-	return err
-}
-
-func (s *runState) injectInterruptedTaskNotification(ctx context.Context, iteration int, n *tools.InterruptedTaskNotice) error {
-	if n == nil {
-		return nil
-	}
-	content := n.FormatNotification()
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		"background_task_result", "bg_"+n.Record.ID,
-		content, fmt.Sprintf("bg:%s", n.Record.ID),
-		fmt.Sprintf("后台任务 %s · interrupted", n.Record.ID),
-		tools.EncodeSyntheticToolHints(tools.InterruptedTaskHints(n)),
-		0,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithField("task_id", n.Record.ID).Info("Injected restart-interrupted task notification into Run loop")
-	}
-	return err
-}
-
-// injectSubAgentBgNotification injects a bg subagent notification as a synthetic tool call/result pair.
-// Progress notifications are dropped entirely — they would pollute the parent's TUI and waste LLM tokens.
-// Only completed notifications are injected (as tool messages) and shown in the TUI progress block.
-func (s *runState) injectSubAgentBgNotification(ctx context.Context, iteration int, n *tools.SubAgentBgNotify) error {
-	if n.Type == tools.SubAgentBgNotifyProgress {
-		log.Ctx(ctx).WithFields(log.Fields{
-			"role":     n.Role,
-			"instance": n.Instance,
-		}).Debug("Dropping bg subagent progress notification in Run loop")
-		return nil
-	}
-	toolName := "bg_subagent_" + string(n.Type)
-	toolID := fmt.Sprintf("bgsub_%s_%s", n.Role, n.Instance)
-	content := tools.FormatSubAgentBgNotify(n)
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		toolName, toolID,
-		content, fmt.Sprintf("bgsub:%s/%s", n.Role, n.Instance),
-		fmt.Sprintf("子代理 %s/%s 已完成", n.Role, n.Instance),
-		tools.EncodeSyntheticToolHints(tools.SubAgentHints(n)),
-		n.Elapsed,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithFields(log.Fields{
-			"role":     n.Role,
-			"instance": n.Instance,
-			"type":     n.Type,
-		}).Info("Injected bg subagent notification into Run loop")
-	}
-	return err
-}
-
-// injectCronFiredNotification injects a cron fired notification as a synthetic tool call/result pair.
-// Cron messages are injected as tool results so the LLM can act on them during the current Run.
-func (s *runState) injectCronFiredNotification(ctx context.Context, iteration int, c *tools.CronFired) error {
-	content := fmt.Sprintf("⏰ A scheduled cron job has fired.\n\nMessage: %s", c.Message)
-	toolID := "cron_" + c.SessionKey()
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		"cron_fired", toolID,
-		content, "cron",
-		"定时任务已触发",
-		tools.EncodeSyntheticToolHints(tools.MessageHints("cron", c.Message)),
-		0,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithField("session_key", c.SessionKey()).Info("Injected cron fired notification into Run loop")
-	}
-	return err
-}
-
-// injectUserInterruptNotification injects a ⚡ user interject into the ACTIVE
-// turn as a synthetic tool result (user_interrupt). The agent sees it at the
-// next tool boundary / iteration start — the run is NOT interrupted, no new
-// turn is started, no user message row is created. This is the Web ⚡ mode:
-// "say something to the agent right now without stopping it".
-//
-// The content explicitly instructs the model to continue its current task —
-// the interject is additional context, not a direction change.
 // localizeUploadRefsInToolMessages rewrites upload image references stored in
 // tool-role messages into "[image alt=… local=…]" captions.
 //
@@ -3371,66 +3345,7 @@ func localizeUploadRefsInToolMessages(history []llm.ChatMessage) {
 	}
 }
 
-func (s *runState) injectUserInterruptNotification(ctx context.Context, iteration int, n *tools.AsyncMessageNotification) error {
-	// Tool-role content is NEVER multimodal-parsed (only "user" messages are), so
-	// an image reference inside an interject would reach the model raw. Localize
-	// upload references into "[image alt=… local=…]" — a path the model can hand
-	// to view_image/Read, instead of a web URL it cannot resolve
-	// (P0 user report 2026-11-27).
-	interject := tools.LocalizeUploadImageRefs(n.Content)
-	content := fmt.Sprintf("💬 [用户插话 — 无需停止当前任务]\n\n%s\n\n请继续当前任务；如果这条插话需要回应，在完成当前步骤后顺带回答即可。", interject)
-	toolID := fmt.Sprintf("user_interrupt_%d", time.Now().UnixNano())
-	log.Ctx(ctx).WithFields(log.Fields{
-		"raw_content_len":       len(n.Content),
-		"formatted_content_len": len(content),
-		"iteration":             iteration,
-	}).Info("injectUserInterruptNotification: about to inject interject")
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		"user_interrupt", toolID,
-		content, "💬 插话",
-		"用户插话（未打断当前任务）",
-		tools.EncodeSyntheticToolHints(tools.MessageHints("interrupt", n.Content)),
-		0,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithFields(log.Fields{
-			"content_len": len(content),
-			"tool_id":     toolID,
-			"iteration":   iteration,
-		}).Info("Injected user interject into active Run loop")
-	}
-	return err
-}
-
-// injectAsyncMessageNotification injects a peer/webhook/UI-action async message
-// into the active Run as a synthetic tool result (async_message). This fixes
-// the long-standing gap where these notifications were consumed by the Run
-// drain without a matching switch case — silently acknowledged and dropped.
-func (s *runState) injectAsyncMessageNotification(ctx context.Context, iteration int, n *tools.AsyncMessageNotification) error {
-	toolID := fmt.Sprintf("async_%d", time.Now().UnixNano())
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		"async_message", toolID,
-		n.Content, "async:"+n.Source,
-		"收到异步消息："+n.Source,
-		tools.EncodeSyntheticToolHints(tools.MessageHints("async", n.Content)),
-		0,
-	)
-	if err == nil {
-		log.Ctx(ctx).WithFields(log.Fields{
-			"source":      n.Source,
-			"content_len": len(n.Content),
-			"iteration":   iteration,
-		}).Info("Injected async message into Run loop")
-	}
-	return err
-}
-
-// injectQueuedUserMessage injects a user message that was delivered while the SubAgent
-// was running. The message is injected as a synthetic tool call/result pair so the
-// SubAgent sees it between iterations. ReplyFn is called after injection to notify
-// the sender of success. The message content explicitly tells the SubAgent the delivery
-// was successful.
-// deliveredMessageContent renders the synthetic tool result for a queued
+// deliveredMessageContent renders the notification body for a queued
 // delivery. Automated events (cron / background task) belong to THIS session —
 // the creator of the task — so they must never be described as a message from
 // the parent agent: that mistook an owner's own task result for a parent forward.
@@ -3448,32 +3363,6 @@ func deliveredMessageContent(origin, body string) string {
 	default:
 		return fmt.Sprintf("📬 [消息已送达确认] 你收到了一条来自主 agent 的消息：\n\n%s\n\n✅ 此消息已成功送达，无需回复确认。", body)
 	}
-}
-
-func (s *runState) injectQueuedUserMessage(ctx context.Context, iteration int, m *tools.QueuedUserMessage) error {
-	toolName := "delivered_message"
-	toolID := fmt.Sprintf("delivered_%d_%d", iteration, time.Now().UnixNano())
-	content := deliveredMessageContent(m.Origin, m.Content)
-
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		toolName, toolID,
-		content, "delivered_message",
-		"已向子代理送达消息",
-		tools.EncodeSyntheticToolHints(tools.MessageHints("delivered", m.Content)),
-		0,
-	)
-
-	if err == nil {
-		log.Ctx(ctx).WithFields(log.Fields{
-			"content_len": len(m.Content),
-			"iteration":   iteration,
-		}).Info("Injected queued user message into SubAgent Run loop")
-	}
-
-	if m.ReplyFn != nil {
-		m.ReplyFn(err)
-	}
-	return err
 }
 
 // injectStructuredNotice injects a structured message (answer/decision/plain

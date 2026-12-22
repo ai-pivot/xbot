@@ -426,69 +426,10 @@ func hasAssistantReasoningHistory(messages []ChatMessage) bool {
 // (vision off → image references degrade to text placeholders). Images are
 // materialized from stable references via mc.ImageResolver at request-build
 // time; see llm/multimodal.go.
-// maxImagesPerRequest returns the safety cap on total image content parts in a
-// single Chat Completions request. Defaults to 100 (matching OpenAI/Anthropic
-// limits); override via XBOT_MAX_IMAGES_PER_REQUEST (0 disables the cap).
-func maxImagesPerRequest() int {
-	if raw := strings.TrimSpace(os.Getenv("XBOT_MAX_IMAGES_PER_REQUEST")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil {
-			if v <= 0 {
-				return 0
-			}
-			return v
-		}
-	}
-	return 100
-}
 
 // isImageContentPart reports whether p will serialize as an OpenAI image_url part.
 func isImageContentPart(p imageContentPart) bool {
 	return p.Type == "image" || (p.Type == "media" && p.Kind == "image" && p.URL != "")
-}
-
-// trimExcessUserImages caps total image_url parts across all user messages in a
-// single request to limit. When total <= limit it is a zero-cost no-op
-// (preserving prompt/KV cache prefixes). When total > limit it retains the
-// earliest reference images (up to min(4, limit/4)) plus the most recent images,
-// replacing only excess middle images with a text placeholder.
-func trimExcessUserImages(userParts map[int][]imageContentPart, userOrder []int, limit int) {
-	if limit <= 0 {
-		return
-	}
-	type imgLoc struct {
-		msgIdx  int
-		partIdx int
-	}
-	var locs []imgLoc
-	for _, mi := range userOrder {
-		for pi, p := range userParts[mi] {
-			if isImageContentPart(p) {
-				locs = append(locs, imgLoc{msgIdx: mi, partIdx: pi})
-			}
-		}
-	}
-	if len(locs) <= limit {
-		return
-	}
-	keepHead := limit / 4
-	if keepHead > 4 {
-		keepHead = 4
-	}
-	if keepHead >= limit {
-		keepHead = 0
-	}
-	keepTail := limit - keepHead
-	evictStart := keepHead
-	evictEnd := len(locs) - keepTail
-	for i := evictStart; i < evictEnd; i++ {
-		loc := locs[i]
-		p := userParts[loc.msgIdx][loc.partIdx]
-		note := "[earlier image omitted to stay within per-request image limit; call view_image again if needed]"
-		if p.LocalPath != "" {
-			note = fmt.Sprintf("[earlier image omitted to stay within per-request image limit; local=%q; call view_image again if needed]", p.LocalPath)
-		}
-		userParts[loc.msgIdx][loc.partIdx] = imageContentPart{Type: "text", Text: note}
-	}
 }
 
 // supportsMultimodalToolMessage reports whether an OpenAI-compatible endpoint
@@ -520,22 +461,14 @@ func toOpenAIMessagesWithOpts(ctx context.Context, messages []ChatMessage, think
 	thinkingEnabled := thinkingMode != "" && thinkingMode != "disabled"
 	reasoningHistoryObserved := hasAssistantReasoningHistory(messages)
 
-	// Pre-parse multimodal user and tool messages so we can enforce per-request
-	// image budget cleanly across the full conversation without touching messages
-	// when <= limit.
+	// Pre-parse multimodal user and tool messages (all images preserved; no per-request cap).
 	mediaParts := make(map[int][]imageContentPart)
-	var mediaOrder []int
 	for i, msg := range messages {
 		if msg.Role == "user" && hasMultimodalImages(msg.Content) {
 			mediaParts[i] = parseMultimodalContent(ctx, msg.Content, mc)
-			mediaOrder = append(mediaOrder, i)
 		} else if msg.Role == "tool" && hasToolViewImageRefs(msg.Content) {
 			mediaParts[i] = parseToolViewImages(ctx, msg.Content, mc)
-			mediaOrder = append(mediaOrder, i)
 		}
-	}
-	if len(mediaOrder) > 0 {
-		trimExcessUserImages(mediaParts, mediaOrder, maxImagesPerRequest())
 	}
 
 	result := make([]openai.ChatCompletionMessageParamUnion, 0, len(messages))

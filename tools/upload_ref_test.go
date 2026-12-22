@@ -85,17 +85,24 @@ func TestLocalUploadRefPath_ResolvesAndRejectsTraversal(t *testing.T) {
 	}
 }
 
-// The exact call the model made in the incident must now succeed.
-func TestViewImage_AcceptsWebUploadRef(t *testing.T) {
+// The exact upload ref the model receives must resolve seamlessly through Read.
+func TestReadTool_AcceptsWebUploadRef(t *testing.T) {
+	prev := VisionEnabled()
+	SetVisionEnabled(true)
+	t.Cleanup(func() { SetVisionEnabled(prev) })
+
 	_, ref := seedLocalUpload(t, "uploads/4/shown.png", pngBytes(t))
-	tool := NewViewImageTool()
-	args, _ := json.Marshal(map[string]string{"url": ref})
+	tool := &ReadTool{}
+	args, _ := json.Marshal(map[string]string{"path": ref})
 	res, err := tool.Execute(&ToolContext{Ctx: t.Context()}, string(args))
 	if err != nil {
-		t.Fatalf("view_image must resolve the upload reference, got error: %v", err)
+		t.Fatalf("Read must resolve the upload reference, got error: %v", err)
 	}
 	if res == nil || res.IsError {
-		t.Fatalf("view_image must succeed, got %+v", res)
+		t.Fatalf("Read must succeed, got %+v", res)
+	}
+	if len(res.Images) != 1 {
+		t.Fatalf("Read must attach inline image for upload ref, got %d", len(res.Images))
 	}
 }
 

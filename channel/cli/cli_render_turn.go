@@ -111,6 +111,13 @@ func (m *cliModel) renderTurnBody(
 				text: m.renderToolTags(iter.Tools, contentWidth, s),
 			})
 		}
+
+		if len(iter.Notifications) > 0 {
+			appendTurnBlock(&sb, &lastKind, &hasBlock, turnBlock{
+				kind: turnBlockTools,
+				text: renderCLINotificationEnvelopes(iter.Notifications, s),
+			})
+		}
 	}
 
 	if liveProgress != nil {

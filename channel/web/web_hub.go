@@ -370,6 +370,8 @@ func isStreamOnlyProgress(p *protocol.ProgressEvent) bool {
 		!p.HistoryCompacted &&
 		!p.ResyncRequired &&
 		p.TurnStart == nil &&
+		p.NotificationInjected == nil &&
+		len(p.Notifications) == 0 &&
 		p.IterationRegionsBefore == 0 &&
 		p.CWD == ""
 }

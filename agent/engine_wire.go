@@ -2166,6 +2166,11 @@ func buildProgressPayload(progressKey string, event *ProgressEvent) *protocol.Pr
 	if s.StreamStats != nil {
 		payload.StreamStats = s.StreamStats
 	}
+	if s.NotificationInjected != nil {
+		ni := *s.NotificationInjected
+		ni.Notification = cloneNotificationEnvelope(s.NotificationInjected.Notification)
+		payload.NotificationInjected = &ni
+	}
 	return payload
 }
 
@@ -2191,6 +2196,17 @@ func (a *Agent) buildProgressEventHandler(chatID, originatingChannel string) fun
 	return func(event *ProgressEvent) {
 		payload := buildProgressPayload(progressKey, event)
 		if payload == nil {
+			return
+		}
+		// Mid-turn system notification injected at an iteration boundary:
+		// attach to the live iteration snapshot / history for reconnects and
+		// broadcast immediately WITHOUT overwriting lastProgressSnapshot or
+		// clearing streamState.
+		if payload.Phase == string(PhaseNotificationInjected) && payload.NotificationInjected != nil {
+			a.recordLiveIterationNotification(progressKey, payload.NotificationInjected.Iteration, payload.NotificationInjected.Notification)
+			for _, sender := range senders {
+				sender.SendProgress(chatID, cloneProgressEvent(payload))
+			}
 			return
 		}
 		// PhaseDone（turn 结束）：最后迭代没有"推进到下一迭代"的事件，

@@ -336,125 +336,6 @@ func (a *Agent) acknowledgePendingBgNotifications(sessionKey string, count int) 
 	a.bgRunPending[sessionKey] = append([]tools.BgNotification(nil), pending[count:]...)
 }
 
-func backgroundNotificationSyntheticTool(notif tools.BgNotification, seq int) (llm.ChatMessage, llm.ChatMessage, IterationToolSnapshot, bool) {
-	toolName := ""
-	toolID := ""
-	toolContent := ""
-	label := ""
-	// summary is the concise one-liner the web shows on the collapsed card;
-	// hints is the UI-only structured payload (original task/command, status,
-	// duration, output preview) the web expands into. Neither is sent to the
-	// model — it only sees toolContent.
-	summary := ""
-	hints := ""
-	var elapsedMS int64
-
-	switch n := notif.(type) {
-	case *tools.BackgroundTask:
-		toolName = "background_task_result"
-		toolID = "bg_" + n.ID
-		toolContent = tools.FormatBgTaskCompletion(n, "")
-		label = fmt.Sprintf("bg:%s", n.ID)
-		summary = fmt.Sprintf("背景任务 %s · %s", n.ID, n.Status)
-		hints = tools.EncodeSyntheticToolHints(tools.BgTaskHints(n))
-		if n.FinishedAt != nil {
-			elapsedMS = n.FinishedAt.Sub(n.StartedAt).Milliseconds()
-		}
-	case *tools.SubAgentBgNotify:
-		if n.Type != tools.SubAgentBgNotifyCompleted {
-			return llm.ChatMessage{}, llm.ChatMessage{}, IterationToolSnapshot{}, false
-		}
-		toolName = "bg_subagent_" + string(n.Type)
-		toolID = fmt.Sprintf("bgsub_%s_%s_%d", n.Role, n.Instance, seq)
-		toolContent = tools.FormatSubAgentBgNotify(n)
-		label = fmt.Sprintf("bgsub:%s/%s", n.Role, n.Instance)
-		summary = fmt.Sprintf("子代理 %s/%s 已完成", n.Role, n.Instance)
-		hints = tools.EncodeSyntheticToolHints(tools.SubAgentHints(n))
-		elapsedMS = n.Elapsed.Milliseconds()
-	case *tools.CronFired:
-		toolName = "cron_fired"
-		toolID = fmt.Sprintf("cron_cancel_%d", seq)
-		toolContent = fmt.Sprintf("A scheduled cron job fired.\n\nMessage: %s", n.Message)
-		label = "cron"
-		summary = "定时任务已触发"
-		hints = tools.EncodeSyntheticToolHints(tools.MessageHints("cron", n.Message))
-	case *tools.AsyncMessageNotification:
-		toolName = "async_message"
-		toolID = fmt.Sprintf("async_cancel_%d", seq)
-		toolContent = n.Content
-		label = "async_message"
-		summary = "收到异步消息"
-		hints = tools.EncodeSyntheticToolHints(tools.MessageHints("async", n.Content))
-	case *tools.InterruptedTaskNotice:
-		toolName = "background_task_result"
-		toolID = "bg_" + n.Record.ID
-		toolContent = n.FormatNotification()
-		label = fmt.Sprintf("bg:%s", n.Record.ID)
-		summary = fmt.Sprintf("后台任务 %s · interrupted", n.Record.ID)
-		hints = tools.EncodeSyntheticToolHints(tools.InterruptedTaskHints(n))
-	case *tools.StructuredNotice:
-		toolName = "structured_notice"
-		toolID = fmt.Sprintf("struct_cancel_%d", seq)
-		toolContent = n.Content
-		label = "structured_notice"
-		summary = "收到结构化回执"
-		hints = tools.EncodeSyntheticToolHints(tools.MessageHints("structured", toolContent))
-	default:
-		return llm.ChatMessage{}, llm.ChatMessage{}, IterationToolSnapshot{}, false
-	}
-
-	assistantMsg, toolMsg := newSyntheticToolPair(toolName, toolID, toolContent)
-	assistantMsg.DisplayOnly = true
-	toolMsg.DisplayOnly = true
-	snapshot := IterationToolSnapshot{
-		Name:      toolName,
-		Label:     label,
-		Status:    string(ToolDone),
-		ElapsedMS: elapsedMS,
-		Summary:   summary,
-		// Unified field: injected tools carry their (user-facing) result text in
-		// Detail, exactly like Shell/Read carry their output — the web renderer
-		// shows it as markdown.
-		Detail:    toolContent,
-		ToolHints: hints,
-	}
-	return assistantMsg, toolMsg, snapshot, true
-}
-
-func userCancelledSyntheticTool() (llm.ChatMessage, llm.ChatMessage, IterationToolSnapshot) {
-	const toolName = "user_cancelled"
-	const toolID = "user_cancelled"
-	const content = "User cancelled this run with Ctrl+C. Treat the previous turn as interrupted. Do not continue unfinished actions unless the user asks to resume."
-
-	assistantMsg, toolMsg := newSyntheticToolPair(toolName, toolID, content)
-	assistantMsg.DisplayOnly = true
-	toolMsg.DisplayOnly = true
-	snapshot := IterationToolSnapshot{
-		Name:    toolName,
-		Label:   "cancelled by user",
-		Status:  string(ToolDone),
-		Summary: content,
-	}
-	return assistantMsg, toolMsg, snapshot
-}
-
-func serverRestartSyntheticTool() (llm.ChatMessage, llm.ChatMessage, IterationToolSnapshot) {
-	const toolName = "server_restarted"
-	const toolID = "server_restarted"
-	const content = "Server is restarting gracefully. This turn was paused mid-execution and will resume automatically after startup."
-
-	assistantMsg, toolMsg := newSyntheticToolPair(toolName, toolID, content)
-	assistantMsg.DisplayOnly = true
-	toolMsg.DisplayOnly = true
-	snapshot := IterationToolSnapshot{
-		Name:    toolName,
-		Label:   "paused for restart",
-		Status:  string(ToolDone),
-		Summary: content,
-	}
-	return assistantMsg, toolMsg, snapshot
-}
-
 func isInterruptedAssistantPlaceholder(m llm.ChatMessage) bool {
 	if m.Role != "assistant" || len(m.ToolCalls) > 0 {
 		return false
@@ -531,37 +412,6 @@ func (a *Agent) requeueDrainedBgNotifications(sessionKey string) {
 	a.bgRunPendingMu.Lock()
 	a.bgRunPending[sessionKey] = append(drained, a.bgRunPending[sessionKey]...)
 	a.bgRunPendingMu.Unlock()
-}
-
-// bgNotificationSectionLabel 生成每条通知的**来源标识**，用于「N 合 1」时的分节头。
-//
-// 契约（用户 2026-09-18 要求）：N 条通知合并成一条消息时，必须一眼看出**每条通知的
-// 范围与来源** —— 分节头形如 `【i/N】后台任务 3f8f492a · cargo check`；节间沿用既有
-// 分隔符（"\n\n---\n\n"），单条通知保持原有形态不加标号。
-func bgNotificationSectionLabel(notif tools.BgNotification) string {
-	switch n := notif.(type) {
-	case *tools.BackgroundTask:
-		label := "后台任务 " + n.ID
-		if cmd := tools.TruncateHeadPreview(firstNonEmptyLine(n.Command), 80); cmd != "" {
-			label += " · " + cmd
-		}
-		return label
-	case *tools.SubAgentBgNotify:
-		return "子代理 " + n.Role + "/" + n.Instance
-	case *tools.CronFired:
-		label := "定时任务"
-		if msg := tools.TruncateHeadPreview(firstNonEmptyLine(n.Message), 80); msg != "" {
-			label += " · " + msg
-		}
-		return label
-	case *tools.AsyncMessageNotification:
-		if n.Source != "" {
-			return "异步消息（" + n.Source + "）"
-		}
-		return "异步消息"
-	default:
-		return "通知"
-	}
 }
 
 // firstNonEmptyLine 取首个非空行（用 strings.Lines —— 不在 Go 源码里写换行字面量）。
@@ -665,108 +515,25 @@ func (a *Agent) drainAndProcessNotifications(sessionKey string) {
 			Error("drainAndProcessNotifications: target is still a mirror session — notification will be misdelivered")
 	}
 
-	// Inject each notification individually. Notifications are admitted
-	// sequentially through the session queue, so per-session FIFO ordering is
-	// preserved (queue seq = turn_id = processing order).
-	type bgSection struct{ label, content string }
-	var sections []bgSection
-	// cron/非 cron 节计数：一次突发 = 一条 user 消息 = 一个 turn，所以「这条
-	// 合并消息是否整条来自 cron」只能按整条判（见 bgSectionsTriggerSource）。
-	cronSections, otherSections := 0, 0
-	// 发送方取**第一条有 sender 的通知**（批量成一条消息后只有一个 sender 字段）；
-	// 后续无 sender 的通知不会"继承"上一条身份 —— 与逐条注入时的语义一致（CR#4）。
-	firstSender := ""
-	for _, notif := range mine {
-		var content string
-		// Per-notification sender: NOT inherited across iterations. A
-		// SenderID-less notification (e.g. CronFired without a sender) following
-		// one WITH a sender must not adopt the previous identity (CR#4).
-		senderID := ""
-		switch n := notif.(type) {
-		case *tools.BackgroundTask:
-			// Offload large output per-task
-			outputOverride := ""
-			if a.offloadStore != nil && n.Output != "" {
-				offloadCtx := context.Background()
-				if offloaded, ok := a.offloadStore.MaybeOffload(offloadCtx, sessionKey, sessionKey,
-					"background_task_result", n.Command, n.Output,
-					"", "", ""); ok {
-					outputOverride = offloaded.Summary
-				}
-			}
-			content = tools.FormatBgTaskCompletion(n, outputOverride)
-			senderID = n.SenderID()
-		case *tools.SubAgentBgNotify:
-			if n.Type != tools.SubAgentBgNotifyCompleted {
-				continue // drop progress during idle
-			}
-			content = tools.FormatSubAgentBgNotify(n)
-			senderID = n.SenderID()
-		case *tools.CronFired:
-			content = fmt.Sprintf("⏰ [定时任务触发] %s", n.Message)
-			senderID = n.SenderID()
-		case *tools.AsyncMessageNotification:
-			content = n.Content
-			senderID = n.SenderID()
-		case *tools.InterruptedTaskNotice:
-			content = n.FormatNotification()
-			senderID = n.SenderID()
-		case *tools.StructuredNotice:
-			content = n.Content
-			senderID = n.SenderID()
-		default:
-			continue
-		}
-		if content == "" {
-			continue
-		}
-		sections = append(sections, bgSection{label: bgNotificationSectionLabel(notif), content: content})
-		if _, isCron := notif.(*tools.CronFired); isCron {
-			cronSections++
-		} else {
-			otherSections++
-		}
-		if firstSender == "" && senderID != "" {
-			firstSender = senderID
-		}
-	}
-
-	if len(sections) == 0 {
+	// Unified notification batching: BOTH idle new-turn and busy mid-turn use
+	// BuildNotificationBatch so LLM format (<task-notification>) and structured
+	// UI metadata (NotificationEnvelope in record_data) are 100% identical.
+	batch, ok := BuildNotificationBatch(
+		context.Background(), a.offloadStore,
+		sessionKey, sessionKey, "", "",
+		mine,
+	)
+	if !ok {
 		return
 	}
 
-	// ⛔ **一次突发 = 一条 user 消息 = 一个 turn**（2026-09-18 用户 P0）。
-	// 旧实现「每条通知各自注入一条 user 消息」会让 6 条通知变成 6 条消息：
-	// 收尾 drain 一次性注入后，队列开始跑第 1 条（busy=true），**其余 5 条就卡在
-	// 用户可见的排队 tray 里**（截图：Next turn 83 + Turn 84–88），用户既没法立刻
-	// 发出、也拿不到"一次处理完"。这正是 AGENTS.md 早已写明的契约：
-	//   「drainAndProcessNotifications batches all notifications into ONE user
-	//     message … joined with "\n\n---\n\n" … avoids … triggering N separate
-	//     agent turns when multiple bg tasks complete simultaneously.」
-	var joined string
-	if len(sections) == 1 {
-		// 单条通知：**保持原有形态**（⏰ / [System Notification] 等前导标记是既有约定，
-		// 其他消费者依赖它们 —— 不加标号、不加总览）。
-		joined = sections[0].content
-	} else {
-		sectionTexts := make([]string, 0, len(sections))
-		for i, sec := range sections {
-			// 范围（【i/N】）+ 来源（节头标签）显式标出，正文紧随其后。
-			sectionTexts = append(sectionTexts, fmt.Sprintf("【%d/%d】%s\n%s", i+1, len(sections), sec.label, sec.content))
-		}
-		joined = strings.Join(sectionTexts, "\n\n---\n\n")
-		// 总览：让读者立刻知道这条消息里有 N 条通知、每节都有【i/N】标号与来源。
-		joined = fmt.Sprintf("🔔 合并通知 ×%d（每节以 【i/N】 标注范围，来源见节头）\n\n%s", len(sections), joined)
-	}
-	// 整条都是 cron 才标记（混批不标：那一轮里可能夹着人要看的真实结果）。
-	triggerSource := bgSectionsTriggerSource(cronSections, otherSections)
-	a.injectBgUserMessageWithTriggerSource(channelName, chatID, firstSender, joined, triggerSource)
+	a.injectBgUserMessageWithNotification(channelName, chatID, batch.FirstSender, batch.Content, batch.TriggerSource, batch.Envelope)
 	log.WithFields(log.Fields{
 		"channel":        channelName,
 		"chat_id":        chatID,
-		"notif_count":    len(sections),
-		"trigger_source": triggerSource,
-	}).Info("Bg notifications: injected as ONE batched user message")
+		"notif_count":    len(batch.Envelope.Items),
+		"trigger_source": batch.TriggerSource,
+	}).Info("Bg notifications: injected as ONE unified structured user notification")
 }
 
 // handleCancelledRun persists un-saved engine messages and iteration history
@@ -843,53 +610,48 @@ func (a *Agent) handleCancelledRun(ctx context.Context, msg bus.InboundMessage, 
 		}
 	}
 
-	appendCancelToolSnapshot := func(snapshot IterationToolSnapshot) {
-		if len(iterHistory) == 0 {
-			iterHistory = []IterationSnapshot{{Iteration: 1}}
-		}
-		idx := len(iterHistory) - 1
-		if iterHistory[idx].Iteration == 0 {
-			iterHistory[idx].Iteration = idx + 1
-		}
-		iterHistory[idx].Tools = append(iterHistory[idx].Tools, snapshot)
+	lastIter := len(iterHistory)
+	if lastIter == 0 {
+		lastIter = 1
+	} else if iterHistory[lastIter-1].Iteration > 0 {
+		lastIter = iterHistory[lastIter-1].Iteration
 	}
-	appendCancelTool := func(assistantMsg, toolMsg llm.ChatMessage, snapshot IterationToolSnapshot) {
-		batch = append(batch, assistantMsg, toolMsg)
-		appendCancelToolSnapshot(snapshot)
+	var turnID uint64
+	if tid, err := strconv.ParseUint(msg.Metadata["turn_id"], 10, 64); err == nil && tid > 0 {
+		turnID = tid
 	}
 
-	for i, notif := range notifications {
-		assistantMsg, toolMsg, snapshot, ok := backgroundNotificationSyntheticTool(notif, i+1)
-		if !ok {
-			continue
-		}
-		appendCancelTool(assistantMsg, toolMsg, snapshot)
+	if notifBatch, ok := BuildNotificationBatch(context.Background(), a.offloadStore, sessionKey, sessionKey, "", "", notifications); ok {
+		nm := llm.NewUserMessage(notifBatch.Content)
+		nm.DisplayOnly = true
+		nm.TurnID = turnID
+		nm.Iteration = lastIter
+		nm.RecordData = protocol.EncodeNotificationEnvelope(notifBatch.Envelope)
+		batch = append(batch, nm)
 	}
 	shuttingDown := a.IsShuttingDown()
-	if shuttingDown {
-		restartAssistantMsg, restartToolMsg, restartSnapshot := serverRestartSyntheticTool()
-		appendCancelTool(restartAssistantMsg, restartToolMsg, restartSnapshot)
-	} else {
-		cancelAssistantMsg, cancelToolMsg, cancelSnapshot := userCancelledSyntheticTool()
-		appendCancelTool(cancelAssistantMsg, cancelToolMsg, cancelSnapshot)
-	}
+	cancelText, cancelEnv := BuildCancelOrRestartNotification(shuttingDown)
+	cancelMarker := llm.NewUserMessage(cancelText)
+	cancelMarker.DisplayOnly = true
+	cancelMarker.TurnID = turnID
+	cancelMarker.Iteration = lastIter
+	cancelMarker.RecordData = protocol.EncodeNotificationEnvelope(cancelEnv)
+	batch = append(batch, cancelMarker)
 
-	if len(iterHistory) > 0 {
-		cancelMsg := llm.NewAssistantMessage("[interrupted]")
-		cancelMsg.Interrupted = true
-		if shuttingDown {
-			// Graceful shutdown will auto-resume this turn after restart: keep the
-			// marker display-only so Replay() leaves the LLM context ending on the
-			// last user/tool message instead of an assistant "[interrupted]" row.
-			cancelMsg.DisplayOnly = true
-		}
-		if tid, err := strconv.ParseUint(msg.Metadata["turn_id"], 10, 64); err == nil && tid > 0 {
-			cancelMsg.TurnID = tid
-		}
-		// Detail JSON is no longer written — iteration_history table is the
-		// single source of truth (v55+). Detail remains only for old data.
-		batch = append(batch, cancelMsg)
+	cancelMsg := llm.NewAssistantMessage("[interrupted]")
+	cancelMsg.Interrupted = true
+	if shuttingDown {
+		// Graceful shutdown will auto-resume this turn after restart: keep the
+		// marker display-only so Replay() leaves the LLM context ending on the
+		// last user/tool message instead of an assistant "[interrupted]" row.
+		cancelMsg.DisplayOnly = true
 	}
+	if turnID > 0 {
+		cancelMsg.TurnID = turnID
+	}
+	// Detail JSON is no longer written — iteration_history table is the
+	// single source of truth (v55+). Detail remains only for old data.
+	batch = append(batch, cancelMsg)
 	if tenantSession != nil {
 		_, err := tenantSession.AppendMessages(batch)
 		if err != nil {

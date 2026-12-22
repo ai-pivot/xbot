@@ -155,12 +155,12 @@ func TestBuildSystemReminder_GoalNoSummary(t *testing.T) {
 func TestBuildSystemReminder_Guidelines(t *testing.T) {
 	msgs := makeMsgs("Do something", true)
 	result := BuildSystemReminder(msgs, nil, true, nil, "main", "", "", nil)
-	if !strings.Contains(result, "已完成的过时 TODO（不再相关的条目）直接删除") {
-		t.Error("expected 4th guideline about TODO maintenance (mark done + delete stale)")
+	if !strings.Contains(result, "Verify every requirement and constraint") {
+		t.Error("expected English verification guideline")
 	}
 	guidelineCount := strings.Count(result, "<guideline>")
-	if guidelineCount != 4 {
-		t.Errorf("expected 4 guidelines, got %d", guidelineCount)
+	if guidelineCount != 2 {
+		t.Errorf("expected 2 guidelines, got %d", guidelineCount)
 	}
 }
 
@@ -310,40 +310,26 @@ func TestShouldInsertSystemReminder(t *testing.T) {
 	}
 }
 
-// TestBuildSystemReminder_EmptyTodosShowsGuidance —— 空 todo 不能整段静默消失。
-//
-// 旧实现：`if len(todoItems) > 0 { <todos>…</todos> }`，没有计划时什么都不写 ——
-// 模型看不到「该建计划」的信号，首轮 reminder 退化成一条纯状态播报。
-// 新实现：显式 <todos status="empty"> 说明「当前无计划 + 多步任务应先建清单」。
-//
-// 同时锁反向：有 todo 时输出必须**完全不变**（不得混入 empty 段）。
+// TestBuildSystemReminder_EmptyTodosShowsGuidance verifies that empty todos omit
+// the <todos> block cleanly (no Turn-1 nagging) while non-empty todos render verbatim.
 func TestBuildSystemReminder_EmptyTodosShowsGuidance(t *testing.T) {
-	const emptyTag = `<todos status="empty">尚无计划：多步任务应先用 TodoWrite 建立待办清单，再逐项推进；单项琐碎任务可跳过</todos>`
-
 	empty := BuildSystemReminder(makeMsgs("Fix the bug", true), nil, true, nil, "main", "", "", nil)
-	if !strings.Contains(empty, emptyTag) {
-		t.Errorf("空 todo（且可知）必须输出引导段 %q，got:\n%s", emptyTag, empty)
-	}
-	if strings.Contains(empty, "<todos>") {
-		t.Error("空 todo 时不得输出非空 <todos> 容器（会与新引导段语义冲突）")
+	if strings.Contains(empty, "<todos") {
+		t.Errorf("empty todos must omit <todos> block to avoid Turn-1 nagging, got:\n%s", empty)
 	}
 
 	withTodos := BuildSystemReminder(makeMsgs("Fix the bug", true),
 		[]TodoProgressItem{{Text: "First task", Status: "done"}}, true, nil, "main", "", "", nil)
 	if strings.Contains(withTodos, `status="empty"`) {
-		t.Error("有 todo 时不得出现 status=\"empty\" —— 非空输出必须保持原样")
+		t.Error("non-empty todos must not include status=\"empty\"")
 	}
 	if !strings.Contains(withTodos, "<todos><todo status=\"done\" id=\"1\">First task</todo></todos>") {
-		t.Errorf("非空 todos 容器结构必须与旧实现逐字节一致，got:\n%s", withTodos)
+		t.Errorf("non-empty todos block mismatch, got:\n%s", withTodos)
 	}
 }
 
-// TestBuildSystemReminder_TodosUnknownOmitsBlock —— N2a-B 的核心语义：
-// 「todo 是否可知」是**显式入参**，不可知时整段不输出。
-//
-// 为什么必须这样：不可知（没接 TodoManager / key 为空）时输出 status="empty"
-// 等于**编造状态** —— 实测 SubAgent 明明有自己的 todo 列表，注入块却每轮都写
-// 「尚无计划」，模型据此重复建清单。过期/错误状态比没有状态更坏。
+// TestBuildSystemReminder_TodosUnknownOmitsBlock verifies todosKnown=false always
+// omits <todos> even if stale items are passed.
 func TestBuildSystemReminder_TodosUnknownOmitsBlock(t *testing.T) {
 	msgs := makeMsgs("Fix the bug", true)
 
@@ -351,27 +337,22 @@ func TestBuildSystemReminder_TodosUnknownOmitsBlock(t *testing.T) {
 		nil,
 		{{Text: "First task", Status: "done"}},
 	} {
-		// todosKnown=false 时即便有 items 也不可信（调用方说不知道 ⇒ 一律不输出）
 		got := BuildSystemReminder(msgs, items, false, nil, "main", "", "", nil)
 		if strings.Contains(got, "<todos") {
-			t.Errorf("todosKnown=false 时不得输出任何 <todos 段（items=%v），got:\n%s", items, got)
+			t.Errorf("todosKnown=false must omit <todos (items=%v), got:\n%s", items, got)
 		}
-		if strings.Contains(got, "尚无计划") {
-			t.Errorf("todosKnown=false 时不得出现「尚无计划」（那是编造的假状态），got:\n%s", got)
-		}
-		// 骨架必须一律保留
 		for _, want := range []string{
 			`<system-reminder role="reminder">`, "<note>", "<guidelines>", "</system-reminder>",
 		} {
 			if !strings.Contains(got, want) {
-				t.Errorf("todosKnown=false 时骨架 %q 必须保留，got:\n%s", want, got)
+				t.Errorf("todosKnown=false must preserve skeleton %q, got:\n%s", want, got)
 			}
 		}
 	}
 
-	// 反面对照：可知 + 空 ⇒ 必须给引导段（与上面形成判别对，防止「永远不输出」假绿）
-	known := BuildSystemReminder(msgs, nil, true, nil, "main", "", "", nil)
-	if !strings.Contains(known, `<todos status="empty">`) {
-		t.Errorf("todosKnown=true 且空时必须输出 status=\"empty\" 引导段，got:\n%s", known)
+	// Known + non-empty renders <todos>.
+	known := BuildSystemReminder(msgs, []TodoProgressItem{{Text: "Step 1", Status: "pending"}}, true, nil, "main", "", "", nil)
+	if !strings.Contains(known, `<todos><todo status="pending" id="1">Step 1</todo></todos>`) {
+		t.Errorf("todosKnown=true with items must render <todos>, got:\n%s", known)
 	}
 }

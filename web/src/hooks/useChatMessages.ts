@@ -26,7 +26,7 @@ import {
   type HistProgress,
   type UploadResponse,
 } from '@/components/agent/api'
-import { normalizeWebIteration } from '@/components/agent/normalize'
+import { normalizeNotificationEnvelope, normalizeWebIteration } from '@/components/agent/normalize'
 import { MessageStore } from '@/components/agent/messageStore'
 import { assertIterationContinuity } from '@/components/agent/progressStore'
 import { postAPI } from '@/lib/api'
@@ -219,6 +219,7 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
     // 零改动；是否渲染仍由 derive 的「窗口未覆盖迭代 1 ⇒ user 行不渲染」规则决定。
     if (m.turn_user && m.turn_user.role === 'user' && typeof m.turn_user.content === 'string') {
       const tu = m.turn_user
+      const tuNotif = normalizeNotificationEnvelope(tu.notification)
       normalized.push({
         id: `turn-user-${tu.id ?? m.id ?? i}`,
         role: 'user',
@@ -229,12 +230,15 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
         turnID: typeof tu.turn_id === 'number' ? tu.turn_id : (typeof m.turn_id === 'number' ? m.turn_id : 0),
         displayOnly: false,
         persisted: true,
+        isNotification: tu.is_notification === true || tuNotif !== undefined,
+        notification: tuNotif,
         // ⚠️ dbID 必须取 **user 行自己**的 id —— 绝不能回落成 assistant 行的 id，
         // 否则 rewind 会把这条 user msg 回滚到 assistant 行上（CR 抓到的 bug）。
         dbID: typeof tu.id === 'number' ? tu.id : undefined,
       })
     }
 
+    const rowNotif = normalizeNotificationEnvelope(m.notification)
     normalized.push({
       id,
       role: (m.role === 'user' ? 'user' : 'assistant') as ChatMessage['role'],
@@ -245,6 +249,8 @@ function parseHistoryMessages(rows: HistMsg[], batchTag?: number): ChatMessage[]
       turnID: typeof m.turn_id === 'number' ? m.turn_id : 0,
       displayOnly: false,
       persisted: true,
+      isNotification: m.is_notification === true || rowNotif !== undefined,
+      notification: rowNotif,
       eventSeq: m.seq,
       // dbID fallback：真实 DB 消息有 id（auto-increment）。E2E mock / 旧格式
       // 消息可能没有 id —— 用 index+1 生成 synthetic dbID，使 historyToReplaced

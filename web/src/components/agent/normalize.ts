@@ -11,11 +11,85 @@ import {
   normalizeWebTools,
 } from '@/components/agent/progressStore'
 import type { HistProgress } from '@/components/agent/api'
-import type { GoalInfo, ProgressSnapshot, TodoItem, WebCompaction, WebIteration, WebToolProgress } from '@/types/shared'
+import type {
+  GoalInfo,
+  NotificationEnvelope,
+  NotificationItem,
+  NotificationKind,
+  ProgressSnapshot,
+  TodoItem,
+  WebCompaction,
+  WebIteration,
+  WebToolProgress,
+} from '@/types/shared'
 import { EMPTY_PROGRESS_SNAPSHOT } from '@/types/shared'
 import type { IterationSnapshot, IterationTool, ToolProgress } from '@/types/agent'
 
 // ── WebIteration normalizers (Spec 3 shared types) ─────────────────────────
+
+const VALID_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
+  'bg_task',
+  'subagent',
+  'cron',
+  'interrupt',
+  'async',
+  'delivered',
+  'structured',
+  'pre_turn_end',
+  'loop',
+  'cancel',
+  'restart',
+])
+
+function toNotificationKind(v: unknown): NotificationKind {
+  if (typeof v === 'string' && VALID_NOTIFICATION_KINDS.has(v)) {
+    return v as NotificationKind
+  }
+  return 'async'
+}
+
+/** Validate and normalize a single raw NotificationEnvelope. */
+export function normalizeNotificationEnvelope(raw: unknown): NotificationEnvelope | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  if (!Array.isArray(r.items) || r.items.length === 0) return undefined
+  const items: NotificationItem[] = []
+  for (const entry of r.items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const e = entry as Record<string, unknown>
+    items.push({
+      kind: toNotificationKind(e.kind),
+      id: typeof e.id === 'string' && e.id !== '' ? e.id : undefined,
+      title: typeof e.title === 'string' && e.title !== '' ? e.title : undefined,
+      task: typeof e.task === 'string' && e.task !== '' ? e.task : undefined,
+      role: typeof e.role === 'string' && e.role !== '' ? e.role : undefined,
+      instance: typeof e.instance === 'string' && e.instance !== '' ? e.instance : undefined,
+      status: typeof e.status === 'string' && e.status !== '' ? e.status : undefined,
+      exit_code: typeof e.exit_code === 'number' && Number.isFinite(e.exit_code) ? e.exit_code : undefined,
+      elapsed_ms: typeof e.elapsed_ms === 'number' && Number.isFinite(e.elapsed_ms) ? e.elapsed_ms : undefined,
+      source: typeof e.source === 'string' && e.source !== '' ? e.source : undefined,
+      message: typeof e.message === 'string' && e.message !== '' ? e.message : undefined,
+      output: typeof e.output === 'string' && e.output !== '' ? e.output : undefined,
+      error: typeof e.error === 'string' && e.error !== '' ? e.error : undefined,
+    })
+  }
+  if (items.length === 0) return undefined
+  return {
+    schema: typeof r.schema === 'string' && r.schema !== '' ? r.schema : 'xbot.notification/v1',
+    items,
+  }
+}
+
+/** Validate and normalize an array of raw NotificationEnvelopes. */
+export function normalizeNotificationEnvelopes(raw: unknown): NotificationEnvelope[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: NotificationEnvelope[] = []
+  for (const entry of raw) {
+    const env = normalizeNotificationEnvelope(entry)
+    if (env) out.push(env)
+  }
+  return out.length > 0 ? out : undefined
+}
 
 /** Coerce a raw iteration-history entry into WebIteration.
  *  Reads `tools` (from `detail` JSON) and falls back to `completed_tools`
@@ -50,6 +124,8 @@ export function normalizeWebIteration(raw: unknown): WebIteration | null {
     toolMs,
     // 该迭代 spawn 的 SubAgent 树（后台 SubAgent 的进度归属原迭代）。
     subAgents: normalizeWebSubAgents(Array.isArray(r.sub_agents) ? r.sub_agents : undefined),
+    // 该迭代边界注入的系统通知（bg_task / subagent / cron / interrupt / cancel 等）。
+    notifications: normalizeNotificationEnvelopes(r.notifications),
     // 工具详情（summary/args/detail/tool_hints）未随历史载荷下发（后端
     // `tools_folded`，缺省 false = 完整）。缺省统一归一成 false（而非 undefined）：
     // 归一化产物形状稳定 ⇒ 幂等比较/引用复用不会因「有的迭代带该键、有的不带」抖动。

@@ -4392,6 +4392,9 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 	// Skip for resume (already in DB) and AskUser (not a new user message).
 	if !askUserAnswered && !resumeTurn && (msg.Metadata == nil || msg.Metadata["user_msg_eager_saved"] != "true") {
 		userMsg := llm.NewUserMessage(msg.Content)
+		if msg.Metadata != nil {
+			userMsg.RecordData = msg.Metadata[bgNotificationPayloadMetadataKey]
+		}
 		if !msg.Time.IsZero() {
 			userMsg.Timestamp = msg.Time
 		}
@@ -4423,6 +4426,9 @@ func (a *Agent) processMessage(ctx context.Context, msg bus.InboundMessage) (*ch
 		}
 		if len(messages) > 0 && messages[len(messages)-1].Role == "user" {
 			messages[len(messages)-1].ID = historyID
+			if userMsg.RecordData != "" {
+				messages[len(messages)-1].RecordData = userMsg.RecordData
+			}
 		}
 		// The user actually sent something → this is the ONE place that moves a
 		// session's last_active_at.
@@ -5064,16 +5070,24 @@ func (a *Agent) emitTurnStarted(msg bus.InboundMessage, turnID uint64) {
 	seqPtr := a.progressSeqFor(progressKey)
 	seq := seqPtr.Add(1)
 
+	var turnNotif *protocol.NotificationEnvelope
+	if msg.Metadata != nil {
+		if env, ok := protocol.ParseNotificationEnvelope(msg.Metadata[bgNotificationPayloadMetadataKey]); ok {
+			turnNotif = env
+		}
+	}
+
 	payload := &protocol.ProgressEvent{
 		ChatID: progressKey,
 		Phase:  "turn_started",
 		Seq:    seq,
 		TurnID: turnID,
 		TurnStart: &protocol.TurnStartInfo{
-			Trigger:    trigger,
-			Content:    content,
-			RequestID:  msg.RequestID,
-			SenderName: msg.SenderName,
+			Trigger:      trigger,
+			Content:      content,
+			RequestID:    msg.RequestID,
+			SenderName:   msg.SenderName,
+			Notification: turnNotif,
 		},
 	}
 
@@ -5670,14 +5684,16 @@ func (a *Agent) deliverCronFiredToSubAgentSession(c *tools.CronFired) bool {
 		return false
 	}
 
-	// 文案与 drainAndProcessNotifications 的 cron 分支保持一致
-	// （那里是 `fmt.Sprintf("⏰ [定时任务触发] %s", n.Message)`）——
-	// 子代理与主会话看到的定时任务文本必须相同，别各写一份格式。
-	content := fmt.Sprintf("⏰ [定时任务触发] %s", c.Message)
+	batch, _ := BuildNotificationBatch(context.Background(), a.offloadStore, c.Key, c.Key, "", c.Sid, []tools.BgNotification{c})
+	content := batch.Content
+	meta := map[string]string{
+		triggerSourceMetadataKey: triggerSourceCron,
+	}
+	if encoded := protocol.EncodeNotificationEnvelope(batch.Envelope); encoded != "" {
+		meta[bgNotificationPayloadMetadataKey] = encoded
+	}
 	go func() {
-		out, err := a.sendToExactInteractiveSession(interactiveKeyRaw, c.Sid, content, map[string]string{
-			triggerSourceMetadataKey: triggerSourceCron,
-		})
+		out, err := a.sendToExactInteractiveSession(interactiveKeyRaw, c.Sid, content, meta)
 		if !interactiveDeliveryFailed(out, err) {
 			return
 		}
@@ -5749,15 +5765,21 @@ func (a *Agent) injectBgUserMessage(channelName, chatID, senderID, content strin
 // 触发来源（见 trigger_source.go）。triggerSource 为空时**不写该键** ——
 // 与既有行为逐字节一致，现有调用方零改动。
 func (a *Agent) injectBgUserMessageWithTriggerSource(channelName, chatID, senderID, content, triggerSource string) {
+	a.injectBgUserMessageWithNotification(channelName, chatID, senderID, content, triggerSource, nil)
+}
+
+func (a *Agent) injectBgUserMessageWithNotification(channelName, chatID, senderID, content, triggerSource string, env *protocol.NotificationEnvelope) {
 	// Display is handled by emitTurnStarted in chatProcessLoop — the notification
-	// user message is delivered atomically with the TurnID via the unified progress
-	// stream, eliminating the cross-goroutine race between InjectUserMessage
-	// (caller's goroutine) and the turn's reply (handleOutbound goroutine).
+	// user message (with structured NotificationEnvelope) is delivered atomically
+	// with the TurnID via the unified progress stream.
 	md := map[string]string{
 		bgNotificationMetadataKey: "true",
 	}
 	if triggerSource != "" {
 		md[triggerSourceMetadataKey] = triggerSource
+	}
+	if encoded := protocol.EncodeNotificationEnvelope(env); encoded != "" {
+		md[bgNotificationPayloadMetadataKey] = encoded
 	}
 	a.injectInboundWithMetadata(channelName, chatID, senderID, content, md)
 }

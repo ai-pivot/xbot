@@ -139,3 +139,29 @@ func TestImportSessionEmpty(t *testing.T) {
 		t.Errorf("system-only import = %+v", msgs)
 	}
 }
+
+func TestExportSessionRewritesSyntheticPairsToTaskNotification(t *testing.T) {
+	msgs := []llm.ChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "build project"},
+		{Role: "assistant", Content: "running in bg"},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "bg_9", Name: "background_task_result", Arguments: "{}"}}},
+		llm.NewToolMessage("background_task_result", "bg_9", "{}", "exit=0 build ok"),
+		{Role: "assistant", Content: "all green"},
+	}
+	sess, err := ExportSession("chat-1", "m", msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// system extracted; user, assistant, <task-notification user>, assistant = 4 msgs
+	if len(sess.Messages) != 4 {
+		t.Fatalf("Messages len = %d, want 4: %+v", len(sess.Messages), sess.Messages)
+	}
+	notif := sess.Messages[2]
+	if notif.Role != "user" {
+		t.Fatalf("rewritten notification role = %q, want user", notif.Role)
+	}
+	if got := notif.ContentToString(); got != "<task-notification type=\"background_task_result\" id=\"bg_9\">\nexit=0 build ok\n</task-notification>" {
+		t.Fatalf("unexpected exported notification content: %q", got)
+	}
+}

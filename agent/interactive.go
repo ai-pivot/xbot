@@ -428,12 +428,43 @@ func cloneProgressEvent(src *protocol.ProgressEvent) *protocol.ProgressEvent {
 	clone.SubAgents = append([]protocol.SubAgentInfo(nil), src.SubAgents...)
 	clone.Todos = append([]protocol.TodoItem(nil), src.Todos...)
 	clone.Compactions = append([]protocol.HistoryCompaction(nil), src.Compactions...)
+	clone.Notifications = cloneNotificationEnvelopes(src.Notifications)
 	clone.IterationHistory = progressHistoryWithoutNested(src.IterationHistory)
+	if src.TurnStart != nil {
+		ts := *src.TurnStart
+		if src.TurnStart.Notification != nil {
+			env := cloneNotificationEnvelope(*src.TurnStart.Notification)
+			ts.Notification = &env
+		}
+		clone.TurnStart = &ts
+	}
+	if src.NotificationInjected != nil {
+		ni := *src.NotificationInjected
+		ni.Notification = cloneNotificationEnvelope(src.NotificationInjected.Notification)
+		clone.NotificationInjected = &ni
+	}
 	if src.TokenUsage != nil {
 		tokens := *src.TokenUsage
 		clone.TokenUsage = &tokens
 	}
 	return &clone
+}
+
+func cloneNotificationEnvelope(src protocol.NotificationEnvelope) protocol.NotificationEnvelope {
+	cp := src
+	cp.Items = append([]protocol.NotificationItem(nil), src.Items...)
+	return cp
+}
+
+func cloneNotificationEnvelopes(src []protocol.NotificationEnvelope) []protocol.NotificationEnvelope {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]protocol.NotificationEnvelope, len(src))
+	for i := range src {
+		out[i] = cloneNotificationEnvelope(src[i])
+	}
+	return out
 }
 
 func progressSnapshotWithoutHistory(src *protocol.ProgressEvent) *protocol.ProgressEvent {
@@ -1736,6 +1767,9 @@ func (a *Agent) SpawnInteractiveSession(
 	// differently). Same fix as the main agent's eager-save stamp.
 	userMsg := llm.NewUserMessage(msg.Content)
 	userMsg.TurnID = cfg.TurnID
+	if msg.Metadata != nil {
+		userMsg.RecordData = msg.Metadata[bgNotificationPayloadMetadataKey]
+	}
 	historyID, err := agentTenantSession.AppendMessage(userMsg)
 	if err != nil {
 		a.destroyInteractiveSession(key)
@@ -2812,7 +2846,11 @@ func (a *Agent) SendToInteractiveSession(
 		}
 		newMessages = append([]llm.ChatMessage{systemPrompt}, persisted...)
 		if !skipUserAppend {
-			newMessages = append(newMessages, llm.NewUserMessage(msg.Content))
+			u := llm.NewUserMessage(msg.Content)
+			if msg.Metadata != nil {
+				u.RecordData = msg.Metadata[bgNotificationPayloadMetadataKey]
+			}
+			newMessages = append(newMessages, u)
 		}
 		cfg.Messages = newMessages
 		ia.mu.Lock()

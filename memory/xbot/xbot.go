@@ -323,6 +323,11 @@ func (m *XbotMemory) Recall(ctx context.Context, query, sessionID string) (strin
 		sb.WriteString("\n")
 	}
 
+	// Skip injecting an empty "# Memory" reminder block when no memories were recalled.
+	if coreSummary == "" && len(sessionMems) == 0 && len(longTermMems) == 0 {
+		return "", nil
+	}
+
 	// 4. Tool hint
 	sb.WriteString("Use `memory_search` to find more memories, `memory_add` to save new ones.\n")
 

@@ -11,6 +11,7 @@ import (
 	"xbot/bus"
 	ch "xbot/channel"
 	"xbot/llm"
+	"xbot/protocol"
 	"xbot/tools"
 )
 
@@ -414,16 +415,22 @@ func TestHandleCancelledRun_RecordsPendingNotifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var notificationResults []string
+	var notificationItems []protocol.NotificationItem
 	for _, record := range records {
-		if record.Message.Role == "tool" && record.Message.ToolName == "cron_fired" {
-			notificationResults = append(notificationResults, record.Message.Content)
+		if record.Message.Role == "user" {
+			if env, ok := protocol.ParseNotificationEnvelope(record.Message.RecordData); ok {
+				for _, item := range env.Items {
+					if item.Kind == protocol.NotifyCron {
+						notificationItems = append(notificationItems, item)
+					}
+				}
+			}
 		}
 	}
-	if len(notificationResults) != 2 ||
-		!strings.Contains(notificationResults[0], "cancel-record-test") ||
-		!strings.Contains(notificationResults[1], "pending-same-session") {
-		t.Fatalf("cancel notification results=%q", notificationResults)
+	if len(notificationItems) != 2 ||
+		!strings.Contains(notificationItems[0].Message, "cancel-record-test") ||
+		!strings.Contains(notificationItems[1].Message, "pending-same-session") {
+		t.Fatalf("cancel notification items=%+v", notificationItems)
 	}
 
 	if queued := a.pendingBgNotifications(sessionKey); len(queued) != 0 {
@@ -453,7 +460,7 @@ func TestHandleCancelledRun_FailedBatchRequeuesNotificationsForRetry(t *testing.
 	//（mt.DB() 是主库，注入那里对 appends 不生效）。
 	if _, err := sessionDBConn(t, mt, sess).Exec(`
 		CREATE TRIGGER fail_cancel_batch BEFORE INSERT ON session_messages
-		WHEN NEW.role = 'tool' AND NEW.tool_name = 'user_cancelled'
+		WHEN NEW.role = 'user' AND NEW.record_data LIKE '%"kind":"cancel"%'
 		BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
 	`); err != nil {
 		t.Fatal(err)
@@ -502,16 +509,22 @@ func TestHandleCancelledRun_FailedBatchRequeuesNotificationsForRetry(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var notificationResults []string
+	var notificationItems []protocol.NotificationItem
 	for _, record := range records {
-		if record.Message.Role == "tool" && record.Message.ToolName == "cron_fired" {
-			notificationResults = append(notificationResults, record.Message.Content)
+		if record.Message.Role == "user" {
+			if env, ok := protocol.ParseNotificationEnvelope(record.Message.RecordData); ok {
+				for _, item := range env.Items {
+					if item.Kind == protocol.NotifyCron {
+						notificationItems = append(notificationItems, item)
+					}
+				}
+			}
 		}
 	}
-	if len(notificationResults) != 2 ||
-		!strings.Contains(notificationResults[0], "already-drained") ||
-		!strings.Contains(notificationResults[1], "pending") {
-		t.Fatalf("retried cancel notification results=%q", notificationResults)
+	if len(notificationItems) != 2 ||
+		!strings.Contains(notificationItems[0].Message, "already-drained") ||
+		!strings.Contains(notificationItems[1].Message, "pending") {
+		t.Fatalf("retried cancel notification items=%+v", notificationItems)
 	}
 	if queued := a.pendingBgNotifications(sessionKey); len(queued) != 0 {
 		t.Fatalf("notifications remained after successful retry: %+v", queued)

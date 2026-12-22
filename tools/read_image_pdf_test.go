@@ -1,11 +1,40 @@
 package tools
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func makeTinyPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			img.Set(x, y, color.NRGBA{R: 200, G: 100, B: 50, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func readImageToolCtx(workspace string) *ToolContext {
+	return &ToolContext{
+		Ctx:           nil,
+		WorkingDir:    workspace,
+		WorkspaceRoot: workspace,
+		Channel:       "cli",
+		ChatID:        "test",
+	}
+}
 
 func TestReadTool_ImageLoadsInlineWhenVisionEnabled(t *testing.T) {
 	prev := VisionEnabled()
@@ -19,7 +48,7 @@ func TestReadTool_ImageLoadsInlineWhenVisionEnabled(t *testing.T) {
 	}
 
 	tool := &ReadTool{}
-	res, err := tool.Execute(viewImageToolCtx(ws), `{"path":"score.png"}`)
+	res, err := tool.Execute(readImageToolCtx(ws), `{"path":"score.png"}`)
 	if err != nil {
 		t.Fatalf("Read on PNG with vision enabled failed: %v", err)
 	}
@@ -49,7 +78,7 @@ func TestReadTool_ImageReturnsHintWhenVisionDisabled(t *testing.T) {
 	}
 
 	tool := &ReadTool{}
-	res, err := tool.Execute(viewImageToolCtx(ws), `{"path":"score.png"}`)
+	res, err := tool.Execute(readImageToolCtx(ws), `{"path":"score.png"}`)
 	if err != nil {
 		t.Fatalf("Read on PNG with vision disabled must return hint, not error: %v", err)
 	}
@@ -75,7 +104,7 @@ func TestReadTool_PDFDoesNotFailWithBinaryError(t *testing.T) {
 	}
 
 	tool := &ReadTool{}
-	res, err := tool.Execute(viewImageToolCtx(ws), `{"path":"sample.pdf"}`)
+	res, err := tool.Execute(readImageToolCtx(ws), `{"path":"sample.pdf"}`)
 	if err != nil {
 		t.Fatalf("Read on PDF must not fail with raw binary error: %v", err)
 	}

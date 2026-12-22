@@ -212,11 +212,13 @@ func FromChatMessage(msg llm.ChatMessage) ExportedMessage {
 }
 
 // ExportSession converts xbot's internal ChatMessages to an ExportedSession.
-// DisplayOnly messages are filtered out. The first system message is extracted
-// into SystemInstructions rather than kept in the messages array.
+// DisplayOnly messages are filtered out, synthetic notification tool pairs are
+// rewritten to the exact <task-notification> user events seen by the LLM on the
+// wire (via llm.RewriteSyntheticPairsForLLM), and the first system message is
+// extracted into SystemInstructions rather than kept in the messages array.
 func ExportSession(chatID, model string, msgs []llm.ChatMessage) (*ExportedSession, error) {
 	session := &ExportedSession{ID: chatID, Model: model}
-	var filtered []ExportedMessage
+	var active []llm.ChatMessage
 	for _, msg := range msgs {
 		if msg.DisplayOnly {
 			continue
@@ -225,6 +227,11 @@ func ExportSession(chatID, model string, msgs []llm.ChatMessage) (*ExportedSessi
 			session.SystemInstructions = msg.Content
 			continue
 		}
+		active = append(active, msg)
+	}
+	rewritten := llm.RewriteSyntheticPairsForLLM(active)
+	var filtered []ExportedMessage
+	for _, msg := range rewritten {
 		filtered = append(filtered, FromChatMessage(msg))
 		if !msg.Timestamp.IsZero() {
 			if session.CreatedAt.IsZero() || msg.Timestamp.Before(session.CreatedAt) {

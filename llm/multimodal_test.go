@@ -519,28 +519,19 @@ func TestParseMultimodalContent_MediaTagsAndFilesAPI(t *testing.T) {
 	}
 }
 
-func TestToOpenAIMessages_ImageCapKeepsHeadAndTail(t *testing.T) {
-	t.Setenv("XBOT_MAX_IMAGES_PER_REQUEST", "6")
+func TestToOpenAIMessages_PreservesAllImagesWithoutCap(t *testing.T) {
 	mc := &MultimodalConfig{VisionEnabled: true}
 	var msgs []ChatMessage
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 12; i++ {
 		msgs = append(msgs, NewUserMessage(fmt.Sprintf("turn %d ![img%d](data:image/png;base64,iVBORw0KGgo=%d)", i, i, i)))
 	}
 	out := toOpenAIMessages(context.TODO(), msgs, "", mc)
 	raw, _ := json.Marshal(out)
 	s := string(raw)
-	// Must cap total image_url parts strictly to 6 (head 1 + tail 5 for limit=6).
-	if got := strings.Count(s, `"type":"image_url"`); got != 6 {
-		t.Fatalf("expected 6 image_url parts after cap, got %d", got)
+	if got := strings.Count(s, `"type":"image_url"`); got != 12 {
+		t.Fatalf("expected all 12 image_url parts preserved, got %d", got)
 	}
-	// Earliest reference image (0) and latest image (9) must both be retained; middle (2) evicted.
-	if !strings.Contains(s, "iVBORw0KGgo=0") || !strings.Contains(s, "iVBORw0KGgo=9") {
-		t.Fatalf("expected head and tail images preserved, got %s", s)
-	}
-	if strings.Contains(s, "iVBORw0KGgo=2") {
-		t.Fatalf("expected middle image #2 evicted, got %s", s)
-	}
-	if !strings.Contains(s, "earlier image omitted") {
-		t.Fatalf("expected eviction placeholder note, got %s", s)
+	if strings.Contains(s, "earlier image omitted") {
+		t.Fatalf("must never omit earlier images, got %s", s)
 	}
 }

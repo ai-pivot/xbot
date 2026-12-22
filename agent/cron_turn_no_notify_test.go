@@ -304,8 +304,8 @@ func TestDrainMixedBatchDoesNotMarkTriggerSource(t *testing.T) {
 	case <-time.After(testAsyncWait):
 		t.Fatal("drainAndProcessNotifications injected nothing into bus.Inbound")
 	}
-	if !strings.Contains(msg.Content, "🔔 合并通知") {
-		t.Fatalf("expected a merged batch message, got: %q", msg.Content)
+	if !strings.Contains(msg.Content, `<task-notification type="cron"`) || !strings.Contains(msg.Content, `<task-notification type="bg_task"`) {
+		t.Fatalf("expected a merged batch message with both cron and bg_task notifications, got: %q", msg.Content)
 	}
 	if got, ok := msg.Metadata[testTriggerSourceKey]; ok {
 		t.Errorf("mixed batch injected with %s=%q; want the key ABSENT — 混批不得按 cron 抑制", testTriggerSourceKey, got)

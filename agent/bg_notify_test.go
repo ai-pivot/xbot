@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"xbot/bus"
+	"xbot/protocol"
 	"xbot/tools"
 )
 
@@ -588,9 +589,12 @@ func TestDrainAndProcessNotifications_CronFired(t *testing.T) {
 		if msg.Channel != "cli" {
 			t.Errorf("Channel = %q, want %q", msg.Channel, "cli")
 		}
-		// Must have the ⏰ prefix from processCronFiredNotification
-		if !containsPrefix(msg.Content, "⏰") {
-			t.Errorf("Content should contain ⏰ prefix, got: %q", msg.Content)
+		// Must contain canonical <task-notification type="cron"> + ⏰ payload
+		if !strings.Contains(msg.Content, `<task-notification type="cron"`) || !strings.Contains(msg.Content, "⏰") {
+			t.Errorf("Content should contain canonical cron notification, got: %q", msg.Content)
+		}
+		if env, ok := protocol.ParseNotificationEnvelope(msg.Metadata[bgNotificationPayloadMetadataKey]); !ok || len(env.Items) != 1 || env.Items[0].Kind != protocol.NotifyCron {
+			t.Errorf("Metadata notification envelope invalid: %q", msg.Metadata[bgNotificationPayloadMetadataKey])
 		}
 	case <-time.After(testAsyncWait):
 		t.Fatal("drainAndProcessNotifications should have injected CronFired into bus.Inbound")
@@ -730,14 +734,14 @@ func TestDrainAndProcessNotifications_MixedTypes(t *testing.T) {
 	}
 
 	joined := msgs[0].Content
-	if !strings.Contains(joined, "⏰") {
-		t.Errorf("batched message must contain cron part (⏰), got: %s", joined)
+	if !strings.Contains(joined, `<task-notification type="cron"`) || !strings.Contains(joined, "⏰") {
+		t.Errorf("batched message must contain cron part (<task-notification type=\"cron\">), got: %s", joined)
 	}
-	if !strings.Contains(joined, "[System Notification]") {
-		t.Errorf("batched message must contain bg task part ([System Notification]), got: %s", joined)
+	if !strings.Contains(joined, `<task-notification type="bg_task"`) || !strings.Contains(joined, "[System Notification]") {
+		t.Errorf("batched message must contain bg task part (<task-notification type=\"bg_task\">), got: %s", joined)
 	}
-	if !strings.Contains(joined, "\n\n---\n\n") {
-		t.Errorf("parts must be joined by the documented separator, got: %s", joined)
+	if env, ok := protocol.ParseNotificationEnvelope(msgs[0].Metadata[bgNotificationPayloadMetadataKey]); !ok || len(env.Items) != 2 {
+		t.Errorf("batched message must carry 2-item NotificationEnvelope, got: %q", msgs[0].Metadata[bgNotificationPayloadMetadataKey])
 	}
 
 	t.Logf("SUCCESS: bg task + CronFired injected as ONE batched message")
@@ -792,8 +796,8 @@ func TestBgNotifyLoop_CronFired_NoSession_ProcessesDirectly(t *testing.T) {
 		if msg.ChatID != "restart-test-chat" {
 			t.Errorf("ChatID = %q, want %q", msg.ChatID, "restart-test-chat")
 		}
-		if !containsPrefix(msg.Content, "⏰") {
-			t.Errorf("Content should have ⏰ prefix for cron, got: %s", msg.Content)
+		if !strings.Contains(msg.Content, `<task-notification type="cron"`) || !strings.Contains(msg.Content, "⏰") {
+			t.Errorf("Content should contain canonical cron notification, got: %s", msg.Content)
 		}
 	case <-time.After(testAsyncWait):
 		t.Fatal("timed out — CronFired was not processed directly when no session exists " +
@@ -861,11 +865,6 @@ func TestBgNotifyLoop_CronFired_NoSession_MultipleNotifications(t *testing.T) {
 	t.Logf("SUCCESS: all 3 CronFired notifications processed without chatWorker")
 }
 
-// containsPrefix checks if s starts with the given prefix string.
-func containsPrefix(s, prefix string) bool {
-	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
-}
-
 // TestDrainAndProcessNotifications_LabelsSourceAndRange —— 用户要求（2026-09-18）：
 // 「N 合 1 必须明显标识每条消息的范围和来源」。
 // 契约：① 消息以 `🔔 合并通知 ×N` 总览开头（N>1）；② 每节以 `【i/N】` 标出范围；
@@ -915,16 +914,24 @@ func TestDrainAndProcessNotifications_LabelsSourceAndRange(t *testing.T) {
 
 	c := msg.Content
 	for _, want := range []string{
-		"🔔 合并通知 ×3",               // 总览（范围）
-		"【1/3】", "【2/3】", "【3/3】", // 每节的序号（范围）
-		"后台任务 ",             // 来源：后台任务（带 task id）
-		"子代理 explore/mem-1", // 来源：子代理 role/instance
-		"定时任务",              // 来源：定时任务
-		"\n\n---\n\n",       // 既有分隔符（契约不变）
-		"SUB_DONE",          // 正文仍完整
+		`<task-notification type="bg_task"`,
+		`<task-notification type="subagent"`,
+		`<task-notification type="cron"`,
+		"cargo check",
+		"explore",
+		"mem-1",
+		"check health",
+		"SUB_DONE",
 	} {
 		if !strings.Contains(c, want) {
 			t.Errorf("batched message must contain %q;\n--- got ---\n%s", want, c)
 		}
+	}
+	env, ok := protocol.ParseNotificationEnvelope(msg.Metadata[bgNotificationPayloadMetadataKey])
+	if !ok || len(env.Items) != 3 {
+		t.Fatalf("expected 3-item NotificationEnvelope in metadata, got %q", msg.Metadata[bgNotificationPayloadMetadataKey])
+	}
+	if env.Items[0].Kind != protocol.NotifyBgTask || env.Items[1].Kind != protocol.NotifySubAgent || env.Items[2].Kind != protocol.NotifyCron {
+		t.Fatalf("unexpected envelope item kinds: %+v", env.Items)
 	}
 }
