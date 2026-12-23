@@ -20,6 +20,7 @@ import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 
 import { AnsiText } from './AnsiText'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ArgsView } from './ToolCallBlock'
+import { RollingNumber } from './RollingNumber'
 import { SweepText } from './SweepText'
 import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
 import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
@@ -321,6 +322,7 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
     ? 'color-mix(in srgb, var(--destructive) 85%, var(--text-primary))'
     : 'var(--text-primary)'
   const doneOk = !failed && !killed && !pending && !executing && !generating
+  const genChars = generating && typeof tool.genChars === 'number' && tool.genChars > 0 ? tool.genChars : 0
   const diffStats = isSyn ? null : extractToolDiffStats(tool)
   const filePath = isSyn ? '' : extractToolFilePath(tool)
   const fileMeta = filePath ? getFileLangMeta(filePath) : null
@@ -403,8 +405,28 @@ function toolPill(tool: WebToolProgress, t?: T): ReactNode {
         <span aria-hidden className="shrink-0 rounded bg-text-primary/[0.05] px-1 text-[9.5px] font-medium leading-4 text-text-muted">{tr('syntheticBadge', 'System')}</span>
       )}
       {statusText && (
-        <span aria-hidden className="shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] font-medium leading-4" style={{ color: statusFg, background: statusBg }}>
-          {failed && exit !== undefined ? `${statusText} · exit ${exit}` : statusText}
+        <span
+          aria-hidden
+          data-testid="tool-pill-status"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-px text-[9.5px] font-medium leading-4"
+          style={{ color: statusFg, background: statusBg }}
+        >
+          {failed && exit !== undefined ? (
+            `${statusText} · exit ${exit}`
+          ) : genChars > 0 ? (
+            <>
+              <span>{statusText}</span>
+              <span
+                data-testid="tool-pill-gen-chars"
+                className="inline-flex items-center gap-0.5 font-mono tabular-nums"
+              >
+                <RollingNumber value={genChars} />
+                <span className="font-sans opacity-80">{tr('genCharsUnit', 'chars')}</span>
+              </span>
+            </>
+          ) : (
+            statusText
+          )}
         </span>
       )}
     </span>
@@ -583,6 +605,18 @@ function ToolPopoverDetail({
             <span>{'{ }'}</span>
             <span>{t('agent.args')}</span>
           </button>
+        )}
+        {tool.status === 'generating' && (tool.genChars ?? 0) > 0 && (
+          <span
+            data-testid="popover-gen-chars"
+            className="inline-flex shrink-0 items-center gap-1 pl-1 text-[10px] font-medium text-text-muted"
+          >
+            <span>{t('agent.tool.statusGenerating')}</span>
+            <span className="inline-flex items-center gap-0.5 font-mono tabular-nums text-text-secondary">
+              <RollingNumber value={tool.genChars!} />
+              <span className="font-sans text-[9.5px] opacity-80">{t('agent.tool.genCharsUnit')}</span>
+            </span>
+          </span>
         )}
         {tool.elapsedMs > 0 && (
           <span className="shrink-0 pl-1 text-[10px] tabular-nums text-text-muted">{formatElapsed(tool.elapsedMs)}</span>
@@ -893,6 +927,12 @@ function ToolPopoverContent({
                 <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold tabular-nums">
                   {rowDiff.adds > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{rowDiff.adds}</span>}
                   {rowDiff.dels > 0 && <span className="text-rose-600 dark:text-rose-400">-{rowDiff.dels}</span>}
+                </span>
+              )}
+              {tool.status === 'generating' && (tool.genChars ?? 0) > 0 && (
+                <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums text-text-muted">
+                  <RollingNumber value={tool.genChars!} />
+                  <span className="font-sans opacity-80">{t('agent.tool.genCharsUnit')}</span>
                 </span>
               )}
               {tool.elapsedMs > 0 && (

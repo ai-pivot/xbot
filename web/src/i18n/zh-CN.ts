@@ -478,6 +478,7 @@ const zhCN = {
       statusKilled: '已终止',
       statusPending: '排队',
       statusGenerating: '生成中',
+      genCharsUnit: '字',
       statusRunning: '执行中',
       syntheticBadge: '系统',
       groupFailed: '{{count}} 失败',

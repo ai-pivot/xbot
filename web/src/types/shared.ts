@@ -554,6 +554,8 @@ export interface WebToolProgress {
   /** Precomputed +A/-R line counts from backend (preserved even on folded history). */
   diffAdds?: number
   diffDels?: number
+  /** Accumulated argument character count while status === 'generating' (from protocol.ToolProgress.gen_chars). */
+  genChars?: number
   /** Iteration number this tool belongs to (from server). Used to filter
    * cross-iteration tool pollution — completedTools should only contain
    * tools from the CURRENT iteration, not all iterations. */

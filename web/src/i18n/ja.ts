@@ -481,6 +481,7 @@ const ja: Translations = {
       statusKilled: '停止',
       statusPending: '待機',
       statusGenerating: '生成中',
+      genCharsUnit: '文字',
       statusRunning: '実行中',
       syntheticBadge: 'システム',
       groupFailed: '{{count}} 件失敗',

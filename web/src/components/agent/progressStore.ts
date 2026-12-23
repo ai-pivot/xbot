@@ -218,6 +218,7 @@ export function normalizeWebTool(raw: unknown): WebToolProgress | null {
     toolHints: typeof r.tool_hints === 'string' ? r.tool_hints : '',
     diffAdds: typeof r.diff_adds === 'number' && r.diff_adds > 0 ? r.diff_adds : undefined,
     diffDels: typeof r.diff_dels === 'number' && r.diff_dels > 0 ? r.diff_dels : undefined,
+    genChars: typeof r.gen_chars === 'number' && r.gen_chars > 0 ? r.gen_chars : undefined,
     iteration: typeof r.iteration === 'number' ? r.iteration : undefined,
     uiMode: typeof r.ui_mode === 'string' ? r.ui_mode : undefined,
     callID: typeof r.call_id === 'string' && r.call_id ? r.call_id : undefined,

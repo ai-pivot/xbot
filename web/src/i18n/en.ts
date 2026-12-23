@@ -481,6 +481,7 @@ const en: Translations = {
       statusKilled: 'Stopped',
       statusPending: 'Queued',
       statusGenerating: 'Generating',
+      genCharsUnit: 'chars',
       statusRunning: 'Running',
       syntheticBadge: 'System',
       groupFailed: '{{count}} failed',
