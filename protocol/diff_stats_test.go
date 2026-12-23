@@ -47,6 +47,21 @@ func TestComputeToolDiffStats(t *testing.T) {
 			wantAdds: 3,
 			wantDels: 0,
 		},
+		{
+			name:      "structured JSON diff hints with authoritative pre-truncation stats",
+			tool:      "ApplyPatch",
+			toolHints: `{"kind":"diff","diff":"--- a/app.tsx\n+++ b/app.tsx\n@@ -1,3 +1,5 @@\n-old\n+new\n... (300 more lines truncated)","files":["/app.tsx"],"adds":320,"dels":145,"file_stats":[{"path":"/app.tsx","adds":320,"dels":145}]}`,
+			wantAdds:  320,
+			wantDels:  145,
+		},
+		{
+			name:      "legacy JSON diff hints without stats recovers truncated pure-del + pure-add hunks",
+			tool:      "ApplyPatch",
+			toolHints: `{"kind":"diff","diff":"--- a/page.tsx\n+++ b/page.tsx\n@@ -1,548 +0,0 @@\n-line1\n-line2\n... (351 more lines truncated)\n--- a/page.tsx\n+++ b/page.tsx\n@@ -0,0 +1,523 @@\n+line1\n+line2\n... (326 more lines truncated)","files":["/page.tsx"]}`,
+			args:      `{"patch":"*** Begin Patch\n*** Delete File: /page.tsx\n*** Add File: /page.tsx\n+line1\n+line2\n*** End Patch"}`,
+			wantAdds:  523,
+			wantDels:  548,
+		},
 	}
 
 	for _, tc := range tests {

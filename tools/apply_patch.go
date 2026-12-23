@@ -501,12 +501,13 @@ type virtualFile struct {
 }
 
 type plannedOpSummary struct {
-	action       string // "A", "M", "D", "R"
-	displayPath  string
-	moveToPath   string
-	resolvedPath string
-	oldContent   string
-	newContent   string
+	action          string // "A", "M", "D", "R"
+	displayPath     string
+	moveToPath      string
+	resolvedPath    string
+	srcResolvedPath string
+	oldContent      string
+	newContent      string
 }
 
 type patchPlan struct {
@@ -640,12 +641,13 @@ func buildPatchPlan(io patchIO, ops []patchOp) (*patchPlan, error) {
 					dstVF.deleted = false
 					dstVF.dirty = true
 					plan.summaries = append(plan.summaries, plannedOpSummary{
-						action:       "R",
-						displayPath:  op.path,
-						moveToPath:   op.moveTo,
-						resolvedPath: dstPath,
-						oldContent:   oldContent,
-						newContent:   updatedContent,
+						action:          "R",
+						displayPath:     op.path,
+						moveToPath:      op.moveTo,
+						resolvedPath:    dstPath,
+						srcResolvedPath: srcPath,
+						oldContent:      oldContent,
+						newContent:      updatedContent,
 					})
 					continue
 				}
@@ -940,41 +942,76 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 	var summaryLines []string
 	summaryLines = append(summaryLines, fmt.Sprintf("Successfully applied patch (%d operation(s)):", len(plan.summaries)))
 
-	var diffs []string
-	var diffFiles []string
-	var syntaxDiags []string
-	syntaxChecked := make(map[string]bool)
+	// Track rename pairs so net diff compares moved source's original content
+	// against destination's final content once, without emitting a redundant
+	// full-file delete diff for the moved source.
+	movedSrcSet := make(map[string]bool)
+	movedOrigByDst := make(map[string]string)
 
 	for _, s := range plan.summaries {
 		switch s.action {
 		case "A":
 			summaryLines = append(summaryLines, fmt.Sprintf("A %s", s.displayPath))
-			diffFiles = append(diffFiles, s.displayPath)
-			if d := computeUnifiedDiff(s.displayPath, "", s.newContent); d != "" {
-				diffs = append(diffs, d)
-			}
 		case "M":
 			summaryLines = append(summaryLines, fmt.Sprintf("M %s", s.displayPath))
-			diffFiles = append(diffFiles, s.displayPath)
-			if d := computeUnifiedDiff(s.displayPath, s.oldContent, s.newContent); d != "" {
-				diffs = append(diffs, d)
-			}
 		case "R":
 			summaryLines = append(summaryLines, fmt.Sprintf("R %s -> %s", s.displayPath, s.moveToPath))
-			diffFiles = append(diffFiles, s.moveToPath)
-			if d := computeUnifiedDiff(s.moveToPath, s.oldContent, s.newContent); d != "" {
-				diffs = append(diffs, d)
+			if s.srcResolvedPath != "" && s.resolvedPath != "" {
+				if srcVF, ok := plan.files[s.srcResolvedPath]; ok && srcVF.deleted {
+					movedSrcSet[s.srcResolvedPath] = true
+					movedOrigByDst[s.resolvedPath] = srcVF.origContent
+				}
 			}
 		case "D":
 			summaryLines = append(summaryLines, fmt.Sprintf("D %s", s.displayPath))
-			diffFiles = append(diffFiles, s.displayPath)
-			if d := computeUnifiedDiff(s.displayPath, s.oldContent, ""); d != "" {
-				diffs = append(diffs, d)
+		}
+	}
+
+	// Emit ONE consolidated net diff per touched file (e.g., Delete + Add on the
+	// same path produces a single minimal diff from origContent → curContent
+	// instead of two contradictory full-delete + full-add diffs).
+	var diffs []string
+	var diffFiles []string
+	var fileStats []DiffFileStat
+	for _, p := range plan.fileOrder {
+		vf := plan.files[p]
+		if !vf.dirty {
+			continue
+		}
+		if movedSrcSet[p] && vf.deleted {
+			continue
+		}
+		var oldContent, newContent string
+		if orig, moved := movedOrigByDst[p]; moved {
+			oldContent = orig
+			if !vf.deleted {
+				newContent = vf.curContent
 			}
+		} else {
+			if vf.existed {
+				oldContent = vf.origContent
+			}
+			if !vf.deleted {
+				newContent = vf.curContent
+			}
+		}
+		if !vf.existed && vf.deleted {
+			continue // created and deleted within the same patch → net no-op
+		}
+		diffFiles = append(diffFiles, vf.displayPath)
+		if d, adds, dels := computeUnifiedDiffWithStats(vf.displayPath, oldContent, newContent); d != "" {
+			diffs = append(diffs, d)
+			fileStats = append(fileStats, DiffFileStat{
+				Path: vf.displayPath,
+				Adds: adds,
+				Dels: dels,
+			})
 		}
 	}
 
 	// Run instant syntax check once per final live modified/created file.
+	var syntaxDiags []string
+	syntaxChecked := make(map[string]bool)
 	for _, p := range plan.fileOrder {
 		vf := plan.files[p]
 		if !vf.dirty || vf.deleted || syntaxChecked[p] {
@@ -996,7 +1033,7 @@ func commitPatchPlan(io patchIO, plan *patchPlan) (*ToolResult, error) {
 		Tips:    tipPatchApplied,
 	}
 	if len(diffs) > 0 {
-		res.Metadata = diffMetadata(strings.Join(diffs, "\n"), diffFiles...)
+		res.Metadata = diffMetadataWithStats(strings.Join(diffs, "\n"), fileStats, diffFiles...)
 	}
 	return res, nil
 }

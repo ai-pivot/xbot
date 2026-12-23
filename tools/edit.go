@@ -102,8 +102,8 @@ func (t *FileCreateTool) sandboxCreate(ctx *ToolContext, filePath, content strin
 	summary := fmt.Sprintf("File created successfully: %s", filePath)
 	summary = appendSyntaxDiag(summary, filePath, []byte(content))
 	result := &ToolResult{Summary: summary, Tips: tipFileCreated}
-	if diff := computeUnifiedDiff(filePath, "", content); diff != "" {
-		result.Metadata = diffMetadata(diff, filePath)
+	if diff, adds, dels := computeUnifiedDiffWithStats(filePath, "", content); diff != "" {
+		result.Metadata = diffMetadataWithStats(diff, []DiffFileStat{{Path: filePath, Adds: adds, Dels: dels}}, filePath)
 	}
 	return result, nil
 }
@@ -156,10 +156,10 @@ func (t *FileCreateTool) executeLocal(ctx *ToolContext, params FileCreateParams)
 
 	summary := fmt.Sprintf("File created successfully: %s", filePath)
 	summary = appendSyntaxDiag(summary, filePath, []byte(params.Content))
-	diff := computeUnifiedDiff(filePath, "", params.Content)
+	diff, adds, dels := computeUnifiedDiffWithStats(filePath, "", params.Content)
 	result := &ToolResult{Summary: summary, Tips: tipFileCreated}
 	if diff != "" {
-		result.Metadata = diffMetadata(diff, filePath)
+		result.Metadata = diffMetadataWithStats(diff, []DiffFileStat{{Path: filePath, Adds: adds, Dels: dels}}, filePath)
 	}
 	return result, nil
 }
@@ -273,8 +273,8 @@ func (t *FileReplaceTool) executeInSandbox(ctx *ToolContext, path string, params
 
 	summary := appendSyntaxDiag(result, path, []byte(newContent))
 	res := &ToolResult{Summary: summary, Tips: tipEditCompleted}
-	if diff := computeUnifiedDiff(path, oldContent, newContent); diff != "" {
-		res.Metadata = diffMetadata(diff, path)
+	if diff, adds, dels := computeUnifiedDiffWithStats(path, oldContent, newContent); diff != "" {
+		res.Metadata = diffMetadataWithStats(diff, []DiffFileStat{{Path: path, Adds: adds, Dels: dels}}, path)
 	}
 	return res, nil
 }
@@ -344,11 +344,11 @@ func (t *FileReplaceTool) executeLocal(ctx *ToolContext, params FileReplaceParam
 		return nil, fmt.Errorf("failed to write file: %w", err)
 	}
 
-	diff := computeUnifiedDiff(filePath, string(content), newContent)
+	diff, adds, dels := computeUnifiedDiffWithStats(filePath, string(content), newContent)
 	summary := appendSyntaxDiag(result, filePath, []byte(newContent))
 	toolResult := &ToolResult{Summary: summary, Tips: tipEditCompleted}
 	if diff != "" {
-		toolResult.Metadata = diffMetadata(diff, filePath)
+		toolResult.Metadata = diffMetadataWithStats(diff, []DiffFileStat{{Path: filePath, Adds: adds, Dels: dels}}, filePath)
 	}
 	return toolResult, nil
 }
@@ -1069,15 +1069,22 @@ func writeDiffTempFile(pattern, content string) (string, func(), error) {
 // Uses the system `diff` command. Returns empty string on error or if no diff.
 // The diff is capped at 200 lines to avoid excessive metadata.
 func computeUnifiedDiff(label string, oldContent, newContent string) string {
+	diff, _, _ := computeUnifiedDiffWithStats(label, oldContent, newContent)
+	return diff
+}
+
+// computeUnifiedDiffWithStats generates a unified diff (capped at 200 display lines)
+// alongside the authoritative pre-truncation (+adds, -dels) line counts.
+func computeUnifiedDiffWithStats(label string, oldContent, newContent string) (string, int, int) {
 	oldPath, cleanOld, err := writeDiffTempFile("xbot-diff-old-*", oldContent)
 	if err != nil {
-		return ""
+		return "", 0, 0
 	}
 	defer cleanOld()
 
 	newPath, cleanNew, err := writeDiffTempFile("xbot-diff-new-*", newContent)
 	if err != nil {
-		return ""
+		return "", 0, 0
 	}
 	defer cleanNew()
 
@@ -1096,17 +1103,35 @@ func computeUnifiedDiff(label string, oldContent, newContent string) string {
 
 	result := out.String()
 	if result == "" {
-		return ""
+		return "", 0, 0
+	}
+
+	// Count authoritative +adds/-dels BEFORE capping display lines at 200.
+	lines := strings.Split(result, "\n")
+	adds, dels := 0, 0
+	inHunk := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "@@") {
+			inHunk = true
+			continue
+		}
+		if !inHunk {
+			continue
+		}
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			adds++
+		} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+			dels++
+		}
 	}
 
 	// Cap at 200 lines to avoid bloating metadata
-	lines := strings.Split(result, "\n")
 	if len(lines) > 200 {
 		total := len(lines)
 		lines = lines[:200]
 		lines = append(lines, fmt.Sprintf("... (%d more lines truncated)", total-200))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), adds, dels
 }
 
 // formatOccurrenceLines returns a comma-separated list of 1-based line numbers

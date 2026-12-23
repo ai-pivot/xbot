@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -465,4 +466,54 @@ func TestApplyPatch_SandboxMode(t *testing.T) {
 			t.Error("del.txt should have been removed")
 		}
 	})
+}
+
+func TestApplyPatch_ConsolidatesDeleteAndAddSameFileIntoSingleNetDiff(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "page.tsx")
+
+	var oldLines []string
+	var newLines []string
+	for i := 1; i <= 260; i++ {
+		oldLines = append(oldLines, fmt.Sprintf("const line_%d = %d;", i, i))
+		if i <= 250 {
+			newLines = append(newLines, fmt.Sprintf("const line_%d = %d;", i, i))
+		}
+	}
+	// Modify 2 lines and add 1 new line (net: +3 adds, -12 dels vs old 260 lines -> 251 lines)
+	newLines[0] = "const line_1 = 999;"
+	newLines[1] = "const line_2 = 888;"
+	newLines = append(newLines, "const extra = true;")
+
+	if err := os.WriteFile(target, []byte(strings.Join(oldLines, "\n")+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var patchB strings.Builder
+	patchB.WriteString("*** Begin Patch\n")
+	patchB.WriteString("*** Delete File: page.tsx\n")
+	patchB.WriteString("*** Add File: page.tsx\n")
+	for _, l := range newLines {
+		patchB.WriteString("+" + l + "\n")
+	}
+	patchB.WriteString("*** End Patch")
+
+	tool := &ApplyPatchTool{}
+	ctx := &ToolContext{Ctx: t.Context(), WorkspaceRoot: dir, CurrentDir: dir}
+	res, err := tool.Execute(ctx, mustPatchJSON(t, patchB.String()))
+	if err != nil {
+		t.Fatalf("ApplyPatch failed: %v", err)
+	}
+
+	diff := res.Metadata["diff"]
+	if count := strings.Count(diff, "+++ b/"); count != 1 {
+		t.Fatalf("expected 1 consolidated net diff header, got %d:\n%s", count, diff)
+	}
+	var stats []DiffFileStat
+	if err := json.Unmarshal([]byte(res.Metadata["diff_stats"]), &stats); err != nil {
+		t.Fatalf("expected valid diff_stats JSON, got %q: %v", res.Metadata["diff_stats"], err)
+	}
+	if len(stats) != 1 || stats[0].Adds != 3 || stats[0].Dels != 12 {
+		t.Fatalf("unexpected net diff stats: %+v (want 1 entry with +3/-12)", stats)
+	}
 }

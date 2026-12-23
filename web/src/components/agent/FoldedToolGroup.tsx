@@ -23,7 +23,7 @@ import { ArgsView } from './ToolCallBlock'
 import { RollingNumber } from './RollingNumber'
 import { SweepText } from './SweepText'
 import { ToolRender, extractApplyPatchPaths, primaryFilePathOfTool } from './ToolRender'
-import { codexPatchToUnifiedDiff, extractDiffSource, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
+import { codexPatchToUnifiedDiff, extractDiffSource, parseStructuredDiffHints, parseUnifiedDiff, reconstructDiffSides } from './DiffView'
 import { extractToolFilePath, FileLangLogo, getFileLangMeta } from './FileLangLogo'
 import { getToolIcon } from './toolIcons'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
@@ -84,15 +84,30 @@ const DIFF_STAT_TOOLS = new Set(['ApplyPatch', 'Edit', 'FileReplace', 'FileCreat
  */
 export function extractToolDiffStats(tool: WebToolProgress): { adds: number; dels: number } | null {
   if (!DIFF_STAT_TOOLS.has(tool.name)) return null
+  // Prefer authoritative toolHints whenever present so pill badge and DiffView
+  // popover always agree 100% (including legacy truncated diffs).
+  if (tool.toolHints) {
+    const structured = parseStructuredDiffHints(tool.toolHints)
+    if (structured && ((structured.adds ?? 0) > 0 || (structured.dels ?? 0) > 0)) {
+      return { adds: structured.adds ?? 0, dels: structured.dels ?? 0 }
+    }
+    const src = structured ? structured.diff : extractDiffSource(tool.toolHints)
+    if (src) {
+      const files = parseUnifiedDiff(src, structured?.files, structured?.fileStats)
+      let adds = 0
+      let dels = 0
+      for (const f of files) {
+        adds += f.adds
+        dels += f.dels
+      }
+      if (adds > 0 || dels > 0) return { adds, dels }
+    }
+  }
   if ((tool.diffAdds ?? 0) > 0 || (tool.diffDels ?? 0) > 0) {
     return { adds: tool.diffAdds ?? 0, dels: tool.diffDels ?? 0 }
   }
   const sources: string[] = []
-  if (tool.toolHints) {
-    const src = extractDiffSource(tool.toolHints)
-    if (src) sources.push(src)
-  }
-  if (sources.length === 0 && tool.detail) {
+  if (tool.detail) {
     const src = extractDiffSource(tool.detail)
     if (src) sources.push(src)
   }

@@ -299,14 +299,18 @@ func (s *runState) updateToolResultProgress(ctx context.Context, entry toolCallE
 	}
 
 	// Built-in diff: if no plugin hints, emit structured JSON diff hints from
-	// tool result metadata (raw unified diff + canonical file paths).
+	// tool result metadata (raw unified diff + canonical file paths + pre-truncation stats).
 	if s.structuredProgress.ActiveTools[entry.index].ToolHints == "" && result != nil && result.Metadata != nil {
 		if diff, ok := result.Metadata["diff"]; ok && diff != "" {
 			var files []string
 			if rawFiles := result.Metadata["diff_files"]; rawFiles != "" {
 				_ = json.Unmarshal([]byte(rawFiles), &files)
 			}
-			s.structuredProgress.ActiveTools[entry.index].ToolHints = tools.EncodeDiffToolHints(diff, files)
+			var fileStats []tools.DiffFileStat
+			if rawStats := result.Metadata["diff_stats"]; rawStats != "" {
+				_ = json.Unmarshal([]byte(rawStats), &fileStats)
+			}
+			s.structuredProgress.ActiveTools[entry.index].ToolHints = tools.EncodeDiffToolHintsWithStats(diff, files, fileStats)
 		}
 	}
 }

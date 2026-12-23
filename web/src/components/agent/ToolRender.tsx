@@ -837,7 +837,8 @@ function ReadRender({ tool, summary, detail }: { tool: WebToolProgress; summary:
 
 function FileCreateRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
   const path = filePathFromLabel(tool)
-  const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  const structured = tool.toolHints ? parseStructuredDiffHints(tool.toolHints) : null
+  const diff = structured ? structured.diff : (tool.toolHints ? extractDiffSource(tool.toolHints) : '')
   const args = parseArgs(tool)
   const content = (args?.content as string) || ''
   const lang = useMemo(() => langFromPath(path), [path])
@@ -847,7 +848,7 @@ function FileCreateRender({ tool, summary }: { tool: WebToolProgress; summary: s
   if (diff) {
     return (
       <div className="py-1">
-        <DiffView diff={diff} />
+        <DiffView diff={diff} knownPaths={structured?.files} fileStats={structured?.fileStats} />
       </div>
     )
   }
@@ -879,7 +880,8 @@ function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: 
   const { t } = useI18n()
   const workspace = useWorkspaceActions()
   const path = filePathFromLabel(tool)
-  const diff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  const structured = tool.toolHints ? parseStructuredDiffHints(tool.toolHints) : null
+  const diff = structured ? structured.diff : (tool.toolHints ? extractDiffSource(tool.toolHints) : '')
   const args = parseArgs(tool)
   const oldStr = (args?.old_string as string) || ''
   const newStr = (args?.new_string as string) || ''
@@ -891,7 +893,7 @@ function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: 
   if (diff) {
     return (
       <div className="py-1">
-        <DiffView diff={diff} />
+        <DiffView diff={diff} knownPaths={structured?.files} fileStats={structured?.fileStats} />
       </div>
     )
   }
@@ -946,7 +948,11 @@ function FileReplaceRender({ tool, summary }: { tool: WebToolProgress; summary: 
 // ── ApplyPatch ─────────────────────────────────────────────────────────
 
 function ApplyPatchRender({ tool, summary }: { tool: WebToolProgress; summary: string }) {
-  const hintDiff = tool.toolHints ? extractDiffSource(tool.toolHints) : ''
+  const structured = useMemo(
+    () => (tool.toolHints ? parseStructuredDiffHints(tool.toolHints) : null),
+    [tool.toolHints],
+  )
+  const hintDiff = structured ? structured.diff : (tool.toolHints ? extractDiffSource(tool.toolHints) : '')
   const args = parseArgs(tool)
   const rawPatch =
     typeof args?.patch === 'string'
@@ -967,7 +973,7 @@ function ApplyPatchRender({ tool, summary }: { tool: WebToolProgress; summary: s
   return (
     <div className="flex flex-col gap-1.5 py-1 text-xs">
       {effectiveDiff ? (
-        <DiffView diff={effectiveDiff} knownPaths={paths} />
+        <DiffView diff={effectiveDiff} knownPaths={paths} fileStats={structured?.fileStats} />
       ) : (
         <div className="flex flex-col gap-1">
           {paths.map((p) => (

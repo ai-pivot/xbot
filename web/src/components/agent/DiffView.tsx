@@ -129,22 +129,58 @@ export function codexPatchToUnifiedDiff(patchText: string): string {
   return out.join('\n')
 }
 
+export interface DiffFileStat {
+  path: string
+  adds: number
+  dels: number
+}
+
 export interface StructuredDiffHints {
   diff: string
   files: string[]
+  adds?: number
+  dels?: number
+  fileStats?: DiffFileStat[]
 }
 
-/** Parse structured JSON diff hints (`{"kind":"diff","diff":...,"files":[...]}`). */
+/** Parse structured JSON diff hints (`{"kind":"diff","diff":...,"files":[...],"adds":...,"dels":...,"file_stats":[...]}`). */
 export function parseStructuredDiffHints(hints: string): StructuredDiffHints | null {
   const trimmed = hints.trim()
   if (!trimmed.startsWith('{')) return null
   try {
-    const parsed = JSON.parse(trimmed) as { kind?: unknown; diff?: unknown; files?: unknown }
+    const parsed = JSON.parse(trimmed) as {
+      kind?: unknown
+      diff?: unknown
+      files?: unknown
+      adds?: unknown
+      dels?: unknown
+      file_stats?: unknown
+    }
     if (parsed.kind === 'diff' && typeof parsed.diff === 'string') {
       const files = Array.isArray(parsed.files)
         ? parsed.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
         : []
-      return { diff: parsed.diff, files }
+      const fileStats = Array.isArray(parsed.file_stats)
+        ? parsed.file_stats
+            .filter(
+              (s): s is Record<string, unknown> =>
+                Boolean(s) && typeof s === 'object' && typeof (s as Record<string, unknown>).path === 'string',
+            )
+            .map((s) => ({
+              path: String(s.path),
+              adds: typeof s.adds === 'number' && s.adds > 0 ? s.adds : 0,
+              dels: typeof s.dels === 'number' && s.dels > 0 ? s.dels : 0,
+            }))
+        : undefined
+      const adds = typeof parsed.adds === 'number' && parsed.adds > 0 ? parsed.adds : undefined
+      const dels = typeof parsed.dels === 'number' && parsed.dels > 0 ? parsed.dels : undefined
+      return {
+        diff: parsed.diff,
+        files,
+        ...(adds !== undefined ? { adds } : {}),
+        ...(dels !== undefined ? { dels } : {}),
+        ...(fileStats && fileStats.length > 0 ? { fileStats } : {}),
+      }
     }
   } catch {
     // Not JSON — fall through to legacy markdown fence parser.
@@ -187,28 +223,69 @@ export function normalizeDiffPath(rawPath: string, knownPaths?: readonly string[
   return p
 }
 
-/** Parse a unified diff into per-file groups. */
-export function parseUnifiedDiff(diff: string, knownPaths?: readonly string[]): DiffFile[] {
-  const files: DiffFile[] = []
-  let current: DiffFile | null = null
+function parseHunkSpan(startStr: string, countStr?: string): number {
+  if (countStr !== undefined) return parseInt(countStr, 10)
+  return startStr === '0' ? 0 : 1
+}
+
+/** Parse a unified diff into per-file groups, applying authoritative pre-truncation
+ *  stats when available and recovering exact counts for legacy truncated pure-add /
+ *  pure-del hunks (e.g. `@@ -0,0 +1,523 @@` + `... (N more lines truncated)`). */
+export function parseUnifiedDiff(
+  diff: string,
+  knownPaths?: readonly string[],
+  fileStats?: readonly DiffFileStat[],
+): DiffFile[] {
+  interface InternalDiffFile extends DiffFile {
+    hunkCount: number
+    singleOldCount: number
+    singleNewCount: number
+    hasTruncateLine: boolean
+  }
+
+  const files: InternalDiffFile[] = []
+  let current: InternalDiffFile | null = null
   let oldLine = 0
   let newLine = 0
 
-  const pushLine = (line: DiffLine) => {
+  const ensureCurrent = (): InternalDiffFile => {
     if (!current) {
-      current = { path: '', lines: [], adds: 0, dels: 0 }
+      current = {
+        path: '',
+        lines: [],
+        adds: 0,
+        dels: 0,
+        hunkCount: 0,
+        singleOldCount: 0,
+        singleNewCount: 0,
+        hasTruncateLine: false,
+      }
       files.push(current)
     }
-    current.lines.push(line)
-    if (line.kind === 'add') current.adds++
-    if (line.kind === 'del') current.dels++
+    return current
+  }
+
+  const pushLine = (line: DiffLine) => {
+    const cur = ensureCurrent()
+    cur.lines.push(line)
+    if (line.kind === 'add') cur.adds++
+    if (line.kind === 'del') cur.dels++
   }
 
   for (const raw of diff.split('\n')) {
     if (raw.startsWith('+++ ')) {
       // Start of a new file section — "+++ b/path" (restore leading / for abs paths).
       const p = normalizeDiffPath(raw.slice(4), knownPaths)
-      current = { path: p, lines: [], adds: 0, dels: 0 }
+      current = {
+        path: p,
+        lines: [],
+        adds: 0,
+        dels: 0,
+        hunkCount: 0,
+        singleOldCount: 0,
+        singleNewCount: 0,
+        hasTruncateLine: false,
+      }
       files.push(current)
       continue
     }
@@ -217,12 +294,23 @@ export function parseUnifiedDiff(diff: string, knownPaths?: readonly string[]): 
       continue
     }
     if (raw.startsWith('@@')) {
-      const m = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw)
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw)
+      const cur = ensureCurrent()
+      cur.hunkCount++
       if (m) {
         oldLine = parseInt(m[1], 10)
-        newLine = parseInt(m[2], 10)
+        newLine = parseInt(m[3], 10)
+        if (cur.hunkCount === 1) {
+          cur.singleOldCount = parseHunkSpan(m[1], m[2])
+          cur.singleNewCount = parseHunkSpan(m[3], m[4])
+        }
       }
       pushLine({ kind: 'hunk', text: raw })
+      continue
+    }
+    if (raw.startsWith('... (') && raw.endsWith('more lines truncated)')) {
+      ensureCurrent().hasTruncateLine = true
+      pushLine({ kind: 'plain', text: raw })
       continue
     }
     if (raw.startsWith('+')) {
@@ -236,7 +324,33 @@ export function parseUnifiedDiff(diff: string, knownPaths?: readonly string[]): 
       pushLine({ kind: 'plain', text: raw })
     }
   }
-  return files.filter((f) => f.lines.length > 0)
+
+  const nonEmpty = files.filter((f) => f.lines.length > 0)
+  const statByPath = new Map<string, DiffFileStat>()
+  if (fileStats) {
+    for (const st of fileStats) {
+      statByPath.set(normalizeDiffPath(st.path, knownPaths), st)
+    }
+  }
+
+  return nonEmpty.map((f, idx) => {
+    let adds = f.adds
+    let dels = f.dels
+    const matchedStat =
+      (fileStats && fileStats.length === nonEmpty.length ? fileStats[idx] : undefined) ??
+      statByPath.get(f.path)
+    if (matchedStat && (matchedStat.adds > 0 || matchedStat.dels > 0)) {
+      adds = matchedStat.adds
+      dels = matchedStat.dels
+    } else if (f.hasTruncateLine && f.hunkCount === 1) {
+      if (f.singleOldCount === 0 && f.singleNewCount > adds && dels === 0) {
+        adds = f.singleNewCount
+      } else if (f.singleNewCount === 0 && f.singleOldCount > dels && adds === 0) {
+        dels = f.singleOldCount
+      }
+    }
+    return { path: f.path, lines: f.lines, adds, dels }
+  })
 }
 
 const ADD_TEXT = 'text-green-700 dark:text-green-400'
@@ -348,14 +462,16 @@ interface DiffViewProps {
   diff: string
   /** Optional original file paths (e.g. from ApplyPatch args) to restore absolute leading `/`. */
   knownPaths?: readonly string[]
+  /** Optional authoritative pre-truncation per-file line counts from StructuredDiffHints. */
+  fileStats?: readonly DiffFileStat[]
   /** Max rendered body height before scrolling. */
   maxHeight?: number
 }
 
-export const DiffView = memo(function DiffView({ diff, knownPaths, maxHeight = 320 }: DiffViewProps) {
+export const DiffView = memo(function DiffView({ diff, knownPaths, fileStats, maxHeight = 320 }: DiffViewProps) {
   const { t } = useI18n()
   const workspace = useWorkspaceActions()
-  const files = useMemo(() => parseUnifiedDiff(diff, knownPaths), [diff, knownPaths])
+  const files = useMemo(() => parseUnifiedDiff(diff, knownPaths, fileStats), [diff, knownPaths, fileStats])
   if (files.length === 0) return null
   const totalAdds = files.reduce((s, f) => s + f.adds, 0)
   const totalDels = files.reduce((s, f) => s + f.dels, 0)
