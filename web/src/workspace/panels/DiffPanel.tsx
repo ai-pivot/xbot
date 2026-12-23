@@ -158,6 +158,7 @@ export function DiffPanel({ params, api }: PanelProps) {
             original={params.original ?? ''}
             modified={params.modified ?? ''}
             language={language}
+            filePath={params.diffPath || params.filePath || params.title}
             renderSideBySide={sideBySide}
             height="100%"
             key={params.diffKey}

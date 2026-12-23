@@ -18,12 +18,79 @@
  * and wires the language web workers.
  */
 import Editor, { DiffEditor, type BeforeMount, type DiffOnMount, type OnMount } from '@monaco-editor/react'
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef } from 'react'
 
 import { useTheme } from '@/hooks/useTheme'
 import type { Theme } from '@/types/shared'
 
 import './monacoEnv'
+
+const configuredMonacoInstances = new WeakSet<object>()
+
+/**
+ * Configure Monaco's built-in TS/JS language workers for standalone file
+ * viewing/editing in the browser:
+ *  - Enable modern JSX (`JsxEmit.ReactJSX`) so `.tsx`/`.jsx` files parse
+ *    cleanly instead of throwing `'>' expected (1005)` / `Cannot find name 'className' (2304)`.
+ *  - Keep `allowJs: false` on `typescriptDefaults` (Monaco's `tsWorker.getScriptKind`
+ *    falls back to `allowJs ? ScriptKind.JS : ScriptKind.TS` for `.mts`/`.cts`/untitled TS).
+ *  - Disable cross-file semantic validation (`noSemanticValidation: true`)
+ *    because the browser worker does not mount the repo's `node_modules` or
+ *    `tsconfig.json` graph; keep syntax validation on so real typos still show.
+ */
+export function configureMonacoTypeScript(monaco: typeof import('monaco-editor')): void {
+  if (configuredMonacoInstances.has(monaco)) return
+  const ts = monaco.typescript
+  if (!ts?.typescriptDefaults || !ts?.javascriptDefaults) return
+  configuredMonacoInstances.add(monaco)
+
+  const sharedCompilerOptions = {
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeJs,
+    jsx: ts.JsxEmit.ReactJSX,
+    allowNonTsExtensions: true,
+    esModuleInterop: true,
+    allowSyntheticDefaultImports: true,
+    isolatedModules: true,
+  }
+  ts.typescriptDefaults.setCompilerOptions({
+    ...sharedCompilerOptions,
+    allowJs: false,
+  })
+  ts.javascriptDefaults.setCompilerOptions({
+    ...sharedCompilerOptions,
+    allowJs: true,
+  })
+
+  const diagnosticsOptions = {
+    noSemanticValidation: true,
+    noSyntaxValidation: false,
+  }
+  ts.typescriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+  ts.javascriptDefaults.setDiagnosticsOptions(diagnosticsOptions)
+}
+
+/**
+ * Build a unique, extension-preserving Monaco model URI path for a file.
+ * Lowercases the file extension because Monaco's `tsWorker.getScriptKind`
+ * switches case-sensitively on `"ts" | "tsx" | "js" | "jsx"`.
+ */
+export function buildMonacoModelPath(instanceId: string, filePath?: string, suffix?: string): string | undefined {
+  const trimmed = filePath?.trim()
+  if (!trimmed) return undefined
+  const cleanInstance = instanceId.replace(/[^a-zA-Z0-9_-]/g, '')
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean)
+  if (segments.length === 0) return undefined
+  const last = segments[segments.length - 1]
+  const dot = last.lastIndexOf('.')
+  if (dot > 0 && dot < last.length - 1) {
+    segments[segments.length - 1] = last.slice(0, dot) + last.slice(dot).toLowerCase()
+  }
+  const encodedPath = segments.map(encodeURIComponent).join('/')
+  const prefix = suffix ? `xbot-${cleanInstance}-${suffix}` : `xbot-${cleanInstance}`
+  return `file:///${prefix}/${encodedPath}`
+}
 
 const FONT_FAMILY =
   "'JetBrains Mono', 'Menlo', 'Consolas', 'Liberation Mono', 'DejaVu Sans Mono', monospace"
@@ -115,6 +182,8 @@ export interface MonacoEditorProps {
   value: string
   /** Monaco language id (see fileTypes.languageOf). */
   language: string
+  /** Optional file path/name so Monaco's model URI preserves extension (e.g. `.tsx`/`.jsx`). */
+  filePath?: string
   /** Called with the new text on every edit. */
   onChange?: (value: string) => void
   /** Disable editing (e.g. read-only preview of code). Default false. */
@@ -138,6 +207,7 @@ export interface MonacoEditorProps {
 export function MonacoEditor({
   value,
   language,
+  filePath,
   onChange,
   readOnly = false,
   height = '100%',
@@ -145,16 +215,23 @@ export function MonacoEditor({
   onEditorMount,
 }: MonacoEditorProps) {
   const { theme } = useTheme()
+  const instanceId = useId()
   // Hold the Monaco namespace so the theme effect can re-define/setTheme.
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null)
+  const modelPath = useMemo(
+    () => buildMonacoModelPath(instanceId, filePath),
+    [instanceId, filePath],
+  )
 
   const handleBeforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
+    configureMonacoTypeScript(monaco)
     defineXbotTheme(monaco, theme)
   }
 
   const handleMount: OnMount = (editor, monaco) => {
     monacoRef.current = monaco
+    configureMonacoTypeScript(monaco)
     monaco.editor.setTheme(THEME_ID[theme])
     // Focus the editor so keyboard navigation works immediately on tab open.
     editor.focus()
@@ -175,6 +252,7 @@ export function MonacoEditor({
       height={height}
       value={value}
       language={language}
+      path={modelPath}
       theme={THEME_ID[theme]}
       beforeMount={handleBeforeMount}
       onMount={handleMount}
@@ -217,6 +295,8 @@ export interface MonacoDiffEditorProps {
   modified: string
   /** Monaco language id（见 fileTypes.languageOf）。 */
   language: string
+  /** 可选文件路径，保证 DiffEditor 的 model URI 保留 `.tsx`/`.jsx` 等扩展名。 */
+  filePath?: string
   /** CSS height；默认占满父容器。 */
   height?: string
   /** 宿主 wrapper 的 className。 */
@@ -265,6 +345,7 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
       original,
       modified: modifiedContent,
       language,
+      filePath,
       height = '100%',
       className,
       renderSideBySide = true,
@@ -273,8 +354,17 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
     ref,
   ) {
   const { theme } = useTheme()
+  const instanceId = useId()
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null)
   const editorRef = useRef<import('monaco-editor').editor.IStandaloneDiffEditor | null>(null)
+  const originalModelPath = useMemo(
+    () => buildMonacoModelPath(instanceId, filePath, 'orig'),
+    [instanceId, filePath],
+  )
+  const modifiedModelPath = useMemo(
+    () => buildMonacoModelPath(instanceId, filePath, 'mod'),
+    [instanceId, filePath],
+  )
 
   /**
    * 自实现 diff 跳转（monaco-editor 浏览器版没有 editor.action.diffEditor.
@@ -315,6 +405,7 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
 
   const handleBeforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
+    configureMonacoTypeScript(monaco)
     defineXbotTheme(monaco, theme)
   }
 
@@ -336,6 +427,7 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
   const handleMount: DiffOnMount = (editor, monaco) => {
     monacoRef.current = monaco
     editorRef.current = editor
+    configureMonacoTypeScript(monaco)
     monaco.editor.setTheme(THEME_ID[theme])
     // F7 / Shift+F7 跳转（VSCode 惯例键位）
     const modified = editor.getModifiedEditor()
@@ -363,6 +455,8 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
         original={original}
         modified={modifiedContent}
         language={language}
+        originalModelPath={originalModelPath}
+        modifiedModelPath={modifiedModelPath}
         theme={THEME_ID[theme]}
         beforeMount={handleBeforeMount}
         onMount={handleMount}

@@ -330,6 +330,7 @@ export function FilePanel({ params, api }: PanelProps) {
           <MonacoEditor
             value={content}
             language={language}
+            filePath={filePath}
             readOnly={isEmbedded}
             onChange={isEmbedded ? undefined : setContent}
             onEditorMount={(ed, monaco) => {
