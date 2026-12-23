@@ -36,6 +36,13 @@ let _globalLiveStats: LiveStreamStats = {}
 const _globalLiveListeners = new Set<(s: LiveStreamStats) => void>()
 
 export function setGlobalLiveStats(s: LiveStreamStats): void {
+  if (
+    _globalLiveStats.tokensPerSec === s.tokensPerSec &&
+    _globalLiveStats.ttftMs === s.ttftMs &&
+    _globalLiveStats.completionTokens === s.completionTokens
+  ) {
+    return
+  }
   _globalLiveStats = s
   _globalLiveListeners.forEach((f) => f(s))
 }

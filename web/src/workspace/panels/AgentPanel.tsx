@@ -69,6 +69,7 @@ import {
   subscribeSessionHistoryInvalidated,
 } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
+import { subscribeExternalScroll } from '@/lib/scrollActivity'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { MissionStrip } from '@/components/agent/MissionStrip'
 import { useDockviewContext } from '@/workspace/types'
@@ -120,6 +121,24 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     setIsActive(api.isActive ?? true)
     return () => disp.dispose()
   }, [api])
+
+  // Track whether this panel is the globally focused Dockview panel across split groups
+  // AND whether the user is actively wheeling/scrolling a sibling split pane (even without
+  // clicking it). Used to throttle background-visible streaming React commits so scrolling
+  // in Monaco/Artifact/File panes stays locked at 60/120fps.
+  const [isGlobalActive, setIsGlobalActive] = useState<boolean>(() => {
+    if (!containerApi || !api) return true
+    return containerApi.activePanel?.id === api.id
+  })
+  useEffect(() => {
+    if (!containerApi?.onDidActivePanelChange || !api) return
+    const sync = () => setIsGlobalActive(containerApi.activePanel?.id === api.id)
+    sync()
+    const disp = containerApi.onDidActivePanelChange(sync)
+    return () => disp.dispose()
+  }, [containerApi, api])
+
+  const [externalScrolling, setExternalScrolling] = useState(false)
 
   // Track dockview panel visibility — only visible panels subscribe to SSE
   // (split view: both panels are visible → both subscribe; tab switch: only
@@ -458,6 +477,9 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     // 会话 running（服务端 reconcile 权威）—— 状态机的 turn live-ness 服从它
     //（不变量：输入框 = cancel ⇒ 上面必须显示进行中信号）。
     sessionRunning: currentSession?.running ?? false,
+    // Yield main thread when the user is scrolling a sibling split pane (240ms)
+    // or working in another split group (160ms), while keeping active chat at 60fps.
+    streamThrottleMs: externalScrolling ? 240 : !isGlobalActive ? 160 : 0,
   })
 
   // ── 「无法追赶的 gap」⇒ **重新加载该会话**（用户 2026-09-21 要求）───────────────────
@@ -640,6 +662,13 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   // （不可见面不渲染）。手机上切到工具页/终端页后 JS 渲染全停（此前
   // display:none 只省 paint，React reconciliation 照常满负荷跑）。
   const agentPanelRootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!isVisible) {
+      setExternalScrolling(false)
+      return
+    }
+    return subscribeExternalScroll(() => agentPanelRootRef.current, setExternalScrolling)
+  }, [isVisible])
   const pauseRenderRef = useRef(agentChat.pauseRender)
   const resumeRenderRef = useRef(agentChat.resumeRender)
   pauseRenderRef.current = agentChat.pauseRender

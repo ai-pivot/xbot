@@ -1031,27 +1031,30 @@ export const MessageList = memo(function MessageList({
     if (!root || !liveId || liveRowIndex < 0) return
     flushMeasure() // 挂载即测一次（E2E 契约：measure-pass > 0）
 
-    // ④ 首选 ResizeObserver —— live 行长高精确触发（快照不参与尺寸，只用来触发 flush）
+    // ④ 首选 ResizeObserver —— live 行长高精确触发（微任务合帧，零无谓强制布局）
     let ro: ResizeObserver | undefined
     const node = root.querySelector<HTMLElement>(`[data-message-id="${liveId}"]`)
     if (node && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => flushMeasure())
+      ro = new ResizeObserver(() => scheduleMeasureFlush())
       ro.observe(node)
     }
-    // ③ 低频兜底：有 RO 时每 15 帧（~4Hz）一次；无 RO（jsdom/测试）时每帧 —— 两种情况
-    // 都由①的变化门控吸收空转成本。
-    let frame = 0
+    // ③ 兜底：仅在无 ResizeObserver（jsdom / 极老环境）时走帧调度；真实浏览器
+    // 已有 RO 精确监听 live 行高度变化，不再每 15 帧无条件强制 getBoundingClientRect
+    // 重排（分屏滚动邻面板卡顿根因之一）。
+    if (ro) {
+      return () => {
+        ro.disconnect()
+      }
+    }
     const task = () => {
-      frame++
-      if (!ro || frame % 15 === 0) flushMeasure()
+      flushMeasure()
       frameScheduler.schedule(task)
     }
     frameScheduler.schedule(task)
     return () => {
       frameScheduler.cancel(task)
-      ro?.disconnect()
     }
-  }, [liveId, liveRowIndex, flushMeasure])
+  }, [liveId, liveRowIndex, flushMeasure, scheduleMeasureFlush])
 
   // Workaround: virtual-core checks `this.shouldAdjustScrollPositionOnItemSizeChange`
   // (direct instance property) in resizeItem, but setOptions only stores it in
@@ -1178,9 +1181,29 @@ export const MessageList = memo(function MessageList({
    *（后续内容变化由 ResizeObserver 触发同一 flush —— 见 rowHeightMemory.ts 的
    *  `createHeightAwareMeasureElement`：RO 快照只用来**触发**，绝不当作尺寸。）
    */
+  const mountedItemsSig = virtualizer
+    .getVirtualItems()
+    .map((it) => `${it.index}:${String(it.key)}`)
+    .join('\0')
+  const liveIterCount = liveProgress?.iterationHistory.length ?? 0
+
+  // 仅在结构变化（窗口挂载集合/行数/迭代数/编辑态/会话切换）时同步 pre-paint 重测；
+  // 纯原地流式增量（如工具生成字数跳动、行内打字）高度未变时不触发 60Hz 强制同步布局，
+  // 真正换行增高由上方 ResizeObserver 经 scheduleMeasureFlush 精确捕获。
   useLayoutEffect(() => {
     flushMeasure()
-  })
+  }, [
+    chatKey,
+    rows.length,
+    mountedItemsSig,
+    editingMessageId,
+    liveId,
+    liveIterCount,
+    hasFooter,
+    loadingMore,
+    hasMore,
+    flushMeasure,
+  ])
 
   const measureRef = useCallback(
     (node: HTMLElement | null) => {

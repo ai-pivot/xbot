@@ -69,6 +69,10 @@ export interface UseAgentChatStateArgs {
    *  SSE session）—— turn 的 live-ness 服从它（不变量：输入框 = cancel ⇒ 上面必须
    *  显示进行中信号）。见 `chat/types.ts` 的 `session_running` 事件。 */
   readonly sessionRunning: boolean
+  /** Optional throttle (ms) for pure `stream` notifications (e.g. inactive split pane or sibling scrolling). */
+  readonly streamThrottleMs?: number
+  /** Optional throttle (ms) for pure `streamingTools`-only gen_chars bursts (default 80ms). */
+  readonly toolStreamThrottleMs?: number
 }
 
 export interface AgentChatState {
@@ -139,7 +143,19 @@ export interface AgentChatState {
 }
 
 export function useAgentChatState(args: UseAgentChatStateArgs): AgentChatState {
-  const { progressChatID, ws, historyMessages, historyReady, historyOwner, historyChatID, initialProgress, resetKey, sessionRunning } = args
+  const {
+    progressChatID,
+    ws,
+    historyMessages,
+    historyReady,
+    historyOwner,
+    historyChatID,
+    initialProgress,
+    resetKey,
+    sessionRunning,
+    streamThrottleMs = 0,
+    toolStreamThrottleMs = 80,
+  } = args
 
   // per-chat store（ref 式切换 —— 渲染期只做幂等 ref 变更，无 setState/dispose，
   // 避免 render-phase update 的时序陷阱；key 变化 = 丢弃旧实例换新空 store）。
@@ -149,6 +165,9 @@ export function useAgentChatState(args: UseAgentChatStateArgs): AgentChatState {
     boxRef.current = { key: resetKey, store: new ChatStore(progressChatID ?? 'none') }
   }
   const store = boxRef.current.store
+  useEffect(() => {
+    store.setStreamThrottleMs(streamThrottleMs, toolStreamThrottleMs)
+  }, [store, streamThrottleMs, toolStreamThrottleMs])
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
   // rows 缓存：state 引用不变 → 不重算（immutable 保证）。

@@ -229,8 +229,12 @@ export function DockviewContainer({ tabManager, onReady }: DockviewContainerProp
       workspaceActions: workspaceActionsValue,
     }
     for (const panel of api.panels) {
-      // When only sessionStore ticked, only refresh agent panels & active panel.
-      if (!coreChanged && panel.api.component !== 'agent' && !panel.api.isActive) {
+      // Only agent panels and builtin sidebar-hosted panels (e.g. SessionInfo)
+      // consume sessionStore. Heavy editor/diff/artifact/terminal panels must NOT
+      // re-render on volatile sessionStore ticks — even when they are the active
+      // split pane being scrolled by the user.
+      const needsSession = panel.api.component === 'agent' || panel.api.component === 'panel'
+      if (!coreChanged && !needsSession) {
         continue
       }
       panel.update({ params: panel.params as Record<string, unknown> })

@@ -119,11 +119,29 @@ export function useTypewriter(fullText: string): TypewriterState {
     }
   }, [fullText])
 
-  // Subscribe to the shared 60fps rAF loop.
+  // Subscribe to the shared 60fps rAF loop ONLY while there is unrevealed backlog.
+  // Once caught up (or when fullText is empty, e.g. during tool-arg generation or
+  // shell execution), immediately unsubscribe so zero idle rAF callbacks burn the
+  // main thread while the user scrolls a sibling split pane.
   useEffect(() => {
+    if (!fullText) return
+    if (runesTextRef.current !== fullText) {
+      runesRef.current = Array.from(fullText)
+      runesTextRef.current = fullText
+    }
+    if (visibleRef.current >= runesRef.current.length) return
+
+    let active = true
+    let unsub: (() => void) | null = null
     const tick = (dtSec: number) => {
+      if (!active) return
       const text = fullTextRef.current
-      if (!text) return
+      if (!text) {
+        active = false
+        unsub?.()
+        unsub = null
+        return
+      }
       if (runesTextRef.current !== text) {
         runesRef.current = Array.from(text)
         runesTextRef.current = text
@@ -134,6 +152,9 @@ export function useTypewriter(fullText: string): TypewriterState {
       if (gap <= 0) {
         carryRef.current = 0
         setState((prev) => (prev.isTyping ? { visibleChars: runes.length, isTyping: false } : prev))
+        active = false
+        unsub?.()
+        unsub = null
         return
       }
 
@@ -150,15 +171,26 @@ export function useTypewriter(fullText: string): TypewriterState {
       const newVisible = Math.min(visible + advance, runes.length)
       if (newVisible !== visible) {
         visibleRef.current = newVisible
+        const stillTyping = newVisible < runes.length
         setState({
           visibleChars: newVisible,
-          isTyping: newVisible < runes.length,
+          isTyping: stillTyping,
         })
+        if (!stillTyping) {
+          active = false
+          unsub?.()
+          unsub = null
+        }
       }
     }
 
-    return subscribe(tick)
-  }, [])
+    unsub = subscribe(tick)
+    return () => {
+      active = false
+      unsub?.()
+      unsub = null
+    }
+  }, [fullText])
 
   return state
 }
