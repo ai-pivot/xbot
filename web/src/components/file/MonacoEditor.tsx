@@ -442,6 +442,10 @@ export const MonacoDiffEditor = forwardRef<MonacoDiffEditorHandle, MonacoDiffEdi
   }
 
   useEffect(() => {
+    editorRef.current?.updateOptions({ renderSideBySide })
+  }, [renderSideBySide])
+
+  useEffect(() => {
     const monaco = monacoRef.current
     if (!monaco) return
     defineXbotTheme(monaco, theme)

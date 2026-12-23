@@ -7,7 +7,7 @@
  *
  * 与 FilePanel 同层（workspace panel），不依赖任何插件 view。
  */
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Columns2, ExternalLink, Loader2, Rows2 } from 'lucide-react'
 
 import { languageOf } from '@/components/file/fileTypes'
@@ -68,15 +68,40 @@ function DiffNavButtons({
   )
 }
 
+/** 容器宽度低于此阈值（px）时默认切换为 Inline Diff，避免窄分屏下左右各剩 ~300px 截断代码。 */
+export const DIFF_INLINE_WIDTH_THRESHOLD = 820
+
 export function DiffPanel({ params, api }: PanelProps) {
   const { t } = useI18n()
   const workspace = useWorkspaceActions()
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoDiffEditorHandle | null>(null)
-  const [sideBySide, setSideBySide] = useState(true)
+  const [isNarrow, setIsNarrow] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < DIFF_INLINE_WIDTH_THRESHOLD,
+  )
+  // null = 跟随容器宽度自动切换；用户手动点击顶部切换按钮或插件显式设置后锁定为显式偏好。
+  const [userSideBySide, setUserSideBySide] = useState<boolean | null>(null)
+  const sideBySide = userSideBySide ?? !isNarrow
   const language = useMemo(
     () => languageOf(params.diffPath || params.title || ''),
     [params.diffPath, params.title],
   )
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const syncWidth = (width: number) => {
+      if (width > 0) setIsNarrow(width < DIFF_INLINE_WIDTH_THRESHOLD)
+    }
+    syncWidth(el.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.clientWidth
+      syncWidth(w)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   // 插件控制：params.editorId 存在时挂载 DiffController（nextDiff/prevDiff/
   // setRenderSideBySide/setTitle/close——plugin-runtime/editorRegistry.ts）。
@@ -86,7 +111,10 @@ export function DiffPanel({ params, api }: PanelProps) {
     return attachEditor(editorId, {
       nextDiff: () => editorRef.current?.goDiff(1),
       prevDiff: () => editorRef.current?.goDiff(-1),
-      setRenderSideBySide: v => editorRef.current?.setRenderSideBySide(v),
+      setRenderSideBySide: (v) => {
+        setUserSideBySide(v)
+        editorRef.current?.setRenderSideBySide(v)
+      },
       setTitle: t => api?.setTitle?.(t),
       close: () => api?.close?.(),
     })
@@ -110,7 +138,7 @@ export function DiffPanel({ params, api }: PanelProps) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg-primary">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-col bg-bg-primary">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border-subtle bg-bg-secondary/75 px-3">
         <span className="min-w-0 truncate font-mono text-xs text-text-primary">{params.title || params.diffPath}</span>
         {params.diffScope && (
@@ -138,7 +166,7 @@ export function DiffPanel({ params, api }: PanelProps) {
             sideBySide={sideBySide}
             onToggleSideBySide={() => {
               const next = !sideBySide
-              setSideBySide(next)
+              setUserSideBySide(next)
               editorRef.current?.setRenderSideBySide(next)
             }}
           />
