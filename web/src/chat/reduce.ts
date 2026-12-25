@@ -585,16 +585,19 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
     // streaming=true ⇒ 渲染出进行中信号）；running=false 时把 live turn 定格
     // （内容保留）。这是「输入框 = cancel ⇒ 内容不能像 idle」不变量的结构性保证。
     case 'session_running': {
-      if (s.sessionRunning === ev.running) return s // 幂等（零渲染）
-      const flagged: ChatState = { ...s, sessionRunning: ev.running }
       // ⛔ running=true 只更新**闸门**（stale idle 不得冻结运行中的 turn）——
       // **绝不伪造 live turn**（上一版在此提升"未 finalize"的 turn，而 DB 还原的
       // turn 走 `commitViaFold`（integrate.ts），判据恒成立 ⇒ 已结束的 turn 被
       // 伪装成 live ⇒ composer 幽灵 busy + 占位符被抑制 ⇒ 普通切换会话就必现
       // 「cancel + 看不到任何进行中信号」）。live-ness 只由真实信号决定。
-      if (ev.running) return flagged
-      // running=false：**权威"没在跑"**。但同样不能在**有产出**时转 frozen ——
-      // frozen 会丢弃后续同迭代帧（见 session_idle 的同一论证）。只停 streaming。
+      if (ev.running) {
+        return s.sessionRunning ? s : { ...s, sessionRunning: true }
+      }
+      // running=false：**权威"没在跑"**。注意：即使 `s.sessionRunning` 已经是
+      // `false`（例如重连回放的 stream/iteration/turn_started 在 sessionRunning=false
+      // 时把 live turn 标成 streaming=true），仍必须检查并停掉残留的 streaming，
+      // 避免永远卡在 busy（重连后已 idle 会话仍显示 busy 的根因之一）。
+      const flagged: ChatState = s.sessionRunning ? { ...s, sessionRunning: false } : s
       if (s.activeTurn === null) return flagged
       const t = s.turns.get(s.activeTurn)
       if (!t || t.phase.kind !== 'live') return flagged
@@ -1461,7 +1464,28 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
             : h.phase.kind === 'frozen'
               ? h.phase.data.iterations
               : []
-          if (incomingIts.length === 0) {
+          // 断连期间 turn 已在服务端完成并落库最终回复（DB 已存 committed + 非空
+          // 最终 content + 迭代号不落后于本地 live，且服务端同一次快照声明
+          // active_progress=null、sessionRunning=false）：保持 live 槽位（不破坏
+          // regionsBefore 传播与后续帧接收），但**停流 streaming=false** 并吸收 DB
+          // 最终回复 content —— 否则重连后已 idle 的会话永远卡在 busy。
+          const curMaxIter = Math.max(cur.phase.data.iter, maxHeldIteration(cur.phase.data.iterations))
+          const incMaxIter =
+            h.phase.kind === 'committed' ? maxHeldIteration(h.phase.payload.iterations) : 0
+          const dbFinalized =
+            ev.active === null &&
+            !s.sessionRunning &&
+            h.phase.kind === 'committed' &&
+            h.phase.payload.content !== '' &&
+            incMaxIter >= curMaxIter
+          const nextStreaming = dbFinalized ? false : cur.phase.data.streaming
+          const nextContent =
+            dbFinalized && h.phase.kind === 'committed'
+              ? h.phase.payload.content
+              : cur.phase.data.content
+          const streamingChanged = nextStreaming !== cur.phase.data.streaming
+          const contentChanged = nextContent !== cur.phase.data.content
+          if (incomingIts.length === 0 && !streamingChanged && !contentChanged) {
             turns.set(h.id, cur.user ? cur : { ...cur, user: h.user })
           } else {
             // 幂等重放（每帧 history_replaced）：union 未产生新迭代且 user 已就位
@@ -1491,7 +1515,13 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
                 ? Math.min(curRbLive, incRbLive)
                 : curRbLive ?? incRbLive
             const rbChanged = mergedRbLive !== curRbLive
-            if (mergedIts === cur.phase.data.iterations && !rbChanged && (cur.user || !h.user)) {
+            if (
+              mergedIts === cur.phase.data.iterations &&
+              !rbChanged &&
+              !streamingChanged &&
+              !contentChanged &&
+              (cur.user || !h.user)
+            ) {
               turns.set(h.id, cur)
             } else {
               turns.set(h.id, {
@@ -1501,6 +1531,8 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
                   kind: 'live',
                   data: {
                     ...cur.phase.data,
+                    streaming: nextStreaming,
+                    content: nextContent,
                     iterations: mergedIts as WebIteration[],
                     ...(rbChanged ? { regionsBefore: mergedRbLive } : {}),
                   },
@@ -2203,7 +2235,15 @@ function mergeTurnData(cur: Turn, h: Turn): Turn {
       ? (sameCompactions(incComps, curComps) ? curComps : incComps)
       : curComps
   const iterations = reuseIfSame(mergeIterations(curIts, incIts), curIts)
-  const content = curContent !== '' ? curContent : incContent
+  // When finalizing a stale `live` turn with DB's committed final reply, DB's
+  // non-empty content is the complete final answer (prefer it over pre-disconnect
+  // partial streamed content).
+  const content =
+    cur.phase.kind === 'live' && incContent !== ''
+      ? incContent
+      : curContent !== ''
+        ? curContent
+        : incContent
   // 区域窗口声明（live 闭环）：union 后本地窗口 ⊇ 服务端 reload 窗口（本地加载过的
   // 段让 regionsBefore 已被段响应更新得更小）⇒ 取 **min** 反映真实剩余；单侧有值取
   // 该侧（undefined 不压过数字）。frozen-with-output 定格的 data.regionsBefore 同源。

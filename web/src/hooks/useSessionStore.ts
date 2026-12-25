@@ -1152,6 +1152,8 @@ export function useSessionStoreImpl(): SessionStore {
   const loadingMoreRef = useRef(false)
   const switchSeqRef = useRef(0)
   const subAgentRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const intentExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refreshRef = useRef<() => Promise<void>>(async () => {})
   const transientSubAgentsRef = useRef(new Map<string, TransientSubAgent>())
   // SSE intents per session key ("channel:chatID"): the LAST session event
   // (busy/idle) with its timestamp. Intents are the ONLY frontend-held overlay
@@ -1304,7 +1306,41 @@ export function useSessionStoreImpl(): SessionStore {
       reconcileAskUserPrompts(mainSessions, requestStartedAt)
       const { sessions: markedSessions, active } = reconcileActiveSession(mainSessions, activeSessionRef.current)
       const withUnread = applyPersistedUnreadStatuses(markedSessions, new Set(unreadIdsRef.current), active)
-      const cachedSessions = mergeStatus(sessionsRef.current, withUnread, sseIntentsRef.current, Date.now())
+      const now = Date.now()
+      // Prune expired SSE intents so stale entries never linger.
+      for (const [k, intent] of sseIntentsRef.current) {
+        if (now - intent.ts > EXECUTING_TRUST_WINDOW_MS) {
+          sseIntentsRef.current.delete(k)
+        }
+      }
+      let earliestOverrideExpiryAt: number | null = null
+      const cachedSessions = mergeStatus(
+        sessionsRef.current,
+        withUnread,
+        sseIntentsRef.current,
+        now,
+        (expiresAt) => {
+          if (earliestOverrideExpiryAt === null || expiresAt < earliestOverrideExpiryAt) {
+            earliestOverrideExpiryAt = expiresAt
+          }
+        },
+      )
+      // Whenever a fresh 15s SSE intent overrode a contradicting HTTP status
+      // (e.g. a stale/replayed busy intent beating HTTP idle right after SSE
+      // reconnect), schedule a single one-shot refresh right after the trust
+      // window expires so the sidebar is guaranteed to converge to HTTP truth
+      // without needing any periodic background poll.
+      if (intentExpiryTimerRef.current) {
+        clearTimeout(intentExpiryTimerRef.current)
+        intentExpiryTimerRef.current = null
+      }
+      if (earliestOverrideExpiryAt !== null) {
+        const waitMs = Math.max(50, earliestOverrideExpiryAt - now + 100)
+        intentExpiryTimerRef.current = setTimeout(() => {
+          intentExpiryTimerRef.current = null
+          void refreshRef.current()
+        }, waitMs)
+      }
       sessionsRef.current = cachedSessions
       const cachedAgents = flattenTreeAgents(cachedSessions)
       if (workDirFilterRef.current === null && archivedViewRef.current === 'exclude') {
@@ -1324,6 +1360,7 @@ export function useSessionStoreImpl(): SessionStore {
       if (seq === refreshSeqRef.current && initialLoad) setLoading(false)
     }
   }, [reconcileAskUserPrompts, fetchSessionListPage, combineCatalogTreeRows])
+  refreshRef.current = refresh
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return
@@ -1409,7 +1446,13 @@ export function useSessionStoreImpl(): SessionStore {
    * The 30s unconditional poll guarantees HTTP gets the last word even when
    * every SSE event is missed.
    */
-  function mergeStatus(prev: SessionInfo[], next: SessionInfo[], intents: Map<string, { ts: number; busy: boolean }>, now: number): SessionInfo[] {
+  function mergeStatus(
+    prev: SessionInfo[],
+    next: SessionInfo[],
+    intents: Map<string, { ts: number; busy: boolean }>,
+    now: number,
+    onOverride?: (expiresAt: number) => void,
+  ): SessionInfo[] {
     if (prev.length === 0) return next
     const statusBy = new Map<string, Pick<SessionInfo, 'status' | 'running'>>()
     const collect = (nodes: SessionInfo[]) => {
@@ -1446,11 +1489,13 @@ export function useSessionStoreImpl(): SessionStore {
         // Case 1: the busy event beat the in-flight tree response (chatCancelCh
         // registers before the busy emit, but the RPC may have been answered
         // before the turn's chatCancelCh registration reached it).
+        onOverride?.(intent.ts + EXECUTING_TRUST_WINDOW_MS)
         return { ...node, status: 'running', running: true, children }
       }
       if (fresh && !intent.busy && node.running) {
         // Case 2: the idle event beat the in-flight tree response. Bounded by
         // the window — past it, HTTP wins (the RPC has caught up).
+        onOverride?.(intent.ts + EXECUTING_TRUST_WINDOW_MS)
         return { ...node, status: 'idle', running: false, children }
       }
       // Case 3 (no intent / expired / agreeing): HTTP authority. This is the
@@ -2070,34 +2115,33 @@ export function useSessionStoreImpl(): SessionStore {
     }
   }, [refresh])
 
-  // Tab foregrounded: SSE was likely throttled/disconnected while hidden —
-  // missed session events are the #1 sidebar-staleness source. Reconcile via
-  // refresh (HTTP authority); the 15s intent window self-heals stale intents
-  // (no clear — same restart-race reasoning as sessions-resync).
+  // Tab foregrounded / network restored: SSE was likely throttled/disconnected
+  // while hidden or offline — missed session events are the #1 sidebar-staleness
+  // source. Reconcile via refresh (HTTP authority); if a fresh intent still
+  // disagrees, refresh()'s one-shot expiry timer guarantees convergence once
+  // the 15s window closes.
   useEffect(() => {
-    const handler = () => {
-      if (document.visibilityState !== 'visible') return
+    const syncNow = () => {
       void refresh()
       const cur = activeSessionRef.current
       resyncInteractionsForSession(cur?.channel, cur?.chatID)
     }
-    document.addEventListener('visibilitychange', handler)
-    return () => document.removeEventListener('visibilitychange', handler)
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      syncNow()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', syncNow)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', syncNow)
+    }
   }, [refresh])
-
-  // NOTE: no periodic poll — the sidebar is 100% event-driven (user's
-  // requirement "必须100%实时"). busy/idle session events reach every web
-  // client via the user-level broadcast (real-time), in-connection drops are
-  // detected by the seq-gap → sessions-resync path in sseConnection (real-time,
-  // event-driven correction, not polling), reconnect / resync_required /
-  // visibilitychange trigger HTTP reconciliation, and mergeStatus converges to
-  // HTTP authority once the 15s intent window expires. The old 30s poll was a
-  // crutch for a Case-3 deadlock that no longer exists — removed.
-
 
   useEffect(() => {
     return () => {
       if (subAgentRefreshTimerRef.current) clearTimeout(subAgentRefreshTimerRef.current)
+      if (intentExpiryTimerRef.current) clearTimeout(intentExpiryTimerRef.current)
     }
   }, [])
 

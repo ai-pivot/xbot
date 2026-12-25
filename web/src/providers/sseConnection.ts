@@ -94,6 +94,12 @@ export class SSEConnectionImpl implements WSConnection {
   private disposed = false
   private reconnecting = false
   private eventsSinceOpen = 0
+  /** True only when THIS chat has received a terminal or resync event since
+   *  the current EventSource opened. Unrelated global broadcasts (runner_status,
+   *  other sessions' session events, widgets) or stale non-terminal replays must
+   *  NOT suppress post-reconnect `restoreActiveProgress` reconciliation — otherwise
+   *  an already-idle session whose idle/text event was missed stays stuck busy. */
+  private terminalOrResyncSinceOpen = false
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private pollRequestToken: object | null = null
   private replayTimer: ReturnType<typeof setTimeout> | null = null
@@ -249,6 +255,7 @@ export class SSEConnectionImpl implements WSConnection {
       const resumed = this.reconnecting
       this.reconnecting = false
       this.eventsSinceOpen = 0
+      this.terminalOrResyncSinceOpen = false
       this.clearPoll()
       this.lastActivityAt = Date.now()
       this.startWatchdog()
@@ -288,8 +295,11 @@ export class SSEConnectionImpl implements WSConnection {
     this.clearReplayTimer()
     this.source?.close()
     this.source = null
-    this.reconnecting = false
+    // Preserve `this.reconnecting` if we were already recovering from a drop —
+    // wiping it caused `onopen` to see `resumed = false` and skip both
+    // `scheduleReplayFallback` and `dispatchSessionsResync`.
     this.eventsSinceOpen = 0
+    this.terminalOrResyncSinceOpen = false
     // Don't set connected=false — we're immediately reconnecting via connect().
     // setConnected(false) causes ws identity to change, triggering a re-render
     // flash across all hooks that depend on ws.connected (useSessionContext,
@@ -407,6 +417,9 @@ export class SSEConnectionImpl implements WSConnection {
       }
     }
     this.eventsSinceOpen += 1
+    if (chatID && isTerminalOrResyncForChat(msg, channel, chatID)) {
+      this.terminalOrResyncSinceOpen = true
+    }
     if (cacheKey && isProgressLifecycleEvent(msg)) {
       // 生命周期事件 ⇒ 前进一个 generation（useChatMessages 的 reload 竞态判定读它）。
       // ⚠️ 不再维护"恢复快照是否过期"的 progressVersion 比对：过期判定收口到状态机
@@ -547,7 +560,12 @@ export class SSEConnectionImpl implements WSConnection {
     this.clearReplayTimer()
     this.replayTimer = setTimeout(() => {
       this.replayTimer = null
-      if (this.source !== source || this._channel !== channel || this._chatID !== chatID || this.eventsSinceOpen > 0) return
+      if (
+        this.source !== source ||
+        this._channel !== channel ||
+        this._chatID !== chatID ||
+        this.terminalOrResyncSinceOpen
+      ) return
       void this.restoreActiveProgress(channel, chatID)
     }, REPLAY_GRACE_MS)
   }
@@ -1135,4 +1153,25 @@ function isTerminalProgressEvent(msg: WSMessage): boolean {
   if (msg.progress?.phase === 'done') return true
   if (msg.type !== 'session') return false
   return ['busy', 'idle', 'deleted', 'HistoryCompacted'].includes(msg.session?.action ?? '')
+}
+
+function isTerminalOrResyncForChat(msg: WSMessage, channel: string, chatID: string): boolean {
+  if (msg.type === 'resync_required') return true
+  if (msg.type === 'text') {
+    if (!msg.chat_id || msg.chat_id === chatID || msg.chat_id === `${channel}:${chatID}`) return true
+    return false
+  }
+  if (msg.type === 'progress_structured' && msg.progress?.phase === 'done') {
+    const pChat = msg.progress.chat_id || msg.chat_id
+    if (!pChat || pChat === chatID || pChat === `${channel}:${chatID}`) return true
+    return false
+  }
+  if (msg.type === 'session') {
+    const action = msg.session?.action ?? ''
+    if (action !== 'idle' && action !== 'deleted') return false
+    const evChat = msg.session?.chat_id || msg.chat_id
+    const evChannel = msg.session?.channel || msg.channel || channel
+    return Boolean(evChat) && evChat === chatID && evChannel === channel
+  }
+  return false
 }
