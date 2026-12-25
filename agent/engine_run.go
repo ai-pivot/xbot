@@ -159,14 +159,9 @@ type runState struct {
 	// 当前 trace 号。用于把 prompt 写成「首行全量 + 后续增量」，避免 O(n²) 体积。
 	rlDumpedMsgs  int
 	rlDumpedTrace int
-	// iterHadReminder / rlPrevHadReminder 追踪本轮/上一轮 prompt 是否携带瞬态
-	// <system-reminder>（只活一轮，未持久化进 s.messages）。若上一轮带了瞬态
-	// reminder，本轮写一次完整 prompt_messages，避免按索引切片吞掉 assistant 消息
-	// 或把过期 reminder 永久留在训练侧重建上下文中。
-	iterHadReminder   bool
-	rlPrevHadReminder bool
-	// iterLLMFailed 标记本轮 LLM 调用失败（仅用于前端展示 reqerr 假工具），
-	// 不写入 RL dump，也不推进 rlDumpedMsgs。
+	// lastReminderIter 保证同一 iteration 内最多持久化一次 <system-reminder>（幂等防重试双写）。
+	lastReminderIter int
+	// iterLLMFailed 标记本轮 LLM 调用失败，不写入 RL dump，也不推进 rlDumpedMsgs。
 	iterLLMFailed bool
 
 	// Progress
@@ -567,18 +562,57 @@ func (s *runState) notifyProgress(extra string) {
 }
 
 // setupRetryNotify returns a context wrapped with LLM retry notification.
+// Emits structured RetryStatus (attempt/max/reason/error/delay_ms/retry_at_ms)
+// with PhaseRetrying so Web/Harmony/CLI frontends show live retry progress and
+// an exact countdown to the next attempt.
 func (s *runState) setupRetryNotify(ctx context.Context) context.Context {
-	return llm.WithRetryNotify(ctx, func(attempt, max uint, err error) {
+	return llm.WithRetryNotifyInfo(ctx, func(info llm.RetryNotifyInfo) {
 		if !s.autoNotify {
 			return
 		}
-		reason := summarizeRetryError(err)
+		reason := summarizeRetryError(info.Err)
+		rawErr := ""
+		if info.Err != nil {
+			rawErr = info.Err.Error()
+		}
+		delaySec := info.Delay.Seconds()
 		s.progressMu.Lock()
 		s.progressLines = append(s.progressLines,
-			fmt.Sprintf("> ⚠️ LLM 请求失败 (%s)，重试中 %d/%d ...", reason, attempt, max))
+			fmt.Sprintf("> ⚠️ LLM 请求失败 (%s)，%.1fs 后第 %d/%d 次重试...", reason, delaySec, info.Attempt, info.MaxAttempts))
+		if s.structuredProgress != nil {
+			s.structuredProgress.Phase = PhaseRetrying
+			s.structuredProgress.Retry = &protocol.RetryStatus{
+				Attempt:     int(info.Attempt),
+				MaxAttempts: int(info.MaxAttempts),
+				Reason:      reason,
+				Error:       rawErr,
+				DelayMS:     info.Delay.Milliseconds(),
+				RetryAtMS:   info.RetryAt.UnixMilli(),
+			}
+		}
 		s.progressMu.Unlock()
 		s.notifyProgress("")
 	})
+}
+
+// clearRetryStatus clears any active live retry backoff banner once the LLM
+// call finishes or transitions to the next iteration.
+func (s *runState) clearRetryStatus() {
+	if s.structuredProgress == nil {
+		return
+	}
+	s.progressMu.Lock()
+	hadRetry := s.structuredProgress.Retry != nil || s.structuredProgress.Phase == PhaseRetrying
+	if hadRetry {
+		s.structuredProgress.Retry = nil
+		if s.structuredProgress.Phase == PhaseRetrying {
+			s.structuredProgress.Phase = PhaseThinking
+		}
+	}
+	s.progressMu.Unlock()
+	if hadRetry && s.autoNotify {
+		s.notifyProgress("")
+	}
 }
 
 // lastAssistantContent 返回最近一条**有正文**的 assistant 消息内容（无则 ""）。
@@ -651,6 +685,7 @@ func (s *runState) beginIteration(i int) {
 	if s.structuredProgress != nil {
 		s.structuredProgress.Iteration = i
 		s.structuredProgress.Phase = PhaseThinking
+		s.structuredProgress.Retry = nil
 		s.structuredProgress.ActiveTools = nil
 		s.structuredProgress.CompletedTools = nil
 		s.structuredProgress.Content = ""
@@ -683,7 +718,6 @@ func (s *runState) beginIteration(i int) {
 	s.iterPromptMessages = nil
 	s.iterPromptTokenIDs = nil
 	s.iterFinishReason = ""
-	s.iterHadReminder = false
 	s.iterLLMFailed = false
 	// refreshStructuredTodos writes structuredProgress.Todos/Goal — same
 	// race window as above (called under progressMu; the function itself
@@ -915,44 +949,47 @@ func isTrailingSyntheticNotification(msgs []llm.ChatMessage) bool {
 	return llm.IsTrailingSyntheticNotification(msgs)
 }
 
-func (s *runState) llmMessages(iteration int) []llm.ChatMessage {
-	base := rewriteSyntheticPairsForLLM(s.messages)
-	if s.cfg.DisableSystemReminder || isTrailingSyntheticNotification(s.messages) {
-		return base
+// ensureSystemReminder appends and persists a hidden on-policy user-role
+// <system-reminder> message into s.messages and SQLite on scheduled reminder
+// iterations (1, 10, 20, ...).
+//
+// Why persisted (on-policy):
+//   - Keeping <system-reminder> in s.messages and session_messages guarantees
+//     that the prompt sent on iteration N is a strict prefix of iteration N+1
+//     (preserving KV prefix cache and 100% RL on-policy fidelity across DB,
+//     /export, and XBOT_RL_DUMP).
+//   - Storing it as a SEPARATE user row (with hidden NotificationEnvelope in
+//     RecordData) keeps the human user's original message untouched for edits
+//     and rewind, while RewriteSyntheticPairsForLLM coalesces adjacent
+//     user+reminder rows on the wire for strict role alternation, and history
+//     projections drop hidden envelopes so no UI ever renders it.
+func (s *runState) ensureSystemReminder(ctx context.Context, iteration int) error {
+	if s.cfg.DisableSystemReminder || s.lastReminderIter == iteration || isTrailingSyntheticNotification(s.messages) {
+		return nil
 	}
 	if !shouldInsertSystemReminder(iteration, s.iterStart) {
-		return base
+		return nil
 	}
 	reminder := s.buildSystemReminder()
 	if reminder == "" {
-		return base
+		return nil
 	}
-	return appendReminderToTail(base, reminder, s.cfg.TurnID)
+	env := BuildSystemReminderNotification(iteration)
+	if err := s.injectNotificationMessage(ctx, iteration, reminder, env, false); err != nil {
+		return err
+	}
+	s.lastReminderIter = iteration
+	return nil
 }
 
-// appendReminderToTail 把 reminder 落到消息尾部并返回**新切片**。
-//
-// 不伪造 tool 调用对；不修改入参切片里的任何元素（逐条 copy 之后只改末条的
-// Content）。调用方可以放心对同一份 s.messages 反复调用 —— 幂等且无副作用。
-func appendReminderToTail(msgs []llm.ChatMessage, reminder string, turnID uint64) []llm.ChatMessage {
-	if len(msgs) == 0 {
-		return msgs
-	}
-	out := make([]llm.ChatMessage, len(msgs))
-	copy(out, msgs)
-	last := len(out) - 1
-	if out[last].Role == "user" {
-		if out[last].Content == "" {
-			out[last].Content = reminder
-		} else {
-			out[last].Content += "\n\n" + reminder
-		}
-		return out
-	}
-	// tool 结果 / assistant 发言：追加一条独立 user 消息。绝不拼进它们的 content。
-	userMsg := llm.NewUserMessage(reminder)
-	userMsg.TurnID = turnID
-	return append(out, userMsg)
+// llmMessages returns the wire-normalized conversation view for the LLM.
+// System reminders and dynamic-context notes are persisted directly in
+// s.messages as hidden user-role rows (see ensureSystemReminder /
+// postToolProcessing), so llmMessages is a pure, deterministic projection with
+// zero transient mutations — guaranteeing strict prefix monotonicity and
+// 100% on-policy parity with DB and RL exports.
+func (s *runState) llmMessages(_ int) []llm.ChatMessage {
+	return rewriteSyntheticPairsForLLM(s.messages)
 }
 
 // callLLM invokes the LLM with the current messages, handling per-tenant
@@ -979,12 +1016,15 @@ func (s *runState) callLLM(ctx context.Context, retryNotifyCtx context.Context, 
 		s.cfg.ResetStreamTiming()
 	}
 
+	if err := s.ensureSystemReminder(ctx, iteration); err != nil {
+		return nil, err
+	}
 	promptMessages := s.llmMessages(iteration)
 	// RL dump 自包含：记下本轮实际发送的 prompt（见 iterPromptMessages 注释）。
 	// 拷贝一层：s.messages 之后还会 append（工具结果），共享底层数组会让快照漂移。
 	s.iterPromptMessages = append([]llm.ChatMessage(nil), promptMessages...)
-	s.iterHadReminder = hasTransientReminder(promptMessages, s.messages)
 	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, promptMessages, toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
+	s.clearRetryStatus()
 
 	s.localLLMCalls++
 	if response != nil {
@@ -1211,12 +1251,12 @@ func (s *runState) handleInputTooLong(ctx context.Context, retryNotifyCtx contex
 
 	promptMessages := s.llmMessages(iteration)
 	s.iterPromptMessages = append([]llm.ChatMessage(nil), promptMessages...)
-	s.iterHadReminder = hasTransientReminder(promptMessages, s.messages)
 	s.iterPromptTokenIDs = nil
 	s.iterFinishReason = ""
 	s.iterTokenLogprobs = nil
 	s.iterRoutedExperts = ""
 	response, err := generateResponse(retryNotifyCtx, s.cfg.LLMClient, s.cfg.Model, promptMessages, toolDefs, s.cfg.ThinkingMode, s.cfg.Stream, s.cfg.StreamContentFunc, s.cfg.StreamReasoningFunc, s.cfg.StreamToolCallFunc, s.cfg.StreamUsageFunc)
+	s.clearRetryStatus()
 	s.localLLMCalls++
 	if response != nil {
 		if len(response.PromptTokenIDs) > 0 {
@@ -1295,18 +1335,16 @@ func (s *runState) handleLLMError(ctx context.Context, err error, partialResp *l
 		})
 	}
 
-	// Record the error iteration: snapshot any SSE data that arrived before
-	// the error (streaming content, tools), then add a reqerr fake tool with
-	// the error message. This makes the error iteration structurally identical
-	// to a normal iteration — it has content (partial), tools (reqerr), and
-	// is persisted to iteration_history. The frontend renders it like any
-	// other iteration (tool with error status + summary).
+	// Record the error iteration: snapshot any partial SSE output that arrived
+	// before the error, then emit a display-only unified llm_error notification
+	// card (replacing the legacy synthetic "reqerr" tool).
+	errSummary := summarizeRetryError(err)
 	if s.structuredProgress != nil {
-		// M2 锁覆盖：partial content / reqerr 工具写点与后台 SubAgent 回调的
-		// notifyProgress（锁内 Clone）并发。snapshotCompletedIteration 与
-		// notifyProgress 自身持锁，必须留在临界区外。
 		s.progressMu.Lock()
-		// Capture partial content from the stream (if any).
+		s.structuredProgress.Retry = nil
+		if s.structuredProgress.Phase == PhaseRetrying {
+			s.structuredProgress.Phase = PhaseThinking
+		}
 		if partialResp != nil {
 			partialContent := llm.StripThinkBlocks(partialResp.Content)
 			if partialContent != "" {
@@ -1316,23 +1354,14 @@ func (s *runState) handleLLMError(ctx context.Context, err error, partialResp *l
 				s.structuredProgress.ReasoningContent = partialResp.ReasoningContent
 			}
 		}
-		// Add a reqerr fake tool with the error message.
-		errSummary := summarizeRetryError(err)
-		s.structuredProgress.CompletedTools = append(s.structuredProgress.CompletedTools, ToolProgress{
-			Name:    "reqerr",
-			Label:   "reqerr",
-			Status:  ToolError,
-			Summary: errSummary,
-			Detail:  err.Error(),
-		})
 		s.progressMu.Unlock()
-		// Snapshot this iteration (writes to iteration_history + s.iterationSnapshots).
-		// Mark iterLLMFailed so the synthetic reqerr snapshot is never dumped to RL traces.
+		// Mark iterLLMFailed so the failed iteration snapshot is never dumped to RL traces.
 		s.iterLLMFailed = true
 		s.snapshotCompletedIteration(iteration)
-		// Notify progress so the frontend sees the reqerr tool.
 		s.notifyProgress("")
 	}
+	errContent, errEnv := BuildLLMErrorNotification(iteration, errSummary, err.Error())
+	_ = s.injectNotificationMessage(ctx, iteration, errContent, errEnv, true)
 
 	// Use partial response content if available (stream error with partial output),
 	// otherwise fall back to lastContent from previous successful iteration.
@@ -1499,10 +1528,15 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 				if partial == "" {
 					partial = "[Output truncated at max_output_tokens limit before emitting a response or tool call.]"
 				}
-				s.messages = append(s.messages,
-					llm.NewAssistantMessage(partial),
-					llm.NewUserMessage("Your previous response was truncated at the max_output_tokens limit before completing. Keep your reasoning concise and directly issue your next tool call or final answer."),
+				partialMsg := llm.NewAssistantMessage(partial)
+				partialMsg.TurnID = s.cfg.TurnID
+				partialMsg.Iteration = s.curIteration
+				s.messages = s.syncMessages(append(s.messages, partialMsg))
+				nudge, retryEnv := BuildAutoRetryNotification(
+					s.curIteration, "length_truncated", s.lengthRetryCount, maxLengthRetries,
+					"Your previous response was truncated at the max_output_tokens limit before completing. Keep your reasoning concise and directly issue your next tool call or final answer.",
 				)
+				_ = s.injectNotificationMessage(ctx, s.curIteration, nudge, retryEnv, false)
 				return nil, true
 			}
 		}
@@ -1534,31 +1568,23 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 					}
 				}
 				s.advanceRLTrace(ctx)
-				s.messages = append(s.messages,
-					llm.NewAssistantMessage("[No tool call or final reply was emitted after reasoning.]"),
-					llm.NewUserMessage("Your previous turn produced reasoning without emitting a tool call or final reply. Directly issue your next tool call or final answer now."),
+				emptyMsg := llm.NewAssistantMessage("[No tool call or final reply was emitted after reasoning.]")
+				emptyMsg.TurnID = s.cfg.TurnID
+				emptyMsg.Iteration = s.curIteration
+				s.messages = s.syncMessages(append(s.messages, emptyMsg))
+				nudge, retryEnv := BuildAutoRetryNotification(
+					s.curIteration, "empty_reply", s.emptyReplyRetryCount, maxEmptyReplyRetries,
+					"Your previous turn produced reasoning without emitting a tool call or final reply. Directly issue your next tool call or final answer now.",
 				)
+				_ = s.injectNotificationMessage(ctx, s.curIteration, nudge, retryEnv, false)
 				return nil, true
 			}
 		}
 
 		output := cleanContent
-		if response.FinishReason == llm.FinishReasonLength {
+		wasTruncated := response.FinishReason == llm.FinishReasonLength
+		if wasTruncated {
 			output += "\n\n⚠️ Output was truncated (reached max output token limit). Use /set-llm max_output_tokens=<n> to increase."
-			// Record a 'truncated' fake tool so the iteration history shows
-			// that the output was cut short — structurally identical to a
-			// normal tool call (name, status, summary, detail).
-			if s.structuredProgress != nil {
-				s.progressMu.Lock()
-				s.structuredProgress.CompletedTools = append(s.structuredProgress.CompletedTools, ToolProgress{
-					Name:    "truncated",
-					Label:   "truncated",
-					Status:  ToolError,
-					Summary: "Output truncated (max output token limit reached)",
-					Detail:  fmt.Sprintf("finish_reason=length, content_len=%d, max_output=%d", len(cleanContent), s.cfg.MaxOutputTokens),
-				})
-				s.progressMu.Unlock()
-			}
 		}
 		// content_filter: model output was filtered by safety system
 		if response.FinishReason == llm.FinishReasonContentFilter {
@@ -1613,6 +1639,14 @@ func (s *runState) handleFinalResponse(ctx context.Context, response *llm.LLMRes
 		// and appends CompletedTools as tools; it writes iteration_history once.
 		if s.structuredProgress != nil && s.structuredProgress.Iteration > 0 {
 			s.snapshotCompletedIteration(s.structuredProgress.Iteration)
+		}
+		if wasTruncated {
+			truncIter := s.curIteration
+			if s.structuredProgress != nil && s.structuredProgress.Iteration > 0 {
+				truncIter = s.structuredProgress.Iteration
+			}
+			truncContent, truncEnv := BuildTruncatedNotification(truncIter, len(cleanContent), s.cfg.MaxOutputTokens)
+			_ = s.injectNotificationMessage(ctx, truncIter, truncContent, truncEnv, true)
 		}
 
 		out := s.buildOutput(&channel.OutboundMsg{
@@ -2917,13 +2951,10 @@ func (s *runState) buildSystemReminder() string {
 	return BuildSystemReminder(s.messages, todoItems, s.cfg.TodoManager != nil && s.todoKey() != "", goalInfo, s.cfg.AgentID, cwd, sessionName, subAgentStatuses)
 }
 
-// postToolProcessing handles dynamic context injection, system reminder,
-// session persistence, background task draining, and waiting user check.
+// postToolProcessing handles dynamic context injection, session persistence,
+// background task draining, and waiting user check.
 // Returns a RunOutput if the loop should terminate, nil otherwise.
 func (s *runState) postToolProcessing(ctx context.Context, response *llm.LLMResponse, iteration int) *RunOutput {
-	// --- Dynamic Context injection (CWD change detection) ---
-	s.dynamicInjector.InjectIfNeeded(s.messages)
-
 	// --- Sync CWD to progress (may change via Cd or session directory reset) ---
 	if s.structuredProgress != nil && s.cfg.Session != nil {
 		// M2 锁覆盖：CWD 写与后台 SubAgent 回调的 notifyProgress 并发。
@@ -2931,12 +2962,6 @@ func (s *runState) postToolProcessing(ctx context.Context, response *llm.LLMResp
 		s.structuredProgress.CWD = s.cfg.Session.GetCurrentDir()
 		s.progressMu.Unlock()
 	}
-
-	// --- System Reminder 已移走 ---
-	// reminder 不再在这里构建：它现在是**请求前**按需构建的瞬态内容
-	// （见 buildSystemReminder / llmMessages），不落任何字段、不进 s.messages。
-	// 旧实现把构建放在这里（第 i 轮工具执行完之后）却供第 i 轮请求使用 ——
-	// 结构性 off-by-one，首轮永远拿到空串。此处不得再恢复任何 reminder 构建。
 
 	// --- Incremental session persistence ---
 	var persistErr error
@@ -2951,6 +2976,17 @@ func (s *runState) postToolProcessing(ctx context.Context, response *llm.LLMResp
 		return out
 	}
 	s.validateInvariantsAt(ctx, "post_persist")
+
+	// --- Dynamic Context injection (CWD change detection) ---
+	// Persisted as a hidden on-policy user-role message (never mutating tool
+	// results, never stripped before persistence).
+	if dynContent, dynCWD, ok := s.dynamicInjector.BuildIfNeeded(); ok {
+		if err := s.injectNotificationMessage(ctx, iteration, dynContent, BuildDynamicContextNotification(iteration, dynCWD), false); err != nil {
+			out := s.buildOutput(&channel.OutboundMsg{Channel: s.cfg.Channel, ChatID: s.cfg.ChatID})
+			out.Error = fmt.Errorf("append dynamic context: %w", err)
+			return out
+		}
+	}
 
 	// --- Background notification draining (bg tasks + bg subagents) ---
 	s.drainAndInjectBgNotifications(ctx, iteration)
@@ -3096,6 +3132,7 @@ func (s *runState) injectNotificationMessage(
 	userMsg.TurnID = s.cfg.TurnID
 	userMsg.Iteration = iteration
 	userMsg.DisplayOnly = displayOnly
+	userMsg.Internal = env != nil && env.IsHidden()
 	userMsg.RecordData = protocol.EncodeNotificationEnvelope(env)
 
 	if s.persistence != nil {
@@ -3121,7 +3158,7 @@ func (s *runState) injectNotificationMessage(
 		}
 	}
 
-	if s.structuredProgress != nil && s.cfg.ProgressEventHandler != nil && env != nil {
+	if s.structuredProgress != nil && s.cfg.ProgressEventHandler != nil && env != nil && !env.IsHidden() {
 		s.progressMu.Lock()
 		turnID := s.structuredProgress.TurnID
 		cwd := s.structuredProgress.CWD
@@ -3152,25 +3189,9 @@ func (s *runState) injectNotificationMessage(
 }
 
 // newSyntheticToolPair constructs a legacy synthetic assistant+tool pair
-// (retained for unit tests verifying read-only compatibility with old DB rows).
-//
-// This is the SINGLE construction point for all fake/synthetic tool pairs
-// (background task, subagent, cron, delivered message, pre_turn_end,
-// user_cancelled). Do NOT hand-roll assistant+tool pairs
-// elsewhere — the offload / persistence / progress / cleanup behavior would
-// silently diverge.
-// ⛔ system_reminder 自 2026-10-30（N2）起**不再**走这里：它是尾部内容拼接，
-// 不是消息对（见 llmMessages / appendReminderToTail）。
-// 注入型（fake）工具的结果【不加任何"这不是你调用的工具"前缀】—— 用户 2026-09-17 决策：
-// 「我们自己注入的不要告诉他别调用，否则他会以为这个是他自己调用的」。
-//
-// 实测证据：模型收到 "[AUTO-INJECTED NOTIFICATION — NOT A TOOL YOU CALLED] … 不要试图
-// 再次调用它" 后，会在思考里写出「我注意到自己在反复误触一个不存在的工具」——反向暗示
-// 凭空造出一个"不存在的工具"的焦虑，比不加提示更糟。
-//
-// 现在注入工具的结果就是一段普通 tool-result 文本（与 Shell/Read 的输出同形态），模型按
-// 内容继续任务即可。真正由模型【主动调用】的工具（task_status / task_read / SubAgent
-// inspect）仍带 tools.PollingHint —— 只有"它自己调用"的场景才需要劝导。
+// (retained ONLY for unit tests verifying read-only compatibility with old DB rows).
+// Production code MUST NEVER call this — all system events use user-role
+// NotificationEnvelope messages via injectNotificationMessage.
 func newSyntheticToolPair(toolName, toolID, toolContent string) (llm.ChatMessage, llm.ChatMessage) {
 	assistantMsg := llm.ChatMessage{
 		Role: "assistant",
@@ -3182,144 +3203,6 @@ func newSyntheticToolPair(toolName, toolID, toolContent string) (llm.ChatMessage
 	}
 	toolMsg := llm.NewToolMessage(toolName, toolID, "{}", textutil.SanitizeText(toolContent))
 	return assistantMsg, toolMsg
-}
-
-// injectSyntheticToolPair is the shared template for injecting a synthetic
-// assistant tool-call + tool-result pair into the Run loop. All injectXxx
-// helpers delegate to this function so that offload, persistence, and
-// progress-notification logic is defined in exactly one place.
-func (s *runState) injectSyntheticToolPair(
-	ctx context.Context,
-	iteration int,
-	toolName, toolID, toolContent, progressLabel string,
-	progressSummary, progressHints string,
-	progressElapsed time.Duration,
-) error {
-	if s.persistenceErr != nil {
-		return s.persistenceErr
-	}
-
-	content := toolContent
-	if s.cfg.OffloadStore != nil {
-		if offloaded, ok := s.cfg.OffloadStore.MaybeOffload(ctx, s.offloadSessionKey, s.sessionKey, toolName, "", content, s.cfg.WorkspaceRoot, "", s.cfg.OriginUserID); ok {
-			content = offloaded.Summary
-			GlobalMetrics.OffloadEvents.Add(1)
-			GlobalMetrics.OffloadedItems.Add(1)
-		}
-	}
-
-	assistantMsg, toolMsg := newSyntheticToolPair(toolName, toolID, content)
-	assistantMsg.TurnID = s.cfg.TurnID
-	// ⛔ 记录**归属迭代**（2026-10-03 根治）：这个 iteration 就是 live 渲染、
-	// Fix A 落库（AppendIterationTool）所用的同一迭代号 —— 把它随消息行持久化，
-	// 读取路径（投影合并）就不再用时间戳猜（同秒并列/时区/回落方向都会错位）。
-	assistantMsg.Iteration = iteration
-	toolMsg.Iteration = iteration
-
-	// Flush any unpersisted messages (e.g. assistant reply recorded in
-	// maybeContinueTurn right before this synthetic continuation pair) BEFORE
-	// appending the synthetic pair directly and advancing the watermark.
-	if s.persistence != nil {
-		if err := s.persistence.IncrementalPersist(s.messages); err != nil {
-			s.persistenceErr = fmt.Errorf("persist pending messages before synthetic tool pair: %w", err)
-			return s.persistenceErr
-		}
-	}
-
-	if s.cfg.Session != nil {
-		historyIDs, err := s.cfg.Session.AppendMessages([]llm.ChatMessage{assistantMsg, toolMsg})
-		if err != nil {
-			s.persistenceErr = fmt.Errorf("persist synthetic tool pair: %w", err)
-			return s.persistenceErr
-		}
-		assistantMsg.ID = historyIDs[0]
-		toolMsg.ID = historyIDs[1]
-	}
-	s.messages = s.syncMessages(append(s.messages, assistantMsg, toolMsg))
-	if s.cfg.Session != nil && s.persistence != nil {
-		s.persistence.MarkAllPersisted(len(s.messages))
-	}
-
-	if s.structuredProgress != nil {
-		// M2 锁覆盖：CompletedTools append 与后台 SubAgent 回调的 notifyProgress
-		// （锁内 Clone）并发，写点持锁；notifyProgress 自身持锁留在临界区外。
-		s.progressMu.Lock()
-		s.structuredProgress.CompletedTools = append(s.structuredProgress.CompletedTools, ToolProgress{
-			Name:      toolName,
-			Label:     progressLabel,
-			Status:    ToolDone,
-			Summary:   progressSummary,
-			Detail:    content,
-			ToolHints: progressHints,
-			Elapsed:   progressElapsed,
-			Iteration: iteration,
-			// 合成工具也要带 CallID：CoT/前端的 START↔RESULT 配对靠它，
-			// 缺了会让 RESULT 成为孤儿（平台多数一次「Called tools N times」）。
-			CallID: toolID,
-		})
-		s.progressMu.Unlock()
-		if s.autoNotify {
-			s.notifyProgress("")
-		}
-		// 把工具补写进【已落盘】的迭代记录（2026-09-30 修复：注入发生在迭代
-		// 快照落库之后——内存 CompletedTools 马上被 beginIteration 清空，快照
-		// 永远看不到它 ⇒ 刷新/切会话后前端再也渲染不出这个工具）。
-		s.persistSyntheticToolToHistory(ctx, iteration, IterationToolSnapshot{
-			Name:      toolName,
-			Label:     progressLabel,
-			Status:    string(ToolDone),
-			ElapsedMS: progressElapsed.Milliseconds(),
-			Summary:   progressSummary,
-			Detail:    content,
-			ToolHints: progressHints,
-		})
-	}
-	return nil
-}
-
-// persistSyntheticToolToHistory 把刚注入的合成工具追加进 iteration_history 中
-// 【已落盘】的 (turn, iteration) 记录的 tools JSON 数组尾部（存储实现见
-// sqlite.SessionService.AppendIterationTool）。调用点：injectSyntheticToolPair。
-//
-// 互斥契约（永不双写）：
-//   - 记录存在 = 该迭代已快照（注入发生在快照之后是两条注入路径的固定顺序：
-//     handleFinalResponse → snapshotCompletedIteration → maybeContinueTurn；
-//     executeToolCalls → snapshotCompletedIteration → postToolProcessing → drain）。
-//     本方法直接 UPDATE 追加；而 CompletedTools 马上被 beginIteration 清空，
-//     后续快照不会再次写入它。
-//   - 记录不存在 = 该迭代快照尚未写（如 Run 启动前的 drain）——工具仍在
-//     CompletedTools 里，将由下一次 snapshotCompletedIteration 自然写入；
-//     found=false 静默跳过，绝不能 Insert（会绕过快照的单写路径）。
-//
-// 失败只 Warn：注入本身已完成（消息对已落库、LLM 上下文已更新），丢的只是
-// 「刷新后的展示」，不值得让整个 turn 失败。
-func (s *runState) persistSyntheticToolToHistory(ctx context.Context, iteration int, snap IterationToolSnapshot) {
-	// Session 解析与 writeIterationHistory 同源：persistence.session 优先
-	// （正常 Run），cfg.Session 兜底（SubAgent）；都没有则无持久化，直接返回。
-	var appendFn func(turnID uint64, iteration int, toolJSON string) (bool, error)
-	if s.persistence != nil && s.persistence.session != nil {
-		appendFn = s.persistence.session.AppendIterationTool
-	} else if s.cfg.Session != nil {
-		appendFn = s.cfg.Session.AppendIterationTool
-	} else {
-		return
-	}
-	var turnID uint64
-	if s.structuredProgress != nil {
-		turnID = s.structuredProgress.TurnID
-	}
-	toolJSON, err := json.Marshal(snap)
-	if err != nil {
-		log.Ctx(ctx).WithError(err).WithField("tool", snap.Name).Warn("persist synthetic tool: marshal snapshot failed")
-		return
-	}
-	if _, err := appendFn(turnID, iteration, string(toolJSON)); err != nil {
-		log.Ctx(ctx).WithError(err).WithFields(log.Fields{
-			"turn_id":   turnID,
-			"iteration": iteration,
-			"tool":      snap.Name,
-		}).Warn("persist synthetic tool to iteration_history failed")
-	}
 }
 
 // localizeUploadRefsInToolMessages rewrites upload image references stored in
@@ -3362,22 +3245,20 @@ func deliveredMessageContent(origin, body string) string {
 }
 
 // injectStructuredNotice injects a structured message (answer/decision/plain
-// interject) that was queued in the session priority queue while a turn was
-// running. Injected at an iteration boundary as a synthetic tool result so the
-// current tool call is never interrupted (sendmessage-structured §9.1/§9.2).
+// interject) as a unified user-role notification message (no fake tool pair).
 func (s *runState) injectStructuredNotice(ctx context.Context, iteration int, n *tools.StructuredNotice) error {
-	toolName := "structured_message"
-	toolID := fmt.Sprintf("structured_%d_%d", iteration, time.Now().UnixNano())
-	label := structuredNoticeLabel(n.Kind)
-	content := structuredNoticeContent(n)
-
-	err := s.injectSyntheticToolPair(ctx, iteration,
-		toolName, toolID,
-		content, toolName,
-		label,
-		tools.EncodeSyntheticToolHints(tools.MessageHints("structured", n.Kind)),
-		0,
+	if n == nil {
+		return nil
+	}
+	batch, ok := BuildNotificationBatch(
+		ctx, s.cfg.OffloadStore,
+		s.offloadSessionKey, s.sessionKey, s.cfg.WorkspaceRoot, s.cfg.OriginUserID,
+		[]tools.BgNotification{n},
 	)
+	if !ok {
+		return nil
+	}
+	err := s.injectNotificationMessage(ctx, iteration, batch.Content, batch.Envelope, false)
 	if err == nil {
 		log.Ctx(ctx).WithFields(log.Fields{
 			"kind":           n.Kind,

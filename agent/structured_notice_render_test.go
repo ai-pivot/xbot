@@ -54,15 +54,15 @@ func TestStructuredNoticeInjectionIsSelfExplanatory(t *testing.T) {
 		t.Fatalf("injectStructuredNotice: %v", err)
 	}
 
-	// 模型真正看到的是 tool 行。
+	// 统一为 user-role NotificationEnvelope（无假工具对）。
 	var got string
 	for _, m := range state.messages {
-		if m.Role == "tool" && m.ToolName == "structured_message" {
+		if m.Role == "user" {
 			got = m.Content
 		}
 	}
 	if strings.TrimSpace(got) == "" {
-		t.Fatalf("no structured_message tool row injected: %+v", state.messages)
+		t.Fatalf("no structured notification user row injected: %+v", state.messages)
 	}
 
 	// ① 不得出现内部 correlation id（用户点名的问题）。

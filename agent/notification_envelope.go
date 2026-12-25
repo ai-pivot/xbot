@@ -267,6 +267,110 @@ func BuildCancelOrRestartNotification(shuttingDown bool) (string, *protocol.Noti
 		})
 }
 
+// BuildInteractiveCancelNotification constructs the unified user-role cancel
+// notification recorded when an interactive sub-agent is interrupted by its parent.
+func BuildInteractiveCancelNotification(reason string) (string, *protocol.NotificationEnvelope) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "interrupted by parent agent"
+	}
+	id := fmt.Sprintf("interactive_interrupt_%d", time.Now().UnixNano())
+	return formatTaskNotificationBlock("cancel", id, reason),
+		protocol.NewNotificationEnvelope(protocol.NotificationItem{
+			Kind:    protocol.NotifyCancelled,
+			ID:      id,
+			Title:   "已中断子代理执行",
+			Status:  "cancelled",
+			Message: reason,
+		})
+}
+
+// BuildSystemReminderNotification builds a hidden NotificationEnvelope for a
+// persisted on-policy <system-reminder> user message (never rendered in chat UI).
+func BuildSystemReminderNotification(iteration int) *protocol.NotificationEnvelope {
+	return protocol.NewHiddenNotificationEnvelope(protocol.NotificationItem{
+		Kind:  protocol.NotifySystemReminder,
+		ID:    fmt.Sprintf("sys_rem_%d", iteration),
+		Title: "系统提醒",
+	})
+}
+
+// BuildDynamicContextNotification builds a hidden NotificationEnvelope for a
+// persisted on-policy <dynamic-context> user message (never rendered in chat UI).
+func BuildDynamicContextNotification(iteration int, cwd string) *protocol.NotificationEnvelope {
+	return protocol.NewHiddenNotificationEnvelope(protocol.NotificationItem{
+		Kind:    protocol.NotifyDynamicContext,
+		ID:      fmt.Sprintf("dyn_ctx_%d", iteration),
+		Title:   "工作目录变化",
+		Message: cwd,
+	})
+}
+
+// BuildCompactionNotification builds a hidden NotificationEnvelope for
+// persisted compaction summary/continuation user messages (rendered via
+// CompactionDivider instead of fake human bubbles).
+func BuildCompactionNotification(kind string) *protocol.NotificationEnvelope {
+	return protocol.NewHiddenNotificationEnvelope(protocol.NotificationItem{
+		Kind:   protocol.NotifyCompaction,
+		Source: kind,
+		Title:  "上下文压缩",
+	})
+}
+
+// BuildAutoRetryNotification builds a compact visible SystemEventCard envelope
+// for engine-injected continuation nudges (e.g. output truncation or empty reply).
+func BuildAutoRetryNotification(iteration int, reasonKind string, attempt, maxAttempts int, nudge string) (string, *protocol.NotificationEnvelope) {
+	title := fmt.Sprintf("自动续跑（第 %d/%d 次）", attempt, maxAttempts)
+	status := "retrying"
+	switch reasonKind {
+	case "length_truncated":
+		title = fmt.Sprintf("输出触顶，自动续跑（第 %d/%d 次）", attempt, maxAttempts)
+	case "empty_reply":
+		title = fmt.Sprintf("空回复，自动续跑（第 %d/%d 次）", attempt, maxAttempts)
+	}
+	id := fmt.Sprintf("auto_retry_%s_%d_%d", reasonKind, iteration, attempt)
+	env := protocol.NewNotificationEnvelope(protocol.NotificationItem{
+		Kind:    protocol.NotifyAutoRetry,
+		ID:      id,
+		Title:   title,
+		Source:  reasonKind,
+		Status:  status,
+		Message: nudge,
+	})
+	return nudge, env
+}
+
+// BuildLLMErrorNotification builds a display-only SystemEventCard envelope
+// replacing the legacy synthetic "reqerr" tool card when an LLM call fails.
+func BuildLLMErrorNotification(iteration int, summary, detail string) (string, *protocol.NotificationEnvelope) {
+	id := fmt.Sprintf("llm_error_%d", iteration)
+	env := protocol.NewNotificationEnvelope(protocol.NotificationItem{
+		Kind:    protocol.NotifyLLMError,
+		ID:      id,
+		Title:   "LLM 请求失败",
+		Status:  "error",
+		Message: summary,
+		Error:   detail,
+	})
+	return formatTaskNotificationBlock("llm_error", id, summary), env
+}
+
+// BuildTruncatedNotification builds a display-only SystemEventCard envelope
+// replacing the legacy synthetic "truncated" tool card when final output hits
+// max_output_tokens.
+func BuildTruncatedNotification(iteration int, contentLen, maxOutput int) (string, *protocol.NotificationEnvelope) {
+	id := fmt.Sprintf("truncated_%d", iteration)
+	detail := fmt.Sprintf("finish_reason=length, content_len=%d, max_output=%d", contentLen, maxOutput)
+	env := protocol.NewNotificationEnvelope(protocol.NotificationItem{
+		Kind:    protocol.NotifyTruncated,
+		ID:      id,
+		Title:   "输出达到长度上限",
+		Status:  "truncated",
+		Message: "回复因 max_output_tokens 截断，可使用 /set-llm max_output_tokens=<n> 调大上限。",
+		Output:  detail,
+	})
+	return formatTaskNotificationBlock("truncated", id, detail), env
+}
+
 // recordLiveIterationNotification attaches a mid-turn notification envelope to
 // the in-memory live iteration history (and active snapshot if still on the
 // same iteration) so SSE reconnects / GetActiveProgress preserve inline cards.

@@ -64,7 +64,10 @@ func isNotificationUserMessage(m ChatMessage) bool {
 		return true
 	}
 	trimmed := strings.TrimSpace(m.Content)
-	return strings.HasPrefix(trimmed, "<task-notification") || strings.HasPrefix(trimmed, "<user-interject")
+	return strings.HasPrefix(trimmed, "<task-notification") ||
+		strings.HasPrefix(trimmed, "<user-interject") ||
+		strings.HasPrefix(trimmed, "<system-reminder") ||
+		strings.HasPrefix(trimmed, "<dynamic-context")
 }
 
 // IsTrailingSyntheticNotification reports whether the tail of msgs is a system

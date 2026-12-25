@@ -24,7 +24,9 @@
  */
 
 import {
+  isHiddenNotificationEnvelope,
   normalizeNotificationEnvelope,
+  normalizeRetryStatus,
   normalizeWebCompactions,
   normalizeWebIteration,
   parseWebIterations,
@@ -281,7 +283,7 @@ function normalizeProgress(env: Record<string, unknown>): readonly DomainEvent[]
   if (phase === 'notification_injected') {
     const ni = asRecord(p.notification_injected)
     const notification = normalizeNotificationEnvelope(ni?.notification)
-    if (!notification) return null
+    if (!notification || isHiddenNotificationEnvelope(notification)) return null
     const iteration =
       typeof ni?.iteration === 'number' && Number.isInteger(ni.iteration) && ni.iteration > 0
         ? ni.iteration
@@ -384,6 +386,7 @@ function normalizeProgress(env: Record<string, unknown>): readonly DomainEvent[]
       : undefined,
     tokenUsage,
     streamStats,
+    retry: normalizeRetryStatus(p.retry),
   }
   // 快照合并场景（get_active_progress mergeStreamState）：结构化 + 流式载荷
   // 并存 → [stream, iteration]（stream 先应用；iteration 的 content 存在时

@@ -11,6 +11,7 @@
 import { memo } from 'react'
 
 import { AssistantMessage } from './AssistantMessage'
+import { isHiddenNotificationEnvelope } from './normalize'
 import { SystemEventCard } from './SystemEventCard'
 import { UserMessage } from './UserMessage'
 import type { ChatMessage, LiveProgress } from '@/types/agent'
@@ -71,6 +72,9 @@ export const MessageItem = memo(function MessageItem({
   onOpenFork,
 }: MessageItemProps) {
   if (message.role === 'user') {
+    if (message.notification && isHiddenNotificationEnvelope(message.notification)) {
+      return null
+    }
     if (message.notification || message.isNotification) {
       return (
         <SystemEventCard

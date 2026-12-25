@@ -320,13 +320,11 @@ func TestN2A_SubAgentTodoInjectionIsLive(t *testing.T) {
 		t.Fatalf("LLM 请求次数 = %d, want %d", len(mock.calls), totalIterations)
 	}
 
-	// 只在三个注入轮取 <todos>。注入轮**实测**（不靠注释断言）：扫全部请求，
-	// 记录哪些带 reminder marker，并断言集合 == {1,10,20}。
-	// 依据：shouldInsertSystemReminder 的实现（1、10、20…，TestShouldInsertSystemReminder 锁定），
-	// 本断言把「实测事实」钉进证据，半年后谁改频率这里先红。
+	// 只在三个注入轮取 <todos>。持久化 on-policy 形态下，已注入的 reminder 会留在
+	// 历史前缀中（永不抹除），因此“本轮新注入”的判据是「最新一条 reminder 落在末条消息」。
 	var reminded []int
 	for i, call := range mock.calls {
-		if _, present, _ := findSystemReminderInMessages(call.Messages); present {
+		if _, present, at := findSystemReminderInMessages(call.Messages); present && at == len(call.Messages)-1 {
 			reminded = append(reminded, i+1)
 		}
 	}

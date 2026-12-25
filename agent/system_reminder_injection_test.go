@@ -54,11 +54,12 @@ func reminderBlock(content string) (string, bool) {
 	return rest, true
 }
 
-// findSystemReminderInMessages 在一条请求的 messages 里查找尾部拼接的 reminder。
-// 返回：reminder 全文、是否存在、所在消息下标（不存在 = -1）。
+// findSystemReminderInMessages 从后向前查找最新一条带 reminder marker 的消息。
+// 持久化 on-policy 形态下，历史前缀里会保留更早轮次的 reminder，因此倒序扫描能
+// 精确命中本轮最新注入的那条（at == len(msgs)-1 即表示本轮为注入轮）。
 func findSystemReminderInMessages(msgs []llm.ChatMessage) (text string, present bool, index int) {
-	for i, m := range msgs {
-		if blk, ok := reminderBlock(m.Content); ok {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if blk, ok := reminderBlock(msgs[i].Content); ok {
 			return blk, true, i
 		}
 	}
@@ -181,19 +182,22 @@ func runReminderMatrixStart(t *testing.T, iterStart, iterations int) []reminderM
 		iter := iterStart + 1 + idx
 		text, present, at := findSystemReminderInMessages(call.Messages)
 		last := len(call.Messages) - 1
+		atTail := present && at == last
 		row := reminderMatrixRow{
 			Iteration: iter,
-			Present:   present,
+			// On-policy 持久化形态下：Present 表示「本轮尾部是否新注入了 reminder」（atTail）。
+			// 旧轮次注入的 reminder 保留在历史前缀中（Count 单调递增，永不抹除）。
+			Present:   atTail,
 			Count:     countReminderMarkers(call.Messages),
 			AtIndex:   at,
 			LastIndex: last,
 			LastRole:  call.Messages[last].Role,
-			AtTail:    present && at == last,
+			AtTail:    atTail,
 			TextLen:   len(text),
 			Text:      text,
 			msgs:      call.Messages,
 		}
-		if present {
+		if atTail {
 			row.Summary = summarizeReminder(text)
 		}
 		rows = append(rows, row)
@@ -252,11 +256,11 @@ func dumpMatrix(t *testing.T, filename string, title string, rows []reminderMatr
 func assertInsertionRound(t *testing.T, label string, row reminderMatrixRow, msgs []llm.ChatMessage) {
 	t.Helper()
 	if !row.Present {
-		t.Errorf("%s: 缺少 reminder（本轮是插入轮，见 shouldInsertSystemReminder）", label)
+		t.Errorf("%s: 缺少尾部新注入的 reminder（本轮是插入轮，见 shouldInsertSystemReminder）", label)
 		return
 	}
-	if row.Count != 1 {
-		t.Errorf("%s: marker 出现 %d 次, want 1（累积或多处注入）", label, row.Count)
+	if row.Count < 1 {
+		t.Errorf("%s: marker 出现 %d 次, want >= 1", label, row.Count)
 	}
 	if !row.AtTail {
 		t.Errorf("%s: reminder 在 messages[%d]，末条是 messages[%d] —— 必须落尾部",
@@ -273,16 +277,13 @@ func assertInsertionRound(t *testing.T, label string, row reminderMatrixRow, msg
 	}
 }
 
-// assertNonInsertionRound 是**非插入轮**的判据：不该有 reminder（频率仍为 1/10/20），
-// 也不该有伪工具调用 —— 这正是 N2a 与旧实现的唯一差别（旧实现在这里的请求里
-// 有 fake tool pair，新实现在这里什么都没有）。
+// assertNonInsertionRound 是**非插入轮**的判据（on-policy 持久化形态）：
+// 不在尾部新插 reminder（频率仍为 1/10/20），且历史已注入的 reminder 仍保留在前缀里
+// （Count >= 1，永不抹除），且 0 处伪工具调用。
 func assertNonInsertionRound(t *testing.T, label string, row reminderMatrixRow, msgs []llm.ChatMessage) {
 	t.Helper()
-	if row.Present {
-		t.Errorf("%s: 非插入轮出现了 reminder（频率被改动？N2a 要求 1/10/20 原样）", label)
-	}
-	if row.Count != 0 {
-		t.Errorf("%s: 非插入轮 marker 出现 %d 次, want 0", label, row.Count)
+	if row.Present || row.AtTail {
+		t.Errorf("%s: 非插入轮在尾部新插了 reminder（频率被改动？要求 1/10/20）", label)
 	}
 	if hits := findFakeReminderToolCalls(msgs); len(hits) > 0 {
 		t.Errorf("%s: 请求里仍有 system_reminder 伪工具调用: %v", label, hits)
@@ -424,12 +425,14 @@ func TestSystemReminderNoAdjacentIterations(t *testing.T) {
 		}
 		if r.Present {
 			total++
-			if r.Count != 1 {
-				t.Fatalf("iteration %d: 注入轮 marker 出现 %d 次, want 1（累积）", r.Iteration, r.Count)
+			if r.Count != total {
+				t.Fatalf("iteration %d: 持久化 reminder 计数 = %d, want %d（单调累计，永不抹除）", r.Iteration, r.Count, total)
 			}
 			if !r.AtTail {
 				t.Fatalf("iteration %d: reminder 不在末条消息（at_index=%d, last=%d）", r.Iteration, r.AtIndex, r.LastIndex)
 			}
+		} else if r.Count != total {
+			t.Fatalf("iteration %d: 非插入轮 reminder 计数 = %d, want %d（不得抹除或偷插）", r.Iteration, r.Count, total)
 		}
 		prevHit = r.Present
 		prevIter = r.Iteration

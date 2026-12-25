@@ -2056,7 +2056,15 @@ func (m *cliModel) renderProgressStatus() string {
 		case "newing":
 			sb.WriteString(" · " + m.locale.StatusNewing)
 		case "retrying":
-			sb.WriteString(" · " + m.locale.StatusRetrying)
+			if rt := m.progressState.current.Retry; rt != nil {
+				rem := time.Until(time.UnixMilli(rt.RetryAtMS))
+				if rem < 0 {
+					rem = 0
+				}
+				fmt.Fprintf(&sb, " · %s %d/%d (%s · %.0fs)", m.locale.StatusRetrying, rt.Attempt, rt.MaxAttempts, rt.Reason, rem.Seconds())
+			} else {
+				sb.WriteString(" · " + m.locale.StatusRetrying)
+			}
 		default:
 			if len(m.progressState.current.CompletedTools) > 0 {
 				sb.WriteString(" · " + m.locale.StatusDone)

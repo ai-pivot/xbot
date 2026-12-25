@@ -46,6 +46,8 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 	if err := conn.QueryRow(`
 		SELECT COUNT(*) FROM session_messages
 		WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+		  AND COALESCE(internal_only, 0) = 0
+		  AND NOT (COALESCE(iteration, 0) > 0 AND COALESCE(record_data, '') LIKE '%"xbot.notification/v1"%')
 		  AND role = 'user' AND turn_id >= 0`,
 		tenantID,
 	).Scan(&total); err != nil {
@@ -62,6 +64,8 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 			SELECT id, COALESCE(turn_id, 0), substr(content, 1, 240), created_at
 			FROM session_messages
 			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND COALESCE(internal_only, 0) = 0
+			  AND NOT (COALESCE(iteration, 0) > 0 AND COALESCE(record_data, '') LIKE '%"xbot.notification/v1"%')
 			  AND role = 'user' AND COALESCE(content, '') != '' AND id < ?
 			ORDER BY id DESC
 			LIMIT ?`
@@ -71,6 +75,8 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 			SELECT id, COALESCE(turn_id, 0), substr(content, 1, 240), created_at
 			FROM session_messages
 			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND COALESCE(internal_only, 0) = 0
+			  AND NOT (COALESCE(iteration, 0) > 0 AND COALESCE(record_data, '') LIKE '%"xbot.notification/v1"%')
 			  AND role = 'user' AND COALESCE(content, '') != ''
 			ORDER BY id DESC
 			LIMIT ?`
@@ -114,6 +120,8 @@ func (s *SessionService) GetTurnOutlineBefore(tenantID int64, beforeID int64, li
 		if err := conn.QueryRow(`
 			SELECT COUNT(*) FROM session_messages
 			WHERE tenant_id = ? AND record_type = 'message' AND display_only = 0
+			  AND COALESCE(internal_only, 0) = 0
+			  AND NOT (COALESCE(iteration, 0) > 0 AND COALESCE(record_data, '') LIKE '%"xbot.notification/v1"%')
 			  AND role = 'user' AND turn_id >= 0 AND id < ?`,
 			tenantID, oldestID,
 		).Scan(&olderCount); err != nil {

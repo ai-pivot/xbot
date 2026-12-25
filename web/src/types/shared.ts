@@ -418,7 +418,29 @@ export interface ProgressEvent {
   notification_injected?: NotificationInjectedInfo
   /** Mid-turn notifications attached to an iteration_history entry. */
   notifications?: NotificationEnvelope[]
+  /** Live LLM API retry backoff state (phase == "retrying"). */
+  retry?: RetryStatusWire
   [key: string]: unknown
+}
+
+/** Raw wire shape of protocol.RetryStatus. */
+export interface RetryStatusWire {
+  attempt: number
+  max_attempts: number
+  reason: string
+  error?: string
+  delay_ms: number
+  retry_at_ms: number
+}
+
+/** Normalized client-side retry state. */
+export interface RetryStatusInfo {
+  readonly attempt: number
+  readonly maxAttempts: number
+  readonly reason: string
+  readonly error?: string
+  readonly delayMs: number
+  readonly retryAtMs: number
 }
 
 /** Structured notification kind (mirrors Go protocol.NotificationKind). */
@@ -434,6 +456,12 @@ export type NotificationKind =
   | 'loop'
   | 'cancel'
   | 'restart'
+  | 'system_reminder'
+  | 'dynamic_context'
+  | 'auto_retry'
+  | 'llm_error'
+  | 'truncated'
+  | 'compaction'
 
 /** One structured event inside a NotificationEnvelope (mirrors protocol.NotificationItem). */
 export interface NotificationItem {
@@ -455,6 +483,7 @@ export interface NotificationItem {
 /** Canonical structured payload stored in record_data and delivered via SSE/REST. */
 export interface NotificationEnvelope {
   schema: string
+  hidden?: boolean
   items: NotificationItem[]
 }
 
@@ -685,6 +714,8 @@ export interface ProgressSnapshot {
   tokenUsage: TokenUsageInfo | null
   /** Live stream timing (TTFT/tokens-per-sec) from the latest LLM stream. */
   streamStats?: StreamStatsInfo | null
+  /** Live LLM API retry backoff state (null when not retrying). */
+  retry?: RetryStatusInfo | null
   /** TurnID of the active turn (0 = untracked). Used by liveMessage to match
    *  committed history messages from the same turn, preventing duplicate
    *  rendering when IncrementalPersist commits mid-turn messages that reload
@@ -730,6 +761,7 @@ export const EMPTY_PROGRESS_SNAPSHOT: ProgressSnapshot = {
   subAgents: [],
   tokenUsage: null,
   streamStats: null,
+  retry: null,
   turnID: 0,
 }
 

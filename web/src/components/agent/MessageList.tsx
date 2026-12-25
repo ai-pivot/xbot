@@ -35,6 +35,7 @@ export { WelcomePromptDeck }
 import { MessageItem } from './MessageItem'
 import { InheritedHorizonDivider } from './InheritedHorizonDivider'
 import { MessageUserNav } from './MessageUserNav'
+import { RetryStatusBanner } from './RetryStatusBanner'
 import { ShimmerThinking } from './ShimmerThinking'
 import { liveIterationInFlight } from './progressStore'
 import { PrependAnchorContext } from './PrependAnchorContext'
@@ -2412,7 +2413,9 @@ export const MessageList = memo(function MessageList({
               行之后时 rows 最后是 user，旧条件会与本组件双渲染）。 */}
           {showBusyPlaceholder && (
             <div className="px-3 py-2">
-              {liveProgress?.phase === 'compressing' ? (
+              {liveProgress?.retry ? (
+                <RetryStatusBanner retry={liveProgress.retry} />
+              ) : liveProgress?.phase === 'compressing' ? (
                 <div className="flex items-center gap-2 text-xs text-text-muted">
                   <Loader2 className="size-3.5 animate-spin" />
                   <span>{t('agent.compressing')}</span>

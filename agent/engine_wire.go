@@ -2142,6 +2142,10 @@ func buildProgressPayload(progressKey string, event *ProgressEvent) *protocol.Pr
 		ni.Notification = cloneNotificationEnvelope(s.NotificationInjected.Notification)
 		payload.NotificationInjected = &ni
 	}
+	if s.Retry != nil {
+		rt := *s.Retry
+		payload.Retry = &rt
+	}
 	return payload
 }
 

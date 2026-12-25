@@ -14,17 +14,23 @@ const NotificationSchema = "xbot.notification/v1"
 type NotificationKind string
 
 const (
-	NotifyBgTask        NotificationKind = "bg_task"
-	NotifySubAgent      NotificationKind = "subagent"
-	NotifyCron          NotificationKind = "cron"
-	NotifyUserInterrupt NotificationKind = "interrupt"
-	NotifyAsyncMessage  NotificationKind = "async"
-	NotifyDelivered     NotificationKind = "delivered"
-	NotifyStructured    NotificationKind = "structured"
-	NotifyPreTurnEnd    NotificationKind = "pre_turn_end"
-	NotifyLoopDetected  NotificationKind = "loop"
-	NotifyCancelled     NotificationKind = "cancel"
-	NotifyRestarted     NotificationKind = "restart"
+	NotifyBgTask         NotificationKind = "bg_task"
+	NotifySubAgent       NotificationKind = "subagent"
+	NotifyCron           NotificationKind = "cron"
+	NotifyUserInterrupt  NotificationKind = "interrupt"
+	NotifyAsyncMessage   NotificationKind = "async"
+	NotifyDelivered      NotificationKind = "delivered"
+	NotifyStructured     NotificationKind = "structured"
+	NotifyPreTurnEnd     NotificationKind = "pre_turn_end"
+	NotifyLoopDetected   NotificationKind = "loop"
+	NotifyCancelled      NotificationKind = "cancel"
+	NotifyRestarted      NotificationKind = "restart"
+	NotifySystemReminder NotificationKind = "system_reminder"
+	NotifyDynamicContext NotificationKind = "dynamic_context"
+	NotifyAutoRetry      NotificationKind = "auto_retry"
+	NotifyLLMError       NotificationKind = "llm_error"
+	NotifyTruncated      NotificationKind = "truncated"
+	NotifyCompaction     NotificationKind = "compaction"
 )
 
 // NotificationItem is one structured event inside a NotificationEnvelope.
@@ -50,7 +56,39 @@ type NotificationItem struct {
 // session_messages.record_data and transmitted over SSE and /api/history.
 type NotificationEnvelope struct {
 	Schema string             `json:"schema"`
+	Hidden bool               `json:"hidden,omitempty"`
 	Items  []NotificationItem `json:"items"`
+}
+
+// IsHiddenNotificationKind reports whether a notification kind is persisted for
+// LLM/RL on-policy fidelity and MUST never be rendered in chat UIs.
+func IsHiddenNotificationKind(kind NotificationKind) bool {
+	switch kind {
+	case NotifySystemReminder, NotifyDynamicContext, NotifyCompaction:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsHidden reports whether the envelope should be hidden from all user-facing
+// timelines (Web/Harmony/CLI) while remaining persisted in DB and RL exports.
+func (e *NotificationEnvelope) IsHidden() bool {
+	if e == nil {
+		return false
+	}
+	if e.Hidden {
+		return true
+	}
+	if len(e.Items) == 0 {
+		return false
+	}
+	for _, it := range e.Items {
+		if !IsHiddenNotificationKind(it.Kind) {
+			return false
+		}
+	}
+	return true
 }
 
 // NotificationInjectedInfo carries a mid-turn notification event on
@@ -70,6 +108,19 @@ func NewNotificationEnvelope(items ...NotificationItem) *NotificationEnvelope {
 	}
 	return &NotificationEnvelope{
 		Schema: NotificationSchema,
+		Items:  items,
+	}
+}
+
+// NewHiddenNotificationEnvelope builds a hidden NotificationEnvelope persisted
+// for LLM/RL on-policy fidelity and skipped by all user-facing history renderers.
+func NewHiddenNotificationEnvelope(items ...NotificationItem) *NotificationEnvelope {
+	if len(items) == 0 {
+		return nil
+	}
+	return &NotificationEnvelope{
+		Schema: NotificationSchema,
+		Hidden: true,
 		Items:  items,
 	}
 }

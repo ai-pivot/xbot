@@ -69,23 +69,49 @@ func noneStr(s string) string {
 }
 
 // ExportSessionJSONL converts xbot messages into benchmark-format records,
-// one record per user turn. DisplayOnly messages are skipped. The first
-// message of each turn becomes the question; the last assistant text becomes
-// the answer.
+// one record per human user turn. DisplayOnly messages are skipped.
+// Messages are passed through llm.RewriteSyntheticPairsForLLM so adjacent
+// system notifications/reminders match the exact wire prompt seen by the LLM
+// (on-policy), and mid-turn system-injected user messages (<system-reminder>,
+// <dynamic-context>, <task-notification>, NotificationEnvelope) stay inside
+// the active DemoRecord instead of splitting it into spurious turns.
 func ExportSessionJSONL(chatID string, msgs []llm.ChatMessage) []DemoRecord {
-	var records []DemoRecord
-	var cur *DemoRecord
-	turn := 0
-
+	var active []llm.ChatMessage
 	for _, msg := range msgs {
 		if msg.DisplayOnly {
 			continue
 		}
+		active = append(active, msg)
+	}
+	rewritten := llm.RewriteSyntheticPairsForLLM(active)
+
+	var records []DemoRecord
+	var cur *DemoRecord
+	turn := 0
+
+	for _, msg := range rewritten {
 		switch msg.Role {
 		case "system":
 			// system instructions are not part of the benchmark conversation
 			continue
 		case "user":
+			// Mid-turn system-injected user message (system_reminder, dynamic_context,
+			// bg_task, auto_retry, etc.) stays inside the current DemoRecord so the
+			// exported RL/benchmark trajectory stays 100% on-policy without splitting
+			// one human question into multiple bogus records.
+			if cur != nil && isSystemInjectedUserMsg(msg) {
+				cur.Messages = append(cur.Messages, DemoMessage{
+					Kind: "request",
+					Parts: []DemoPart{{
+						PartKind:   "user-prompt",
+						Content:    msg.Content,
+						ToolName:   "None",
+						ToolCallID: "None",
+						Args:       "None",
+					}},
+				})
+				continue
+			}
 			if cur != nil {
 				records = append(records, *cur)
 			}
@@ -163,6 +189,20 @@ func ExportSessionJSONL(chatID string, msgs []llm.ChatMessage) []DemoRecord {
 		records = append(records, *cur)
 	}
 	return records
+}
+
+func isSystemInjectedUserMsg(msg llm.ChatMessage) bool {
+	if msg.Role != "user" {
+		return false
+	}
+	if _, ok := ParseNotificationEnvelope(msg.RecordData); ok {
+		return true
+	}
+	trimmed := strings.TrimSpace(msg.Content)
+	return strings.HasPrefix(trimmed, "<system-reminder") ||
+		strings.HasPrefix(trimmed, "<dynamic-context") ||
+		strings.HasPrefix(trimmed, "<task-notification") ||
+		strings.HasPrefix(trimmed, "<user-interject")
 }
 
 // ImportSessionJSONL converts benchmark-format records back into xbot

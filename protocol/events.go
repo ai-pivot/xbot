@@ -200,6 +200,7 @@ type ProgressEvent struct {
 	TurnStart            *TurnStartInfo            `json:"turn_start,omitempty"`            // only on turn_started events
 	NotificationInjected *NotificationInjectedInfo `json:"notification_injected,omitempty"` // only on notification_injected events
 	Notifications        []NotificationEnvelope    `json:"notifications,omitempty"`         // inline mid-turn notifications anchored to this iteration
+	Retry                *RetryStatus              `json:"retry,omitempty"`                 // live LLM API retry state (attempt, reason, next retry countdown)
 
 	// IterationRegionsBefore = 该快照（turn）**更早未下发**的展示区域数（0 = 已完整下发）。
 	// 区域 = 前端渲染块（与 mergeToolRuns 同构，唯一规范见 channel/region_view.go）——
@@ -242,6 +243,17 @@ type StreamStats struct {
 	TokensPerSec  int64 `json:"tokens_per_sec,omitempty"`  // Average generation speed (tokens/sec)
 	TotalMs       int64 `json:"total_ms,omitempty"`        // Total stream duration (ms)
 	Chunks        int64 `json:"chunks,omitempty"`          // Number of chunks received
+}
+
+// RetryStatus describes an in-flight LLM API retry backoff window so clients
+// can render attempt progress and a live countdown until the next attempt.
+type RetryStatus struct {
+	Attempt     int    `json:"attempt"`         // 1-based failed attempt / current retry number (e.g. 1 = retrying #1 of MaxAttempts)
+	MaxAttempts int    `json:"max_attempts"`    // maximum attempts configured
+	Reason      string `json:"reason"`          // concise human summary (e.g. "429 限流", "连接超时")
+	Error       string `json:"error,omitempty"` // detailed upstream error string
+	DelayMS     int64  `json:"delay_ms"`        // backoff wait duration before next attempt (ms)
+	RetryAtMS   int64  `json:"retry_at_ms"`     // unix epoch ms when next attempt is scheduled
 }
 
 // TurnStartInfo carries the user message that triggered a turn. Only set when

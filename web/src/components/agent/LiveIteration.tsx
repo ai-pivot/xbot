@@ -18,6 +18,7 @@ import { GenUICollapsiblePanel } from './GenUIPanel'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { CopyTarget } from './MessageActions'
 import { ReasoningBlock } from './ReasoningBlock'
+import { RetryStatusBanner } from './RetryStatusBanner'
 import { ShimmerThinking } from './ShimmerThinking'
 import { SubAgentProgressTree } from './SubAgentProgressTree'
 import { SweepText } from './SweepText'
@@ -213,29 +214,10 @@ export const LiveIteration = memo(function LiveIteration({
   // 会误杀「号同、内容真新」的合法渲染。改由下方**内容匹配判据**承担（对比**全部**
   // 已提交迭代而非只对比最后一个）。
   if (!hasReasoning && !hasTools && !hasStreamContent && !hasSubAgents && !hasGenUI) {
-    // Iteration boundary / waiting for the next iteration's first delta: the
-    // previous iteration just finished (lastIter >= 1) but the next iteration's
-    // content hasn't arrived yet (slow SSE). liveMessage is non-null here, so
-    // MessageList's busy placeholder ("思考中…") is suppressed — without this
-    // the boundary shows a BLANK current-iteration area (user: "之前那个思考中
-    // 有些情况没显示"). Reuse the SAME ShimmerThinking ("思考中…") component —
-    // NOT a second indicator: it shows here when the live row exists, and in
-    // the busy placeholder when the live row doesn't (mutually exclusive).
-    // ⚠️ 第一迭代也必须渲染（切换会话新 turn 空白根治）：M4 架构下 turn_started
-    // 立即创建 live 行（EMPTY_LIVE，无内容）→ MessageList 的 liveId 非 null 且
-    // 最后一行是 live assistant（非 user）→ busy placeholder 的旧条件
-    // （rows 最后是 user）不满足 → 两个指示器都不渲染 → 完全空白（用户报告：
-    // "切换会话后新 agent turn 完全是空，不渲染思考中"）。busy placeholder 已
-    // 收紧为 liveId===null（互斥），第一迭代窗口由本组件渲染。
-    // 压缩期间【不】渲染思考占位符：phase='compressing' 时状态指示器归压缩
-    // 指示器（AssistantMessage / MessageList 的 agent.compressing）—— 不变量
-    // 「每个状态下有且只有一个状态指示器」（用户报告截图：`thinking…` 与
-    // `Compressing context…` 同时渲染，看起来像 bug）。
-    // ⛔ 「在飞迭代已被渲染成历史块」时不得再显示占位符（用户 2026-09-20 报告：
-    // 「思考中和思考 stream 明显不可能同时存在才对」——截图里已完成的
-    // 「思考 15175 字」下方又冒出「思考中…」）。判据与 MessageList 的 busy 占位符
-    // **共用** `liveIterationInFlight`（两者互斥 ⇒ 同一状态下恰好一个指示器）。
-    if (progress.streaming && progress.phase !== 'compressing' && liveIterationInFlight(progress)) {
+    if (progress.streaming && progress.retry) {
+      return <RetryStatusBanner retry={progress.retry} />
+    }
+    if (progress.streaming && progress.phase !== 'compressing' && progress.phase !== 'retrying' && liveIterationInFlight(progress)) {
       return <ShimmerThinking />
     }
     return null
@@ -308,6 +290,9 @@ export const LiveIteration = memo(function LiveIteration({
 
       {/* Streaming C */}
       {hasTools && <FoldedToolGroup tools={allTools} />}
+
+      {/* Live LLM API retry countdown banner (if a mid-stream retry occurs) */}
+      {isLive && progress.retry && <RetryStatusBanner retry={progress.retry} />}
     </div>
   )
 })

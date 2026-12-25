@@ -17,6 +17,7 @@ import type {
   NotificationItem,
   NotificationKind,
   ProgressSnapshot,
+  RetryStatusInfo,
   TodoItem,
   WebCompaction,
   WebIteration,
@@ -39,7 +40,42 @@ const VALID_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
   'loop',
   'cancel',
   'restart',
+  'system_reminder',
+  'dynamic_context',
+  'auto_retry',
+  'llm_error',
+  'truncated',
+  'compaction',
 ])
+
+const HIDDEN_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
+  'system_reminder',
+  'dynamic_context',
+  'compaction',
+])
+
+export function isHiddenNotificationEnvelope(env?: NotificationEnvelope | null): boolean {
+  if (!env) return false
+  if (env.hidden === true) return true
+  if (env.items.length === 0) return false
+  return env.items.every((it) => HIDDEN_NOTIFICATION_KINDS.has(it.kind))
+}
+
+export function normalizeRetryStatus(raw: unknown): RetryStatusInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  const attempt = typeof r.attempt === 'number' && Number.isFinite(r.attempt) ? r.attempt : 0
+  const maxAttempts = typeof r.max_attempts === 'number' && Number.isFinite(r.max_attempts) ? r.max_attempts : 0
+  if (attempt <= 0 || maxAttempts <= 0) return null
+  return {
+    attempt,
+    maxAttempts,
+    reason: typeof r.reason === 'string' ? r.reason : '',
+    error: typeof r.error === 'string' && r.error !== '' ? r.error : undefined,
+    delayMs: typeof r.delay_ms === 'number' && Number.isFinite(r.delay_ms) ? r.delay_ms : 0,
+    retryAtMs: typeof r.retry_at_ms === 'number' && Number.isFinite(r.retry_at_ms) ? r.retry_at_ms : Date.now(),
+  }
+}
 
 function toNotificationKind(v: unknown): NotificationKind {
   if (typeof v === 'string' && VALID_NOTIFICATION_KINDS.has(v)) {
@@ -76,6 +112,7 @@ export function normalizeNotificationEnvelope(raw: unknown): NotificationEnvelop
   if (items.length === 0) return undefined
   return {
     schema: typeof r.schema === 'string' && r.schema !== '' ? r.schema : 'xbot.notification/v1',
+    hidden: r.hidden === true ? true : undefined,
     items,
   }
 }
@@ -286,6 +323,7 @@ export function historyProgressToLive(p: HistProgress | null): ProgressSnapshot 
     goal: (p.goal ?? null) as GoalInfo | null,
     subAgents: normalizeWebSubAgents(p.sub_agents),
     tokenUsage: null,
+    retry: normalizeRetryStatus(p.retry),
     turnID: typeof p.turn_id === 'number' && p.turn_id > 0 ? p.turn_id : 0,
     // P1 折叠视图：busy 快照的区域窗口声明（>0 才给，0/缺省不造键 —— 与
     // HistoryMessage.regions_before 的「>0 才透传」三处一致纪律同源）。

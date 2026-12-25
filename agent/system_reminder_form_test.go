@@ -100,9 +100,12 @@ func TestReminderForm_UserTailAppended(t *testing.T) {
 	s := newFormRunState(t, msgs)
 	sourceBefore := s.messages[1].Content
 
+	if err := s.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder: %v", err)
+	}
 	view := s.llmMessages(1)
 	if len(view) != len(msgs) {
-		t.Fatalf("末条是 user 时不得新增消息：条数 %d, want %d", len(view), len(msgs))
+		t.Fatalf("末条是 user 时 wire 合并后条数 %d, want %d", len(view), len(msgs))
 	}
 	last := view[len(view)-1]
 	if last.Role != "user" {
@@ -121,12 +124,12 @@ func TestReminderForm_UserTailAppended(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimRight(last.Content, "\n"), reminderCloseTag) {
 		t.Errorf("reminder 不在内容结尾（尾部拼接判据）")
 	}
-	// 源切片逐字节不动
+	// 原始 user 行逐字节不动，reminder 作为独立隐藏 user 行持久化在 s.messages 中（On-Policy）
 	if s.messages[1].Content != sourceBefore {
-		t.Fatalf("s.messages 被污染：%q → %q", sourceBefore, s.messages[1].Content)
+		t.Fatalf("s.messages 原 user 行被污染：%q → %q", sourceBefore, s.messages[1].Content)
 	}
-	if n := countReminderMarkers(s.messages); n != 0 {
-		t.Fatalf("s.messages 里出现 %d 处 marker —— 纯视图被破坏", n)
+	if n := countReminderMarkers(s.messages); n != 1 {
+		t.Fatalf("s.messages 里应持久化 1 处 marker，got %d", n)
 	}
 	// 0 处伪工具调用
 	if hits := findFakeReminderToolCalls(view); len(hits) > 0 {
@@ -147,10 +150,10 @@ func TestReminderForm_AssistantTailUnpolluted(t *testing.T) {
 	s := newFormRunState(t, msgs)
 	idxBefore := len(s.messages) - 1
 
-	view := s.llmMessages(1)
-	if len(view) != len(msgs)+1 {
-		t.Fatalf("末条是 assistant 时必须追加一条 user：条数 %d, want %d", len(view), len(msgs)+1)
+	if err := s.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder: %v", err)
 	}
+	view := s.llmMessages(1)
 	// 原 assistant 逐字节相同（这是判据 d 的核心：绝不拼进模型自己的发言）
 	if view[idxBefore].Role != "assistant" || view[idxBefore].Content != assistantContent {
 		t.Fatalf("assistant content 被污染：role=%q content=%q, want %q",
@@ -192,6 +195,9 @@ func TestReminderForm_ToolTailAppendsUserMessage(t *testing.T) {
 	}
 	s := newFormRunState(t, msgs)
 
+	if err := s.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder: %v", err)
+	}
 	view := s.llmMessages(1)
 	if len(view) != len(msgs)+1 {
 		t.Fatalf("末条是 tool 时必须追加一条 user：条数 %d, want %d", len(view), len(msgs)+1)
@@ -267,22 +273,19 @@ func TestReminderForm_InsertionRoundSingleTailReminder(t *testing.T) {
 	for idx, call := range mock.calls {
 		iter := idx + 1
 		msgs := call.Messages
-		// 频率判据（N2a 单独钉住）：3 轮 turn 只有 iteration 1 是插入轮。
-		wantMarkers := 0
+		// 持久化 on-policy 形态：iteration 1 注入的 reminder 永久留在前缀中（第 2/3 轮计数仍为 1，
+		// 只有插入轮落在末条消息，确保严格前缀单调递增）。
+		if n := countReminderMarkers(msgs); n != 1 {
+			t.Fatalf("iteration %d: marker 出现 %d 次, want 1（第 1 轮持久化保留，2/3 轮不重复插入）", iter, n)
+		}
+		_, _, at := findSystemReminderInMessages(msgs)
 		if iter == 1 {
-			wantMarkers = 1
-		}
-		if n := countReminderMarkers(msgs); n != wantMarkers {
-			t.Fatalf("iteration %d: marker 出现 %d 次, want %d（频率应为 1/10/20）", iter, n, wantMarkers)
-		}
-		if wantMarkers == 1 {
 			last := msgs[len(msgs)-1]
-			if last.Role != "user" {
-				t.Fatalf("iteration %d: 末条 role=%q, want user", iter, last.Role)
+			if last.Role != "user" || at != len(msgs)-1 {
+				t.Fatalf("iteration %d: reminder 应落在末条 user 消息里 (at=%d, last=%d, role=%q)", iter, at, len(msgs)-1, last.Role)
 			}
-			if _, ok := reminderBlock(last.Content); !ok {
-				t.Fatalf("iteration %d: reminder 不在末条消息里", iter)
-			}
+		} else if at == len(msgs)-1 {
+			t.Fatalf("iteration %d: 非插入轮不应在尾部新插 reminder", iter)
 		}
 		if hits := findFakeReminderToolCalls(msgs); len(hits) > 0 {
 			t.Fatalf("iteration %d: 请求里仍有伪工具调用: %v", iter, hits)
@@ -304,13 +307,9 @@ func TestReminderForm_NoDanglingToolCallsOverLongLoop(t *testing.T) {
 	for idx, call := range mock.calls {
 		iter := idx + 1
 		assertNoDanglingToolCalls(t, fmt.Sprintf("iteration %d", iter), call.Messages)
-		// 8 轮 turn：插入轮只有 iteration 1（10 尚未到）；其余轮 0 处。
-		want := 0
-		if iter == 1 {
-			want = 1
-		}
-		if n := countReminderMarkers(call.Messages); n != want {
-			t.Fatalf("iteration %d: marker %d 处, want %d", iter, n, want)
+		// 8 轮 turn：iteration 1 注入一次并持久化留在前缀中，2..8 轮不新增也不抹除（恒为 1 处）。
+		if n := countReminderMarkers(call.Messages); n != 1 {
+			t.Fatalf("iteration %d: marker %d 处, want 1（on-policy 持久保留）", iter, n)
 		}
 	}
 	t.Logf("%d rounds: invariant holds (assistant tool_calls always answered before next request)", iterations)
@@ -383,44 +382,63 @@ func BenchmarkBuildSystemReminder(b *testing.B) {
 	}
 }
 
-// --- d（函数级）：appendReminderToTail 不改入参、不产生 user→user 连续两条 ---
+// --- d（函数级）：ensureSystemReminder 持久化独立隐藏 user 行，wire 层自动合并相邻 user 且不产生连续 user→user ---
 
-func TestAppendReminderToTail_Shapes(t *testing.T) {
-	reminder := reminderMarker + "<note>AUTO-INJECTED</note>" + reminderCloseTag
-	userMsg := llm.NewUserMessage("hello")
-	src := []llm.ChatMessage{llm.NewSystemMessage("sys"), userMsg}
-	before := messagesFingerprint(t, src)
-
-	out := appendReminderToTail(src, reminder, 0)
-	if len(out) != 2 {
-		t.Fatalf("末条 user → 应就地追加内容，条数 %d", len(out))
+func TestEnsureSystemReminder_PersistedUserRowAndWireCoalescing(t *testing.T) {
+	// 1) 末条是真实 user 消息：ensureSystemReminder 追加独立隐藏 user 行（不污染用户原话），
+	//    llmMessages() 通过 RewriteSyntheticPairsForLLM 在 wire 层合并成单条 user，无连续 user→user。
+	s1 := newFormRunState(t, []llm.ChatMessage{
+		llm.NewSystemMessage("sys"),
+		llm.NewUserMessage("hello"),
+	})
+	if err := s1.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder: %v", err)
 	}
-	if got := messagesFingerprint(t, src); got != before {
-		t.Fatalf("appendReminderToTail 改动了入参切片：%s → %s", before, got)
+	if len(s1.messages) != 3 {
+		t.Fatalf("s.messages 应持久化独立 reminder 行 (len=3)，got %d", len(s1.messages))
 	}
-	if out[1].Content != "hello\n\n"+reminder {
-		t.Fatalf("内容拼接不符：%q", out[1].Content)
+	if s1.messages[1].Content != "hello" {
+		t.Fatalf("用户原始消息被污染：%q", s1.messages[1].Content)
 	}
-
-	// 末条 user 且内容为空 → 直接放 reminder，不留前导空行
-	empty := []llm.ChatMessage{{Role: "user", Content: ""}}
-	out2 := appendReminderToTail(empty, reminder, 0)
-	if len(out2) != 1 || out2[0].Content != reminder {
-		t.Fatalf("空 user 内容应直接放 reminder，got %+v", out2)
+	if !s1.messages[2].Internal || s1.messages[2].Role != "user" || !strings.Contains(s1.messages[2].Content, reminderMarker) {
+		t.Fatalf("reminder 行形态不对：%+v", s1.messages[2])
 	}
-
-	// 末条 assistant → 追加一条 user，不产生 user→user 相邻
-	asst := []llm.ChatMessage{llm.NewUserMessage("hi"), llm.NewAssistantMessage("done")}
-	out3 := appendReminderToTail(asst, reminder, 7)
-	if len(out3) != 3 || out3[2].Role != "user" || out3[2].TurnID != 7 {
-		t.Fatalf("assistant 结尾应追加 user(TurnID=7)，got %+v", out3)
+	wire := s1.llmMessages(1)
+	if len(wire) != 2 || wire[1].Role != "user" || !strings.HasPrefix(wire[1].Content, "hello\n\n"+reminderMarker) {
+		t.Fatalf("wire 层应合并相邻 user+reminder，got %+v", wire)
 	}
-	if out3[1].Content != "done" {
-		t.Fatalf("assistant content 被污染: %q", out3[1].Content)
+	// 同一 iteration 幂等：再调一次不双写
+	if err := s1.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("second ensureSystemReminder: %v", err)
+	}
+	if len(s1.messages) != 3 {
+		t.Fatalf("同轮重复调用 ensureSystemReminder 发生双写：len=%d", len(s1.messages))
 	}
 
-	// 空切片 → 原样返回
-	if out4 := appendReminderToTail(nil, reminder, 0); len(out4) != 0 {
-		t.Fatalf("空切片应原样返回，got %d", len(out4))
+	// 2) 末条是 assistant/tool：追加独立 user 行，wire 层不修改 assistant 内容
+	s2 := newFormRunState(t, []llm.ChatMessage{
+		llm.NewSystemMessage("sys"),
+		llm.NewUserMessage("hi"),
+		llm.NewAssistantMessage("done"),
+	})
+	s2.cfg.TurnID = 7
+	if err := s2.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder assistant tail: %v", err)
+	}
+	wire2 := s2.llmMessages(1)
+	if len(wire2) != 4 || wire2[3].Role != "user" || wire2[3].TurnID != 7 {
+		t.Fatalf("assistant 结尾应追加 user(TurnID=7)，got %+v", wire2)
+	}
+	if wire2[2].Content != "done" {
+		t.Fatalf("assistant content 被污染: %q", wire2[2].Content)
+	}
+
+	// 3) 空切片 → 不注入
+	s3 := newFormRunState(t, nil)
+	if err := s3.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder nil: %v", err)
+	}
+	if len(s3.messages) != 0 {
+		t.Fatalf("空切片应原样返回，got %d", len(s3.messages))
 	}
 }

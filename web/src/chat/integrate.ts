@@ -216,10 +216,12 @@ function snapshotToLive(live: ProgressSnapshot): LiveSnapshot {
   return {
     iter: iterNum(Math.max(1, live.iteration || live.lastIter || 1)),
     streaming: live.streaming,
+    progressPhase: live.phase || (live.streaming ? 'thinking' : 'tool_exec'),
     content: live.streamContent || live.content || '',
     reasoning: live.reasoningStreamContent || '',
     iterations: live.iterationHistory ?? [],
     compactions: live.compactions,
+    retry: live.retry ?? null,
     // busy 快照折叠视图的区域窗口声明（live 闭环）—— live/frozen 行顶部的
     // 「更早区域」分隔条数据源（与 committed 的 payload.regionsBefore 同语义）。
     regionsBefore: live.iterationRegionsBefore,
@@ -419,6 +421,7 @@ export function liveProgressFromState(s: ChatState): ProgressSnapshot {
     subAgents: d.subAgents as WebSubAgentProgress[],
     tokenUsage: d.tokenUsage,
     streamStats: d.streamStats,
+    retry: d.retry ?? null,
     turnID: t.id,
   }
 }

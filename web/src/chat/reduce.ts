@@ -930,6 +930,9 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
         subAgents: ev.subAgents ?? prev.subAgents,
         tokenUsage: ev.tokenUsage ?? prev.tokenUsage,
         streamStats: ev.streamStats ?? prev.streamStats,
+        retry: ev.phase === 'retrying'
+          ? (ev.retry ?? prev.retry ?? null)
+          : (ev.retry ?? null),
       }
       // I5 基准推进：成功处理后 lastSeq = ev.seq（重放检测的比较基准）。
       // 会话级 todos：事件携带时同步 state.todos（turn 结束后存活）。
@@ -1077,6 +1080,10 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
         // 新帧提供了 >0 的字段才更新该字段，0/undefined 保留前一帧。
         // 迭代前进（advanced）时随流式字段一起重置（新迭代从零开始）。
         streamStats: mergeStreamStats(prev.streamStats, ev.streamStats, advanced),
+        // Stream tokens arriving means the retry succeeded — clear retry banner immediately.
+        retry: freshFrame ? null : prev.retry,
+        progressPhase:
+          freshFrame && prev.progressPhase === 'retrying' ? 'thinking' : prev.progressPhase,
       }
       // ── 迭代丢失洞（P0 2026-10-06，与 `iteration` case 同一证据标准）─────────
       // 流式迭代号没有接上已持有窗口（ev.iteration > maxHeld+1）⇒ 中间迭代的完成

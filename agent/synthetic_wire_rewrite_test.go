@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -92,7 +93,10 @@ func TestLLMMessages_SkipsSystemReminderOnSyntheticNotificationTail(t *testing.T
 			tm,
 		},
 	}
-	got := s.llmMessages(0)
+	if err := s.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder: %v", err)
+	}
+	got := s.llmMessages(1)
 	if len(got) != 3 {
 		t.Fatalf("expected 3 messages after rewriting synthetic pair, got %d", len(got))
 	}
@@ -113,7 +117,10 @@ func TestLLMMessages_SkipsSystemReminderOnSyntheticNotificationTail(t *testing.T
 			{Role: "user", Content: "fix bug"},
 		},
 	}
-	gotNormal := sNormal.llmMessages(0)
+	if err := sNormal.ensureSystemReminder(context.Background(), 1); err != nil {
+		t.Fatalf("ensureSystemReminder normal: %v", err)
+	}
+	gotNormal := sNormal.llmMessages(1)
 	if len(gotNormal) != 1 || !strings.Contains(gotNormal[0].Content, `<system-reminder role="reminder">`) {
 		t.Fatalf("normal user turn must still receive system-reminder, got: %+v", gotNormal)
 	}

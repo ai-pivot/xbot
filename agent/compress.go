@@ -292,14 +292,33 @@ func truncateRunes(s string, maxLen int) string {
 	return string(runes[:maxLen]) + "...[truncated]"
 }
 
+// isSystemInjectedUserMessage reports whether a user-role message is a
+// system-injected envelope (<system-reminder>, <dynamic-context>,
+// <task-notification>, NotificationEnvelope) rather than a human prompt.
+func isSystemInjectedUserMessage(msg llm.ChatMessage) bool {
+	if msg.Role != "user" {
+		return false
+	}
+	if _, ok := protocol.ParseNotificationEnvelope(msg.RecordData); ok {
+		return true
+	}
+	trimmed := strings.TrimSpace(msg.Content)
+	return strings.HasPrefix(trimmed, "<system-reminder") ||
+		strings.HasPrefix(trimmed, "<dynamic-context") ||
+		strings.HasPrefix(trimmed, "<task-notification") ||
+		strings.HasPrefix(trimmed, "<user-interject")
+}
+
 // findTailCutPoint 从后向前扫描消息列表，找到 tail 的起始位置。
-// tail 定义为从最后一个用户消息或纯文本 assistant 消息开始到末尾的所有消息。
-// 返回 tailStart（tail 在 messages 中的起始索引）和 originalUserMsg（如果找到用户消息）。
+// tail 定义为从最后一个真实用户消息或纯文本 assistant 消息开始到末尾的所有消息。
+// 跳过系统注入的 user 消息（如 <system-reminder> / <dynamic-context>），防止把它
+// 误认为用户的原始提问（originalUserMsg）。
+// 返回 tailStart（tail 在 messages 中的起始索引）和 originalUserMsg（如果找到真实用户消息）。
 func findTailCutPoint(messages []llm.ChatMessage) (tailStart int, originalUserMsg *llm.ChatMessage) {
 	tailStart = len(messages)
 	for i := len(messages) - 1; i >= 1; i-- {
 		msg := messages[i]
-		if msg.Role == "user" {
+		if msg.Role == "user" && !isSystemInjectedUserMessage(msg) {
 			tailStart = i
 			msgCopy := msg
 			originalUserMsg = &msgCopy
@@ -481,7 +500,11 @@ func mergeCompressedResult(
 	handoffPath string,
 ) (llmView, sessionView []llm.ChatMessage) {
 	summaryMsg := llm.NewUserMessage("[Compacted context]\n\n" + compressed)
+	summaryMsg.Internal = true
+	summaryMsg.RecordData = protocol.EncodeNotificationEnvelope(BuildCompactionNotification("summary"))
 	continuationMsg := llm.NewUserMessage(buildHandoffContinuationMessage(condensedCount, handoffPath))
+	continuationMsg.Internal = true
+	continuationMsg.RecordData = protocol.EncodeNotificationEnvelope(BuildCompactionNotification("continuation"))
 
 	needInjectUserMsg := originalUserMsg != nil && tailStart > originalTailStart
 
@@ -499,8 +522,12 @@ func mergeCompressedResult(
 	llmView = append(llmView, tail...)
 
 	tailDialogue := extractDialogueFromTail(tail)
-	sessionView = make([]llm.ChatMessage, 0, 1+extraCap+len(tailDialogue))
+	// Keep both summaryMsg and continuationMsg in sessionView so DB/RL exports
+	// and post-restart replays stay strictly on-policy with llmView. Both carry
+	// hidden compaction envelopes so frontends continue rendering CompactionDivider.
+	sessionView = make([]llm.ChatMessage, 0, 2+extraCap+len(tailDialogue))
 	sessionView = append(sessionView, summaryMsg)
+	sessionView = append(sessionView, continuationMsg)
 	if needInjectUserMsg {
 		sessionView = append(sessionView, *originalUserMsg)
 	}

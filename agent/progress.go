@@ -64,6 +64,9 @@ type StructuredProgress struct {
 	// NotificationInjected carries a mid-turn system notification injected at
 	// an iteration boundary (Phase == PhaseNotificationInjected).
 	NotificationInjected *protocol.NotificationInjectedInfo
+
+	// Retry carries live LLM API retry backoff state when Phase == PhaseRetrying.
+	Retry *protocol.RetryStatus
 }
 
 func (p *StructuredProgress) Clone() *StructuredProgress {
@@ -83,6 +86,10 @@ func (p *StructuredProgress) Clone() *StructuredProgress {
 		ni := *p.NotificationInjected
 		ni.Notification.Items = append([]protocol.NotificationItem(nil), p.NotificationInjected.Notification.Items...)
 		cp.NotificationInjected = &ni
+	}
+	if p.Retry != nil {
+		rt := *p.Retry
+		cp.Retry = &rt
 	}
 	return &cp
 }

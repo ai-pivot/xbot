@@ -2,18 +2,12 @@ package agent
 
 import (
 	"fmt"
-	"regexp"
-	"strings"
 
 	"xbot/llm"
 	log "xbot/logger"
 	"xbot/session"
 	"xbot/storage/common"
 )
-
-// dynamicContextRe matches <dynamic-context>...</dynamic-context> blocks for stripping
-// before persistence.
-var dynamicContextRe = regexp.MustCompile(`\n?\n?<dynamic-context>[\s\S]*?</dynamic-context>`)
 
 // PersistenceBridge manages incremental session persistence for a Run() execution.
 // It replaces the scattered lastPersistedCount field and inline persistence logic
@@ -47,7 +41,8 @@ func NewPersistenceBridgeWithTurnID(sess *session.TenantSession, initialCount in
 }
 
 // IncrementalPersist persists new messages (those after lastPersistedCount) to the session.
-// Skips system messages. Strips <system-reminder> tags before persisting.
+// Skips system messages. Preserves on-policy system_reminder and dynamic_context
+// user messages verbatim so DB and RL exports stay strictly on-policy.
 // Updates lastPersistedCount on success.
 // Returns nil if session is nil or all messages already persisted.
 func (b *PersistenceBridge) IncrementalPersist(messages []llm.ChatMessage) error {
@@ -101,9 +96,6 @@ func (b *PersistenceBridge) pendingMessages(messages []llm.ChatMessage) ([]llm.C
 		if b.turnID > 0 && persistMsg.TurnID == 0 {
 			persistMsg.TurnID = b.turnID
 		}
-		if strings.Contains(persistMsg.Content, "<dynamic-context>") {
-			persistMsg.Content = dynamicContextRe.ReplaceAllString(persistMsg.Content, "")
-		}
 		pending = append(pending, persistMsg)
 		indices = append(indices, idx)
 	}
@@ -119,8 +111,7 @@ func (b *PersistenceBridge) commitPending(messages []llm.ChatMessage, indices []
 
 // RewriteAfterCompress appends a compression control record containing the new
 // active context. Original history rows are never rewritten or deleted.
-// Strips <system-reminder> and <dynamic-context> blocks before writing to prevent
-// transient injection artifacts from being persisted.
+// Preserves persisted on-policy messages verbatim (no regex stripping).
 // Updates lastPersistedCount to totalMsgCount on success.
 // Returns the compression history ID. A zero ID means persistence is disabled.
 func (b *PersistenceBridge) RewriteAfterCompress(sessionView []llm.ChatMessage, totalMsgCount int) (int64, error) {
@@ -138,12 +129,7 @@ func (b *PersistenceBridge) RewriteAfterCompressAt(sessionView []llm.ChatMessage
 		if err := assertNoSystemPersist(msg); err != nil {
 			continue
 		}
-		// Strip transient injection artifacts before persisting
-		persistMsg := msg
-		if strings.Contains(persistMsg.Content, "<dynamic-context>") {
-			persistMsg.Content = dynamicContextRe.ReplaceAllString(persistMsg.Content, "")
-		}
-		clean = append(clean, persistMsg)
+		clean = append(clean, msg)
 	}
 	historyID, err := b.session.AppendContextSnapshotAt(common.HistoryRecordCompress, b.turnID, afterIter, clean)
 	if err != nil {

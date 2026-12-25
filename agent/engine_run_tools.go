@@ -556,9 +556,9 @@ type rlDumpRecord struct {
 	FinishReason string `json:"finish_reason,omitempty"`
 	// MaxTokens 是请求时下发的输出上限，训练侧复现采样需要。
 	MaxTokens int64 `json:"max_tokens,omitempty"`
-	// HasTransientReminder 标记本轮 prompt 是否携带仅活一轮的瞬态 <system-reminder>。
-	// 为 true 时，下一轮 prompt_token_ids 会移除该 reminder 导致前缀缩短，
-	// 多轮整轨拼接训练器可据此准确识别不可直接前缀合并的轮次（单轮独立样本不受影响）。
+	// HasTransientReminder is retained for wire compatibility (always false now
+	// that system reminders and dynamic-context notes are persisted on-policy in
+	// s.messages and SQLite).
 	HasTransientReminder bool `json:"has_transient_reminder,omitempty"`
 
 	// 列式 + 二进制：数值一律 base64(little-endian) blob，不用 JSON 文本数字。
@@ -604,20 +604,6 @@ func encodeFloat32B64(vals []float64) string {
 // concurrent writes cannot interleave partial JSON lines (>PIPE_BUF).
 var rlDumpFileMu sync.Mutex
 
-// hasTransientReminder reports whether promptMessages differs from the
-// persisted s.messages slice because llmMessages attached a one-turn
-// <system-reminder> (either appended as a synthetic user message or merged
-// into the last user message).
-func hasTransientReminder(promptMessages, baseMessages []llm.ChatMessage) bool {
-	if len(promptMessages) != len(baseMessages) {
-		return true
-	}
-	if n := len(promptMessages); n > 0 && promptMessages[n-1].Content != baseMessages[n-1].Content {
-		return true
-	}
-	return false
-}
-
 // advanceRLTrace increments the RL trace index after compaction/truncation so
 // post-compaction iterations land in a fresh `-traceN` file with a full prompt
 // snapshot on its first line.
@@ -630,7 +616,7 @@ func (s *runState) advanceRLTrace(ctx context.Context) {
 	}
 	s.rlTraceIdx++
 	s.rlDumpedMsgs = 0
-	s.rlPrevHadReminder = false
+	s.rlDumpedTrace = 0
 	log.Ctx(ctx).WithField("trace", s.rlTraceIdx).Info("[RL] dump 切换到新 trace 文件")
 }
 
@@ -884,10 +870,9 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 				traceIdx = 1
 			}
 			prevDumped := 0
-			// 只有同一 trace 且上一轮不含瞬态 <system-reminder> 时才输出增量；
-			// 若上一轮含瞬态 reminder，本轮写一次完整 prompt_messages，防止
-			// 切片错位吞掉 assistant 消息或把瞬态 reminder 永久残留在重建上下文中。
-			if s.rlDumpedTrace == traceIdx && !s.rlPrevHadReminder {
+			// Same trace is strictly append-only now that system reminders and
+			// dynamic-context notes are persisted on-policy in s.messages.
+			if s.rlDumpedTrace == traceIdx {
 				prevDumped = s.rlDumpedMsgs
 			}
 			rec := buildRLDumpRecord(
@@ -895,7 +880,6 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 				prevDumped, s.iterFinishReason, int64(s.cfg.MaxOutputTokens),
 				os.Getenv("XBOT_RL_DUMP_TEXT") == "1",
 			)
-			rec.HasTransientReminder = s.iterHadReminder
 			if data, mErr := json.Marshal(rec); mErr == nil {
 				outPath := rlTracePath(rlPath, traceIdx)
 				rlDumpFileMu.Lock()
@@ -906,7 +890,6 @@ func (s *runState) snapshotCompletedIteration(iteration int) {
 					if wErr == nil && cErr == nil {
 						s.rlDumpedMsgs = len(s.iterPromptMessages)
 						s.rlDumpedTrace = traceIdx
-						s.rlPrevHadReminder = s.iterHadReminder
 					} else {
 						log.WithError(wErr).WithField("path", outPath).Warn("[RL] write dump file failed")
 					}

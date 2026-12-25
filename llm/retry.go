@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,11 +14,24 @@ import (
 	log "xbot/logger"
 )
 
-// RetryNotifyFunc 重试通知回调。
+// RetryNotifyFunc 重试通知回调（兼容旧接口）。
 // attempt: 当前重试次数（从 1 开始），maxAttempts: 最大尝试次数，err: 触发重试的错误。
 type RetryNotifyFunc func(attempt, maxAttempts uint, err error)
 
+// RetryNotifyInfo carries structured backoff timing for a scheduled LLM retry.
+type RetryNotifyInfo struct {
+	Attempt     uint          // 1-based retry index (1 = first retry after attempt #1 failed)
+	MaxAttempts uint          // total configured attempts
+	Err         error         // upstream error triggering this retry
+	Delay       time.Duration // exact wait duration before next attempt
+	RetryAt     time.Time     // wall-clock time when next attempt fires
+}
+
+// RetryNotifyInfoFunc receives rich retry timing (attempt/max/err/delay/retryAt).
+type RetryNotifyInfoFunc func(info RetryNotifyInfo)
+
 type retryNotifyKey struct{}
+type retryNotifyInfoKey struct{}
 
 // WithRetryNotify 将重试通知回调注入 context。
 // RetryLLM 在每次重试时会调用该回调，调用方可借此向用户推送进度。
@@ -25,9 +39,19 @@ func WithRetryNotify(ctx context.Context, fn RetryNotifyFunc) context.Context {
 	return context.WithValue(ctx, retryNotifyKey{}, fn)
 }
 
+// WithRetryNotifyInfo 将带精确退避时长的重试通知回调注入 context。
+func WithRetryNotifyInfo(ctx context.Context, fn RetryNotifyInfoFunc) context.Context {
+	return context.WithValue(ctx, retryNotifyInfoKey{}, fn)
+}
+
 // getRetryNotify 从 context 获取通知回调（可能为 nil）。
 func getRetryNotify(ctx context.Context) RetryNotifyFunc {
 	fn, _ := ctx.Value(retryNotifyKey{}).(RetryNotifyFunc)
+	return fn
+}
+
+func getRetryNotifyInfo(ctx context.Context) RetryNotifyInfoFunc {
+	fn, _ := ctx.Value(retryNotifyInfoKey{}).(RetryNotifyInfoFunc)
 	return fn
 }
 
@@ -239,13 +263,56 @@ func (t ctxAwareTimer) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
+// computeRetryDelay computes the exact backoff wait before retry #n (0-based
+// failed attempt index). Combines exponential backoff + bounded jitter, plus
+// rate-limit (429 / Retry-After) backoff when applicable, so the delay
+// announced to UI countdowns equals the exact duration slept.
+func (r *RetryLLM) computeRetryDelay(n uint, err error) time.Duration {
+	delay := r.config.Delay
+	if delay <= 0 {
+		delay = time.Second
+	}
+	shift := n
+	if shift > 10 {
+		shift = 10
+	}
+	base := delay << shift
+	// Bounded random jitter up to 25% of base (capped at 1s) to prevent thundering herd.
+	maxJitter := base / 4
+	if maxJitter > time.Second {
+		maxJitter = time.Second
+	}
+	if maxJitter > 0 {
+		base += time.Duration(rand.Int64N(int64(maxJitter)))
+	}
+	if r.config.MaxDelay > 0 && base > r.config.MaxDelay {
+		base = r.config.MaxDelay
+	}
+	if isRateLimitError(err) {
+		extra := time.Duration(2<<min(n, 4)) * time.Second // 2s, 4s, 8s, 16s, 32s
+		if serverDelay, ok := parseRetryAfter(err); ok && serverDelay > extra {
+			extra = serverDelay
+		}
+		if extra > base {
+			base = extra
+		}
+	}
+	return base
+}
+
 // retryOptions 构建通用重试选项
 func (r *RetryLLM) retryOptions(ctx context.Context, label string) []retry.Option {
+	var plannedDelay time.Duration
 	return []retry.Option{
 		retry.Attempts(r.config.Attempts),
 		retry.Delay(r.config.Delay),
 		retry.MaxDelay(r.config.MaxDelay),
-		retry.DelayType(retry.CombineDelay(retry.BackOffDelay, retry.RandomDelay)),
+		retry.DelayType(func(n uint, err error, _ retry.DelayContext) time.Duration {
+			if plannedDelay > 0 {
+				return plannedDelay
+			}
+			return r.computeRetryDelay(n, err)
+		}),
 		retry.WithTimer(ctxAwareTimer{ctx: ctx}),
 		retry.RetryIf(func(err error) bool {
 			// 父 ctx 已取消或超时时停止后续重试，避免空转耗尽退避。
@@ -255,28 +322,35 @@ func (r *RetryLLM) retryOptions(ctx context.Context, label string) []retry.Optio
 			return IsRetryableError(err)
 		}),
 		retry.OnRetry(func(n uint, err error) {
+			// retry-go invokes OnRetry even on the final exhausted attempt
+			// (right before breaking out without sleeping). Do not announce a
+			// bogus "retrying in Xs" countdown when no retry will occur.
+			if n+1 >= r.config.Attempts {
+				plannedDelay = 0
+				return
+			}
+			plannedDelay = r.computeRetryDelay(n, err)
+			retryAt := time.Now().Add(plannedDelay)
+
 			log.Ctx(ctx).WithFields(log.Fields{
 				"attempt": n + 1,
 				"max":     r.config.Attempts,
+				"delay":   plannedDelay,
 				"error":   err.Error(),
 			}).Warn("[LLM] " + label)
 
-			// 通知调用方（如 agent runLoop）以便向用户推送进度
+			// 通知调用方（如 agent runLoop）以便向用户推送进度与实时倒计时
+			if notifyInfo := getRetryNotifyInfo(ctx); notifyInfo != nil {
+				notifyInfo(RetryNotifyInfo{
+					Attempt:     n + 1,
+					MaxAttempts: r.config.Attempts,
+					Err:         err,
+					Delay:       plannedDelay,
+					RetryAt:     retryAt,
+				})
+			}
 			if notify := getRetryNotify(ctx); notify != nil {
 				notify(n+1, r.config.Attempts, err)
-			}
-
-			// 429 额外指数退避：优先尊重服务端 Retry-After，否则按指数退避
-			if isRateLimitError(err) {
-				extraDelay := time.Duration(2<<min(n, 4)) * time.Second // 2s, 4s, 8s, 16s, 32s
-				if serverDelay, ok := parseRetryAfter(err); ok && serverDelay > extraDelay {
-					extraDelay = serverDelay
-				}
-				log.Ctx(ctx).WithField("delay", extraDelay).Warn("[LLM] Rate limited, backing off")
-				select {
-				case <-time.After(extraDelay):
-				case <-ctx.Done():
-				}
 			}
 		}),
 	}

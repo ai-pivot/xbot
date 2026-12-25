@@ -18,6 +18,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   Ban,
   Bot,
   Check,
@@ -27,7 +28,9 @@ import {
   Copy,
   ExternalLink,
   Mail,
+  RefreshCw,
   RotateCcw,
+  Scissors,
   Send,
   Sparkles,
   Terminal,
@@ -35,6 +38,7 @@ import {
 } from 'lucide-react'
 
 import { MarkdownRenderer } from './MarkdownRenderer'
+import { isHiddenNotificationEnvelope } from './normalize'
 import { useToolSession } from './ToolSessionContext'
 import { useWorkspaceActions } from '@/workspace/workspaceActions'
 import { cn } from '@/lib/utils'
@@ -62,6 +66,12 @@ const KIND_ICON: Record<NotificationKind, typeof Terminal> = {
   loop: RotateCcw,
   cancel: Ban,
   restart: RotateCcw,
+  system_reminder: Mail,
+  dynamic_context: Mail,
+  auto_retry: RefreshCw,
+  llm_error: AlertTriangle,
+  truncated: Scissors,
+  compaction: Sparkles,
 }
 
 const DEFAULT_TITLES: Record<NotificationKind, string> = {
@@ -76,6 +86,12 @@ const DEFAULT_TITLES: Record<NotificationKind, string> = {
   loop: '循环中断',
   cancel: '已取消',
   restart: '服务重启',
+  system_reminder: '系统提醒',
+  dynamic_context: '环境变更',
+  auto_retry: '自动续跑',
+  llm_error: 'LLM 请求失败',
+  truncated: '输出达到长度上限',
+  compaction: '上下文压缩',
 }
 
 function formatDurationMs(ms?: number): string {
@@ -95,6 +111,15 @@ function statusMeta(item: NotificationItem): { label: string; tone: StatusTone }
   }
   if (item.kind === 'restart' || raw === 'restarting') {
     return { label: '重启暂停', tone: 'warning' }
+  }
+  if (item.kind === 'llm_error') {
+    return { label: '失败', tone: 'error' }
+  }
+  if (item.kind === 'truncated') {
+    return { label: '已截断', tone: 'warning' }
+  }
+  if (item.kind === 'auto_retry') {
+    return { label: '已续跑', tone: 'warning' }
   }
   if (item.kind === 'loop') {
     return { label: '已拦截', tone: 'warning' }
@@ -176,7 +201,10 @@ function buildFallbackEnvelope(raw?: string): NotificationEnvelope {
       rawType === 'pre_turn_end' ||
       rawType === 'loop' ||
       rawType === 'cancel' ||
-      rawType === 'restart'
+      rawType === 'restart' ||
+      rawType === 'auto_retry' ||
+      rawType === 'llm_error' ||
+      rawType === 'truncated'
         ? rawType
         : 'async'
     blocks.push({ kind, id, title: DEFAULT_TITLES[kind], message: body })
@@ -438,6 +466,10 @@ export const SystemEventCard = memo(function SystemEventCard({
     () => (envelope && envelope.items.length > 0 ? envelope : buildFallbackEnvelope(fallbackContent)),
     [envelope, fallbackContent],
   )
+
+  if (isHiddenNotificationEnvelope(resolved)) {
+    return null
+  }
 
   if (resolved.items.length === 1 && resolved.items[0].kind === 'interrupt') {
     return (

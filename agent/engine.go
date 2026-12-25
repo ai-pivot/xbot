@@ -745,7 +745,7 @@ func Run(ctx context.Context, cfg RunConfig) *RunOutput {
 	if s.cfg.HookManager != nil {
 		prompt := ""
 		for i := len(s.messages) - 1; i >= 0; i-- {
-			if s.messages[i].Role == "user" {
+			if s.messages[i].Role == "user" && !isSystemInjectedUserMessage(s.messages[i]) {
 				prompt = s.messages[i].Content
 				break
 			}

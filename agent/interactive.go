@@ -447,6 +447,10 @@ func cloneProgressEvent(src *protocol.ProgressEvent) *protocol.ProgressEvent {
 		tokens := *src.TokenUsage
 		clone.TokenUsage = &tokens
 	}
+	if src.Retry != nil {
+		rt := *src.Retry
+		clone.Retry = &rt
+	}
 	return &clone
 }
 
@@ -1394,15 +1398,14 @@ func appendInteractiveInterruption(sess *session.TenantSession, partial string) 
 	if sess == nil {
 		return nil, fmt.Errorf("interactive interruption has no tenant session")
 	}
-	appended := make([]llm.ChatMessage, 0, 3)
+	appended := make([]llm.ChatMessage, 0, 2)
 	if partial != "" {
 		appended = append(appended, llm.NewAssistantMessage(partial))
 	}
-	toolID := fmt.Sprintf("interactive_interrupt_%d", time.Now().UnixNano())
-	assistant := llm.ChatMessage{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: toolID, Name: "user_cancelled", Arguments: `{}`}}}
-	appended = append(appended, assistant)
-	toolMsg := llm.NewToolMessage("user_cancelled", toolID, `{}`, "interrupted by parent agent")
-	appended = append(appended, toolMsg)
+	cancelContent, cancelEnv := BuildInteractiveCancelNotification("interrupted by parent agent")
+	cancelMsg := llm.NewUserMessage(cancelContent)
+	cancelMsg.RecordData = protocol.EncodeNotificationEnvelope(cancelEnv)
+	appended = append(appended, cancelMsg)
 	historyIDs, err := sess.AppendMessages(appended)
 	if err != nil {
 		return nil, err

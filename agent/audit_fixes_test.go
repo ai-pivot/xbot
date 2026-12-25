@@ -70,7 +70,7 @@ func TestRLDump_FirstCompactionSwitchesToTrace2(t *testing.T) {
 	}
 }
 
-func TestRLDump_ReminderTurnDoesNotDropAssistantMessage(t *testing.T) {
+func TestRLDump_PersistedReminderPreservesPrefixAndIncrementalSlice(t *testing.T) {
 	dir := t.TempDir()
 	basePath := filepath.Join(dir, "rl.jsonl")
 	t.Setenv("XBOT_RL_DUMP", basePath)
@@ -78,27 +78,25 @@ func TestRLDump_ReminderTurnDoesNotDropAssistantMessage(t *testing.T) {
 	s := newRunState(RunConfig{AgentID: "main", Model: "m"})
 	s.structuredProgress = &StructuredProgress{}
 
-	// Turn 1: persisted s.messages has 2 msgs, but transient reminder appends a 3rd user msg.
+	// Turn 1: system + tool + persisted on-policy reminder user message (len=3).
 	s.messages = []llm.ChatMessage{
 		{Role: "system", Content: "sys"},
 		{Role: "tool", Content: "tool_out_0"},
 	}
-	prompt1 := appendReminderToTail(s.messages, "<system-reminder>keep going</system-reminder>", 1)
-	s.iterPromptMessages = prompt1
-	s.iterHadReminder = hasTransientReminder(prompt1, s.messages)
-	if !s.iterHadReminder {
-		t.Fatal("expected iterHadReminder=true")
+	remEnv := BuildSystemReminderNotification(1)
+	if err := s.injectNotificationMessage(context.Background(), 1, "<system-reminder>keep going</system-reminder>", remEnv, false); err != nil {
+		t.Fatalf("inject reminder: %v", err)
 	}
-	s.snapshotCompletedIteration(0)
+	s.iterPromptMessages = append([]llm.ChatMessage(nil), s.llmMessages(1)...)
+	s.snapshotCompletedIteration(1)
 
-	// Turn 2: no reminder; s.messages now has assistant + tool appended (len=4).
+	// Turn 2: no new reminder; assistant + tool appended after persisted reminder (len=5).
 	s.messages = append(s.messages,
 		llm.ChatMessage{Role: "assistant", Content: "thinking and calling"},
 		llm.ChatMessage{Role: "tool", Content: "tool_out_1"},
 	)
-	s.iterPromptMessages = append([]llm.ChatMessage(nil), s.messages...)
-	s.iterHadReminder = hasTransientReminder(s.iterPromptMessages, s.messages)
-	s.snapshotCompletedIteration(1)
+	s.iterPromptMessages = append([]llm.ChatMessage(nil), s.llmMessages(2)...)
+	s.snapshotCompletedIteration(2)
 
 	raw, err := os.ReadFile(filepath.Join(dir, "rl-trace1.jsonl"))
 	if err != nil {
@@ -108,18 +106,22 @@ func TestRLDump_ReminderTurnDoesNotDropAssistantMessage(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d", len(lines))
 	}
-	var rec2 rlDumpRecord
+	var rec1, rec2 rlDumpRecord
+	if err := json.Unmarshal([]byte(lines[0]), &rec1); err != nil {
+		t.Fatal(err)
+	}
 	if err := json.Unmarshal([]byte(lines[1]), &rec2); err != nil {
 		t.Fatal(err)
 	}
-	// Because turn 1 carried a transient reminder, turn 2 must resync with a full
-	// PromptMessages snapshot that includes the assistant message (index 2) and
-	// contains no stale reminder.
-	if len(rec2.PromptMessages) != 4 {
-		t.Fatalf("expected full resync PromptMessages(4), got prompt=%d new=%d", len(rec2.PromptMessages), len(rec2.NewMessages))
+	if len(rec1.PromptMessages) != 3 || !strings.Contains(rec1.PromptMessages[2].Content, "<system-reminder>") {
+		t.Fatalf("turn 1 prompt must include persisted reminder: %+v", rec1.PromptMessages)
 	}
-	if rec2.PromptMessages[2].Role != "assistant" || rec2.PromptMessages[2].Content != "thinking and calling" {
-		t.Fatalf("assistant message lost or shifted: %+v", rec2.PromptMessages)
+	// Strictly append-only within the trace: turn 2 emits exact incremental NewMessages (assistant + tool).
+	if len(rec2.PromptMessages) != 0 || len(rec2.NewMessages) != 2 {
+		t.Fatalf("expected incremental NewMessages(2) with zero prefix break, got prompt=%d new=%d", len(rec2.PromptMessages), len(rec2.NewMessages))
+	}
+	if rec2.NewMessages[0].Role != "assistant" || rec2.NewMessages[0].Content != "thinking and calling" {
+		t.Fatalf("assistant message lost or shifted: %+v", rec2.NewMessages)
 	}
 }
 

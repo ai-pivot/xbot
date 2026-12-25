@@ -14,13 +14,18 @@ type DynamicContextInjector struct {
 	getCWD  func() string
 }
 
-// NewDynamicContextInjector 创建动态上下文注入器。
+// NewDynamicContextInjector 创建动态上下文注入器（初始化即采样初始 CWD，确保首轮 Cd 也能触发变化通知）。
 func NewDynamicContextInjector(getCWD func() string) *DynamicContextInjector {
-	return &DynamicContextInjector{getCWD: getCWD}
+	initial := ""
+	if getCWD != nil {
+		initial = getCWD()
+	}
+	return &DynamicContextInjector{lastCWD: initial, getCWD: getCWD}
 }
 
-// InjectIfNeeded 检测 CWD 变化，如有变化则将 <dynamic-context> 追加到最新 tool message 末尾。
-func (d *DynamicContextInjector) InjectIfNeeded(messages []llm.ChatMessage) bool {
+// BuildIfNeeded 检测 CWD 变化，如有变化则返回要作为独立隐藏 user 消息持久化的
+// <dynamic-context> 文本及新 CWD（不再篡改 tool 消息正文，也不再落盘剥离，保持 RL On-Policy）。
+func (d *DynamicContextInjector) BuildIfNeeded() (string, string, bool) {
 	currentCWD := d.getCWD()
 
 	needInject := false
@@ -35,22 +40,28 @@ func (d *DynamicContextInjector) InjectIfNeeded(messages []llm.ChatMessage) bool
 	}
 
 	if !needInject {
-		return false
+		return "", "", false
 	}
 
 	injection := "<dynamic-context>"
-
 	if cwdChanged {
 		injection += "\n环境变化:\n" +
 			fmt.Sprintf("- 当前目录已切换为：%s，切换后所有 Shell 命令在新目录执行", currentCWD)
 	}
-
 	injection += "\n</dynamic-context>"
+	return injection, currentCWD, true
+}
 
+// InjectIfNeeded 检测 CWD 变化，如有变化则将 <dynamic-context> 追加到最新消息末尾
+// （保留兼容旧单元测试；生产 Run 循环统一走 BuildIfNeeded + injectNotificationMessage）。
+func (d *DynamicContextInjector) InjectIfNeeded(messages []llm.ChatMessage) bool {
+	injection, _, ok := d.BuildIfNeeded()
+	if !ok {
+		return false
+	}
 	if len(messages) > 0 {
 		lastIdx := len(messages) - 1
 		messages[lastIdx].Content += "\n\n" + injection
 	}
-
 	return true
 }

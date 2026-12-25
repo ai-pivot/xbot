@@ -103,7 +103,7 @@ func TestRunWaitingUserPersistsToolPairAndControlAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 4 || records[1].Type != sqlite.HistoryRecordMessage || records[2].Message.ToolName != "AskUser" || records[3].Type != sqlite.HistoryRecordAskQuestion {
+	if len(records) != 5 || records[1].Message.Role != "user" || !records[1].Message.Internal || records[2].Type != sqlite.HistoryRecordMessage || records[3].Message.ToolName != "AskUser" || records[4].Type != sqlite.HistoryRecordAskQuestion {
 		t.Fatalf("AskUser history=%+v", records)
 	}
 	replay, err := sess.Replay()
@@ -247,32 +247,36 @@ func TestIncrementalPersistBatchFailureRetriesWithoutDuplicates(t *testing.T) {
 	}
 }
 
-func TestSyntheticToolPairAppendIsAtomic(t *testing.T) {
+func TestSyntheticNotificationAppendIsAtomic(t *testing.T) {
 	mt, sess := newAgentHistorySession(t)
 	if _, err := sessionDBConn(t, mt, sess).Exec(`
-		CREATE TRIGGER fail_synthetic_tool BEFORE INSERT ON session_messages
-		WHEN NEW.role = 'tool' AND NEW.tool_name = 'synthetic' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
+		CREATE TRIGGER fail_notification_row BEFORE INSERT ON session_messages
+		WHEN NEW.role = 'user' AND NEW.content LIKE '%boom%' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
 	`); err != nil {
 		t.Fatal(err)
 	}
 	state := &runState{
 		cfg: RunConfig{Session: sess}, persistence: NewPersistenceBridge(sess, 0),
 	}
-	if err := state.injectSyntheticToolPair(context.Background(), 1, "synthetic", "call-1", "tool", "synthetic", "", "", 0); err == nil {
-		t.Fatal("expected injectSyntheticToolPair to return persistence failure")
+	env := protocol.NewNotificationEnvelope(protocol.NotificationItem{
+		Kind:    protocol.NotifyAsyncMessage,
+		Message: "boom",
+	})
+	if err := state.injectNotificationMessage(context.Background(), 1, "boom", env, false); err == nil {
+		t.Fatal("expected injectNotificationMessage to return persistence failure")
 	}
 	if state.persistenceErr == nil {
-		t.Fatal("expected synthetic pair persistence failure")
+		t.Fatal("expected notification persistence failure")
 	}
 	if len(state.messages) != 0 {
-		t.Fatalf("failed synthetic pair leaked into memory: %+v", state.messages)
+		t.Fatalf("failed notification leaked into memory: %+v", state.messages)
 	}
 	records, err := sess.GetFullHistory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(records) != 0 {
-		t.Fatalf("failed synthetic pair partially persisted: %+v", records)
+		t.Fatalf("failed notification partially persisted: %+v", records)
 	}
 }
 
@@ -651,7 +655,7 @@ func TestInteractiveInterruptionIsPersistedWithoutSystemMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(appended) != 3 {
+	if len(appended) != 2 {
 		t.Fatalf("appended=%+v", appended)
 	}
 	for _, msg := range appended {
@@ -663,16 +667,20 @@ func TestInteractiveInterruptionIsPersistedWithoutSystemMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(replayed) != 3 || replayed[2].ToolName != "user_cancelled" {
+	if len(replayed) != 2 || replayed[1].Role != "user" {
 		t.Fatalf("replayed interruption=%+v", replayed)
+	}
+	env, ok := protocol.ParseNotificationEnvelope(replayed[1].RecordData)
+	if !ok || len(env.Items) != 1 || env.Items[0].Kind != protocol.NotifyCancelled {
+		t.Fatalf("replayed interruption must carry cancel NotificationEnvelope: ok=%v env=%+v", ok, env)
 	}
 }
 
 func TestInteractiveInterruptionBatchRollsBackOnFailure(t *testing.T) {
 	mt, sess := newAgentHistorySession(t)
 	if _, err := sessionDBConn(t, mt, sess).Exec(`
-		CREATE TRIGGER fail_interruption_tool BEFORE INSERT ON session_messages
-		WHEN NEW.role = 'tool' AND NEW.tool_name = 'user_cancelled'
+		CREATE TRIGGER fail_interruption_cancel BEFORE INSERT ON session_messages
+		WHEN NEW.role = 'user' AND NEW.record_data LIKE '%"cancel"%'
 		BEGIN SELECT RAISE(ABORT, 'injected failure'); END;
 	`); err != nil {
 		t.Fatal(err)
@@ -713,17 +721,22 @@ func TestAgentOwnedUserAppendIsNotDuplicatedByRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	userCount := 0
+	humanUserCount := 0
+	hiddenReminderCount := 0
 	for _, record := range records {
 		if record.Type == sqlite.HistoryRecordMessage && record.Message.Role == "user" {
-			userCount++
+			if record.Message.Internal {
+				hiddenReminderCount++
+				continue
+			}
+			humanUserCount++
 			if record.HistoryID != userID {
 				t.Fatalf("user history_id=%d want %d", record.HistoryID, userID)
 			}
 		}
 	}
-	if userCount != 1 {
-		t.Fatalf("user rows=%d history=%+v", userCount, records)
+	if humanUserCount != 1 || hiddenReminderCount != 1 {
+		t.Fatalf("humanUser=%d hiddenReminder=%d history=%+v", humanUserCount, hiddenReminderCount, records)
 	}
 }
 

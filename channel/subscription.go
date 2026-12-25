@@ -239,10 +239,22 @@ func formatToolLabel(name, argsJSON string) string {
 //
 // Only the render path filters. The LLM context reads via Replay/GetAllMessages,
 // which keep Internal messages (the model must still see the image).
+func isHiddenSystemMessage(m llm.ChatMessage) bool {
+	if m.Internal {
+		return true
+	}
+	if m.Role == "user" {
+		if env, ok := protocol.ParseNotificationEnvelope(m.RecordData); ok && env.IsHidden() {
+			return true
+		}
+	}
+	return false
+}
+
 func filterInternalMessages(msgs []llm.ChatMessage) []llm.ChatMessage {
 	hasInternal := false
 	for i := range msgs {
-		if msgs[i].Internal {
+		if isHiddenSystemMessage(msgs[i]) {
 			hasInternal = true
 			break
 		}
@@ -252,7 +264,7 @@ func filterInternalMessages(msgs []llm.ChatMessage) []llm.ChatMessage {
 	}
 	out := make([]llm.ChatMessage, 0, len(msgs))
 	for _, m := range msgs {
-		if m.Internal {
+		if isHiddenSystemMessage(m) {
 			continue
 		}
 		out = append(out, m)
@@ -1627,7 +1639,7 @@ func ConvertHistoryRecords(records []common.HistoryRecord) []HistoryMessage {
 			// Including them causes the frontend to render synthetic text
 			// like "A background task has completed..." as final assistant
 			// content with copy buttons.
-			if message.DisplayOnly {
+			if message.DisplayOnly || isHiddenSystemMessage(message) {
 				continue
 			}
 
