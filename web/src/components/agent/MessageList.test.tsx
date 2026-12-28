@@ -9,7 +9,7 @@
  */
 import { act, fireEvent, render } from '@testing-library/react'
 import { Virtualizer } from '@tanstack/react-virtual'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
 
 import { renderWithProviders } from '@/test-utils'
@@ -886,5 +886,59 @@ describe('MessageList new-content bubble (Spec A §3)', () => {
     )
 
     expect(container.querySelector('[data-testid="ask-footer"]')).not.toBeNull()
+  })
+
+  it('clears jump highlight ring after timeout even when rows update immediately after focusTurnRequest', () => {
+    vi.useFakeTimers()
+    try {
+      const baseMsgs: ChatMessage[] = [
+        { id: 'u1', role: 'user', content: 'turn 1', iterations: [], timestamp: '2026-12-28T01:00:00Z', isPartial: false, turnID: 10, dbID: 100 },
+        { id: 'a1', role: 'assistant', content: 'reply 1', iterations: [], timestamp: '2026-12-28T01:00:01Z', isPartial: false, turnID: 10, dbID: 101 },
+      ]
+      const focusReq = { turnID: 10, token: 1 }
+      const { container, rerender } = renderMessageList(
+        <MessageList
+          chatKey="web:chat-hl"
+          messages={baseMsgs}
+          liveProgress={null}
+          loading={false}
+          error={null}
+          focusTurnRequest={focusReq}
+        />,
+      )
+
+      expect(container.querySelector('[data-highlighted-turn="10"]')).not.toBeNull()
+
+      // Simulate streaming / history merge mutating `rows` within 200ms — previously
+      // this triggered the focusTurnRequest effect cleanup and cancelled the timer
+      // while handledFocusTokenRef prevented re-scheduling, leaving the highlight stuck forever.
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      rerender(
+        <MessageList
+          chatKey="web:chat-hl"
+          messages={[
+            ...baseMsgs,
+            { id: 'u2', role: 'user', content: 'turn 2', iterations: [], timestamp: '2026-12-28T01:01:00Z', isPartial: false, turnID: 11, dbID: 102 },
+          ]}
+          liveProgress={null}
+          loading={false}
+          error={null}
+          focusTurnRequest={focusReq}
+        />,
+      )
+
+      // Still highlighted immediately after rows update
+      expect(container.querySelector('[data-highlighted-turn="10"]')).not.toBeNull()
+
+      // Clears cleanly once the 2s highlight timer fires
+      act(() => {
+        vi.advanceTimersByTime(2200)
+      })
+      expect(container.querySelector('[data-highlighted-turn]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

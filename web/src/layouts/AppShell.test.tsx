@@ -244,6 +244,9 @@ describe('AppShell workspace layout (info bar must not squeeze the dockview)', (
     fireEvent.click(screen.getByTestId('right-drawer-toggle'))
     expect(drawer).toHaveAttribute('data-open', 'true')
     expect(clip.style.width).toBe('300px')
+    // Zero-reflow guarantee: clip wrappers must NOT animate CSS width across frames
+    expect(clip.className).not.toContain('transition-[width]')
+    expect(screen.getByTestId('studio-sidebar-clip').className).not.toContain('transition-[width]')
 
     fireEvent.keyDown(window, { key: 'j', ctrlKey: true })
     expect(drawer).toHaveAttribute('data-open', 'false')

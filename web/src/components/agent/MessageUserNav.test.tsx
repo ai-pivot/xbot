@@ -276,4 +276,46 @@ describe('MessageUserNav Antigravity dot-rail, pagination, expand/collapse & unl
     const bottom = computeViewportAnchorRow(items, 1020, 600, 1620, 20)
     expect(bottom?.start).toBe(15)
   })
+
+  it('tracks active dot and treats folded assistant-only bottom turn (RegionsBefore > 0) as loaded instead of lagging on an earlier user row', async () => {
+    vi.spyOn(api, 'fetchHistoryOutline').mockResolvedValue({
+      total: 3,
+      hasMore: false,
+      turns: [
+        { seq: 1, turn_id: 7047, db_id: 100, user_text: 'Turn 7047', assistant_text: 'Reply 7047', timestamp: '2026-12-28T04:11:00Z' },
+        { seq: 2, turn_id: 7048, db_id: 200, user_text: 'Turn 7048', assistant_text: 'Reply 7048', timestamp: '2026-12-28T05:51:00Z' },
+        { seq: 3, turn_id: 7049, db_id: 300, user_text: 'Turn 7049', assistant_text: 'Reply 7049', timestamp: '2026-12-28T06:38:00Z' },
+      ],
+    })
+    // Turn 7049 has RegionsBefore > 0 so its user row was hidden by deriveRows/relocateIncompleteTurnUsers,
+    // leaving only its assistant row at the bottom (index 2).
+    const rows: ChatMessage[] = [
+      { id: 'u7047', role: 'user', content: 'Turn 7047', iterations: [], timestamp: '2026-12-28T04:11:00Z', isPartial: false, turnID: 7047, dbID: 100 },
+      { id: 'a7047', role: 'assistant', content: 'Reply 7047', iterations: [], timestamp: '2026-12-28T04:12:00Z', isPartial: false, turnID: 7047, dbID: 101 },
+      { id: 'a7049', role: 'assistant', content: 'Reply 7049', iterations: [], timestamp: '2026-12-28T06:52:00Z', isPartial: false, turnID: 7049, dbID: 399, regionsBefore: 40 },
+    ]
+    const onNavigate = vi.fn()
+    const onJumpToTurn = vi.fn()
+
+    render(
+      <MessageUserNav
+        rows={rows}
+        userRowIndexes={[0]}
+        visibleStart={2}
+        onNavigate={onNavigate}
+        onJumpToTurn={onJumpToTurn}
+        session={{ channel: 'web', chatID: 'web-4' }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-dot-rail-turn="3"]')).toHaveAttribute('data-active', '')
+    })
+    expect(document.querySelector('[data-dot-rail-turn="1"]')).not.toHaveAttribute('data-active')
+
+    // Clicking dot 3 scrolls directly to row 2 instead of triggering a destructive jumpToHistory reload
+    fireEvent.click(document.querySelector('[data-dot-rail-turn="3"]')!)
+    expect(onNavigate).toHaveBeenCalledWith(2)
+    expect(onJumpToTurn).not.toHaveBeenCalled()
+  })
 })

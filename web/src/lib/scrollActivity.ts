@@ -1,16 +1,33 @@
 /**
- * scrollActivity — lightweight shared external-scroll detector for split-pane layouts.
+ * scrollActivity — lightweight shared external-scroll & UI-motion yield gate.
  *
- * When the user wheels/scrolls inside one Dockview pane (e.g. Monaco DiffPanel
- * or FilePanel on the right) — even WITHOUT clicking to focus it — a sibling
- * streaming AgentPanel on the left can defer non-urgent stream commits so the
- * browser main thread dedicates its 16.6ms frame budget to 60/120fps scrolling.
+ * 1. External scroll: when the user wheels/scrolls inside one Dockview pane
+ *    (e.g. Monaco DiffPanel or FilePanel on the right), a sibling streaming
+ *    AgentPanel on the left defers non-urgent stream commits so the main thread
+ *    dedicates its 16.6ms frame budget to 60/120fps scrolling.
+ * 2. UI motion: when the user opens/closes sidebars, drawers, popovers, dialogs,
+ *    or any other structural CSS transition outside the streaming chat, active
+ *    streaming AgentPanels yield the main thread for the transition window so
+ *    animations never stutter against heavy Markdown/React streaming commits.
  *
- * Uses a single passive capture listener on `window`, mounted only while at
+ * Uses single passive capture listeners on `window`, mounted only while at
  * least one panel is subscribed. Zero DOM reads, zero layout impact.
  */
 
 const IDLE_RELEASE_MS = 240
+const DEFAULT_UI_MOTION_MS = 280
+
+/** CSS properties whose transitions represent real visual motion (drawers,
+ *  popovers, dialogs, accordions) rather than tiny button hover color fades. */
+const MOTION_TRANSITION_PROPS = new Set([
+  'transform',
+  'opacity',
+  'width',
+  'height',
+  'grid-template-rows',
+  'max-height',
+  'clip-path',
+])
 
 interface Subscriber {
   getOwnRoot: () => HTMLElement | null
@@ -105,5 +122,73 @@ export function subscribeExternalScroll(
     }
     subscribers.delete(sub)
     detachGlobalListenersIfEmpty()
+  }
+}
+
+// ── Global UI Motion Yield Gate ─────────────────────────────────────────────
+type MotionListener = (active: boolean) => void
+const motionListeners = new Set<MotionListener>()
+let motionActive = false
+let motionReleaseTimer: ReturnType<typeof setTimeout> | null = null
+let motionReleaseAt = 0
+let motionListenerAttached = false
+
+function setMotionActive(next: boolean): void {
+  if (motionActive === next) return
+  motionActive = next
+  for (const fn of motionListeners) fn(next)
+}
+
+function handleGlobalTransitionRun(ev: Event): void {
+  const prop = (ev as TransitionEvent).propertyName
+  if (!prop || !MOTION_TRANSITION_PROPS.has(prop)) return
+  const target = ev.target
+  if (target instanceof Element && target.closest('[data-agent-stream-root]')) {
+    return
+  }
+  notifyUIMotion(DEFAULT_UI_MOTION_MS)
+}
+
+function attachMotionListener(): void {
+  if (motionListenerAttached || typeof window === 'undefined') return
+  motionListenerAttached = true
+  window.addEventListener('transitionrun', handleGlobalTransitionRun, { passive: true, capture: true })
+}
+
+function detachMotionListenerIfEmpty(): void {
+  if (!motionListenerAttached || motionListeners.size > 0 || typeof window === 'undefined') return
+  motionListenerAttached = false
+  window.removeEventListener('transitionrun', handleGlobalTransitionRun, { capture: true })
+}
+
+/**
+ * Signal that a UI animation (drawer slide, sidebar toggle, modal/popover open)
+ * is running so busy streaming AgentPanels yield the main thread for `durationMs`.
+ */
+export function notifyUIMotion(durationMs = DEFAULT_UI_MOTION_MS): void {
+  const clamped = Math.max(80, Math.min(800, durationMs))
+  const targetUntil = Date.now() + clamped
+  setMotionActive(true)
+  if (motionReleaseTimer !== null && targetUntil <= motionReleaseAt) return
+  if (motionReleaseTimer !== null) clearTimeout(motionReleaseTimer)
+  motionReleaseAt = targetUntil
+  motionReleaseTimer = setTimeout(() => {
+    motionReleaseTimer = null
+    motionReleaseAt = 0
+    setMotionActive(false)
+  }, clamped)
+}
+
+/**
+ * Subscribe to global UI motion windows (explicit `notifyUIMotion` calls and
+ * passive `transitionrun` events outside `[data-agent-stream-root]`).
+ */
+export function subscribeUIMotion(onChange: MotionListener): () => void {
+  motionListeners.add(onChange)
+  attachMotionListener()
+  if (motionActive) onChange(true)
+  return () => {
+    motionListeners.delete(onChange)
+    detachMotionListenerIfEmpty()
   }
 }

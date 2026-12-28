@@ -11,7 +11,7 @@
  *  - Minimalist vertical git-graph `Lineage` spine (single-line rows, hover split compare)
  *  - Collapsed single-line `Scheduled` accordion and pinned `Tools & Plugins` footer dock
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlarmClock,
   ArrowLeft,
@@ -111,7 +111,7 @@ function formatArtifactBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export function RightContextDrawer({
+export const RightContextDrawer = memo(function RightContextDrawer({
   open,
   width,
   isResizing,
@@ -150,7 +150,7 @@ export function RightContextDrawer({
     () => (activePluginPanelId ? (dock?.defs.find((d) => d.id === activePluginPanelId) ?? null) : null),
     [activePluginPanelId, dock?.defs],
   )
-  const liveTails = useBgTaskLiveTails()
+  const liveTails = useBgTaskLiveTails(open)
 
   const [filterQuery, setFilterQuery] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -499,25 +499,20 @@ export function RightContextDrawer({
     <TooltipProvider delayDuration={180}>
       <div
         data-testid="right-context-drawer-clip"
-        className={cn(
-          'relative h-full shrink-0 overflow-hidden',
-          isResizing
-            ? 'transition-none'
-            : 'transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-        )}
+        className="relative h-full shrink-0 overflow-hidden"
         style={{ width: open ? width : 0 }}
       >
         <aside
           data-testid="right-context-drawer"
           data-open={open ? 'true' : 'false'}
           aria-hidden={!open}
-          style={{ width }}
+          style={{ width, contain: 'layout style paint' }}
           className={cn(
             'relative flex h-full flex-col overflow-hidden border-l border-border/80 bg-bg-secondary/95 will-change-[transform,opacity]',
             isResizing
               ? 'transition-none'
-              : 'transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-            open ? 'pointer-events-auto translate-x-0 opacity-100' : 'pointer-events-none translate-x-3 opacity-0',
+              : 'transition-[transform,opacity] duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+            open ? 'pointer-events-auto translate-x-0 opacity-100' : 'pointer-events-none translate-x-5 opacity-0',
           )}
         >
           {/* Left-edge drag resize handle */}
@@ -1241,7 +1236,7 @@ export function RightContextDrawer({
       </div>
     </TooltipProvider>
   )
-}
+})
 
 function SubAgentRow({
   agent,

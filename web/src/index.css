@@ -1728,14 +1728,26 @@
   will-change: opacity, transform;
 }
 
-/* ── Stop-generation gentle pulse ring ───────────────────────────────────── */
+/* ── Stop-generation gentle pulse ring (GPU-composited transform+opacity) ── */
 @keyframes composerStopPulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--destructive) 42%, transparent); }
-  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--destructive) 0%, transparent); }
+  0%   { transform: scale(1); opacity: 0.45; }
+  70%  { transform: scale(1.38); opacity: 0; }
+  100% { transform: scale(1.38); opacity: 0; }
 }
 
 .composer-stop-pulse {
-  animation: composerStopPulse 1.8s ease-in-out infinite;
+  position: relative;
+}
+
+.composer-stop-pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px solid var(--destructive);
+  pointer-events: none;
+  animation: composerStopPulse 1.8s ease-out infinite;
+  will-change: transform, opacity;
 }
 
 /* ── Theme-native User Bubble (adapts automatically to every [data-md-theme]) ── */
@@ -1786,11 +1798,17 @@
 
 /* ── V4 Precision 1px Timeline Rail (FoldedToolGroup & expanded list) ────── */
 @keyframes v4TimelinePulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
   }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent);
+  70% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
   }
 }
 
@@ -1827,7 +1845,17 @@
 
 .v4-timeline-node[data-node-status="running"] {
   background: var(--accent);
-  animation: v4TimelinePulse 1.5s ease-in-out infinite;
+}
+
+.v4-timeline-node[data-node-status="running"]::after {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 9999px;
+  background: var(--accent);
+  pointer-events: none;
+  animation: v4TimelinePulse 1.5s ease-out infinite;
+  will-change: transform, opacity;
 }
 
 .v4-timeline-node[data-node-status="done"] {
@@ -1838,17 +1866,15 @@
   background: var(--destructive);
 }
 
-/* ── V4 Precision Top Dynamic Island ─────────────────────────────────────── */
+/* ── V4 Precision Top Dynamic Island (GPU-composited) ────────────────────── */
 @keyframes v4IslandBreath {
   0%, 100% {
-    opacity: 0.7;
+    opacity: 0.65;
     transform: scale(0.92);
-    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
   }
   50% {
     opacity: 1;
     transform: scale(1.08);
-    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0);
   }
 }
 
@@ -1912,10 +1938,10 @@
   animation: xbotLineSpotlight 1.5s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
 }
 
-/* ── Kinetic tool pill shimmer + spring completion check pop ────────────── */
+/* ── Kinetic tool pill shimmer (GPU-composited translate3d) + check pop ── */
 @keyframes toolPillSheen {
-  0%   { background-position: 140% 0; }
-  100% { background-position: -140% 0; }
+  0%   { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(100%, 0, 0); }
 }
 
 @keyframes pillCheckPop {
@@ -1926,6 +1952,7 @@
 
 .tool-pill[data-tool-status="running"] {
   position: relative;
+  overflow: hidden;
 }
 
 .tool-pill[data-tool-status="running"]::after {
@@ -1935,12 +1962,12 @@
   pointer-events: none;
   background: linear-gradient(
     90deg,
-    transparent 30%,
-    color-mix(in srgb, var(--pill-hue) 20%, transparent) 50%,
-    transparent 70%
+    transparent 15%,
+    color-mix(in srgb, var(--pill-hue) 22%, transparent) 50%,
+    transparent 85%
   );
-  background-size: 240% 100%;
   animation: toolPillSheen 1.6s ease-in-out infinite;
+  will-change: transform;
 }
 
 .tool-pill[data-tool-status="done"] .tool-pill-check {

@@ -83,8 +83,16 @@ function getSnapshot(): ReadonlyMap<string, BgTaskLiveTail> {
   return tailsMap
 }
 
-export function useBgTaskLiveTails(): ReadonlyMap<string, BgTaskLiveTail> {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+const EMPTY_TAILS: ReadonlyMap<string, BgTaskLiveTail> = new Map()
+const noopSubscribe = (): (() => void) => () => {}
+const getEmptySnapshot = (): ReadonlyMap<string, BgTaskLiveTail> => EMPTY_TAILS
+
+export function useBgTaskLiveTails(enabled = true): ReadonlyMap<string, BgTaskLiveTail> {
+  return useSyncExternalStore(
+    enabled ? subscribe : noopSubscribe,
+    enabled ? getSnapshot : getEmptySnapshot,
+    getEmptySnapshot,
+  )
 }
 
 // ── Shared active concurrency badge count (running bg tasks + active sub-agents) ──

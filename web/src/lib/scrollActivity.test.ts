@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatStore } from '@/chat/store'
 import { iterNum, turnID } from '@/chat/types'
 import { frameScheduler } from '@/lib/frameScheduler'
-import { subscribeExternalScroll } from './scrollActivity'
+import { notifyUIMotion, subscribeExternalScroll, subscribeUIMotion } from './scrollActivity'
 
 describe('subscribeExternalScroll', () => {
   afterEach(() => {
@@ -172,6 +172,58 @@ describe('ChatStore split-pane stream throttling', () => {
     } finally {
       store.dispose()
       perfSpy.mockRestore()
+    }
+  })
+})
+
+describe('subscribeUIMotion / notifyUIMotion', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('activates on explicit notifyUIMotion and external transitionrun, ignores agent-internal transitions, and releases cleanly', () => {
+    vi.useFakeTimers()
+    const states: boolean[] = []
+    const unsub = subscribeUIMotion((active) => states.push(active))
+
+    const agentRoot = document.createElement('div')
+    agentRoot.setAttribute('data-agent-stream-root', '')
+    const agentChild = document.createElement('div')
+    agentRoot.appendChild(agentChild)
+    const externalDrawer = document.createElement('aside')
+    document.body.append(agentRoot, externalDrawer)
+
+    try {
+      // Explicit UI motion signal activates synchronously and releases after window
+      notifyUIMotion(250)
+      expect(states).toEqual([true])
+      vi.advanceTimersByTime(250)
+      expect(states).toEqual([true, false])
+
+      // Transition inside agent stream root does NOT self-throttle
+      const innerEv = new Event('transitionrun', { bubbles: true })
+      Object.defineProperty(innerEv, 'propertyName', { value: 'transform' })
+      agentChild.dispatchEvent(innerEv)
+      expect(states).toEqual([true, false])
+
+      // Trivial color hover transition outside agent does NOT throttle
+      const colorEv = new Event('transitionrun', { bubbles: true })
+      Object.defineProperty(colorEv, 'propertyName', { value: 'color' })
+      externalDrawer.dispatchEvent(colorEv)
+      expect(states).toEqual([true, false])
+
+      // Structural transform transition on external drawer DOES activate yield gate
+      const drawerEv = new Event('transitionrun', { bubbles: true })
+      Object.defineProperty(drawerEv, 'propertyName', { value: 'transform' })
+      externalDrawer.dispatchEvent(drawerEv)
+      expect(states).toEqual([true, false, true])
+
+      vi.advanceTimersByTime(300)
+      expect(states).toEqual([true, false, true, false])
+    } finally {
+      unsub()
+      agentRoot.remove()
+      externalDrawer.remove()
     }
   })
 })

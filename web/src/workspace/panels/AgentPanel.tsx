@@ -69,7 +69,7 @@ import {
   subscribeSessionHistoryInvalidated,
 } from '@/lib/sessionEvents'
 import { sessionSwitch } from '@/lib/sessionSwitch'
-import { subscribeExternalScroll } from '@/lib/scrollActivity'
+import { subscribeExternalScroll, subscribeUIMotion } from '@/lib/scrollActivity'
 import { StagingTray } from '@/components/agent/StagingTray'
 import { MissionStrip } from '@/components/agent/MissionStrip'
 import { useDockviewContext } from '@/workspace/types'
@@ -139,6 +139,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   }, [containerApi, api])
 
   const [externalScrolling, setExternalScrolling] = useState(false)
+  const [uiMotionActive, setUiMotionActive] = useState(false)
 
   // Track dockview panel visibility — only visible panels subscribe to SSE
   // (split view: both panels are visible → both subscribe; tab switch: only
@@ -477,9 +478,10 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     // 会话 running（服务端 reconcile 权威）—— 状态机的 turn live-ness 服从它
     //（不变量：输入框 = cancel ⇒ 上面必须显示进行中信号）。
     sessionRunning: currentSession?.running ?? false,
-    // Yield main thread when the user is scrolling a sibling split pane (240ms)
-    // or working in another split group (160ms), while keeping active chat at 60fps.
-    streamThrottleMs: externalScrolling ? 240 : !isGlobalActive ? 160 : 0,
+    // Yield main thread during UI animations (320ms), sibling split-pane
+    // scrolling (240ms), or background split groups (160ms), while keeping
+    // active steady-state chat at 60fps.
+    streamThrottleMs: uiMotionActive ? 320 : externalScrolling ? 240 : !isGlobalActive ? 160 : 0,
   })
 
   // ── 「无法追赶的 gap」⇒ **重新加载该会话**（用户 2026-09-21 要求）───────────────────
@@ -665,9 +667,15 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
   useEffect(() => {
     if (!isVisible) {
       setExternalScrolling(false)
+      setUiMotionActive(false)
       return
     }
-    return subscribeExternalScroll(() => agentPanelRootRef.current, setExternalScrolling)
+    const offScroll = subscribeExternalScroll(() => agentPanelRootRef.current, setExternalScrolling)
+    const offMotion = subscribeUIMotion(setUiMotionActive)
+    return () => {
+      offScroll()
+      offMotion()
+    }
   }, [isVisible])
   const pauseRenderRef = useRef(agentChat.pauseRender)
   const resumeRenderRef = useRef(agentChat.resumeRender)
@@ -1411,6 +1419,7 @@ export function AgentPanel({ params, api, containerApi }: PanelProps) {
     >
     <div
       ref={agentPanelRootRef}
+      data-agent-stream-root=""
       data-agent-chat-id={chatID ?? ''}
       data-agent-visible={isVisible ? '1' : '0'}
       className="relative flex h-full min-h-0 flex-col"

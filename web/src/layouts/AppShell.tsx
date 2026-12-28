@@ -73,6 +73,7 @@ import {
 import { useI18n } from '@/providers/i18n'
 import { cn } from '@/lib/utils'
 import { useLayoutPersistence } from '@/hooks/useLayoutPersistence'
+import { notifyUIMotion } from '@/lib/scrollActivity'
 import { syncSettingToServer, SETTINGS_SYNCED_EVENT } from '@/lib/userSettings'
 import { commands } from '@/lib/commandRouter'
 import { openAgentSessionTab } from '@/lib/sessionTabs'
@@ -327,16 +328,20 @@ export function AppShell() {
         // Reserve ⌘K / Ctrl+K globally for Command Palette even when composer
         // has focus (inline Markdown link edit lives on ⌘⇧K / selection toolbar).
         e.preventDefault()
+        notifyUIMotion(300)
         setPaletteMode('all')
         setPaletteOpen((prev) => !prev)
       } else if (key === ',') {
         e.preventDefault()
+        notifyUIMotion(300)
         setSettingsOpen((prev) => !prev)
       } else if (key === '/') {
         e.preventDefault()
+        notifyUIMotion(300)
         setShortcutsOpen((prev) => !prev)
       } else if (key === 'p') {
         e.preventDefault()
+        notifyUIMotion(300)
         setPaletteMode('files')
         setPaletteOpen(true)
       } else if (key === 'b') {
@@ -344,9 +349,11 @@ export function AppShell() {
         const hasSelection = window.getSelection()?.isCollapsed === false
         if (inRichEditor && hasSelection) return
         e.preventDefault()
+        notifyUIMotion(300)
         setSidebarCollapsed((prev) => !prev)
       } else if (key === 'j') {
         e.preventDefault()
+        notifyUIMotion(300)
         setRightDrawerOpen((prev) => !prev)
       }
     }
@@ -600,12 +607,7 @@ export function AppShell() {
         <div
           data-testid="studio-sidebar-clip"
           style={{ width: sidebarCollapsed ? 0 : leftWidth }}
-          className={cn(
-            'relative h-full shrink-0 overflow-hidden',
-            leftResizing
-              ? 'transition-none'
-              : 'transition-[width] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-          )}
+          className="relative h-full shrink-0 overflow-hidden"
         >
           <aside
             data-testid="studio-sidebar"
@@ -615,10 +617,10 @@ export function AppShell() {
               'relative flex h-full flex-col overflow-hidden border-r border-border bg-bg-secondary will-change-[transform,opacity]',
               leftResizing
                 ? 'transition-none'
-                : 'transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
-              sidebarCollapsed ? 'pointer-events-none -translate-x-3 opacity-0' : 'pointer-events-auto translate-x-0 opacity-100',
+                : 'transition-[transform,opacity] duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+              sidebarCollapsed ? 'pointer-events-none -translate-x-5 opacity-0' : 'pointer-events-auto translate-x-0 opacity-100',
             )}
-            style={{ width: leftWidth }}
+            style={{ width: leftWidth, contain: 'layout style paint' }}
           >
             <PanelDock />
             <div
@@ -650,13 +652,17 @@ export function AppShell() {
         {sidebarCollapsed && (
           <EdgePeekDrawer
             width={leftWidth}
-            onExpandSidebar={() => setSidebarCollapsed(false)}
+            onExpandSidebar={() => {
+              notifyUIMotion(300)
+              setSidebarCollapsed(false)
+            }}
           />
         )}
 
         <RightSidebarControlContext.Provider value={rightSidebarControl}>
           <main
             data-testid="studio-main-island"
+            style={{ contain: 'layout style' }}
             className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-bg-primary"
           >
             {/* V4 Precision 单行顶栏（44px）：Zen 折叠 + 会话标题 + TopRail + 右侧操作（并发态势已迁至输入框上方 MissionStrip） */}
@@ -670,6 +676,7 @@ export function AppShell() {
                 aria-label={t('sidebar.toggle')}
                 title={t('session.zenModeToggle')}
                 onClick={() => {
+                  notifyUIMotion(300)
                   setSidebarCollapsed((v) => !v)
                   if (focusReadingMode) {
                     setFocusReadingMode(false)
@@ -759,6 +766,7 @@ export function AppShell() {
                 aria-label={t('palette.title')}
                 title={`${t('palette.title')} (⌘K / ⌘P)`}
                 onClick={() => {
+                  notifyUIMotion(300)
                   setPaletteMode('all')
                   setPaletteOpen(true)
                 }}
@@ -772,8 +780,12 @@ export function AppShell() {
               </button>
               <RightDrawerOverviewPopover
                 drawerOpen={rightDrawerOpen}
-                onToggleDrawer={() => setRightDrawerOpen((v) => !v)}
+                onToggleDrawer={() => {
+                  notifyUIMotion(300)
+                  setRightDrawerOpen((v) => !v)
+                }}
                 onOpenDrawerView={(view) => {
+                  notifyUIMotion(300)
                   setRightDrawerView(view)
                   setRightDrawerOpen(true)
                 }}
@@ -788,7 +800,10 @@ export function AppShell() {
             width={rightWidth}
             isResizing={rightResizing}
             onResizeStart={onRightResizeStart}
-            onClose={() => setRightDrawerOpen(false)}
+            onClose={() => {
+              notifyUIMotion(300)
+              setRightDrawerOpen(false)
+            }}
             tabManager={tabManager}
             activeView={rightDrawerView}
             onChangeView={setRightDrawerView}

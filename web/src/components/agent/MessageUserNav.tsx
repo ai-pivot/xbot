@@ -214,6 +214,13 @@ export const MessageUserNav = memo(function MessageUserNav({
   }, [sessionKey])
 
   const loadedUserCount = userRowIndexes.length
+  const latestLoadedTurnID = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const tid = rows[i]?.turnID ?? 0
+      if (tid > 0 && tid < Number.MAX_SAFE_INTEGER) return tid
+    }
+    return 0
+  }, [rows])
   useEffect(() => {
     const currentSession = sessionRef.current
     if (!sessionKey || !currentSession?.channel || !currentSession?.chatID) return
@@ -243,7 +250,7 @@ export const MessageUserNav = memo(function MessageUserNav({
     return () => {
       cancelled = true
     }
-  }, [sessionKey, loadedUserCount])
+  }, [sessionKey, loadedUserCount, latestLoadedTurnID])
 
   const hasMoreOutline = Boolean(
     remoteOutline && remoteOutline.sessionKey === sessionKey && remoteOutline.hasMore,
@@ -287,6 +294,26 @@ export const MessageUserNav = memo(function MessageUserNav({
     [rows, userRowIndexes],
   )
 
+  // Map every loaded turnID -> best rowIndex in `rows` (preferring its user row,
+  // falling back to its assistant row when the user row is folded away by
+  // `RegionsBefore > 0` or omitted in an assistant-only / live-adopted turn).
+  const loadedRowIndexByTurnID = useMemo(() => {
+    const map = new Map<number, number>()
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]
+      const tid = r?.turnID ?? 0
+      if (tid <= 0 || tid >= Number.MAX_SAFE_INTEGER) continue
+      if (r.role === 'user') {
+        if (!map.has(tid) || rows[map.get(tid)!]?.role !== 'user') {
+          map.set(tid, i)
+        }
+      } else if (!map.has(tid)) {
+        map.set(tid, i)
+      }
+    }
+    return map
+  }, [rows])
+
   const allTurns = useMemo<ScrubberTurn[]>(() => {
     if (!remoteOutline || remoteOutline.sessionKey !== sessionKey || remoteOutline.turns.length === 0) {
       return loadedTurns
@@ -309,6 +336,7 @@ export const MessageUserNav = memo(function MessageUserNav({
           ? rawHitByTurn
           : undefined
       const hit = hitByDB ?? hitByTurn
+      const fallbackRowIndex = hit ? hit.rowIndex : (rt.turn_id > 0 ? (loadedRowIndexByTurnID.get(rt.turn_id) ?? -1) : -1)
       if (rt.turn_id > 0) {
         seenTurnIDs.add(rt.turn_id)
         if (rt.turn_id > maxRemoteTurnID) maxRemoteTurnID = rt.turn_id
@@ -322,7 +350,7 @@ export const MessageUserNav = memo(function MessageUserNav({
         seq: rt.seq,
         turnID: rt.turn_id,
         dbID: rt.db_id,
-        rowIndex: hit ? hit.rowIndex : -1,
+        rowIndex: fallbackRowIndex,
         userText: rt.user_text || hit?.userText || '',
         assistantText: rt.assistant_text || hit?.assistantText || '',
         timestamp: ts,
@@ -343,7 +371,7 @@ export const MessageUserNav = memo(function MessageUserNav({
       merged.push({ ...lt, seq: maxSeq })
     }
     return merged
-  }, [remoteOutline, sessionKey, loadedTurns])
+  }, [remoteOutline, sessionKey, loadedTurns, loadedRowIndexByTurnID])
 
   const totalCount = useMemo(() => {
     const tailSeq = allTurns.length > 0 ? allTurns[allTurns.length - 1].seq : 0
@@ -352,15 +380,29 @@ export const MessageUserNav = memo(function MessageUserNav({
   }, [remoteOutline, sessionKey, allTurns])
 
   const activeSeq = useMemo(() => {
-    let activeRowIdx = -1
-    for (const idx of userRowIndexes) {
-      if (idx <= visibleStart) activeRowIdx = idx
-      else break
+    if (rows.length === 0 || allTurns.length === 0) return 0
+    const clampedStart = Math.max(0, Math.min(visibleStart, rows.length - 1))
+    // Resolve active turn directly from the anchored viewport row (walking backward
+    // across standalone/turnless rows). This stays accurate even when a loaded turn
+    // has no user row in `rows` (e.g. folded `RegionsBefore > 0` long turns).
+    for (let i = clampedStart; i >= 0; i--) {
+      const r = rows[i]
+      if (!r) continue
+      const tid = r.turnID
+      if (tid > 0 && tid < Number.MAX_SAFE_INTEGER) {
+        let byTurn: ScrubberTurn | undefined
+        for (const t of allTurns) {
+          if (t.turnID !== tid) continue
+          if (r.dbID && t.dbID === r.dbID) return t.seq
+          byTurn = t
+        }
+        if (byTurn) return byTurn.seq
+      }
+      const byRow = allTurns.find((t) => t.rowIndex === i)
+      if (byRow) return byRow.seq
     }
-    if (activeRowIdx < 0) return 0
-    const found = allTurns.find((t) => t.rowIndex === activeRowIdx)
-    return found?.seq ?? 0
-  }, [userRowIndexes, visibleStart, allTurns])
+    return 0
+  }, [rows, visibleStart, allTurns])
 
   // When the user scrolls to a different turn in the viewport, release any
   // previous manual rail page override so the dot rail tracks the active turn.

@@ -1503,8 +1503,10 @@ export const MessageList = memo(function MessageList({
     })
   }, [virtualizer])
 
-  // Sync visibleRange on initial mount / rows change (e.g. session load or jumpToHistory)
-  // so the right-edge active dot immediately matches the viewport before any scroll event.
+  // Sync visibleRange on initial mount / rows change / tail turn change (e.g. session load,
+  // folded turn update, or jumpToHistory) so the right-edge active dot matches the viewport
+  // immediately before any manual scroll event.
+  const tailTurnID = rows.length > 0 ? (rows[rows.length - 1]?.turnID ?? 0) : 0
   useEffect(() => {
     const el = scrollRef.current
     if (!el || rows.length === 0) return
@@ -1524,7 +1526,7 @@ export const MessageList = memo(function MessageList({
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [rows.length, virtualizer])
+  }, [chatKey, rows.length, tailTurnID, virtualizer])
 
   // Scroll-to-top sentinel ref — used by IntersectionObserver to detect
   // when the user scrolls to the top and trigger loadMore.
@@ -2092,11 +2094,27 @@ export const MessageList = memo(function MessageList({
     [pauseFollowing, virtualizer],
   )
 
-  // SessionTimeMachine / dot-rail jump-to-turn handler with progressive older-page fetch + 2.4s glow ring.
+  // SessionTimeMachine / dot-rail jump-to-turn handler with progressive older-page fetch + 2s glow ring.
   const handledFocusTokenRef = useRef<number | null>(null)
   const focusLoadAttemptsRef = useRef<{ token: number; count: number }>({ token: 0, count: 0 })
-  const [highlightedTurnID, setHighlightedTurnID] = useState<number | null>(null)
+  const [highlightState, setHighlightState] = useState<{ turnID: number; token: number } | null>(null)
+  const highlightedTurnID = highlightState?.turnID ?? null
   const [jumpingToHistory, setJumpingToHistory] = useState(false)
+
+  // Clear jump highlight automatically on its own independent effect so subsequent
+  // `rows` / `loadingMore` / `navigateToRow` changes never cancel the reset timer
+  // (which previously left the jumped turn stuck with an active blue ring forever).
+  useEffect(() => {
+    if (!highlightState) return
+    const timer = window.setTimeout(() => {
+      setHighlightState((prev) => (prev?.token === highlightState.token ? null : prev))
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [highlightState])
+
+  useEffect(() => {
+    setHighlightState(null)
+  }, [chatKey])
 
   useEffect(() => {
     if (!focusTurnRequest || (focusTurnRequest.turnID <= 0 && !(focusTurnRequest.dbID && focusTurnRequest.dbID > 0))) return
@@ -2120,11 +2138,9 @@ export const MessageList = memo(function MessageList({
       // Re-align on next animation frame in case a recent prepend scroll-preservation adjusted scrollTop.
       const raf = requestAnimationFrame(() => navigateToRow(idx))
       const hlTurn = focusTurnRequest.turnID > 0 ? focusTurnRequest.turnID : (rows[idx]?.turnID ?? 0)
-      if (hlTurn > 0) setHighlightedTurnID(hlTurn)
-      const timer = setTimeout(() => setHighlightedTurnID(null), 2400)
+      if (hlTurn > 0) setHighlightState({ turnID: hlTurn, token: focusTurnRequest.token })
       return () => {
         cancelAnimationFrame(raf)
-        clearTimeout(timer)
       }
     }
 
@@ -2157,6 +2173,7 @@ export const MessageList = memo(function MessageList({
 
   return (
     <div
+      data-highlighted-turn={highlightedTurnID ?? undefined}
       className={
         spotlightComposer && rows.length === 0 && !loading && !error
           ? 'relative min-h-[176px] flex-[0.82] overflow-hidden'
