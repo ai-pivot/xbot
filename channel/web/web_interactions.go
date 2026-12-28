@@ -37,6 +37,9 @@ type InteractionCallbacks struct {
 	// to an interactive sub-agent (channel="agent") instead of bus.Inbound,
 	// preventing the main agent from running inside a sub-agent's DB.
 	DispatchToAgentSession func(ctx context.Context, agentKey, content, senderID string) error
+	// DispatchAskAnswerToAgentSession delivers a confirmed AskCard answer to a
+	// live interactive sub-agent while preserving its structured NotificationEnvelope.
+	DispatchAskAnswerToAgentSession func(ctx context.Context, agentKey string, card *protocol.AskCard, content, senderID string) error
 	// DeliverAskAnswerToOrigin routes a confirmed AskCard answer back to the
 	// originating sub-agent (and completes any correlated interaction task).
 	DeliverAskAnswerToOrigin func(ctx context.Context, card *protocol.AskCard, prompt, senderID string) error
@@ -172,18 +175,21 @@ func (wc *WebChannel) handleAskByID(w http.ResponseWriter, r *http.Request) {
 		dispatchErr := ""
 		if card.Status == "answered" {
 			prompt := formatAskResponsePrompt(card)
+			askNotif := protocol.BuildAskAnswerNotification(card)
 			identity := wc.inboundIdentityFromRequest(r)
 			var derr error
 			if strings.TrimSpace(card.OriginSession) != "" && cb.DeliverAskAnswerToOrigin != nil {
 				derr = cb.DeliverAskAnswerToOrigin(r.Context(), card, prompt, identity.SenderID)
+			} else if card.Channel == "agent" && cb.DispatchAskAnswerToAgentSession != nil {
+				derr = cb.DispatchAskAnswerToAgentSession(r.Context(), card.ChatID, card, prompt, identity.SenderID)
 			} else if card.Channel == "agent" && cb.DispatchToAgentSession != nil {
 				derr = cb.DispatchToAgentSession(r.Context(), card.ChatID, prompt, identity.SenderID)
 			} else {
-				_, _, _, _, _, _, derr = wc.dispatchUserMessage(r.Context(), identity, protocol.WSClientMessage{
+				_, _, _, _, _, _, derr = wc.dispatchUserMessageWithNotification(r.Context(), identity, protocol.WSClientMessage{
 					Channel: card.Channel,
 					ChatID:  card.ChatID,
 					Content: prompt,
-				})
+				}, askNotif)
 			}
 			if derr == nil {
 				dispatched = true

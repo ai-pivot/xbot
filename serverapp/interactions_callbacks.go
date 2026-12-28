@@ -99,6 +99,13 @@ func wireInteractionCallbacks(ag *agent.Agent, broadcaster any) *web.Interaction
 		DispatchToAgentSession: func(ctx context.Context, agentKey, content, senderID string) error {
 			return ag.ContinueInteractiveSession(ctx, agentKey, content, senderID)
 		},
+		DispatchAskAnswerToAgentSession: func(ctx context.Context, agentKey string, card *protocol.AskCard, content, senderID string) error {
+			var extra map[string]string
+			if encoded := protocol.EncodeNotificationEnvelope(protocol.BuildAskAnswerNotification(card)); encoded != "" {
+				extra = map[string]string{protocol.MetadataNotificationPayload: encoded}
+			}
+			return ag.ContinueInteractiveSessionWithMetadata(ctx, agentKey, content, senderID, extra)
+		},
 		DeliverAskAnswerToOrigin: func(ctx context.Context, card *protocol.AskCard, prompt, senderID string) error {
 			if card == nil || strings.TrimSpace(card.OriginSession) == "" {
 				return fmt.Errorf("missing origin session")
@@ -106,7 +113,11 @@ func wireInteractionCallbacks(ag *agent.Agent, broadcaster any) *web.Interaction
 			if card.CorrelationID != "" {
 				tools.CompleteInteractionTask(strings.TrimSpace(card.CorrelationID), card.Status, prompt)
 			}
-			return ag.ContinueInteractiveSession(ctx, card.OriginSession, prompt, senderID)
+			var extra map[string]string
+			if encoded := protocol.EncodeNotificationEnvelope(protocol.BuildAskAnswerNotification(card)); encoded != "" {
+				extra = map[string]string{protocol.MetadataNotificationPayload: encoded}
+			}
+			return ag.ContinueInteractiveSessionWithMetadata(ctx, card.OriginSession, prompt, senderID, extra)
 		},
 	}
 }

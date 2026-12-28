@@ -509,13 +509,15 @@ function normalizeUserEcho(env: Record<string, unknown>): readonly DomainEvent[]
   // 先到把 MessageStore 行标 persisted 时该兜底跳过 → 偶发双行。requestID
   // 正确解析后幂等在 reduce 层结构生效，不依赖任何兜底。
   const requestID = optStr(env.request_id) ?? optStr(env.id) ?? null
+  const notification = normalizeNotificationEnvelope(env.notification)
   return [{
     type: 'user_echo',
     row: {
       id: `echo-${turn ?? 'x'}-${Date.now()}-${echoSeq++}`,
       content,
       timestamp: new Date().toISOString(),
-      isNotification: env.is_notification === true,
+      isNotification: env.is_notification === true || notification !== undefined,
+      notification,
       queued: false,
       sending: false,
       requestID,

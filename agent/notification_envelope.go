@@ -11,10 +11,10 @@ import (
 )
 
 // bgNotificationPayloadMetadataKey carries the encoded protocol.NotificationEnvelope
-// JSON on InboundMessage.Metadata for idle-triggered notification turns so the
-// eager-save user row and TurnStarted SSE event share the exact same structured
-// UI payload as mid-turn injected notifications.
-const bgNotificationPayloadMetadataKey = "xbot_internal_bg_notification_payload"
+// JSON on InboundMessage.Metadata for idle-triggered notification turns and
+// structured user turns (e.g. AskCard answers) so the eager-save user row and
+// TurnStarted SSE event share the exact same structured UI payload.
+const bgNotificationPayloadMetadataKey = protocol.MetadataNotificationPayload
 
 // NotificationBatch is the unified output produced by BuildNotificationBatch for
 // BOTH mid-turn (busy) and new-turn (idle) background notification delivery.

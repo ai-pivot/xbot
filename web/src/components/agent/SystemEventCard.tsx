@@ -22,6 +22,7 @@ import {
   Ban,
   Bot,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronRight,
   Clock,
@@ -72,6 +73,7 @@ const KIND_ICON: Record<NotificationKind, typeof Terminal> = {
   llm_error: AlertTriangle,
   truncated: Scissors,
   compaction: Sparkles,
+  ask_answer: CheckCircle2,
 }
 
 const DEFAULT_TITLES: Record<NotificationKind, string> = {
@@ -92,6 +94,7 @@ const DEFAULT_TITLES: Record<NotificationKind, string> = {
   llm_error: 'LLM 请求失败',
   truncated: '输出达到长度上限',
   compaction: '上下文压缩',
+  ask_answer: '已决策',
 }
 
 function formatDurationMs(ms?: number): string {
@@ -437,6 +440,83 @@ const SystemEventRow = memo(function SystemEventRow({
   )
 })
 
+/** Right-biased flagship structured decision receipt for confirmed AskUser answers (`kind === 'ask_answer'`). */
+const AskAnswerCard = memo(function AskAnswerCard({ item }: { item: NotificationItem }) {
+  const selected = item.selected?.filter((s) => s.trim() !== '') ?? []
+  const note = (item.note ?? '').trim()
+  const title = (item.title ?? '').trim()
+  const isConfirmOnly = selected.length === 0 && note === ''
+  const badgeLabel = isConfirmOnly ? '已确认' : '已决策'
+
+  if (isConfirmOnly) {
+    return (
+      <div className="flex justify-end" data-testid="system-event-ask-answer">
+        <div className="inline-flex max-w-[82%] items-center gap-2 rounded-xl border border-border/75 bg-bg-secondary/90 px-3 py-2 dark:border-border/60 dark:bg-bg-secondary/75">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/[0.08] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 size={10.5} strokeWidth={2} aria-hidden="true" />
+            <span>{badgeLabel}</span>
+          </span>
+          {title && (
+            <span className="min-w-0 truncate text-[12.5px] font-medium text-text-primary" title={title}>
+              {title}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex justify-end" data-testid="system-event-ask-answer">
+      <div className="max-w-[82%] overflow-hidden rounded-xl border border-border/75 bg-bg-secondary/90 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-border/60 dark:bg-bg-secondary/75">
+        {/* Compact decision header */}
+        <div className="flex items-center gap-2 border-b border-border/50 px-3 py-1.5">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/[0.08] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 size={10.5} strokeWidth={2} aria-hidden="true" />
+            <span>{badgeLabel}</span>
+          </span>
+          {title && (
+            <span className="min-w-0 truncate text-[11.5px] text-text-muted" title={title}>
+              {title}
+            </span>
+          )}
+        </div>
+
+        {/* Structured answer body: selected chips + optional note */}
+        <div className="space-y-2 px-3 py-2.5">
+          {selected.length > 0 && (
+            <div className="flex flex-wrap gap-1.5" data-testid="ask-answer-selected-list">
+              {selected.map((label, idx) => (
+                <span
+                  key={`${label}-${idx}`}
+                  data-testid="ask-answer-option-chip"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-bg-primary/95 px-2.5 py-1 text-[12.5px] font-medium leading-snug text-text-primary dark:bg-bg-primary/65"
+                >
+                  <Check size={12} strokeWidth={2.25} className="shrink-0 text-emerald-500" aria-hidden="true" />
+                  <span>{label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {note && (
+            <div
+              data-testid="ask-answer-note"
+              className={cn(
+                selected.length > 0
+                  ? 'border-l-2 border-border-strong/60 pl-2.5 text-[12.5px] leading-relaxed text-text-secondary'
+                  : 'text-[13px] leading-relaxed text-text-primary',
+              )}
+            >
+              <MarkdownRenderer content={note} />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
+
 /** Right-biased sleek neutral pill for user interjections (`kind === 'interrupt'`). */
 const InterjectPill = memo(function InterjectPill({ item }: { item: NotificationItem }) {
   const content = item.message || item.output || ''
@@ -469,6 +549,14 @@ export const SystemEventCard = memo(function SystemEventCard({
 
   if (isHiddenNotificationEnvelope(resolved)) {
     return null
+  }
+
+  if (resolved.items.length === 1 && resolved.items[0].kind === 'ask_answer') {
+    return (
+      <div className={cn('my-1.5', className)} data-testid="system-event-card">
+        <AskAnswerCard item={resolved.items[0]} />
+      </div>
+    )
   }
 
   if (resolved.items.length === 1 && resolved.items[0].kind === 'interrupt') {

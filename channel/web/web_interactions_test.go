@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"xbot/bus"
 	"xbot/protocol"
 	"xbot/storage/sqlite"
 )
@@ -157,5 +158,54 @@ func TestWebInteractions_AskAndReviewCommentsCRUD(t *testing.T) {
 	wc.handleReviewCommentSubpath(recDel, authedAPIRequest(http.MethodDelete, "/api/review-comments/"+createdResp.Data.Comment.ID, nil))
 	if recDel.Code != http.StatusOK {
 		t.Fatalf("DELETE comment code=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+}
+
+func TestWebInteractions_AskConfirmDispatchesStructuredNotificationEnvelope(t *testing.T) {
+	wc, svc := newTestInteractionsChannel(t)
+	wc.msgBus = bus.NewMessageBus()
+
+	ask, err := svc.CreateAsk(protocol.AskCard{
+		Channel: "web",
+		ChatID:  "web-1",
+		Title:   "选择评测后端",
+		Prompt:  "E2B FD 耗尽，怎么继续？",
+		Mode:    "single",
+		Options: []protocol.AskOption{
+			{ID: "docker", Label: "先用 docker 后端跑一版 v4 评测", Recommended: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAsk: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	wc.handleAskByID(rec, authedAPIRequest(http.MethodPost, "/api/asks/"+ask.ID+"/respond", []byte(`{
+		"action": "confirm",
+		"selected_ids": ["docker"],
+		"free_text": "保留日志"
+	}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST respond status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var captured bus.InboundMessage
+	select {
+	case captured = <-wc.msgBus.Inbound:
+	default:
+		t.Fatalf("expected inbound message on msgBus")
+	}
+
+	rawEnv := captured.Metadata[protocol.MetadataNotificationPayload]
+	env, ok := protocol.ParseNotificationEnvelope(rawEnv)
+	if !ok || env == nil || len(env.Items) != 1 {
+		t.Fatalf("expected structured NotificationEnvelope in inbound metadata, got %q", rawEnv)
+	}
+	it := env.Items[0]
+	if it.Kind != protocol.NotifyAskAnswer || it.ID != ask.ID || it.Title != "选择评测后端" {
+		t.Fatalf("unexpected ask_answer item: %+v", it)
+	}
+	if len(it.Selected) != 1 || it.Selected[0] != "先用 docker 后端跑一版 v4 评测" || it.Note != "保留日志" {
+		t.Fatalf("unexpected selected/note: %+v", it)
 	}
 }

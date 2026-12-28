@@ -46,6 +46,7 @@ const VALID_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
   'llm_error',
   'truncated',
   'compaction',
+  'ask_answer',
 ])
 
 const HIDDEN_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
@@ -107,6 +108,11 @@ export function normalizeNotificationEnvelope(raw: unknown): NotificationEnvelop
       message: typeof e.message === 'string' && e.message !== '' ? e.message : undefined,
       output: typeof e.output === 'string' && e.output !== '' ? e.output : undefined,
       error: typeof e.error === 'string' && e.error !== '' ? e.error : undefined,
+      selected: Array.isArray(e.selected)
+        ? e.selected.filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+        : undefined,
+      note: typeof e.note === 'string' && e.note !== '' ? e.note : undefined,
+      mode: typeof e.mode === 'string' && e.mode !== '' ? e.mode : undefined,
     })
   }
   if (items.length === 0) return undefined

@@ -145,6 +145,10 @@ func (wc *WebChannel) resolveInboundSession(ctx context.Context, identity inboun
 }
 
 func (wc *WebChannel) dispatchUserMessage(ctx context.Context, identity inboundIdentity, msg protocol.WSClientMessage) (SessionSelector, int64, time.Time, uint64, bool, bool, error) {
+	return wc.dispatchUserMessageWithNotification(ctx, identity, msg, nil)
+}
+
+func (wc *WebChannel) dispatchUserMessageWithNotification(ctx context.Context, identity inboundIdentity, msg protocol.WSClientMessage, notif *protocol.NotificationEnvelope) (SessionSelector, int64, time.Time, uint64, bool, bool, error) {
 	if strings.TrimSpace(msg.Content) == "" && len(msg.UploadKeys) == 0 {
 		return SessionSelector{}, 0, time.Time{}, 0, false, false, errEmptyMessage
 	}
@@ -186,7 +190,7 @@ func (wc *WebChannel) dispatchUserMessage(ctx context.Context, identity inboundI
 
 	msg.ID = strings.TrimSpace(msg.ID)
 	if msg.ID == "" {
-		return wc.dispatchResolvedUserMessage(ctx, identity, sel, msg)
+		return wc.dispatchResolvedUserMessage(ctx, identity, sel, msg, notif)
 	}
 	key := inboundRequestKey{
 		senderID:  identity.SenderID,
@@ -197,18 +201,21 @@ func (wc *WebChannel) dispatchUserMessage(ctx context.Context, identity inboundI
 	sel2, msgID, ts, turnID, queued, err := wc.dispatchUserMessageOnce(ctx, key, func() (SessionSelector, int64, time.Time, uint64, bool, error) {
 		// The interject path returns BEFORE the Once dedup (it never enqueues),
 		// so the 7th return value (interrupted) is always false here — discard it.
-		sel, msgID, ts, turnID, queued, _, err := wc.dispatchResolvedUserMessage(ctx, identity, sel, msg)
+		sel, msgID, ts, turnID, queued, _, err := wc.dispatchResolvedUserMessage(ctx, identity, sel, msg, notif)
 		return sel, msgID, ts, turnID, queued, err
 	})
 	return sel2, msgID, ts, turnID, queued, false, err
 }
 
-func (wc *WebChannel) dispatchResolvedUserMessage(ctx context.Context, identity inboundIdentity, sel SessionSelector, msg protocol.WSClientMessage) (SessionSelector, int64, time.Time, uint64, bool, bool, error) {
+func (wc *WebChannel) dispatchResolvedUserMessage(ctx context.Context, identity inboundIdentity, sel SessionSelector, msg protocol.WSClientMessage, notif *protocol.NotificationEnvelope) (SessionSelector, int64, time.Time, uint64, bool, bool, error) {
 
 	originalContent := msg.Content
 	content := wc.expandUploadKeys(msg)
 	metadata := map[string]string{bus.MetadataReplyPolicy: bus.ReplyPolicyOptional}
 	withPhysicalChannel(metadata, identity.IsCLI)
+	if encoded := protocol.EncodeNotificationEnvelope(notif); encoded != "" {
+		metadata[protocol.MetadataNotificationPayload] = encoded
+	}
 
 	msgSenderID := identity.SenderID
 	msgSenderName := identity.SenderName
@@ -273,6 +280,7 @@ func (wc *WebChannel) dispatchResolvedUserMessage(ctx context.Context, identity 
 			OriginalContent: originalContent,
 			TS:              receivedAt.Unix(),
 			TurnID:          res.TurnID,
+			Notification:    notif,
 		})
 	} else if content != originalContent && len(msg.UploadKeys) > 0 {
 		wc.hub.sendToSession(sel.Channel, sel.ChatID, protocol.WSMessage{
@@ -281,6 +289,7 @@ func (wc *WebChannel) dispatchResolvedUserMessage(ctx context.Context, identity 
 			Content:         content,
 			OriginalContent: originalContent,
 			TS:              receivedAt.Unix(),
+			Notification:    notif,
 		})
 	}
 	// res.TurnID is the per-session turn id allocated at queue-admission time

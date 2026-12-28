@@ -135,4 +135,55 @@ describe('SystemEventCard', () => {
     expect(screen.getByText('定时任务')).toBeTruthy()
     expect(screen.getByText('⏰ daily check')).toBeTruthy()
   })
+
+  it('renders structured AskAnswerCard with selected chips, question title, and optional note (never raw [Decision:] text)', () => {
+    const env: NotificationEnvelope = {
+      schema: 'xbot.notification/v1',
+      items: [
+        {
+          kind: 'ask_answer',
+          id: 'ask_1',
+          title: 'v4 已就绪，但 E2B worker FD 耗尽',
+          mode: 'single',
+          status: 'answered',
+          selected: ['先用 docker 后端跑一版 v4 评测'],
+          note: '保留容器日志',
+        },
+      ],
+    }
+
+    renderWithWorkspace(
+      <SystemEventCard
+        envelope={env}
+        fallbackContent="[Decision: v4 已就绪]\nSelected: 先用 docker 后端跑一版 v4 评测"
+      />,
+    )
+    expect(screen.getByTestId('system-event-ask-answer')).toBeTruthy()
+    expect(screen.getByText('已决策')).toBeTruthy()
+    expect(screen.getByText('v4 已就绪，但 E2B worker FD 耗尽')).toBeTruthy()
+    expect(screen.getByTestId('ask-answer-option-chip').textContent).toContain('先用 docker 后端跑一版 v4 评测')
+    expect(screen.getByTestId('ask-answer-note').textContent).toContain('保留容器日志')
+    expect(screen.queryByText(/\[Decision:/)).toBeNull()
+  })
+
+  it('renders compact single-line confirmed pill for confirm-only ask_answer', () => {
+    const env: NotificationEnvelope = {
+      schema: 'xbot.notification/v1',
+      items: [
+        {
+          kind: 'ask_answer',
+          id: 'ask_2',
+          title: '确认部署到生产环境',
+          mode: 'confirm',
+          status: 'confirmed',
+        },
+      ],
+    }
+
+    renderWithWorkspace(<SystemEventCard envelope={env} />)
+    expect(screen.getByTestId('system-event-ask-answer')).toBeTruthy()
+    expect(screen.getByText('已确认')).toBeTruthy()
+    expect(screen.getByText('确认部署到生产环境')).toBeTruthy()
+    expect(screen.queryByTestId('ask-answer-selected-list')).toBeNull()
+  })
 })

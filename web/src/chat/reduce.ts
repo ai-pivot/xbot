@@ -672,16 +672,21 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
       if (idx >= 0) {
         // B1 修复：排队消息开始处理时清除 queued 标记（turn_started 是权威
         // "开始处理"信号 —— 排队中的 pendingUser 不再排队）。
-        user = { ...s.pendingUsers[idx], queued: false }
+        const matched = s.pendingUsers[idx]
+        user = {
+          ...matched,
+          queued: false,
+          ...(ev.notification !== undefined && matched.notification === undefined
+            ? { isNotification: true, notification: ev.notification }
+            : {}),
+        }
         pending = s.pendingUsers.filter((_, i) => i !== idx)
       }
       // v3 staging-tray fallback: queued message was removed from pendingUsers
       // by user_ack(queued=true) — turn_started(trigger=user) is the authoritative
       // signal that the queued message is now being processed. Materialize the
       // user row from turn_start.content (same pattern as notification fallback
-      // above, but isNotification=false). Non-queued messages always have a
-      // pendingUsers entry (user_ack queued=false keeps it) — this fallback only
-      // fires for queued messages dequeued from the StagingTray.
+      // above, but isNotification=false unless structured notification is carried).
       if (user === null && ev.trigger === 'user') {
         const userContent = nonEmptyStr(ev.content)
         if (userContent !== null) {
@@ -689,7 +694,8 @@ export function reduce(s: ChatState, ev: DomainEvent): ChatState {
             id: `dequeue-${ev.turnID}`,
             content: userContent,
             timestamp: '',
-            isNotification: false,
+            isNotification: ev.notification !== undefined,
+            notification: ev.notification,
             queued: false,
             sending: false,
             requestID: ev.requestID,

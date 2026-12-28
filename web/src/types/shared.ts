@@ -462,6 +462,7 @@ export type NotificationKind =
   | 'llm_error'
   | 'truncated'
   | 'compaction'
+  | 'ask_answer'
 
 /** One structured event inside a NotificationEnvelope (mirrors protocol.NotificationItem). */
 export interface NotificationItem {
@@ -478,6 +479,9 @@ export interface NotificationItem {
   message?: string
   output?: string
   error?: string
+  selected?: string[]
+  note?: string
+  mode?: string
 }
 
 /** Canonical structured payload stored in record_data and delivered via SSE/REST. */

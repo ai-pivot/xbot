@@ -2500,6 +2500,10 @@ func (a *Agent) ResumeInteractiveSession(ctx context.Context, fullKey, senderID 
 // generic inbound routing so the content cannot start a separate agent session.
 // A nil result means the asynchronous continuation was accepted, not completed.
 func (a *Agent) ContinueInteractiveSession(ctx context.Context, fullKey, content, senderID string) error {
+	return a.ContinueInteractiveSessionWithMetadata(ctx, fullKey, content, senderID, nil)
+}
+
+func (a *Agent) ContinueInteractiveSessionWithMetadata(ctx context.Context, fullKey, content, senderID string, extraMeta map[string]string) error {
 	if fullKey == "" {
 		return fmt.Errorf("full_key is required")
 	}
@@ -2544,9 +2548,15 @@ func (a *Agent) ContinueInteractiveSession(ctx context.Context, fullKey, content
 		return fmt.Errorf("invalid interactive session key %q", fullKey)
 	}
 
-	metadata := map[string]string(nil)
-	if instance != "" {
-		metadata = map[string]string{"instance_id": instance}
+	var metadata map[string]string
+	if instance != "" || len(extraMeta) > 0 {
+		metadata = make(map[string]string, len(extraMeta)+1)
+		for k, v := range extraMeta {
+			metadata[k] = v
+		}
+		if instance != "" {
+			metadata["instance_id"] = instance
+		}
 	}
 	out, err := a.SendToInteractiveSession(ctx, roleName, bus.InboundMessage{
 		Channel:    parentChannel,

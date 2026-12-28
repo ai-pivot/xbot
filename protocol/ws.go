@@ -173,6 +173,10 @@ type WSMessage struct {
 	AskCard *AskCard `json:"ask_card,omitempty"`
 	// Artifact carries a SessionArtifact upsert/review event when Type == MsgTypeArtifactUpdated.
 	Artifact *SessionArtifact `json:"artifact,omitempty"`
+	// Notification carries a structured NotificationEnvelope on user_echo frames
+	// (e.g. confirmed AskCard answers) so live clients render structured cards
+	// immediately without flashing a plain user bubble.
+	Notification *NotificationEnvelope `json:"notification,omitempty"`
 	// ArtifactDeletedID carries the deleted artifact ID when Type == MsgTypeArtifactUpdated.
 	ArtifactDeletedID string `json:"artifact_deleted_id,omitempty"`
 	// ReviewCommentEvent carries comment mutations when Type == MsgTypeReviewCommentsUpdated.

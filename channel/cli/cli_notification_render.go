@@ -14,6 +14,28 @@ func renderCLINotificationEnvelopes(envs []protocol.NotificationEnvelope, s *cli
 			lines = append(lines, s.TextMutedSt.Render(fmt.Sprintf("%s 异步事件 · %d", IconBullet, len(env.Items))))
 		}
 		for _, item := range env.Items {
+			if item.Kind == protocol.NotifyAskAnswer {
+				label := "已决策"
+				if item.Status == "confirmed" && len(item.Selected) == 0 && item.Note == "" {
+					label = "已确认"
+				}
+				ans := strings.Join(item.Selected, " / ")
+				if ans == "" {
+					ans = firstCLILine(item.Note)
+				}
+				if ans == "" {
+					ans = firstCLILine(item.Message)
+				}
+				line := fmt.Sprintf("%s %s", IconCheck, label)
+				if item.Title != "" {
+					line += " · " + firstCLILine(item.Title)
+				}
+				if ans != "" {
+					line += " → " + ans
+				}
+				lines = append(lines, s.TextMutedSt.Render(line))
+				continue
+			}
 			title := item.Title
 			if title == "" {
 				title = string(item.Kind)

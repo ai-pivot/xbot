@@ -49,3 +49,53 @@ func TestNotificationEnvelope_EncodeParseAndIsolation(t *testing.T) {
 		t.Fatalf("empty string must not parse as NotificationEnvelope")
 	}
 }
+
+func TestBuildAskAnswerNotification_RoundTrip(t *testing.T) {
+	card := &AskCard{
+		ID:    "ask_123",
+		Title: "v4 已就绪，但 E2B worker FD 耗尽",
+		Mode:  "single",
+		Options: []AskOption{
+			{ID: "opt_docker", Label: "先用 docker 后端跑一版 v4 评测"},
+			{ID: "opt_wait", Label: "等待 E2B 恢复"},
+		},
+		Status: "answered",
+		Answer: &AskAnswer{
+			SelectedIDs: []string{"opt_docker"},
+			FreeText:    "顺便保留日志",
+			Action:      "confirm",
+		},
+	}
+
+	env := BuildAskAnswerNotification(card)
+	if env == nil || len(env.Items) != 1 {
+		t.Fatalf("expected 1-item envelope, got %+v", env)
+	}
+	raw := EncodeNotificationEnvelope(env)
+	got, ok := ParseNotificationEnvelope(raw)
+	if !ok || got == nil || len(got.Items) != 1 {
+		t.Fatalf("round-trip failed: ok=%v got=%+v", ok, got)
+	}
+	it := got.Items[0]
+	if it.Kind != NotifyAskAnswer || it.ID != "ask_123" || it.Mode != "single" || it.Status != "answered" {
+		t.Fatalf("unexpected item metadata: %+v", it)
+	}
+	if len(it.Selected) != 1 || it.Selected[0] != "先用 docker 后端跑一版 v4 评测" {
+		t.Fatalf("expected resolved option label, got %+v", it.Selected)
+	}
+	if it.Note != "顺便保留日志" {
+		t.Fatalf("expected note preserved, got %q", it.Note)
+	}
+
+	// Confirm-only card (no selected options, no note) sets status="confirmed".
+	confirmEnv := BuildAskAnswerNotification(&AskCard{
+		ID:     "ask_confirm",
+		Title:  "确认重启服务",
+		Mode:   "confirm",
+		Status: "answered",
+		Answer: &AskAnswer{Action: "confirm"},
+	})
+	if confirmEnv == nil || len(confirmEnv.Items) != 1 || confirmEnv.Items[0].Status != "confirmed" {
+		t.Fatalf("expected confirm-only status=confirmed, got %+v", confirmEnv)
+	}
+}
