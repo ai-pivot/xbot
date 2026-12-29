@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"xbot/llm"
@@ -552,5 +553,196 @@ func TestSwitchRewindBranch_DistinctRoundTripPreservesSplitTurnAndNoDupes(t *tes
 	}
 	if archCount3 != 2 {
 		t.Fatalf("switching unmodified branch created duplicate archive: count=%d, want 2", archCount3)
+	}
+}
+
+func TestLineageCompressSnapshotRetainingInheritedMessages(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "xbot.db")
+	mt, err := NewMultiTenant(dbPath)
+	if err != nil {
+		t.Fatalf("NewMultiTenant: %v", err)
+	}
+
+	parent, err := mt.GetOrCreateSession("web", "comp-parent")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession parent: %v", err)
+	}
+	mustAppendTurn(t, parent, 1, "Q1", "A1")
+	u2ID, a2ID := mustAppendTurn(t, parent, 2, "Q2-inherited", "A2-inherited")
+	u3ID, _ := mustAppendTurn(t, parent, 3, "Q3-rewound", "A3-rewound")
+
+	// Non-destructive rewind to turn 3 creates a pointer-branched leaf inheriting Q1..A2.
+	if _, _, err := mt.RewindHistory("web", "comp-parent", u3ID); err != nil {
+		t.Fatalf("RewindHistory: %v", err)
+	}
+	child, err := mt.GetOrCreateSession("web", "comp-parent")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession child: %v", err)
+	}
+	u3ChildID, a3ChildID := mustAppendTurn(t, child, 3, "Q3-leaf", "A3-leaf")
+
+	// Simulate Compaction v3 short-tail expansion keeping inherited Q2/A2 + leaf Q3/A3.
+	summary := llm.NewUserMessage("[Compacted context]\n\n# Session Handoff\nsummary of Q1")
+	continuation := llm.NewUserMessage("[Continuation] resume from handoff")
+	q2 := llm.NewUserMessage("Q2-inherited")
+	q2.ID = u2ID
+	a2 := llm.NewAssistantMessage("A2-inherited")
+	a2.ID = a2ID
+	q3 := llm.NewUserMessage("Q3-leaf")
+	q3.ID = u3ChildID
+	a3 := llm.NewAssistantMessage("A3-leaf")
+	a3.ID = a3ChildID
+
+	snap := []llm.ChatMessage{summary, continuation, q2, a2, q3, a3}
+	compID, err := child.AppendContextSnapshotAt(storage.HistoryRecordCompress, 3, 1, snap)
+	if err != nil {
+		t.Fatalf("AppendContextSnapshotAt retaining inherited IDs (%d, %d) failed: %v", u2ID, a2ID, err)
+	}
+	if compID <= a3ChildID {
+		t.Fatalf("compress record ID = %d, want > %d", compID, a3ChildID)
+	}
+
+	// Negative check: inactive/bogus history_id must still be rejected.
+	bad := llm.NewUserMessage("bogus")
+	bad.ID = 9999999
+	if _, err := child.AppendContextSnapshotAt(storage.HistoryRecordCompress, 3, 2, []llm.ChatMessage{summary, bad}); err == nil {
+		t.Fatal("expected inactive history_id 9999999 to be rejected")
+	}
+
+	got, err := child.GetMessages()
+	if err != nil {
+		t.Fatalf("child GetMessages after compress: %v", err)
+	}
+	if len(got) != 6 || got[0].Content != summary.Content || got[2].ID != u2ID || got[3].ID != a2ID || got[5].ID != a3ChildID {
+		t.Fatalf("unexpected compressed messages: len=%d msgs=%+v", len(got), got)
+	}
+
+	// Append turn 4 and compress a SECOND time still retaining inherited A2 + leaf turn 4.
+	u4ID, a4ID := mustAppendTurn(t, child, 4, "Q4-leaf", "A4-leaf")
+	q4 := llm.NewUserMessage("Q4-leaf")
+	q4.ID = u4ID
+	a4 := llm.NewAssistantMessage("A4-leaf")
+	a4.ID = a4ID
+	summary2 := llm.NewUserMessage("[Compacted context]\n\n# Session Handoff #2")
+	if _, err := child.AppendContextSnapshotAt(storage.HistoryRecordCompress, 4, 1, []llm.ChatMessage{summary2, a2, q4, a4}); err != nil {
+		t.Fatalf("second AppendContextSnapshotAt retaining inherited ID %d failed: %v", a2ID, err)
+	}
+
+	// Reopen DB (simulate restart) and verify Replay + Display history integrity.
+	_ = mt.Close()
+	mt2, err := NewMultiTenant(dbPath)
+	if err != nil {
+		t.Fatalf("reopen NewMultiTenant: %v", err)
+	}
+	defer func() { _ = mt2.Close() }()
+
+	reloaded, err := mt2.GetOrCreateSession("web", "comp-parent")
+	if err != nil {
+		t.Fatalf("reopen GetOrCreateSession: %v", err)
+	}
+	reloadedMsgs, err := reloaded.GetMessages()
+	if err != nil {
+		t.Fatalf("reloaded GetMessages: %v", err)
+	}
+	if len(reloadedMsgs) != 4 || reloadedMsgs[0].Content != summary2.Content || reloadedMsgs[1].ID != a2ID || reloadedMsgs[3].ID != a4ID {
+		t.Fatalf("unexpected reloaded messages after restart: len=%d msgs=%+v", len(reloadedMsgs), reloadedMsgs)
+	}
+	dispMsgs, _, err := reloaded.GetHistoryBeforeForDisplay(0, 50)
+	if err != nil {
+		t.Fatalf("reloaded GetHistoryBeforeForDisplay: %v", err)
+	}
+	q2Count := 0
+	markerCount := 0
+	for _, m := range dispMsgs {
+		if m.Content == "Q2-inherited" {
+			q2Count++
+		}
+		if strings.HasPrefix(m.Content, "[Compacted context]") {
+			markerCount++
+		}
+	}
+	if q2Count != 1 {
+		t.Fatalf("display history duplicated or lost inherited Q2: count=%d", q2Count)
+	}
+	if markerCount != 2 {
+		t.Fatalf("display history compaction markers = %d, want 2", markerCount)
+	}
+}
+
+func TestLineageContextEditAndAskAnswerOnInheritedRows(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "xbot.db")
+	mt, err := NewMultiTenant(dbPath)
+	if err != nil {
+		t.Fatalf("NewMultiTenant: %v", err)
+	}
+	defer func() { _ = mt.Close() }()
+
+	parent, err := mt.GetOrCreateSession("web", "edit-parent")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession parent: %v", err)
+	}
+	mustAppendTurn(t, parent, 1, "Q1-orig", "A1-orig")
+	// Add a pending AskUser exchange on parent.
+	askAssistant := llm.ChatMessage{
+		Role:      "assistant",
+		TurnID:    2,
+		ToolCalls: []llm.ToolCall{{ID: "call-ask-1", Name: "AskUser", Arguments: `{"question":"pick"}`}},
+	}
+	askTool := llm.ChatMessage{
+		Role:       "tool",
+		ToolCallID: "call-ask-1",
+		ToolName:   "AskUser",
+		Content:    "waiting",
+		TurnID:     2,
+	}
+	if _, _, err := parent.AppendMessagesAndAskQuestion([]llm.ChatMessage{
+		llm.NewUserMessage("Q2-ask"), askAssistant, askTool,
+	}, map[string]string{"question": "pick"}); err != nil {
+		t.Fatalf("parent AppendMessagesAndAskQuestion: %v", err)
+	}
+
+	// Fork child while AskUser is pending on parent.
+	if _, err := mt.PointerForkSession("web", "edit-parent", "web", "edit-child", PointerForkOptions{Mode: "fork"}); err != nil {
+		t.Fatalf("PointerForkSession: %v", err)
+	}
+	child, err := mt.GetOrCreateSession("web", "edit-child")
+	if err != nil {
+		t.Fatalf("GetOrCreateSession child: %v", err)
+	}
+
+	// 1. Edit inherited Q1 on child via UpdateMessageContentNonDisplayOnly (writes context_edit referencing parent ID).
+	if err := child.SessionService().UpdateMessageContentNonDisplayOnly(child.TenantID(), 0, "Q1-edited-on-child"); err != nil {
+		t.Fatalf("UpdateMessageContentNonDisplayOnly on inherited row failed: %v", err)
+	}
+	child.invalidateHistoryCache()
+	childMsgs, err := child.GetMessages()
+	if err != nil || len(childMsgs) == 0 || childMsgs[0].Content != "Q1-edited-on-child" {
+		t.Fatalf("child edited inherited row mismatch: err=%v msgs=%+v", err, childMsgs)
+	}
+	// Parent must remain untouched.
+	parentMsgs, _ := parent.GetMessages()
+	if len(parentMsgs) == 0 || parentMsgs[0].Content != "Q1-orig" {
+		t.Fatalf("parent mutated by child edit: %+v", parentMsgs)
+	}
+
+	// 2. Answer inherited pending AskUser on child.
+	ansMsg := llm.NewUserMessage("choice A")
+	ansMsg.TurnID = 3
+	if _, err := child.AppendAskAnswerWithUserMessage("choice A", ansMsg); err != nil {
+		t.Fatalf("child AppendAskAnswerWithUserMessage on inherited AskUser failed: %v", err)
+	}
+	childReplay, err := child.Replay()
+	if err != nil {
+		t.Fatalf("child Replay after answer: %v", err)
+	}
+	if childReplay.PendingAskUser != nil {
+		t.Fatalf("child PendingAskUser should be cleared, got %+v", childReplay.PendingAskUser)
+	}
+	// Parent's PendingAskUser must still be pending.
+	parentReplay, err := parent.Replay()
+	if err != nil || parentReplay.PendingAskUser == nil {
+		t.Fatalf("parent PendingAskUser should still be pending: err=%v pending=%+v", err, parentReplay)
 	}
 }

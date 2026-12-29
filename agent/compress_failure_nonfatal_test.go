@@ -188,3 +188,68 @@ func TestRun_ContextWindowExceeded_CompressFailureFallsBackToTruncate(t *testing
 		t.Fatal("precondition failed: forced compression never triggered")
 	}
 }
+
+// Test 5（回归 — 2026-12-29 线上无限压缩循环事故）：
+// 自动压缩失败时必须同样受冷却与退避保护（5 → 10 → 20 次迭代），绝不能在每个迭代
+// 连续触发全量压缩 LLM 调用；一旦某次压缩成功，退避重置回 5 次迭代。
+func TestMaybeCompress_FailureRespectsCooldownAndBacksOff(t *testing.T) {
+	calls := 0
+	shouldFail := true
+	cm := &mockContextManager{
+		compressFn: func(_ context.Context, _ []llm.ChatMessage, _ llm.LLM, _ string, _ int64) (*CompressResult, error) {
+			calls++
+			if shouldFail {
+				return nil, errors.New("compress snapshot history_id 2315487 occurrence 0 is not active")
+			}
+			return &CompressResult{
+				LLMView:          bigLLMView(30000, 4, 100),
+				CompressedTokens: 500,
+			}, nil
+		},
+	}
+
+	s := newCompressLoopState(t, cm, bigMessages(8), 195_000)
+
+	// 连续 25 个迭代全部失败：
+	//   attempt 1  -> 触发 #1 (fail, consecutive=1, next cooldown=5)
+	//   attempt 2..5 -> 冷却跳过
+	//   attempt 6  -> 触发 #2 (fail, consecutive=2, next cooldown=10)
+	//   attempt 7..15 -> 冷却跳过
+	//   attempt 16 -> 触发 #3 (fail, consecutive=3, next cooldown=20)
+	//   attempt 17..25 -> 冷却跳过
+	for i := 1; i <= 25; i++ {
+		if err := s.maybeCompress(context.Background()); err != nil {
+			t.Fatalf("attempt %d: maybeCompress returned error %v", i, err)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("failing auto-compaction ran %d times in 25 iterations, want 3 (exponential cooldown 5→10→20; must never loop every iteration)", calls)
+	}
+
+	// 显式 compact_context 仍然不受冷却阻挡。
+	s.selfCompactRequested = true
+	shouldFail = false
+	if err := s.maybeCompress(context.Background()); err != nil {
+		t.Fatalf("explicit compact_context failed: %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("explicit compact_context should bypass failure cooldown, got calls=%d want 4", calls)
+	}
+
+	// 成功后 consecutiveCompressFailures 清零，恢复正常 5 次迭代冷却。
+	s.tokenTracker.RecordLLMCall(195_000, 100)
+	for i := 0; i < 4; i++ {
+		if err := s.maybeCompress(context.Background()); err != nil {
+			t.Fatalf("post-recovery cooldown iter %d: %v", i, err)
+		}
+	}
+	if calls != 4 {
+		t.Fatalf("should stay in 5-iter cooldown after recovery, got calls=%d want 4", calls)
+	}
+	if err := s.maybeCompress(context.Background()); err != nil {
+		t.Fatalf("post-recovery trigger: %v", err)
+	}
+	if calls != 5 {
+		t.Fatalf("after 5-iter normal cooldown, auto-compaction should trigger again, got calls=%d want 5", calls)
+	}
+}

@@ -514,6 +514,69 @@ func appendControlWith(store historyQueryExecer, tenantID int64, recordType Hist
 	return historyID, nil
 }
 
+// BuildValidatedContextSnapshot filters system/display-only messages, validates
+// every non-zero history_id occurrence against replay.Messages, verifies any
+// pending AskUser tool target is retained, and builds the ContextSnapshot payload.
+// Exported so lineageSessionStore validates branched snapshots against the full
+// stitched replay with the exact same rules as single-DB SQLite.
+func BuildValidatedContextSnapshot(replay *ReplayResult, recordType HistoryRecordType, messages []llm.ChatMessage) (ContextSnapshot, error) {
+	if recordType != HistoryRecordCompress && recordType != HistoryRecordPrune {
+		return ContextSnapshot{}, fmt.Errorf("record type %q does not accept a context snapshot", recordType)
+	}
+	active := make([]llm.ChatMessage, 0, len(messages))
+	historyIDs := make([]int64, 0, len(messages))
+	occurrences := make(map[int64]int)
+	for _, msg := range messages {
+		if msg.Role != "system" && !msg.DisplayOnly {
+			if msg.ID != 0 {
+				occurrence := occurrences[msg.ID]
+				if activeMessageIndexOccurrence(replay.Messages, msg.ID, occurrence) < 0 {
+					return ContextSnapshot{}, fmt.Errorf("%s snapshot history_id %d occurrence %d is not active", recordType, msg.ID, occurrence)
+				}
+				occurrences[msg.ID] = occurrence + 1
+			}
+			active = append(active, msg)
+			historyIDs = append(historyIDs, msg.ID)
+		}
+	}
+	if replay.PendingAskUser != nil && activeMessageIndex(active, replay.PendingAskUser.ToolHistoryID) < 0 {
+		return ContextSnapshot{}, fmt.Errorf("%s snapshot removes pending AskUser tool target %d", recordType, replay.PendingAskUser.ToolHistoryID)
+	}
+	return ContextSnapshot{
+		Version:        contextSnapshotVersion,
+		Messages:       active,
+		HistoryIDs:     historyIDs,
+		PendingAskUser: clonePendingAskUser(replay.PendingAskUser),
+	}, nil
+}
+
+// ValidateContextEditData marshals and validates a HistoryRecordContextEdit
+// payload against replay.Messages. Exported for lineageSessionStore.
+func ValidateContextEditData(replay *ReplayResult, data any) (json.RawMessage, []int64, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal %s history data: %w", HistoryRecordContextEdit, err)
+	}
+	var mutations MessageMutations
+	if err := json.Unmarshal(raw, &mutations); err != nil {
+		return nil, nil, fmt.Errorf("decode context edit targets: %w", err)
+	}
+	if len(mutations.Mutations) == 0 {
+		return nil, nil, fmt.Errorf("context edit has no mutations")
+	}
+	targetIDs := make([]int64, 0, len(mutations.Mutations))
+	for _, mutation := range mutations.Mutations {
+		if mutation.TargetHistoryID == 0 {
+			return nil, nil, fmt.Errorf("context edit target has no history_id")
+		}
+		if activeMessageIndexOccurrence(replay.Messages, mutation.TargetHistoryID, mutation.TargetOccurrence) < 0 {
+			return nil, nil, fmt.Errorf("context edit target history_id %d is not active", mutation.TargetHistoryID)
+		}
+		targetIDs = append(targetIDs, mutation.TargetHistoryID)
+	}
+	return raw, targetIDs, nil
+}
+
 func (s *SessionService) AppendContextSnapshot(tenantID int64, recordType HistoryRecordType, messages []llm.ChatMessage) (int64, error) {
 	return s.AppendContextSnapshotAt(tenantID, recordType, 0, 0, messages)
 }
@@ -531,30 +594,117 @@ func (s *SessionService) AppendContextSnapshotAt(tenantID int64, recordType Hist
 		if err != nil {
 			return err
 		}
-		active := make([]llm.ChatMessage, 0, len(messages))
-		historyIDs := make([]int64, 0, len(messages))
-		occurrences := make(map[int64]int)
-		for _, msg := range messages {
-			if msg.Role != "system" && !msg.DisplayOnly {
-				if msg.ID != 0 {
-					occurrence := occurrences[msg.ID]
-					if activeMessageIndexOccurrence(replay.Messages, msg.ID, occurrence) < 0 {
-						return fmt.Errorf("%s snapshot history_id %d occurrence %d is not active", recordType, msg.ID, occurrence)
-					}
-					occurrences[msg.ID] = occurrence + 1
-				}
-				active = append(active, msg)
-				historyIDs = append(historyIDs, msg.ID)
+		snapshot, err := BuildValidatedContextSnapshot(replay, recordType, messages)
+		if err != nil {
+			return err
+		}
+		historyID, err = appendSnapshotWith(store, tenantID, recordType, turnID, afterIter, snapshot)
+		return err
+	})
+	return historyID, err
+}
+
+// AppendValidatedContextSnapshotAt appends a pre-validated ContextSnapshot to
+// the leaf DB without re-running leaf-only replayWith validation. Used by
+// lineageSessionStore after validating against the full stitched lineage replay.
+func (s *SessionService) AppendValidatedContextSnapshotAt(tenantID int64, recordType HistoryRecordType, turnID uint64, afterIter int, snapshot ContextSnapshot) (int64, error) {
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	if recordType != HistoryRecordCompress && recordType != HistoryRecordPrune {
+		return 0, fmt.Errorf("record type %q does not accept a context snapshot", recordType)
+	}
+	var historyID int64
+	err := s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		var err error
+		historyID, err = appendSnapshotWith(store, tenantID, recordType, turnID, afterIter, snapshot)
+		return err
+	})
+	return historyID, err
+}
+
+// AppendValidatedControl appends a lineage-validated control record (such as
+// HistoryRecordContextEdit referencing an inherited ancestor row) to the leaf DB.
+func (s *SessionService) AppendValidatedControl(tenantID int64, recordType HistoryRecordType, targetHistoryID int64, data any) (int64, error) {
+	if !isControlRecordType(recordType) {
+		return 0, fmt.Errorf("unknown history record type %q", recordType)
+	}
+	if recordType == HistoryRecordCompress || recordType == HistoryRecordPrune ||
+		recordType == HistoryRecordAskQuestion || recordType == HistoryRecordAskAnswer || recordType == HistoryRecordMask {
+		return 0, fmt.Errorf("history record type %q requires its atomic append method", recordType)
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return 0, fmt.Errorf("marshal %s history data: %w", recordType, err)
+	}
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	var historyID int64
+	err = s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		result, err := store.Exec(`
+			INSERT INTO session_messages
+			(tenant_id, role, content, display_only, record_type, target_history_id, record_data, created_at)
+			VALUES (?, 'control', '', 1, ?, NULLIF(?, 0), ?, ?)
+		`, tenantID, recordType, targetHistoryID, string(raw), canonicalTimestamp(time.Now()))
+		if err != nil {
+			return fmt.Errorf("append %s history record: %w", recordType, err)
+		}
+		historyID, err = result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("read inserted history id: %w", err)
+		}
+		return nil
+	})
+	return historyID, err
+}
+
+// AppendValidatedAskAnswer atomically appends an ask_answer control record (and
+// optional answer user message) for a lineage-validated inherited AskUser question.
+func (s *SessionService) AppendValidatedAskAnswer(tenantID int64, questionHistoryID, toolHistoryID int64, answer string, answerMsg *llm.ChatMessage) (int64, error) {
+	if questionHistoryID <= 0 || toolHistoryID <= 0 {
+		return 0, fmt.Errorf("AskUser question is no longer pending")
+	}
+	payload, err := json.Marshal(AskAnswerRecord{Answer: answer, ToolHistoryID: toolHistoryID})
+	if err != nil {
+		return 0, fmt.Errorf("marshal AskUser answer: %w", err)
+	}
+	lock := s.db.historyLock(tenantID)
+	lock.Lock()
+	defer lock.Unlock()
+	var historyID int64
+	err = s.withImmediateHistoryWrite(func(store historyQueryExecer) error {
+		result, err := store.Exec(`
+			INSERT INTO session_messages
+			(tenant_id, role, content, display_only, record_type, target_history_id, record_data, created_at)
+			SELECT ?, 'control', '', 1, 'ask_answer', ?, ?, ?
+			WHERE NOT EXISTS (
+				SELECT 1 FROM session_messages
+				WHERE tenant_id = ? AND record_type = 'ask_answer' AND target_history_id = ?
+			)
+		`, tenantID, questionHistoryID, string(payload), canonicalTimestamp(time.Now()),
+			tenantID, questionHistoryID)
+		if err != nil {
+			return fmt.Errorf("append AskUser answer: %w", err)
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
+			return fmt.Errorf("AskUser question is no longer pending")
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("read AskUser answer history id: %w", err)
+		}
+		historyID = id
+		if answerMsg != nil {
+			if _, err := appendMessageWith(store, tenantID, *answerMsg); err != nil {
+				return fmt.Errorf("append AskUser answer user message: %w", err)
 			}
 		}
-		if replay.PendingAskUser != nil && activeMessageIndex(active, replay.PendingAskUser.ToolHistoryID) < 0 {
-			return fmt.Errorf("%s snapshot removes pending AskUser tool target %d", recordType, replay.PendingAskUser.ToolHistoryID)
-		}
-		historyID, err = appendSnapshotWith(store, tenantID, recordType, turnID, afterIter, ContextSnapshot{
-			Version: contextSnapshotVersion, Messages: active, HistoryIDs: historyIDs,
-			PendingAskUser: clonePendingAskUser(replay.PendingAskUser),
-		})
-		return err
+		return nil
 	})
 	return historyID, err
 }

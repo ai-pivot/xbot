@@ -34,6 +34,15 @@ type lineageBoundedReader interface {
 	ResolveDisplayWindowBoundAfterUpTo(tenantID, targetDBID int64, targetTurnID uint64, uptoID int64, afterCount int) (int64, bool, error)
 }
 
+// lineageControlWriter is optionally implemented by storage backends (SQLite)
+// to persist lineage-validated control/snapshot records into the leaf DB when
+// those records legitimately reference active inherited ancestor history IDs.
+type lineageControlWriter interface {
+	AppendValidatedContextSnapshotAt(tenantID int64, recordType storage.HistoryRecordType, turnID uint64, afterIter int, snapshot storage.ContextSnapshot) (int64, error)
+	AppendValidatedControl(tenantID int64, recordType storage.HistoryRecordType, targetHistoryID int64, data any) (int64, error)
+	AppendValidatedAskAnswer(tenantID int64, questionHistoryID, toolHistoryID int64, answer string, answerMsg *llm.ChatMessage) (int64, error)
+}
+
 const (
 	// maxLineageChainWalk guards against accidental cycles or pathological chains.
 	maxLineageChainWalk = 16
@@ -432,9 +441,151 @@ func (s *lineageSessionStore) Replay(tenantID int64) (*storage.ReplayResult, err
 	if err != nil {
 		return nil, err
 	}
-	inheritedMaxID := segs[len(segs)-2].uptoID
-	res.Messages = applyInFlightParentGuard(res.Messages, inheritedMaxID)
+	if len(collected) > 1 {
+		inheritedMaxID := segs[len(segs)-2].uptoID
+		res.Messages = applyInFlightParentGuard(res.Messages, inheritedMaxID)
+	}
 	return res, nil
+}
+
+func (s *lineageSessionStore) historyRowExistsInSegments(segs []lineageSegment, historyID int64) (bool, error) {
+	if historyID <= 0 {
+		return false, nil
+	}
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		if seg.uptoID != math.MaxInt64 && historyID > seg.uptoID {
+			continue
+		}
+		rawStore, err := s.rawStoreForSegment(seg)
+		if err != nil {
+			return false, err
+		}
+		if br, ok := rawStore.(lineageBoundedReader); ok {
+			_, found, err := br.GetHistoryRowByID(seg.tenantID, historyID)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				return true, nil
+			}
+			continue
+		}
+		recs, err := s.readSegmentFullHistory(seg)
+		if err != nil {
+			return false, err
+		}
+		for _, r := range recs {
+			if r.HistoryID == historyID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *lineageSessionStore) AppendContextSnapshot(tenantID int64, recordType storage.HistoryRecordType, messages []llm.ChatMessage) (int64, error) {
+	return s.AppendContextSnapshotAt(tenantID, recordType, 0, 0, messages)
+}
+
+func (s *lineageSessionStore) AppendContextSnapshotAt(tenantID int64, recordType storage.HistoryRecordType, turnID uint64, afterIter int, messages []llm.ChatMessage) (int64, error) {
+	branched, _, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		return s.SessionStore.AppendContextSnapshotAt(tenantID, recordType, turnID, afterIter, messages)
+	}
+	cw, ok := s.SessionStore.(lineageControlWriter)
+	if !ok {
+		return s.SessionStore.AppendContextSnapshotAt(tenantID, recordType, turnID, afterIter, messages)
+	}
+	replay, err := s.Replay(tenantID)
+	if err != nil {
+		return 0, err
+	}
+	snapshot, err := sqlite.BuildValidatedContextSnapshot(replay, recordType, messages)
+	if err != nil {
+		return 0, err
+	}
+	return cw.AppendValidatedContextSnapshotAt(tenantID, recordType, turnID, afterIter, snapshot)
+}
+
+func (s *lineageSessionStore) AppendControl(tenantID int64, recordType storage.HistoryRecordType, targetHistoryID int64, data any) (int64, error) {
+	branched, segs, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		return s.SessionStore.AppendControl(tenantID, recordType, targetHistoryID, data)
+	}
+	cw, ok := s.SessionStore.(lineageControlWriter)
+	if !ok {
+		return s.SessionStore.AppendControl(tenantID, recordType, targetHistoryID, data)
+	}
+	if targetHistoryID != 0 {
+		exists, err := s.historyRowExistsInSegments(segs, targetHistoryID)
+		if err != nil {
+			return 0, fmt.Errorf("validate target history_id %d: %w", targetHistoryID, err)
+		}
+		if !exists {
+			return 0, fmt.Errorf("target history_id %d does not exist for tenant %d", targetHistoryID, tenantID)
+		}
+	}
+	if recordType == storage.HistoryRecordContextEdit {
+		replay, err := s.Replay(tenantID)
+		if err != nil {
+			return 0, err
+		}
+		_, targetIDs, err := sqlite.ValidateContextEditData(replay, data)
+		if err != nil {
+			return 0, err
+		}
+		for _, tid := range targetIDs {
+			exists, err := s.historyRowExistsInSegments(segs, tid)
+			if err != nil {
+				return 0, fmt.Errorf("validate context edit target %d: %w", tid, err)
+			}
+			if !exists {
+				return 0, fmt.Errorf("context edit target history_id %d does not exist for tenant %d", tid, tenantID)
+			}
+		}
+	}
+	return cw.AppendValidatedControl(tenantID, recordType, targetHistoryID, data)
+}
+
+func (s *lineageSessionStore) AppendAskAnswer(tenantID int64, answer string) (int64, error) {
+	return s.appendLineageAskAnswer(tenantID, answer, nil)
+}
+
+func (s *lineageSessionStore) AppendAskAnswerWithUserMessage(tenantID int64, answer string, answerMsg llm.ChatMessage) (int64, error) {
+	return s.appendLineageAskAnswer(tenantID, answer, &answerMsg)
+}
+
+func (s *lineageSessionStore) appendLineageAskAnswer(tenantID int64, answer string, answerMsg *llm.ChatMessage) (int64, error) {
+	branched, segs, err := s.isBranched(tenantID)
+	if err != nil || !branched {
+		if answerMsg != nil {
+			return s.SessionStore.AppendAskAnswerWithUserMessage(tenantID, answer, *answerMsg)
+		}
+		return s.SessionStore.AppendAskAnswer(tenantID, answer)
+	}
+	cw, ok := s.SessionStore.(lineageControlWriter)
+	if !ok {
+		if answerMsg != nil {
+			return s.SessionStore.AppendAskAnswerWithUserMessage(tenantID, answer, *answerMsg)
+		}
+		return s.SessionStore.AppendAskAnswer(tenantID, answer)
+	}
+	replay, err := s.Replay(tenantID)
+	if err != nil {
+		return 0, err
+	}
+	if replay.PendingAskUser == nil {
+		return 0, fmt.Errorf("AskUser question is no longer pending")
+	}
+	inheritedMaxID := segs[len(segs)-2].uptoID
+	if replay.PendingAskUser.HistoryID > inheritedMaxID {
+		if answerMsg != nil {
+			return s.SessionStore.AppendAskAnswerWithUserMessage(tenantID, answer, *answerMsg)
+		}
+		return s.SessionStore.AppendAskAnswer(tenantID, answer)
+	}
+	return cw.AppendValidatedAskAnswer(tenantID, replay.PendingAskUser.HistoryID, replay.PendingAskUser.ToolHistoryID, answer, answerMsg)
 }
 
 func (s *lineageSessionStore) GetAllMessages(tenantID int64) ([]llm.ChatMessage, error) {

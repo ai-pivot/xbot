@@ -77,18 +77,19 @@ type runState struct {
 	sessionCtx *hooks.SessionContext
 
 	// Loop state
-	toolsUsed            []string
-	waitingUser          bool
-	waitingQuestion      string
-	waitingMetadata      map[string]string
-	persistenceErr       error
-	lastContent          string
-	compressRetryCount   int
-	lengthRetryCount     int
-	emptyReplyRetryCount int
-	compressAttempts     int
-	lastCompressIter     int
-	curIteration         int
+	toolsUsed                   []string
+	waitingUser                 bool
+	waitingQuestion             string
+	waitingMetadata             map[string]string
+	persistenceErr              error
+	lastContent                 string
+	compressRetryCount          int
+	lengthRetryCount            int
+	emptyReplyRetryCount        int
+	compressAttempts            int
+	lastCompressIter            int
+	consecutiveCompressFailures int
+	curIteration                int
 
 	// selfCompactRequested: set by the compact_context tool result (agent-
 	// initiated compaction — config agent.allow_self_compact, default off).
@@ -1896,6 +1897,21 @@ func stripRenameHint(content string) string {
 	return strings.TrimSpace(content[:idx])
 }
 
+// compressCooldownIters returns the auto-compaction cooldown window (in
+// maybeCompress attempts). Normal cooldown is 5 iterations; consecutive
+// compaction failures back off exponentially (5 → 10 → 20) so a persistent
+// failure (e.g., upstream outage or storage error) can never burn a full
+// compaction LLM call on every single iteration. Resets to 0 on success.
+func (s *runState) compressCooldownIters() int {
+	if s.consecutiveCompressFailures <= 1 {
+		return 5
+	}
+	if s.consecutiveCompressFailures == 2 {
+		return 10
+	}
+	return 20
+}
+
 // maybeCompress checks if context compression is needed.
 func (s *runState) maybeCompress(ctx context.Context) error {
 	s.compressAttempts++
@@ -1976,7 +1992,7 @@ func (s *runState) maybeCompress(ctx context.Context) error {
 	//              model asked NOW, so it is honored regardless of the cooldown
 	//              and of any other engine state.
 	autoTrigger := shouldCompact(int(totalTokens), promptBudget, compressThreshold) &&
-		(s.lastCompressIter == 0 || s.compressAttempts-s.lastCompressIter >= 5)
+		(s.lastCompressIter == 0 || s.compressAttempts-s.lastCompressIter >= s.compressCooldownIters())
 	explicitCompress := s.selfCompactRequested
 	// When both fire in the same check the request is treated as explicit — the
 	// model asked NOW.
@@ -2047,12 +2063,20 @@ func (s *runState) maybeCompress(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// Engage cooldown & exponential backoff on failure as well (2026-12-29
+			// incident: lastCompressIter was only set on success, so a persistent
+			// snapshot persistence failure triggered a full 560k-token compaction
+			// LLM call on EVERY single iteration in an infinite loop).
+			s.consecutiveCompressFailures++
+			s.lastCompressIter = s.compressAttempts
 			log.Ctx(ctx).WithError(err).WithFields(log.Fields{
-				"chat_id":      s.cfg.ChatID,
-				"turn_id":      s.cfg.TurnID,
-				"msg_count":    len(s.messages),
-				"self_compact": explicitCompress,
-				"auto":         autoCompress,
+				"chat_id":              s.cfg.ChatID,
+				"turn_id":              s.cfg.TurnID,
+				"msg_count":            len(s.messages),
+				"self_compact":         explicitCompress,
+				"auto":                 autoCompress,
+				"consecutive_failures": s.consecutiveCompressFailures,
+				"next_cooldown_iters":  s.compressCooldownIters(),
 			}).Warn("context compression failed — continuing the turn with the uncompressed context (best-effort)")
 			s.progressMu.Lock()
 			s.compressWarning = "⚠️ 上下文压缩失败，已跳过本次压缩并继续执行（原上下文保留）：" + err.Error()
@@ -2272,6 +2296,7 @@ func (s *runState) runCompression(ctx context.Context, cm ContextManager, totalT
 	preCount := len(s.messages)
 	s.messages = pipelineResult.NewMessages
 	s.lastCompressIter = s.compressAttempts
+	s.consecutiveCompressFailures = 0
 	s.validateInvariantsAt(ctx, "post_compress")
 
 	// Measure the compressed context with the FULL message estimate (system +
